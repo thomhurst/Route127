@@ -46,7 +46,7 @@ One lock per entity was chosen over a mailbox or channel per entity because it w
 
 - **Order.** Control frames go first, in the order in which they were queued. Transfers wait in one queue for each link, and the links take turns, one frame at a time. A detach or a drain answer goes behind the transfers of its own link (`SendAfterTransfers`).
 - **Delivery ids.** The writer assigns a delivery id when it takes the first frame of the delivery, so the ids follow the order on the wire. The link learns the id through `TransferQueue.OnDeliveryStarted`, before the client can see it.
-- **Limits.** Deliveries are refused from 256 KB or 1,000 queued deliveries on, until half is left. When 256 KB of control frames wait, the connection stops reading, because the client is not reading the answers. A connection has at most 5,000 sessions and 10,000 links, and the engine enforces both.
+- **Limits.** Deliveries are refused from 256 KB or 1,000 queued deliveries on, until half is left. When 256 KB of control frames wait, the connection stops reading, because the client is not reading the answers. A drain answer replaces one that still waits behind the same deliveries, so a repeated drain request does not add frames. A connection has at most 5,000 sessions and 10,000 links, and the engine enforces both.
 - **Waking the read loop.** The writer, the timer and other threads never change the state of a connection or a session. They set a flag or call `RunOnReadLoop`, and the read loop does the work.
 
 ## Clocks

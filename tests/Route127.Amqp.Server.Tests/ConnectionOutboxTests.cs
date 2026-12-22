@@ -80,6 +80,54 @@ public class ConnectionOutboxTests
     }
 
     [Test]
+    public async Task Repeated_drain_answers_do_not_pile_up_while_the_window_is_closed()
+    {
+        var test = new OutboxTest(window: 1);
+        var link = test.CreateLink(1);
+        test.Outbox.TryEnqueue(link, new LinkTransfer { DeliveryTag = "a"u8, Payload = new byte[100_000] });
+        for (var i = 1u; i <= 10_000; i++)
+        {
+            test.Outbox.SendAfterTransfers(link, new TrailingFrame.Flow(new LinkFlow(1, DeliveryCount: i, LinkCredit: 0, Drain: true)));
+        }
+
+        // The delivery and one answer.
+        await Assert.That(link.Items.Count).IsEqualTo(2);
+
+        test.Start();
+        await Assert.That((await test.Received.ReadAsync(AmqpDescriptor.Transfer)).Transfer().More).IsTrue();
+        test.Outbox.UpdateWindow(test.Session, clientNextIncomingId: 2, clientIncomingWindow: 100);
+
+        await Assert.That((await test.Received.ReadAsync(AmqpDescriptor.Transfer)).Transfer().More).IsFalse();
+        await Assert.That((await test.Received.ReadAsync(AmqpDescriptor.Flow)).Flow().DeliveryCount).IsEqualTo(10_000u);
+        await test.CompleteAsync();
+        await Assert.That(await test.Received.ReadToEndAsync()).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task A_drain_answer_stays_before_the_deliveries_that_follow_it()
+    {
+        var test = new OutboxTest();
+        var link = test.CreateLink(1);
+        test.Send(link, "a");
+        SendDrainAnswer(1);
+        test.Send(link, "b");
+        SendDrainAnswer(2);
+        SendDrainAnswer(3);
+        test.Outbox.SendAfterTransfers(link, new TrailingFrame.Detach(null));
+
+        test.Start();
+
+        await test.Received.ReadAsync(AmqpDescriptor.Transfer);
+        await Assert.That((await test.Received.ReadAsync(AmqpDescriptor.Flow)).Flow().DeliveryCount).IsEqualTo(1u);
+        await test.Received.ReadAsync(AmqpDescriptor.Transfer);
+        await Assert.That((await test.Received.ReadAsync(AmqpDescriptor.Flow)).Flow().DeliveryCount).IsEqualTo(3u);
+        await test.Received.ReadAsync(AmqpDescriptor.Detach);
+
+        void SendDrainAnswer(uint deliveryCount) => test.Outbox.SendAfterTransfers(
+            link, new TrailingFrame.Flow(new LinkFlow(1, deliveryCount, LinkCredit: 0, Drain: true)));
+    }
+
+    [Test]
     public async Task Links_take_turns_and_share_the_delivery_ids()
     {
         var test = new OutboxTest();

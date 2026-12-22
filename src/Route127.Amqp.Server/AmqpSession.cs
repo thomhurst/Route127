@@ -78,6 +78,7 @@ internal sealed class AmqpSession
         var attach = AmqpAttach.Decode(body);
         if (attach.Handle > HandleMax)
         {
+            // Part 2, section 2.7.2, requires this for the whole connection.
             _connection.CloseWithError(AmqpErrorConditions.FramingError, "The handle is above the agreed maximum.");
             return;
         }

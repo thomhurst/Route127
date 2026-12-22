@@ -21,6 +21,9 @@ internal abstract class TransferQueue(SessionWindow session, uint handle)
 
     internal Queue<Item> Items { get; } = new();
 
+    /// <summary>The flow frame at the end of <see cref="Items"/>. Null when the last item is something else.</summary>
+    internal TrailingFrame.Flow? LastFlow { get; set; }
+
     /// <summary>The number of bytes of the first item that have been handed to the writer.</summary>
     internal int Offset { get; set; }
 
@@ -75,8 +78,11 @@ internal abstract class TransferQueue(SessionWindow session, uint handle)
 /// <summary>A frame about a link that must not pass the deliveries that were accepted before it.</summary>
 internal abstract record TrailingFrame
 {
-    /// <summary>Answers a drain request.</summary>
-    public sealed record Flow(LinkFlow Link) : TrailingFrame;
+    /// <summary>Answers a drain request. The outbox changes a queued one when a newer answer replaces it.</summary>
+    public sealed record Flow(LinkFlow Link) : TrailingFrame
+    {
+        public LinkFlow Link { get; set; } = Link;
+    }
 
     /// <summary>Ends the link.</summary>
     public sealed record Detach(AmqpErrorInfo? Error) : TrailingFrame;

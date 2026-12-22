@@ -228,6 +228,7 @@ internal sealed class ConnectionOutbox
 
             var item = CreateItem(transfer);
             queue.Items.Enqueue(item);
+            queue.LastFlow = null;
             queue.Session.QueuedDeliveries++;
             _queuedDeliveries++;
             _queuedBytes += item.Length;
@@ -240,6 +241,10 @@ internal sealed class ConnectionOutbox
     }
 
     /// <summary>Queues a frame about a link behind the deliveries that the link already has. A detach closes the queue.</summary>
+    /// <remarks>
+    /// A flow replaces one that still waits behind the same deliveries. Otherwise a client that keeps its window closed and
+    /// repeats its drain request could fill the memory. One answer to several requests is allowed (part 2, section 2.7.4).
+    /// </remarks>
     public void SendAfterTransfers(TransferQueue queue, TrailingFrame frame)
     {
         lock (_lock)
@@ -255,9 +260,14 @@ internal sealed class ConnectionOutbox
                 AppendTrailing(queue, frame);
                 UpdateControlFull();
             }
+            else if (frame is TrailingFrame.Flow newer && queue.LastFlow is { } waiting)
+            {
+                waiting.Link = newer.Link;
+            }
             else
             {
                 queue.Items.Enqueue(new TransferQueue.Item { Trailing = frame });
+                queue.LastFlow = frame as TrailingFrame.Flow;
             }
         }
 
@@ -607,6 +617,11 @@ internal sealed class ConnectionOutbox
             if (item.Trailing is { } trailing)
             {
                 queue.Items.Dequeue();
+                if (ReferenceEquals(trailing, queue.LastFlow))
+                {
+                    queue.LastFlow = null;
+                }
+
                 Reschedule(queue);
                 AppendTrailing(queue, trailing);
 
@@ -773,6 +788,7 @@ internal sealed class ConnectionOutbox
         _queuedBytes += queue.Offset;
         queue.Offset = 0;
         queue.IsStarted = false;
+        queue.LastFlow = null;
         queue.Items.Clear();
     }
 
