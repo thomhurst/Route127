@@ -16,6 +16,8 @@ internal sealed class MessageEntity : IMessageEntity
     // the order of the queue. See "Threads and locks" in docs/architecture.md for the order of locks.
     private readonly Lock _lock = new();
 
+    // Nothing limits what it holds yet. The size limit of the entity and the memory budget of the broker are
+    // https://github.com/thomhurst/Route127/issues/24.
     private readonly MessageStore _store = new();
     private readonly WaitingConsumers _waiting = new();
     private readonly TimeProvider _clock;
@@ -200,6 +202,8 @@ internal sealed class MessageEntity : IMessageEntity
     {
         lock (_lock)
         {
+            // Messages that this consumer holds in peek-lock stay locked. The end of a lock, which frees them, is
+            // https://github.com/thomhurst/Route127/issues/12.
             consumer.IsClosed = true;
             _waiting.Remove(consumer);
         }

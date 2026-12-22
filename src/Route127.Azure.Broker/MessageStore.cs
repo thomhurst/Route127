@@ -10,7 +10,7 @@ namespace Route127.Azure.Broker;
 /// </remarks>
 internal sealed class MessageStore
 {
-    private readonly List<MessageSegment> _segments = [];
+    private readonly SegmentList _segments = new();
 
     // An entity whose messages come and go would otherwise allocate a segment and a block again and again.
     private MessageSegment? _spareSegment;
@@ -30,6 +30,9 @@ internal sealed class MessageStore
     /// <summary>The number of segments in memory, with the spare one.</summary>
     public int SegmentCount => _segments.Count + (_spareSegment is null ? 0 : 1);
 
+    /// <summary>The number of segments that fit without a new array, for tests.</summary>
+    internal int SegmentCapacity => _segments.Capacity;
+
     /// <summary>The slot of a stored message. Do not keep the reference after the message is removed.</summary>
     /// <exception cref="InvalidOperationException">There is no message with this number.</exception>
     public ref StoredMessage this[long sequenceNumber] => ref GetSegment(sequenceNumber)[SlotOf(sequenceNumber)];
@@ -39,7 +42,7 @@ internal sealed class MessageStore
     {
         var number = _nextNumber++;
         var firstNumber = FirstNumberOf(number);
-        if (_segments.Count == 0 || _segments[^1].FirstNumber != firstNumber)
+        if (_segments.Count == 0 || _segments[_segments.Count - 1].FirstNumber != firstNumber)
         {
             var added = _spareSegment ?? new MessageSegment();
             _spareSegment = null;
@@ -48,7 +51,7 @@ internal sealed class MessageStore
         }
 
         var stored = new StoredMessage { Message = message, EnqueuedTicks = enqueuedTicks, DeliveryCount = 0 };
-        _segments[^1].Add(SlotOf(number), stored, state, ref _spareBlock);
+        _segments[_segments.Count - 1].Add(SlotOf(number), stored, state, ref _spareBlock);
         SizeInBytes += message.Bytes.Length;
         if (state == StoredState.Ready)
         {

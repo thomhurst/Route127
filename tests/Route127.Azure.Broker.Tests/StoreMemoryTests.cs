@@ -30,6 +30,28 @@ public class StoreMemoryTests
     }
 
     [Test]
+    public async Task Empty_store_does_not_keep_the_capacity_of_its_peak()
+    {
+        const int Segments = 100;
+        var store = new MessageStore();
+        var idle = store.SegmentCapacity;
+        var message = TestMessages.CreateText();
+        for (var i = 0; i < Segments * MessageSegment.SlotCount; i++)
+        {
+            store.Add(message, 0, StoredState.Ready);
+        }
+
+        await Assert.That(store.SegmentCapacity).IsGreaterThanOrEqualTo(Segments);
+
+        while (store.TryFindReady(out var number))
+        {
+            store.Remove(number);
+        }
+
+        await Assert.That(store.SegmentCapacity).IsEqualTo(idle);
+    }
+
+    [Test]
     public async Task Store_with_one_message_per_segment_stays_small()
     {
         const int Remaining = 500;
