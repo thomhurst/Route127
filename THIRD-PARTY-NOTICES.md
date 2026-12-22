@@ -51,7 +51,7 @@ SOFTWARE.
 
 ### Azure SDK for Python (`Azure/azure-sdk-for-python`)
 
-Test cases in `tests/Route127.Amqp.Tests` and `tests/Route127.Azure.Broker.Tests`.
+Test cases in `tests/Route127.Amqp.Tests`, `tests/Route127.Azure.Broker.Tests` and `tests/interop/python`.
 
 ```text
 Copyright (c) Microsoft Corporation.

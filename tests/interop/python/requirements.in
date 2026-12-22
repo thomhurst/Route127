@@ -1,0 +1,4 @@
+azure-servicebus
+pytest
+pytest-timeout
+websocket-client
