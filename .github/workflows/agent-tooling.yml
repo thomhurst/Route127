@@ -1,0 +1,73 @@
+name: Agent Tooling
+
+# Tests the issue/PR loop scripts and the Claude review helpers. Product CI does not run them.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &paths
+      - .claude/skills/issue-pr-loop/**
+      - .gitattributes
+      - .github/scripts/**
+      - .github/workflows/agent-tooling.yml
+      - .github/workflows/claude-code-review.yml
+      - .github/workflows/claude-code-review-request.yml
+      - .gitignore
+      - scripts/**
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  # One group for each pull request. Each push to main gets its own group, so those runs never replace each other.
+  group: agent-tooling-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  review-helpers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the workflow parser
+        run: python3 -m pip install --disable-pip-version-check --break-system-packages PyYAML==6.0.3
+
+      - name: Test the Claude review helpers
+        run: |
+          python3 -B -m unittest discover -s scripts/workflows -p '*Tests.py'
+          bash .github/scripts/test-pr-review-comment.sh
+
+  loop-scripts:
+    # Each shard has its own runner, because the lock tests share one Redis container.
+    name: loop-scripts (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the issue/PR loop scripts
+        shell: pwsh
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          $tests = @(Get-ChildItem scripts -Filter 'Test-*.ps1' | Sort-Object Name)
+          $failed = @(for ($i = [int]$env:SHARD; $i -lt $tests.Count; $i += [int]$env:SHARDS) {
+              Write-Host "::group::$($tests[$i].BaseName)"
+              & pwsh -NoProfile -File $tests[$i].FullName | Out-Host
+              $code = $LASTEXITCODE
+              Write-Host '::endgroup::'
+              if ($code -ne 0) { $tests[$i].BaseName }
+          })
+          if ($failed) { throw "Failed: $($failed -join ', ')" }

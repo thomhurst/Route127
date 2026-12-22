@@ -55,3 +55,24 @@ CodeCoverage/
 *.VisualState.xml
 TestResult.xml
 nunit-*.xml
+
+# Python tooling
+__pycache__/
+*.py[cod]
+
+# Root-level agent workflow output (scripts/WorktreeCleanup.ps1 deletes the same patterns)
+/.artifacts/
+/*.log
+/*.nettrace
+/pr-body.md
+/*-pr-body.md
+/review-disposition.md
+/*-review-disposition.md
+/review-validation.md
+/*-review-validation.md
+/rebase-validation.md
+/*-rebase-validation.md
+/comment.md
+/*-comment.md
+/issue.md
+/*-issue.md

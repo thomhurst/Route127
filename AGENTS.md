@@ -112,6 +112,13 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 - If a requirement is unclear, ask on the issue before building on an assumption.
 - Update this file when a decision here changes.
 
+## Agent loop and pull request reviews
+
+- The [issue-pr-loop skill](.claude/skills/issue-pr-loop/SKILL.md) works the issue and pull request queue. Its [repository guidance](.claude/skills/issue-pr-loop/references/repository.md) holds the review, merge, worktree and output-location rules for this repository. `SKILL.md` is shared with other repositories, so put Route127 rules in the repository guidance.
+- Open agent-created pull requests as drafts. Claude Code Review reviews every push, drafts included, and posts a comment that ends in a `CLEAR` or `BLOCKING` verdict for that commit.
+- Reply to every review finding with a fix or a reason before merging. Merge with `scripts/Merge-Pr.ps1`, not `gh pr merge`: `main` has no required checks, so only the script stops a merge while CI is pending or failing.
+- `scripts/` holds this tooling, not product code. Test it with the `scripts/Test-*.ps1` scripts, which need PowerShell 7, and Docker for the lock tests.
+
 ## Security
 
 - This repository is public. Never commit credentials, real connection strings, or personal information.
