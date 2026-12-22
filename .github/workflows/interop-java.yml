@@ -1,0 +1,30 @@
+name: Java interop
+
+# Tests the build and the tools of the Java SDK suite. It does not run the suite against Route127 yet.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/interop-java.yml
+      - tests/interop/java/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: interop-java-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  suite-tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the suite
+        run: docker build -t route127-java-suite tests/interop/java
+
+      - name: Test the generator, the overlay and the runner
+        run: tests/interop/java/test.sh

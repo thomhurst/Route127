@@ -1,0 +1,4 @@
+# Tests that the suite does not run, one on each line:
+#   <class>#<method> | <reason> | <link>
+# Accepted reasons: the test needs something outside the scope of Route127, or its own code shows that it is flaky.
+# A difference in Route127 is not a reason. Fix it, or open an issue and leave the run red.
