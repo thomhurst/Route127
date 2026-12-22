@@ -460,27 +460,6 @@ public class PeekLockTests
         }
     }
 
-    /// <summary>A clock whose timers never ring.</summary>
-    private sealed class SilentClock : TimeProvider
-    {
-        public DateTimeOffset Now { get; set; } = new(2026, 1, 2, 3, 4, 5, TimeSpan.Zero);
-
-        public override DateTimeOffset GetUtcNow() => Now;
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) => new SilentTimer();
-
-        private sealed class SilentTimer : ITimer
-        {
-            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
-
-            public void Dispose()
-            {
-            }
-
-            public ValueTask DisposeAsync() => default;
-        }
-    }
-
     private sealed class LastDeliverySink : IDeliverySink
     {
         public OutgoingDelivery Last { get; private set; }

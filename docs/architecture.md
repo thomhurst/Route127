@@ -48,6 +48,7 @@ The executable then writes the readiness line that container tools wait for to s
 5. **Publishing.** A topic evaluates all rules first, without locks, and then takes each subscription lock in turn.
 6. **Slow clients.** A consumer receives a message only when it has link credit, session window and outbox space. If `TryDeliver` returns `false`, the message stays available and its message lock does not start. The consumer is skipped until `NotifyWritable`.
 7. **Read loop.** One read loop makes all calls to `IIncomingLink` and `IOutgoingLink` for a connection, so they never overlap for that connection. They must not block.
+8. **Sessions.** `SessionManager` shares the lock and the timer of its entity. A caller that waits for a session holds neither a lock nor a thread: it is completed under the entity lock, and continues on another thread. Its timer and cancellation registration are created and disposed outside the lock, because disposing a registration waits for a callback that takes it.
 
 One lock per entity was chosen over a mailbox or channel per entity because it was faster in every case of a synthetic test: 81.5 against 36.8 and 30.5 million operations per second with 8 entities and 8 producers. That was one Native AOT run on arm64 with 8 CPUs and no real broker code. For one busy entity with several producers the gap was only about 5 to 11%. Long critical sections would remove the advantage.
 

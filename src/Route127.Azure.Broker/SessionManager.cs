@@ -1,0 +1,545 @@
+namespace Route127.Azure.Broker;
+
+/// <summary>
+/// The sessions of a queue or subscription that requires them. Shares the lock of its entity, which calls the members that say
+/// so while it holds that lock.
+/// </summary>
+/// <param name="entity">The entity.</param>
+/// <param name="ends">
+/// The ends of the session locks, with the only timer of the entity. A message of a session has no lock of its own there.
+/// </param>
+/// <param name="connectionClock">The clock for the time that a caller waits.</param>
+internal sealed class SessionManager(MessageEntity entity, LockTracker ends, TimeProvider connectionClock) : ISessionManager
+{
+    /// <summary>The largest number of characters in a session id.</summary>
+    /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas</remarks>
+    public const int MaxIdLength = 128;
+
+    // The longest time that a timer accepts, about 49 days.
+    private static readonly TimeSpan MaxTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
+    private readonly SessionTable _table = new();
+    private LinkedItems<SessionWaiter, SessionWaiter.Waiting> _waiters;
+
+    /// <summary>The number of session records in memory, for tests.</summary>
+    internal int Count
+    {
+        get { lock (entity.SyncRoot) { return _table.Count; } }
+    }
+
+    /// <summary>The number of entries that fit without new memory, for tests.</summary>
+    internal int Capacity
+    {
+        get { lock (entity.SyncRoot) { return _table.Capacity; } }
+    }
+
+    public ValueTask<BrokerResult<ISessionLock>> AcceptAsync(string? sessionId, TimeSpan timeout, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested)
+        {
+            return ValueTask.FromCanceled<BrokerResult<ISessionLock>>(ct);
+        }
+
+        var now = entity.GetNow();
+        var followUp = default(FollowUp);
+        SessionWaiter? waiter = null;
+        BrokerError error;
+        SessionLock? accepted = null;
+        lock (entity.SyncRoot)
+        {
+            error = entity.StartAccept(now);
+            if (error.IsSuccess)
+            {
+                error = sessionId is null ? AcceptNext(now, ref followUp, out accepted) : Accept(sessionId, now, ref followUp, out accepted);
+            }
+
+            if (error.Code == BrokerErrorCode.Timeout && timeout > TimeSpan.Zero)
+            {
+                waiter = new SessionWaiter();
+                _waiters.AddLast(waiter);
+            }
+        }
+
+        entity.Finish(followUp);
+
+        return waiter is null
+            ? ValueTask.FromResult(new BrokerResult<ISessionLock>(error, accepted))
+            : WaitAsync(waiter, timeout < MaxTimeout ? timeout : MaxTimeout, ct);
+    }
+
+    public BrokerResult<DateTimeOffset> RenewLock(string sessionId, ISessionLock? holder = null)
+    {
+        ArgumentNullException.ThrowIfNull(sessionId);
+
+        var now = entity.GetNow();
+        var followUp = default(FollowUp);
+        BrokerError error;
+        DateTimeOffset lockedUntil = default;
+        lock (entity.SyncRoot)
+        {
+            error = CheckHeld(sessionId, holder, now, ref followUp, out var session);
+            if (error.IsSuccess)
+            {
+                var held = session!.Lock!;
+                held.EndTicks = now + entity.LockDuration.Ticks;
+                ends.Renew(_table.GetTrackerKey(held), held.EndTicks);
+                lockedUntil = held.LockedUntil;
+            }
+        }
+
+        entity.Finish(followUp);
+        return new BrokerResult<DateTimeOffset>(error, lockedUntil);
+    }
+
+    public SessionStateResult GetState(string sessionId, ISessionLock? holder = null)
+    {
+        ArgumentNullException.ThrowIfNull(sessionId);
+
+        var now = entity.GetNow();
+        var followUp = default(FollowUp);
+        BrokerError error;
+        byte[]? state;
+        lock (entity.SyncRoot)
+        {
+            error = CheckHeld(sessionId, holder, now, ref followUp, out var session);
+            state = session?.State;
+        }
+
+        entity.Finish(followUp);
+
+        // Without the cast, null would become an empty ReadOnlyMemory through its conversion from an array.
+        return new SessionStateResult(error, state is null ? (ReadOnlyMemory<byte>?)null : state);
+    }
+
+    public BrokerError SetState(
+        string sessionId, ReadOnlyMemory<byte>? state, ISessionLock? holder = null, IBrokerTransaction? transaction = null)
+    {
+        ArgumentNullException.ThrowIfNull(sessionId);
+
+        // Nothing charges the state to the size of the entity yet: https://github.com/thomhurst/Route127/issues/24.
+        var maximum = entity.MaxMessageSizeInBytes;
+        var refusal = default(BrokerError);
+        byte[]? copy = null;
+        if (transaction is not null)
+        {
+            // https://github.com/thomhurst/Route127/issues/34
+            refusal = new BrokerError(BrokerErrorCode.NotSupported, "Changing the state of a session in a transaction is not supported yet.");
+        }
+        else if (state is { } bytes)
+        {
+            if (bytes.Length > maximum)
+            {
+                refusal = new BrokerError(
+                    BrokerErrorCode.MessageSizeExceeded, $"The state of a session can have at most {maximum} bytes, but has {bytes.Length}.");
+            }
+            else
+            {
+                copy = bytes.ToArray();
+            }
+        }
+
+        var now = entity.GetNow();
+        var followUp = default(FollowUp);
+        BrokerError error;
+        lock (entity.SyncRoot)
+        {
+            error = CheckHeld(sessionId, holder, now, ref followUp, out var session);
+            if (error.IsSuccess)
+            {
+                error = refusal;
+            }
+
+            if (error.IsSuccess)
+            {
+                // The session is locked, so it stays, also without state.
+                session!.State = copy;
+                session.StateChangedTicks = now;
+            }
+        }
+
+        entity.Finish(followUp);
+        return error;
+    }
+
+    public BrokerResult<IReadOnlyList<string>> List(DateTimeOffset? stateUpdatedAfter, int skip, int top)
+    {
+        var after = stateUpdatedAfter?.UtcTicks;
+        var ids = new List<string>();
+        lock (entity.SyncRoot)
+        {
+            var error = entity.CheckCanReceive();
+            if (!error.IsSuccess)
+            {
+                return new BrokerResult<IReadOnlyList<string>>(error, null);
+            }
+
+            foreach (var session in _table.Sessions)
+            {
+                var isListed = after is null
+                    ? session.State is not null || session.MessageCount > session.ScheduledCount
+                    : session.StateChangedTicks > after;
+                if (isListed)
+                {
+                    ids.Add(session.Id);
+                }
+            }
+        }
+
+        ids.Sort(StringComparer.Ordinal);
+        return new BrokerResult<IReadOnlyList<string>>(default, [.. ids.Skip(skip).Take(top)]);
+    }
+
+    /// <summary>Returns the ready message that a consumer receives next. Called under the lock.</summary>
+    /// <remarks>
+    /// Nothing after the end of the lock, also when the timer has not rung yet: the timer then closes the consumer.
+    /// </remarks>
+    public static bool TryFindReady(Consumer consumer, long now, out long number)
+    {
+        number = 0;
+        if (consumer.SessionLock is not { Session.Ready.First: { } message } held || now >= held.EndTicks)
+        {
+            return false;
+        }
+
+        number = message.Number;
+        return true;
+    }
+
+    /// <summary>Checks the session id of a message that is sent. Called without a lock.</summary>
+    public static BrokerError CheckSend(string? sessionId) => sessionId switch
+    {
+        null => new BrokerError(BrokerErrorCode.NotAllowed, "The entity requires sessions, so every message needs a session id."),
+        { Length: > MaxIdLength } => CreateIdTooLongError(),
+        _ => default,
+    };
+
+    /// <summary>
+    /// Checks that a session is locked, by <paramref name="holder"/> if that is given. A lock whose time is over ends here if the
+    /// timer has not rung yet. Called under the lock.
+    /// </summary>
+    /// <remarks>Also the check for receiving deferred messages: https://github.com/thomhurst/Route127/issues/29.</remarks>
+    public BrokerError CheckHeld(string? sessionId, ISessionLock? holder, long now, ref FollowUp followUp, out Session? session)
+    {
+        session = null;
+        var error = entity.CheckExists();
+        if (!error.IsSuccess)
+        {
+            return error;
+        }
+
+        if (sessionId is null
+            || _table.Find(sessionId) is not { Lock: { } held } found
+            || (holder is not null && !ReferenceEquals(holder, held))
+            || EndIfOver(held, now, ref followUp))
+        {
+            return new BrokerError(BrokerErrorCode.SessionLockLost);
+        }
+
+        session = found;
+        return default;
+    }
+
+    /// <summary>Connects a new consumer to the lock that it was given. Called under the lock.</summary>
+    public BrokerError Connect(Consumer consumer, ISessionLock? session, long now, ref FollowUp followUp)
+    {
+        if (session is null)
+        {
+            return new BrokerError(BrokerErrorCode.NotAllowed, "The entity requires sessions, so a receiver needs the lock of one.");
+        }
+
+        if (session is not SessionLock { Session: not null } held || !held.IsFrom(this) || EndIfOver(held, now, ref followUp))
+        {
+            return new BrokerError(BrokerErrorCode.SessionLockLost);
+        }
+
+        if (held.Consumer is not null)
+        {
+            return new BrokerError(BrokerErrorCode.NotAllowed, "The session already has a receiver.");
+        }
+
+        held.Consumer = consumer;
+        consumer.SessionLock = held;
+        return default;
+    }
+
+    /// <summary>Disconnects a consumer that is closed. Its session stays locked. Called under the lock.</summary>
+    public static void Disconnect(Consumer consumer)
+    {
+        if (consumer.SessionLock is { } held)
+        {
+            held.Consumer = null;
+            consumer.SessionLock = null;
+        }
+    }
+
+    /// <summary>Adds a message that the store just added, and makes it ready. Called under the lock.</summary>
+    public void Add(long number, string sessionId, long now)
+    {
+        _table.Add(number, sessionId);
+        MakeReady(number, now);
+    }
+
+    /// <summary>
+    /// Makes a message available again at its original place. The caller dispatches afterwards. Called under the lock.
+    /// </summary>
+    public void MakeReady(long number, long now)
+    {
+        var session = _table.MakeReady(number);
+        if (session.Lock is null)
+        {
+            Offer(session, now);
+        }
+        else if (session.Lock.Consumer is { } consumer)
+        {
+            entity.Resume(consumer);
+        }
+    }
+
+    /// <summary>Forgets a message that leaves the entity. Called under the lock.</summary>
+    public void Remove(long number) => _table.Remove(number);
+
+    /// <summary>Creates the token for the next delivery to a consumer. Called under the lock.</summary>
+    public Guid CreateToken(Consumer consumer) => _table.CreateToken(consumer.SessionLock!);
+
+    /// <summary>Records that a consumer accepted its next message. Called under the lock.</summary>
+    public void OnDelivered(Consumer consumer, Guid token) => _table.Deliver(consumer.SessionLock!, token);
+
+    /// <summary>
+    /// Finds the message of a lock token. Called under the lock.
+    /// </summary>
+    /// <param name="token">The token.</param>
+    /// <param name="sessionId">The session that the client named, or null.</param>
+    /// <param name="now">The time in UTC ticks.</param>
+    /// <param name="followUp">Receives what is left to do.</param>
+    /// <param name="number">The number of the message.</param>
+    public BrokerError Validate(Guid token, string? sessionId, long now, ref FollowUp followUp, out long number)
+    {
+        number = 0;
+        if (_table.FindLockOf(token) is not { } held
+            || (sessionId is not null && sessionId != held.SessionId)
+            || EndIfOver(held, now, ref followUp))
+        {
+            return new BrokerError(BrokerErrorCode.SessionLockLost);
+        }
+
+        if (!_table.TryGetDelivered(token, out var message))
+        {
+            return new BrokerError(BrokerErrorCode.MessageLockLost);
+        }
+
+        number = message.Number;
+        return default;
+    }
+
+    /// <summary>Ends a token that <see cref="Validate"/> found. Called under the lock.</summary>
+    public void EndDelivery(Guid token)
+    {
+        if (_table.TryGetDelivered(token, out var message))
+        {
+            _table.EndDelivery(message);
+        }
+    }
+
+    /// <summary>Ends a lock that the tracker reported as over. Called under the lock.</summary>
+    public void Expire(long lockId, long now, ref FollowUp followUp)
+    {
+        if (_table.FindLock(lockId) is { } held)
+        {
+            End(held, countFailures: true, now, ref followUp);
+        }
+    }
+
+    /// <summary>Copies messages of one session, in any state, in ascending sequence number. Called under the lock.</summary>
+    public int Peek(MessageStore store, string sessionId, long fromSequenceNumber, Span<OutgoingDelivery> destination)
+    {
+        var limit = Math.Min(destination.Length, PeekScan.MaxMessages);
+        var count = 0;
+        var message = _table.Find(sessionId) is { } session ? _table.FindMessage(session, fromSequenceNumber) : null;
+        for (; message is not null && count < limit; message = message.Next)
+        {
+            destination[count++] = PeekScan.Read(store, message.Number);
+        }
+
+        return count;
+    }
+
+    /// <summary>Ends the wait of every caller with an error. Called under the lock.</summary>
+    public void EndWaits(BrokerError reason)
+    {
+        while (_waiters.First is { } waiter)
+        {
+            _waiters.Remove(waiter);
+            waiter.SetResult(new BrokerResult<ISessionLock>(reason, null));
+        }
+    }
+
+    /// <summary>Removes everything from an entity that is being deleted. Called under the lock.</summary>
+    public void Clear(BrokerError reason)
+    {
+        EndWaits(reason);
+        _table.Clear();
+    }
+
+    /// <summary>Implements <see cref="ISessionLock.Release"/>.</summary>
+    internal void Release(SessionLock held)
+    {
+        var now = entity.GetNow();
+        var followUp = default(FollowUp);
+        lock (entity.SyncRoot)
+        {
+            // Releasing a lock whose time is over comes too late: the deliveries count as failed.
+            if (held.Session is not null && !EndIfOver(held, now, ref followUp))
+            {
+                End(held, countFailures: false, now, ref followUp);
+            }
+        }
+
+        entity.Finish(followUp);
+    }
+
+    private static BrokerError CreateIdTooLongError() =>
+        new(BrokerErrorCode.InvalidArgument, $"A session id can have at most {MaxIdLength} characters.");
+
+    private BrokerError Accept(string sessionId, long now, ref FollowUp followUp, out SessionLock? accepted)
+    {
+        accepted = null;
+        if (sessionId.Length > MaxIdLength)
+        {
+            return CreateIdTooLongError();
+        }
+
+        if (_table.Find(sessionId)?.Lock is { } held && !EndIfOver(held, now, ref followUp))
+        {
+            return new BrokerError(BrokerErrorCode.SessionCannotBeLocked);
+        }
+
+        // A caller that waited for any session can have got it when the old lock ended.
+        var session = _table.GetOrAdd(sessionId);
+        if (session.Lock is not null)
+        {
+            return new BrokerError(BrokerErrorCode.SessionCannotBeLocked);
+        }
+
+        accepted = Lock(session, now);
+        return default;
+    }
+
+    /// <summary>Locks the session that has been available longest. When there is none, the error is a timeout.</summary>
+    private BrokerError AcceptNext(long now, ref FollowUp followUp, out SessionLock? accepted)
+    {
+        // Locks that are over make their sessions available, also when the timer has not rung yet.
+        while (_table.FirstAvailable is null && ends.TryTakeEnded(now, out var lockId))
+        {
+            Expire(lockId, now, ref followUp);
+        }
+
+        accepted = _table.FirstAvailable is { } session ? Lock(session, now) : null;
+        return accepted is null ? new BrokerError(BrokerErrorCode.Timeout) : default;
+    }
+
+    private SessionLock Lock(Session session, long now)
+    {
+        var added = _table.Lock(session, this, now + entity.LockDuration.Ticks);
+        ends.Add(_table.GetTrackerKey(added), new MessageLock(added.Id, added.EndTicks));
+
+        return added;
+    }
+
+    /// <summary>Gives a session with a ready message to the caller that waits longest, or lets it wait for one.</summary>
+    private void Offer(Session session, long now)
+    {
+        if (_waiters.First is { } waiter)
+        {
+            _waiters.Remove(waiter);
+            waiter.SetResult(new BrokerResult<ISessionLock>(default, Lock(session, now)));
+        }
+        else
+        {
+            _table.MakeAvailable(session);
+        }
+    }
+
+    private bool EndIfOver(SessionLock held, long now, ref FollowUp followUp)
+    {
+        if (now < held.EndTicks)
+        {
+            return false;
+        }
+
+        End(held, countFailures: true, now, ref followUp);
+        return true;
+    }
+
+    /// <summary>
+    /// Ends a lock. Its messages return first, so that the next receiver gets them in order.
+    /// </summary>
+    private void End(SessionLock held, bool countFailures, long now, ref FollowUp followUp)
+    {
+        if (held.Consumer is { } consumer)
+        {
+            entity.RemoveConsumer(consumer);
+            followUp.NotifyClosed(consumer);
+        }
+
+        while (held.Delivered.First is { } message)
+        {
+            _table.EndDelivery(message);
+            if (countFailures)
+            {
+                entity.CountFailedDelivery(message.Number, now, ref followUp);
+            }
+            else
+            {
+                entity.MakeReady(message.Number, now);
+            }
+        }
+
+        var session = held.Session!;
+        ends.Remove(_table.GetTrackerKey(held));
+        _table.Unlock(held);
+        if (session.Ready.First is not null)
+        {
+            Offer(session, now);
+        }
+
+        if (ends.Count == 0)
+        {
+            // Turns the timer off.
+            ends.RestartTimer();
+        }
+    }
+
+    private async ValueTask<BrokerResult<ISessionLock>> WaitAsync(SessionWaiter waiter, TimeSpan timeout, CancellationToken ct)
+    {
+        BrokerResult<ISessionLock> result;
+
+        // Both are disposed without the entity lock. Disposing the registration waits for its callback, which takes that lock.
+        using (connectionClock.CreateTimer(_ => EndWait(waiter), null, timeout, Timeout.InfiniteTimeSpan))
+        using (ct.UnsafeRegister(_ => EndWait(waiter), null))
+        {
+            result = await waiter.Task.ConfigureAwait(false);
+        }
+
+        if (ct.IsCancellationRequested)
+        {
+            // The caller has gone, and may have got a session at the same moment.
+            result.Value?.Release();
+            ct.ThrowIfCancellationRequested();
+        }
+
+        return result;
+    }
+
+    /// <summary>Ends the wait of one caller, unless it already has a session or an error. Called without a lock.</summary>
+    private void EndWait(SessionWaiter waiter)
+    {
+        lock (entity.SyncRoot)
+        {
+            if (waiter.IsWaiting)
+            {
+                _waiters.Remove(waiter);
+                waiter.SetResult(new BrokerResult<ISessionLock>(new BrokerError(BrokerErrorCode.Timeout), null));
+            }
+        }
+    }
+}

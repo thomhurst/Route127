@@ -193,7 +193,7 @@ internal sealed class NamespaceManager(
                 return new BrokerResult<SubscriptionDescription>(error, null);
             }
 
-            var entity = CreateEntity(path, EntityKind.Subscription, created, now);
+            var entity = CreateEntity(path, EntityKind.Subscription, created, now, topic);
             topic.AddSubscription(new Subscription(entity, rule.Value), now);
         }
 
@@ -463,13 +463,14 @@ internal sealed class NamespaceManager(
     private long GetNow() => EntityTimes.GetTicks(clocks.Broker);
 
     /// <summary>Creates a queue or subscription with its dead-letter subqueue. Called under the lock.</summary>
-    private MessageEntity CreateEntity(string path, EntityKind kind, ReceivableDescription description, long nowTicks)
+    private MessageEntity CreateEntity(
+        string path, EntityKind kind, ReceivableDescription description, long nowTicks, TopicEntity? topic = null)
     {
         // The subqueue gets the id after that of its parent.
         var id = _lastId + 1;
         _lastId += 2;
 
-        return new MessageEntity(id, path, kind, new EntitySettings(description), clocks, rewriter, nowTicks);
+        return new MessageEntity(id, path, kind, new EntitySettings(description), clocks, rewriter, nowTicks, topic);
     }
 
     /// <summary>Checks and compiles a rule. Called without a lock, because compiling can take long.</summary>

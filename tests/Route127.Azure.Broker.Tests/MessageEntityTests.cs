@@ -177,6 +177,19 @@ public class MessageEntityTests
     }
 
     [Test]
+    public async Task Peek_cannot_name_a_session_on_an_entity_without_sessions()
+    {
+        var fixture = new EntityFixture();
+        fixture.Send();
+
+        var result = fixture.Entity.Peek(0, "session", new OutgoingDelivery[1]);
+        var subqueue = fixture.DeadLetterQueue.Peek(0, "session", new OutgoingDelivery[1]);
+
+        await Assert.That(result.Error.Code).IsEqualTo(BrokerErrorCode.NotAllowed);
+        await Assert.That(subqueue.Error.Code).IsEqualTo(BrokerErrorCode.NotAllowed);
+    }
+
+    [Test]
     public async Task Operations_of_later_features_are_refused()
     {
         var fixture = new EntityFixture();
@@ -192,7 +205,6 @@ public class MessageEntityTests
             entity.CancelScheduled([1]).Code,
             entity.Settle(Guid.NewGuid(), new Settlement(SettlementKind.Defer)).Code,
             entity.Settle(Guid.NewGuid(), new Settlement(SettlementKind.Complete), transaction).Code,
-            entity.Peek(0, "session", new OutgoingDelivery[1]).Error.Code,
             entity.ReceiveBySequenceNumber([1], ReceiveMode.PeekLock, null, new OutgoingDelivery[1]).Error.Code,
             entity.DeleteMessages(1, DateTimeOffset.MaxValue, null).Error.Code,
         ];

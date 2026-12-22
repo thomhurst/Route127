@@ -103,7 +103,7 @@ public class EntityLifetimeTests
 
         var result = fixture.GetEntity().AddConsumer(new RecordingDeliverySink(), new ConsumerOptions(ReceiveMode.PeekLock));
 
-        await Assert.That(result.Error.Code).IsEqualTo(BrokerErrorCode.NotSupported);
+        await Assert.That(result.Error.Code).IsEqualTo(BrokerErrorCode.NotAllowed);
     }
 
     [Test]
