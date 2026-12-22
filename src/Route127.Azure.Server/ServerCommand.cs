@@ -1,6 +1,7 @@
 using System.Net;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
+using Route127.Azure.Server.Logging;
 
 namespace Route127.Azure.Server;
 
@@ -14,9 +15,14 @@ internal static class ServerCommand
     // https://github.com/testcontainers/testcontainers-java/blob/eed2ad757be0aff4192ac843c9acdc62fba16f81/modules/azure/src/main/java/org/testcontainers/azure/ServiceBusEmulatorContainer.java#L45
     private const string ReadinessLine = "Emulator Service is Successfully Up!";
 
-    private static readonly TimeSpan ShutdownLimit = TimeSpan.FromSeconds(2);
+    // Together the limit for a clean stop: 2 seconds.
+    private static readonly TimeSpan ShutdownLimit = TimeSpan.FromSeconds(1.75);
+    private static readonly TimeSpan LogFlushLimit = TimeSpan.FromSeconds(0.25);
 
-    public static async Task<int> RunAsync(int httpPort)
+    // Only a blocked output needs this long.
+    private static readonly TimeSpan ReadyFlushLimit = TimeSpan.FromSeconds(1);
+
+    public static async Task<int> RunAsync(int httpPort, LogLevel logLevel)
     {
         // Not disposed, because a second signal can still arrive while the process ends.
         var shutdown = new CancellationTokenSource();
@@ -24,11 +30,11 @@ internal static class ServerCommand
         using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, RequestShutdown);
         using var sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, RequestShutdown);
 
-        using var loggerFactory = LoggerFactory.Create(logging => logging
-            .AddSimpleConsole(console => console.SingleLine = true)
-            .AddFilter("Microsoft", LogLevel.Warning)
-            // The host logs a failed start with a stack trace and then throws. Program prints that failure as one line.
-            .AddFilter("Microsoft.Extensions.Hosting", LogLevel.None));
+        // Disposed last, to write what the server logs while it stops. Console.Out is a
+        // synchronized writer, which holds its lock for a whole call to Write, and the queue passes whole lines in each
+        // call. So the readiness line cannot end up inside a log line. Another writer would need the same guarantee.
+        using var logQueue = new LogQueue(Console.Out, TimeProvider.System, LogFlushLimit);
+        using var loggerFactory = ConsoleLog.CreateFactory(logQueue, TimeProvider.System, logLevel);
 
         try
         {
@@ -42,6 +48,9 @@ internal static class ServerCommand
                     LoggerFactory = loggerFactory,
                 },
                 shutdown.Token);
+
+            // Tools read the log as soon as they see the readiness line, so what the server logged before it comes first.
+            logQueue.Flush(ReadyFlushLimit);
 
             // Not through the logger, so that no log setting can hide or change it. The console flushes every write.
             Console.Out.WriteLine(ReadinessLine);
