@@ -14,8 +14,10 @@ namespace Route127.Azure.Protocol;
 /// </remarks>
 public sealed class MessageRewriter : IMessageRewriter
 {
-    /// <summary>The most application properties that the action of a rule adds to a message: one for each statement.</summary>
-    public const int MaxAddedApplicationProperties = 32;
+    /// <summary>
+    /// The most application properties that a rule with an action adds to a message: one for each statement, and its own name.
+    /// </summary>
+    public const int MaxAddedApplicationProperties = 33;
 
     /// <summary>The most application properties that dead-lettering adds: the reason and the description.</summary>
     public const int MaxDeadLetterProperties = 2;
