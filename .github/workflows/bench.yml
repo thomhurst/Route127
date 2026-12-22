@@ -50,9 +50,10 @@ jobs:
         run: docker/build.sh route127-azure:local
 
       - name: Micro benchmarks
-        # A benchmark process that hangs must not cost the results of the later steps.
-        timeout-minutes: 20
-        run: dotnet run --project bench/Micro -c Release --no-build -- --filter '*' --artifacts results/micro
+        # A benchmark process that hangs must not cost the results of the later steps, or use a processor while they
+        # measure. A step limit leaves it running until the job ends, so `timeout` kills the whole process group. That
+        # needs GNU timeout, which ubuntu-24.04 has. The one in Ubuntu 26.04 left the benchmark running in a test.
+        run: timeout --signal=KILL 20m dotnet run --project bench/Micro -c Release --no-build -- --filter '*' --artifacts results/micro
 
       - name: Footprint
         if: ${{ !cancelled() }}
