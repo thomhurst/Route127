@@ -34,7 +34,8 @@ internal sealed class SystemChanges
         if (Is(name, "TimeToLive"))
         {
             Check(name, value, PropertyValueKind.TimeSpan);
-            if (value.Bits is < 0 or > uint.MaxValue * TimeSpan.TicksPerMillisecond)
+            if (value.Kind != PropertyValueKind.Null
+                && value.Bits is < TimeSpan.TicksPerMillisecond or > uint.MaxValue * TimeSpan.TicksPerMillisecond)
             {
                 throw new ArgumentException("The time to live is out of range.", nameof(change));
             }

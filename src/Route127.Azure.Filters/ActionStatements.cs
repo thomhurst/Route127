@@ -7,6 +7,19 @@ namespace Route127.Azure.Filters;
 /// <summary>One statement of an action. Immutable.</summary>
 internal abstract class ActionStatement
 {
+    /// <summary>The forms of a time. Each has a whole date.</summary>
+    /// <remarks>
+    /// <see cref="DateTime.TryParse(string, IFormatProvider, DateTimeStyles, out DateTime)"/> would take a missing date or year from
+    /// the system clock, which is not the clock of the broker.
+    /// </remarks>
+    private static readonly string[] TimeFormats =
+    [
+        "yyyy-M-d'T'H:m:s.FFFFFFFK", "yyyy-M-d'T'H:mK",
+        "yyyy-M-d H:m:s.FFFFFFFK", "yyyy-M-d H:mK", "yyyy-M-d",
+        "M/d/yyyy H:m:s.FFFFFFFK", "M/d/yyyy H:mK", "M/d/yyyy h:m:s tt", "M/d/yyyy h:m tt", "M/d/yyyy",
+        "r",
+    ];
+
     /// <summary>Records the change. The caller checks <see cref="SqlContext.HasFailed"/> afterwards.</summary>
     public abstract void Run(ActionChanges changes, ref SqlContext context);
 
@@ -45,11 +58,9 @@ internal abstract class ActionStatement
 
     private static bool TryConvertTime(string text, out PropertyValue value)
     {
-        // Without a date, .NET would add the date of the system clock, which is not the clock of the broker. This style gives the
-        // first day of year 1 instead, and that makes such a text recognisable.
-        const DateTimeStyles Styles = DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal | DateTimeStyles.NoCurrentDateDefault;
+        const DateTimeStyles Styles = DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal | DateTimeStyles.AllowWhiteSpaces;
         value = default;
-        if (!DateTime.TryParse(text, CultureInfo.InvariantCulture, Styles, out var time) || time.Ticks is > 0 and < TimeSpan.TicksPerDay)
+        if (!DateTime.TryParseExact(text, TimeFormats, CultureInfo.InvariantCulture, Styles, out var time))
         {
             return false;
         }
@@ -126,8 +137,9 @@ internal sealed class SetSystemStatement(PropertyNode property, ValueNode expres
     /// <summary>Whether the field of the message can hold the value, which has the right type.</summary>
     private bool Fits(PropertyValue value) => property.Name switch
     {
-        // An unsigned number of milliseconds with 32 bits.
-        SystemProperties.TimeToLive => value.Bits is >= 0 and <= uint.MaxValue * TimeSpan.TicksPerMillisecond,
+        // An unsigned number of milliseconds with 32 bits. The .NET SDK refuses zero too, and less than 1 ms would become zero.
+        // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Primitives/ServiceBusMessage.cs#L308
+        SystemProperties.TimeToLive => value.Bits is >= TimeSpan.TicksPerMillisecond and <= uint.MaxValue * TimeSpan.TicksPerMillisecond,
 
         // An AMQP symbol, which is ASCII.
         SystemProperties.ContentType => Ascii.IsValid((string)value.Reference!),

@@ -80,7 +80,7 @@ public class SystemPropertyRewriteTests
     }
 
     [Test]
-    [Arguments(0L, "43")]
+    [Arguments(1L, "52 01")]
     [Arguments(300L, "70 00 00 01 2c")]
     [Arguments(4294967295L, "70 ff ff ff ff")]
     public async Task Changes_the_time_to_live(long milliseconds, string encoded)
@@ -189,6 +189,8 @@ public class SystemPropertyRewriteTests
         ("ContentType", PropertyValue.FromString("é")),
         ("TimeToLive", PropertyValue.FromString("00:01:00")),
         ("TimeToLive", PropertyValue.FromTimeSpan(TimeSpan.FromTicks(-1))),
+        ("TimeToLive", PropertyValue.FromTimeSpan(TimeSpan.Zero)),
+        ("TimeToLive", PropertyValue.FromTimeSpan(TimeSpan.FromTicks(TimeSpan.TicksPerMillisecond - 1))),
         ("TimeToLive", PropertyValue.FromTimeSpan(TimeSpan.FromMilliseconds(4294967296))),
         ("ScheduledEnqueueTimeUtc", PropertyValue.FromTimeSpan(TimeSpan.Zero)),
     ];

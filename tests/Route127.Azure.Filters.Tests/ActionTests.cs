@@ -37,6 +37,12 @@ public class ActionTests
         ("SET a = '2030-01-02T05:04:05+02:00'", Time.AddDays(1), Time),
         ("SET a = '2030-01-02 03:04:05'", Time.AddDays(1), Time),
         ("SET a = '01/02/2030 03:04:05'", Time.AddDays(1), Time),
+        ("SET a = '2030-01-02T03:04:05.5'", Time, Time.AddMilliseconds(500)),
+        ("SET a = '2030-01-02 03:04'", Time, Time.AddSeconds(-5)),
+        ("SET a = '01/02/2030 03:04:05 +00:00'", Time.AddDays(1), Time),
+        ("SET a = '1/2/2030 3:04:05 AM'", Time.AddDays(1), Time),
+        ("SET a = 'Wed, 02 Jan 2030 03:04:05 GMT'", Time.AddDays(1), Time),
+        ("SET a = '01/02/2030'", Time, new DateTimeOffset(2030, 1, 2, 0, 0, 0, TimeSpan.Zero)),
         ("SET a = '0001-01-01'", Time, DateTimeOffset.MinValue),
         ("SET a = '01:02:03'", TimeSpan.Zero, new TimeSpan(1, 2, 3)),
         ("SET a = '-1.00:00:00'", TimeSpan.Zero, TimeSpan.FromDays(-1)),
@@ -88,6 +94,11 @@ public class ActionTests
     [Arguments("SET a = 'secret'", "Guid")]
     [Arguments("SET a = 'secret'", "DateTime")]
     [Arguments("SET a = '10:00'", "DateTime")]
+    [Arguments("SET a = '00:00'", "DateTime")]
+    [Arguments("SET a = '00:00:00'", "DateTime")]
+    [Arguments("SET a = 'January 2'", "DateTime")]
+    [Arguments("SET a = '01/02'", "DateTime")]
+    [Arguments("SET a = '01/02 03:04:05'", "DateTime")]
     [Arguments("SET a = 'secret'", "TimeSpan")]
     [Arguments("SET a = '25:00:00:00:00'", "TimeSpan")]
     [Arguments("SET a = 'http://'", "Uri")]
@@ -157,6 +168,15 @@ public class ActionTests
     }
 
     [Test]
+    [Arguments("SET Color = 1; REMOVE color", "color=removed")]
+    [Arguments("REMOVE color; SET Color = 1", "Color=Int64 1")]
+    [Arguments("SET Color = 1; REMOVE color; SET a = COLOR", "color=removed")]
+    public async Task Statements_find_a_property_in_any_case(string action, string expected)
+    {
+        await Assert.That(Run(action, Rules.Message(("COLOR", "red")))).IsEqualTo(expected);
+    }
+
+    [Test]
     public async Task Filter_sees_the_original_message()
     {
         var rule = Rules.Compile(new SqlFilter("a = 1"), new RuleAction("SET a = 2"));
@@ -198,7 +218,7 @@ public class ActionTests
         ("To", "'x'", "x"),
         ("To", "@string", "text"),
         ("TimeToLive", "'00:01:00'", TimeSpan.FromMinutes(1)),
-        ("TimeToLive", "'00:00:00'", TimeSpan.Zero),
+        ("TimeToLive", "'00:00:00.001'", TimeSpan.FromMilliseconds(1)),
         ("TimeToLive", "'49.17:02:47.295'", TimeSpan.FromMilliseconds(4294967295)),
         ("TimeToLive", "@duration", TimeSpan.FromMinutes(2)),
         ("TimeToLive", "@duration + @duration", TimeSpan.FromMinutes(4)),
@@ -239,9 +259,13 @@ public class ActionTests
     [Arguments("TimeToLive", "5")]
     [Arguments("TimeToLive", "'secret'")]
     [Arguments("TimeToLive", "'-00:00:01'")]
+    [Arguments("TimeToLive", "'00:00:00'")]
+    [Arguments("TimeToLive", "'00:00:00.0009999'")]
     [Arguments("TimeToLive", "'49.17:02:47.296'")]
     [Arguments("TimeToLive", "@time")]
     [Arguments("ScheduledEnqueueTimeUtc", "'secret'")]
+    [Arguments("ScheduledEnqueueTimeUtc", "'00:00'")]
+    [Arguments("ScheduledEnqueueTimeUtc", "'January 2'")]
     [Arguments("ScheduledEnqueueTimeUtc", "@duration")]
     public async Task System_property_refuses_a_value_that_does_not_fit(string name, string value)
     {
