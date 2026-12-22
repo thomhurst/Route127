@@ -112,13 +112,14 @@ Run under the PR lock.
 - The required reviewers are Claude Code Review and Codex (`chatgpt-codex-connector[bot]`). CodeRabbit and Greptile also comment; dispose of their findings like any other, but their verdicts are not needed to mark a PR ready. `Assert-PrGreen.ps1` blocks on a CodeRabbit or Greptile top-level review whose body has finding headings, stale or current, until a maintainer comment posted after it carries `<!-- REVIEW_DISPOSITION -->` and links that review (`#pullrequestreview-<id>`, from `pulls/<N>/reviews`).
 - Claude Code Review reviews drafts on open and on every push; marking a PR ready does not start another review, so the draft review of the current head is the one `Assert-PrGreen.ps1` reads, including reviews produced by a manual dispatch when the automatic job fails to start. Its approval is a review for the current `REVIEW_HEAD_SHA` that carries `REVIEW_VERDICT: CLEAR`, or a `REVIEW_DISPOSITION` reply as described in [Review cycle](#review-cycle).
 - Codex reviews automatically when a PR opens ready, is marked ready, or gets new commits while ready, but never reviews a draft by itself. Findings from the review it runs on promotion are late reviews under [Fixing a ready PR](#fixing-a-ready-pr). While a PR is a draft, request it with `gh pr comment <N> --body-file <file>`, where the body starts with `<!-- issue-pr-loop -->` and a separate `<!-- codex-review:<full head SHA> -->` marker, followed by `@codex review`. A request is pending for 15 minutes after its `createdAt`. When Codex has posted no review, summary update, or thumbs-up for this head by then, the request was dropped; post a fresh one with the same markers. An eyes reaction alone means nothing: Codex often adds one and never reviews. Never tag Codex on a ready PR. Codex's approval is either its `<!-- codex-pull-request-review-summary -->` issue comment whose `codex-review-state:v1` payload has `code_review.commit_sha` equal to the full current head, `status: completed`, `has_any_findings: false` and `has_unresolved_findings: false`, or a thumbs-up from `chatgpt-codex-connector[bot]` on this head's request (check the author through the reactions API). Codex files findings as inline review threads with a priority badge. The summary comment is edited in place, so re-read it on each visit; an older head's summary is not approval.
-- Draft CI: `ci.yml` (jobs `build-test`, `aot`, and `image` on amd64 and arm64) runs on every pull request push, drafts included. Fix CI failures while the PR is a draft. Marking a PR ready starts no new run.
+- Draft CI: the pull request workflows skip every job on a draft, so skipped checks there are expected and prove nothing. Marking a PR ready starts `ci.yml` (jobs `build-test`, `aot`, `image` on amd64 and arm64, and `conformance`) and any interop or documentation workflow whose paths changed. Validate locally before each draft push, as [Validation](#validation) describes. Converting a PR back to a draft cancels its run.
 - The Claude review runs from `workflow_run`, so its own check does not appear on the PR head. The review comment is the evidence. When a head has none after the run finished or failed, dispatch it once: `gh workflow run claude-code-review.yml -f pr_number=<N>`.
 - Claude does not review Dependabot PRs automatically. Dispatch the review as above before merging one.
-- Promotion replaces steps 4 and 5 of `draft-review.md`. When both reviewers approve the current head, every finding is dispositioned, and CI has passed on that head:
+- Promotion replaces steps 4 and 5 of `draft-review.md`. When both reviewers approve the current head and every finding is dispositioned:
   1. Run `pwsh scripts/Read-PrFeedback.ps1 -Pr <N>` again. Stop if the snapshot differs from the feedback you dispositioned.
   2. Run `gh pr ready <N>`, then re-read `headRefOid`. If the head changed, run `gh pr ready <N> --undo` and review the new head.
-  3. Merge per [Merge protocol](#merge-protocol).
+  3. CI starts now. Do not wait for it: release the PR and take another item.
+  4. On a later visit, merge per [Merge protocol](#merge-protocol) once CI has passed. If it failed, follow [Fixing a ready PR](#fixing-a-ready-pr).
 
 Automated review rounds (rework budget): every Claude Code Review comment plus every review and PR conversation comment from Codex (`chatgpt-codex-connector[bot]`):
 
@@ -129,12 +130,12 @@ Automated review rounds (rework budget): every Claude Code Review comment plus e
 
 ### Fixing a ready PR
 
-To push a fix to a ready PR, for example after a late review, first run `gh pr ready <N> --undo`. The fix then goes through the lifecycle again: review, CI, and promotion of the new head.
+To push a fix to a ready PR, for example after a CI failure or a late review, first run `gh pr ready <N> --undo`. The fix then goes through the lifecycle again: review and promotion of the new head, then CI.
 
 ## Merge protocol
 
 - `Merge-Pr.ps1` is the only way to merge, except for a docs-only or comment-only PR, which can land as `AGENTS.md` § Documentation and comment changes describes. A ready PR is a merge candidate once every check has passed.
-- Confirm that `build-test`, `aot` and both `image` jobs are present on the head. The gate checks every check that was reported, but cannot know that one is missing.
+- The gate requires `build-test`, `aot`, both `image` jobs and `conformance` to have succeeded on the head, so the skipped checks of a draft never pass it. It cannot know that a path-filtered check, such as interop, is missing. Confirm those yourself.
 - Merging requires an open, ready-for-review PR; `MERGEABLE` and `CLEAN`; every applicable check present, terminal, and passing (`SUCCESS`, `SKIPPED`, or `NEUTRAL`, with successful legacy commit statuses); no unresolved threads, unaddressed comments, or outstanding review-body concerns; approval when required; positive verdicts from every required reviewer on the current head; and a bot review/CI cycle after the last fix push. Missing expected checks and nonterminal checks block merging. Reassess if the head changes.
 - `Merge-Pr.ps1` calls `Assert-PrGreen.ps1`, merges on a passing mechanical gate, and cleans up. Judge review dispositions and approval yourself.
 - Never bypass the wrapper with a direct `gh pr merge` or `gh pr merge --auto`.

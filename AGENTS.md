@@ -148,8 +148,8 @@ Treat every problem you notice as work to act on, whether you find it while test
 ## Agent loop and pull request reviews
 
 - The [issue-pr-loop skill](.claude/skills/issue-pr-loop/SKILL.md) works the issue and pull request queue. Its [repository guidance](.claude/skills/issue-pr-loop/references/repository.md) holds the review, merge, worktree and output-location rules for this repository. `SKILL.md` is shared with other repositories, so put Route127 rules in the repository guidance.
-- Open agent-created pull requests as drafts. Claude Code Review reviews every push, drafts included, and posts a comment that ends in a `CLEAR` or `BLOCKING` verdict for that commit.
-- Reply to every review finding with a fix or a reason before merging. Merge with `scripts/Merge-Pr.ps1`, not `gh pr merge`: `main` has no required checks, so only the script stops a merge while CI is pending or failing.
+- Open agent-created pull requests as drafts. Claude Code Review reviews every push, drafts included, and posts a comment that ends in a `CLEAR` or `BLOCKING` verdict for that commit. CI runs only on ready pull requests, so run the tests locally before you push.
+- Reply to every review finding with a fix or a reason before merging. Merge with `scripts/Merge-Pr.ps1`, not `gh pr merge`: `main` has no required checks, so only the script stops a merge while CI is skipped, pending or failing.
 - `scripts/` holds this tooling, not product code. Test it with the `scripts/Test-*.ps1` scripts, which need PowerShell 7, and Docker for the lock tests.
 
 ## Security

@@ -3,6 +3,8 @@ name: Java interop
 # Tests the build and the tools of the Java SDK suite. It does not run the suite against Route127 yet.
 on:
   pull_request:
+    # Drafts skip every job. Marking a PR ready runs them, and converting it back to a draft cancels the run.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - .github/workflows/interop-java.yml
       - tests/interop/java/**
@@ -16,6 +18,7 @@ concurrency:
 
 jobs:
   suite-tools:
+    if: github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

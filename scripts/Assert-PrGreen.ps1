@@ -8,6 +8,7 @@
 #   - mergeStateStatus == CLEAN
 #   - every status check is terminal AND passing (CheckRun: status=COMPLETED and
 #     conclusion in SUCCESS/SKIPPED/NEUTRAL; StatusContext: state=SUCCESS)
+#   - every job of ci.yml succeeded; skipped or missing is not enough
 #   - no top-level review has actionable finding headings, except a stale Claude
 #     review whose current-head check passed, or a CodeRabbit or Greptile review
 #     that a later maintainer comment marked <!-- REVIEW_DISPOSITION --> links
@@ -150,6 +151,16 @@ foreach ($c in $checks) {
 }
 if ($bad.Count -gt 0) {
     Deny ("checks not green: " + ($bad -join '; '))
+}
+
+# ci.yml skips its jobs on a draft, and those skipped checks stay on the head when the PR is
+# marked ready. Until the ready run registers they are all there is, so require real successes.
+# Test-PrMergeHead.ps1 fails when this list does not match the jobs in ci.yml.
+$requiredChecks = @('build-test', 'aot', 'image (ubuntu-24.04)', 'image (ubuntu-24.04-arm)', 'conformance')
+$succeeded = @($checks | Where-Object { $_.conclusion -eq 'SUCCESS' } | ForEach-Object { [string]$_.name })
+$notRun = @($requiredChecks | Where-Object { $succeeded -notcontains $_ })
+if ($notRun.Count -gt 0) {
+    Deny ("CI has not succeeded on this head: " + ($notRun -join ', '))
 }
 
 $headCommit = @($view.commits | Where-Object { $null -ne $_ }) | Select-Object -Last 1
