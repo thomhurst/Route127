@@ -59,11 +59,18 @@ jobs:
           kill -TERM "$server"
           wait "$server"
 
+      # TrimmerSingleWarn=false reports each trimming warning, instead of one for each assembly.
       - name: Publish the AMQP tests
         run: dotnet publish tests/Route127.Amqp.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true -p:TrimmerSingleWarn=false -o artifacts/amqp-tests
 
       - name: Run the AMQP tests
         run: ./artifacts/amqp-tests/Route127.Amqp.Tests
+
+      - name: Publish the filter tests
+        run: dotnet publish tests/Route127.Azure.Filters.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true -p:TrimmerSingleWarn=false -o artifacts/filter-tests
+
+      - name: Run the filter tests
+        run: ./artifacts/filter-tests/Route127.Azure.Filters.Tests
 
   image:
     # Native AOT does not cross-compile between architectures here, so each one builds on its own runner.
