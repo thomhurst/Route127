@@ -24,6 +24,12 @@ internal sealed partial class AmqpConnection
     /// </summary>
     public const int MaxLinks = 2 * (ChannelMax + 1);
 
+    /// <summary>
+    /// The most attaches that can wait for the resolver. <see cref="MaxLinks"/> does not limit them, because an attach still
+    /// waits after its link has ended, until the resolver has reacted to the cancellation.
+    /// </summary>
+    public const int MaxPendingAttaches = MaxLinks;
+
     /// <summary>The idle timeout that we announce.</summary>
     public static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(120);
 
@@ -120,8 +126,8 @@ internal sealed partial class AmqpConnection
     public int LinkCount { get; set; }
 
     /// <summary>
-    /// The attaches that wait for the resolver. The connection does not finish before all of them have an answer, so that no
-    /// endpoint is left over. Used only by the read loop.
+    /// The attaches that wait for the resolver, with those whose links have ended meanwhile. The connection does not finish
+    /// before all of them have an answer, so that no endpoint is left over. Used only by the read loop.
     /// </summary>
     public int PendingAttaches { get; set; }
 

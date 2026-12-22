@@ -316,6 +316,64 @@ public class AttachTests
     }
 
     [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Limits_the_attaches_that_wait_after_their_links_have_ended(bool endsSession)
+    {
+        // The limit is 10,000. The resolver ignores that the links have ended.
+        var first = new TaskCompletionSource<LinkAttachResult>();
+        var others = new TaskCompletionSource<LinkAttachResult>();
+        var late = new RecordingOutgoingLink();
+        var isFirst = true;
+        var server = await new LinkServer
+        {
+            Answer = (_, _) =>
+            {
+                var answer = isFirst ? first : others;
+                isFirst = false;
+                return new(answer.Task);
+            },
+        }.BeginAsync();
+        for (var round = 0; round < 2; round++)
+        {
+            var attaches = Enumerable.Range(0, 5000).Select(i => Frames.Attach((uint)i, isReceiver: true, name: $"link-{i}"));
+            var sending = endsSession
+                ? server.SendAsync([.. attaches, Frames.End(), Frames.Begin()])
+                : server.SendAsync([.. attaches.SelectMany((attach, i) => new[] { attach, Frames.Detach((uint)i) }), Frames.End(), Frames.Begin()]);
+            while ((await server.Received.ReadAsync()).Code != AmqpDescriptor.Begin)
+            {
+            }
+
+            await sending;
+        }
+
+        await Assert.That(server.Attaches.Length).IsEqualTo(10_000);
+        await ExpectRefusalAsync();
+        await Assert.That(server.Attaches.Length).IsEqualTo(10_000);
+
+        // One answer makes room for one attach, but not for two.
+        first.SetResult(new LinkAttachResult { Outgoing = late });
+        await Eventually.IsTrueAsync(() => late.DetachedCalls == 1);
+        await server.SendAsync(Frames.Attach(1, isReceiver: true, name: "fits"));
+        await server.ExpectNothingElseAsync();
+        await Assert.That(server.Attaches.Length).IsEqualTo(10_001);
+        await ExpectRefusalAsync();
+
+        await server.SendAsync(Frames.Close());
+        await server.Received.ReadAsync(AmqpDescriptor.Close);
+        others.SetResult(new LinkAttachResult { Refusal = new AmqpErrorInfo("amqp:not-found", null) });
+        await server.Connection.WaitForCompletionAsync();
+
+        async Task ExpectRefusalAsync()
+        {
+            await server.SendAsync(Frames.Attach(0, isReceiver: true, name: "too many"));
+            await Assert.That((await server.Received.ReadAsync(AmqpDescriptor.End)).Condition).IsEqualTo("amqp:resource-limit-exceeded");
+            await server.SendAsync(Frames.End(), Frames.Begin());
+            await server.Received.ReadAsync(AmqpDescriptor.Begin);
+        }
+    }
+
+    [Test]
     public async Task An_endpoint_can_end_the_link_before_the_reply()
     {
         LinkServer? server = null;

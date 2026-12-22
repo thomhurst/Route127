@@ -110,6 +110,12 @@ internal sealed class AmqpSession
             return;
         }
 
+        if (PendingAttaches >= AmqpConnection.MaxPendingAttaches)
+        {
+            End(new AmqpErrorInfo(AmqpErrorConditions.ResourceLimitExceeded, "The connection has too many links that wait to be opened."));
+            return;
+        }
+
         _highestHandle = Math.Max(attach.Handle, _highestHandle ?? 0);
         var link = _handler.OnAttach(attach);
         if (IsEnded)
