@@ -5,26 +5,23 @@ internal static class Allocations
 {
     /// <summary>Returns the bytes that 1,000 calls allocate on this thread, after one call to warm up.</summary>
     /// <remarks>
-    /// This is the smallest of up to five measurements. While other tests run, a single one sometimes counts a few
-    /// kilobytes that the code did not allocate. What the code does allocate is in every measurement.
-    /// The cause is not known yet: https://github.com/thomhurst/Route127/issues/89
+    /// This is exact only while concurrent garbage collection is off, as <c>tests/Directory.Build.props</c> sets it.
+    /// The runtime counts a thread's whole allocation buffer, up to 8 KB, when the thread gets it, and
+    /// <see cref="GC.GetAllocatedBytesForCurrentThread"/> subtracts the part that is still unused. When a background
+    /// collection finishes marking, it takes the buffers away without correcting that count, so the unused part looks
+    /// allocated. A blocking collection does correct it. See <c>void_allocation</c> and <c>fix_allocation_context</c>:
+    /// https://github.com/dotnet/runtime/blob/v11.0.1/src/coreclr/gc/allocation.cpp#L1074-L1165
     /// </remarks>
     public static long Measure(Action action)
     {
         action();
 
-        var smallest = long.MaxValue;
-        for (var attempt = 0; attempt < 5 && smallest > 0; attempt++)
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1000; i++)
         {
-            var before = GC.GetAllocatedBytesForCurrentThread();
-            for (var i = 0; i < 1000; i++)
-            {
-                action();
-            }
-
-            smallest = Math.Min(smallest, GC.GetAllocatedBytesForCurrentThread() - before);
+            action();
         }
 
-        return smallest;
+        return GC.GetAllocatedBytesForCurrentThread() - before;
     }
 }
