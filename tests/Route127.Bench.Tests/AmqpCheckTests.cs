@@ -1,7 +1,5 @@
 using System.Net;
 using System.Net.Sockets;
-using Amqp.Framing;
-using Amqp.Types;
 using Azure.Messaging.ServiceBus;
 using Route127.Bench.Common;
 using Route127.Bench.Footprint;
@@ -16,7 +14,7 @@ public class AmqpCheckTests
     public async Task A_server_with_the_queue_lacks_nothing()
     {
         var port = Docker.FindFreePort();
-        using var server = new FakeServiceBus("127.0.0.1", port);
+        using var server = new FakeServiceBus(port);
 
         await Assert.That(await CheckAsync(port)).IsNull();
     }
@@ -25,7 +23,7 @@ public class AmqpCheckTests
     public async Task A_missing_queue_is_a_missing_feature()
     {
         var port = Docker.FindFreePort();
-        using var server = new FakeServiceBus("127.0.0.1", port);
+        using var server = new FakeServiceBus(port);
 
         await Assert.That(await CheckAsync(port, "another-queue")).Contains("the queue another-queue");
     }
@@ -49,7 +47,7 @@ public class AmqpCheckTests
     public async Task A_server_that_denies_access_ends_the_run()
     {
         var port = Docker.FindFreePort();
-        using var server = new FakeServiceBus("127.0.0.1", port, new Error(new Symbol("amqp:unauthorized-access")));
+        using var server = new FakeServiceBus(port, "amqp:unauthorized-access");
 
         await Assert.That(() => CheckAsync(port)).Throws<UnauthorizedAccessException>();
     }
@@ -58,7 +56,7 @@ public class AmqpCheckTests
     public async Task A_busy_server_ends_the_run()
     {
         var port = Docker.FindFreePort();
-        using var server = new FakeServiceBus("127.0.0.1", port, new Error(new Symbol("com.microsoft:server-busy")));
+        using var server = new FakeServiceBus(port, "com.microsoft:server-busy");
 
         var exception = await Assert.That(() => CheckAsync(port)).Throws<ServiceBusException>();
         await Assert.That(exception!.Reason).IsEqualTo(ServiceBusFailureReason.ServiceBusy);

@@ -1,10 +1,9 @@
 using System.Collections.Concurrent;
-using Amqp;
-using Amqp.Framing;
-using Amqp.Handler;
-using Amqp.Listener;
-using Amqp.Sasl;
-using Amqp.Types;
+using Microsoft.Azure.Amqp;
+using Microsoft.Azure.Amqp.Encoding;
+using Microsoft.Azure.Amqp.Framing;
+using Microsoft.Azure.Amqp.Sasl;
+using Microsoft.Azure.Amqp.Transport;
 
 namespace Route127.Bench.SampleServer;
 
@@ -13,22 +12,30 @@ namespace Route127.Bench.SampleServer;
 /// subscriptions. It exists to test the benchmark tools before Route127 has a broker. It has no lock expiry, sessions
 /// or management, and says nothing about how Service Bus behaves.
 /// </summary>
-internal sealed class FakeServiceBus : ILinkProcessor, IRequestProcessor, IDisposable
+/// <remarks>
+/// It uses the AMQP library of the SDK, because AMQPNetLite 2.5.5 can stop sending to this client. The SDK announces an
+/// incoming window of 4294967295. AMQPNetLite counts a transfer only after it has written it, so when the answer of the
+/// client is faster than that count, its window becomes 0 and later messages wait for a flow frame that never comes.
+/// </remarks>
+internal sealed class FakeServiceBus : IRuntimeProvider, IDisposable
 {
     public const string Queue = "bench-queue";
     public const string Topic = "bench-topic";
 
+    private const string Cbs = "$cbs";
+
     /// <summary>The message format that the SDK gives to a batch. Each data section of it is one encoded message.</summary>
     private const uint BatchFormat = 0x80013700;
 
-    private readonly ContainerHost _host;
+    private readonly AmqpConnectionListener _listener;
     private readonly Dictionary<string, FakeEntity[]> _targets;
     private readonly Dictionary<string, FakeEntity> _sources;
+    private readonly ConcurrentDictionary<(AmqpSession Session, string Address), SendingAmqpLink> _cbsReplies = new();
+    private readonly string? _refusal;
 
-    private readonly Error? _refusal;
-
-    /// <param name="refusal">The error for every link, or null to accept links.</param>
-    public FakeServiceBus(string address, int port, Error? refusal = null)
+    /// <summary>Listens on every address of the machine.</summary>
+    /// <param name="refusal">The error condition for every link, or null to accept links.</param>
+    public FakeServiceBus(int port, string? refusal = null)
     {
         _refusal = refusal;
         var queue = new FakeEntity();
@@ -36,222 +43,220 @@ internal sealed class FakeServiceBus : ILinkProcessor, IRequestProcessor, IDispo
         _targets = new(StringComparer.OrdinalIgnoreCase) { [Queue] = [queue], [Topic] = [.. subscriptions.Values] };
         _sources = new(subscriptions, StringComparer.OrdinalIgnoreCase) { [Queue] = queue };
 
-        _host = new ContainerHost(new Address(address, port, null, null, "/", "amqp"));
-        var listener = _host.Listeners[0];
-
         // The SDK names its own mechanism, and then authenticates through the $cbs node.
-        listener.SASL.EnableMechanism("MSSBCBS", SaslProfile.Anonymous);
-        listener.HandlerFactory = _ => new LockTokenHandler();
-        _host.RegisterRequestProcessor("$cbs", this);
-        _host.RegisterLinkProcessor(this);
-        _host.Open();
+        var sasl = new SaslTransportProvider();
+        sasl.Versions.Add(new AmqpVersion(1, 0, 0));
+        sasl.AddHandler(new SaslAnonymousHandler("MSSBCBS"));
+        var settings = new AmqpSettings { RuntimeProvider = this };
+        settings.TransportProviders.Add(sasl);
+
+        // For every other host, also an IP address, the library first looks up the name of the machine. That fails in a
+        // container without a network.
+        _listener = new AmqpConnectionListener(
+            [$"amqp://localhost:{port}"], settings, new AmqpConnectionSettings { ContainerId = nameof(FakeServiceBus) });
+        _listener.Open();
     }
 
-    public void Dispose() => _host.Close();
+    public void Dispose() => _listener.Close();
 
-    int IRequestProcessor.Credit => 100;
+    AmqpConnection IConnectionFactory.CreateConnection(
+        TransportBase transport, ProtocolHeader protocolHeader, bool isInitiator, AmqpSettings amqpSettings, AmqpConnectionSettings connectionSettings) =>
+        new(transport, protocolHeader, isInitiator, amqpSettings, connectionSettings);
 
-    /// <summary>Accepts every token.</summary>
-    void IRequestProcessor.Process(RequestContext context) => context.Complete(new Message
+    /// <summary>The library creates the sessions that a client begins.</summary>
+    AmqpSession ISessionFactory.CreateSession(AmqpConnection connection, AmqpSessionSettings settings) => throw new NotSupportedException();
+
+    AmqpLink ILinkFactory.CreateLink(AmqpSession session, AmqpLinkSettings settings)
     {
-        ApplicationProperties = new ApplicationProperties { ["status-code"] = 202, ["status-description"] = "Accepted" },
-    });
-
-    void ILinkProcessor.Process(AttachContext context)
-    {
-        if (_refusal is not null)
+        if (settings.Role == true)
         {
-            context.Complete(_refusal);
+            settings.MaxMessageSize = 256 * 1_024;
+            return new ReceivingAmqpLink(session, settings);
+        }
+
+        return new SendingAmqpLink(session, settings);
+    }
+
+    /// <summary>The library refuses the link with the error of an <see cref="AmqpException"/>.</summary>
+    IAsyncResult ILinkFactory.BeginOpenLink(AmqpLink link, TimeSpan timeout, AsyncCallback callback, object state)
+    {
+        if (link is ReceivingAmqpLink receiver)
+        {
+            OpenTarget(receiver, NameOf(((Target)link.Settings.Target).Address));
+        }
+        else
+        {
+            OpenSource((SendingAmqpLink)link, (Source)link.Settings.Source);
+        }
+
+        var opened = new TaskCompletionSource(state);
+        opened.SetResult();
+        callback(opened.Task);
+        return opened.Task;
+    }
+
+    void ILinkFactory.EndOpenLink(IAsyncResult result)
+    {
+    }
+
+    private void OpenTarget(ReceivingAmqpLink link, string name)
+    {
+        if (name == Cbs)
+        {
+            link.RegisterMessageListener(request => AcceptToken(link, request));
             return;
         }
 
-        var attach = context.Attach;
-        if (context.Link.Role)
+        RefuseIfAsked();
+        var entities = _targets.GetValueOrDefault(name) ?? throw NotFound();
+        link.RegisterMessageListener(message =>
         {
-            if (_targets.TryGetValue(NameOf(((Target)attach.Target).Address), out var entities))
-            {
-                attach.MaxMessageSize = 256 * 1_024;
-                context.Complete(new IncomingLink(entities), 1_000);
-                return;
-            }
-        }
-        else if (_sources.TryGetValue(NameOf(((Source)attach.Source).Address), out var entity))
-        {
-            if (((Source)attach.Source).FilterSet?.ContainsKey(new Symbol("com.microsoft:session-filter")) == true)
-            {
-                context.Complete(new Error(ErrorCode.NotImplemented) { Description = "Sessions are not supported." });
-                return;
-            }
-
-            context.Complete(new OutgoingLink(entity, context.Link), 0);
-            return;
-        }
-
-        context.Complete(new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." });
-    }
-
-    /// <summary>The SDK sends the path of the entity's URI, which starts with a slash.</summary>
-    private static string NameOf(string address) => address.TrimStart('/');
-
-    /// <summary>The SDK reads the lock token of a message from its delivery tag, which must have 16 bytes.</summary>
-    private sealed class LockTokenHandler : IHandler
-    {
-        public bool CanHandle(EventId id) => id == EventId.SendDelivery;
-
-        public void Handle(Event protocolEvent)
-        {
-            if (protocolEvent.Id == EventId.SendDelivery)
-            {
-                ((IDelivery)protocolEvent.Context).Tag = Guid.NewGuid().ToByteArray();
-            }
-        }
-    }
-
-    private sealed class IncomingLink(FakeEntity[] entities) : LinkEndpoint
-    {
-        public override void OnMessage(MessageContext messageContext)
-        {
-            foreach (var message in Unpack(messageContext.Message))
+            foreach (var encoded in Unpack(message))
             {
                 foreach (var entity in entities)
                 {
-                    entity.Enqueue(message);
+                    entity.Enqueue(encoded);
                 }
             }
 
-            messageContext.Complete();
+            link.AcceptMessage(message, settled: true, batchable: false);
+            message.Dispose();
+        });
+    }
+
+    private void OpenSource(SendingAmqpLink link, Source source)
+    {
+        var name = NameOf(source.Address);
+        if (name == Cbs)
+        {
+            var key = (link.Session, ((Target)link.Settings.Target).Address.ToString()!);
+            _cbsReplies[key] = link;
+            link.SafeAddClosed((_, _) => _cbsReplies.TryRemove(key, out var _));
+            return;
         }
 
-        public override void OnFlow(FlowContext flowContext)
+        RefuseIfAsked();
+        var entity = _sources.GetValueOrDefault(name) ?? throw NotFound();
+        if (source.FilterSet?.Any(filter => filter.Key.Key.ToString() == "com.microsoft:session-filter") == true)
         {
+            throw new AmqpException(AmqpErrorCode.NotImplemented, "Sessions are not supported.");
         }
 
-        public override void OnDisposition(DispositionContext dispositionContext)
-        {
-        }
+        var outgoing = new OutgoingLink(entity, link);
+        link.RegisterDispositionListener(outgoing.OnDisposition);
+        link.RegisterCreditListener((_, _, _) => entity.OnCredit(outgoing));
+        link.SafeAddClosed((_, _) => entity.Detach(outgoing));
+    }
 
-        private static IEnumerable<byte[]> Unpack(Message message)
+    private void RefuseIfAsked()
+    {
+        if (_refusal is not null)
         {
-            if (message.Format != BatchFormat)
-            {
-                return [EncodeWithLock(message)];
-            }
-
-            var encoded = message.BodySection switch
-            {
-                DataList list => Enumerable.Range(0, list.Count).Select(index => list[index].Binary),
-                Data data => [data.Binary],
-                _ => throw new InvalidOperationException("A batch must have data sections."),
-            };
-            return encoded.Select(bytes => EncodeWithLock(Message.Decode(new ByteBuffer(bytes, 0, bytes.Length, bytes.Length))));
-        }
-
-        /// <summary>Without a time in the future, the processors of the SDK renew the lock at once.</summary>
-        private static byte[] EncodeWithLock(Message message)
-        {
-            message.MessageAnnotations ??= new MessageAnnotations();
-            message.MessageAnnotations[new Symbol("x-opt-locked-until")] = DateTime.UtcNow.AddHours(1);
-            var buffer = message.Encode();
-            return buffer.Buffer.AsSpan(buffer.Offset, buffer.Length).ToArray();
+            throw new AmqpException(_refusal, "The fake refuses every link.");
         }
     }
 
-    private sealed class OutgoingLink : LinkEndpoint
+    private static AmqpException NotFound() => new(AmqpErrorCode.NotFound, "The messaging entity could not be found.");
+
+    /// <summary>The SDK sends the path of the entity's URI, which starts with a slash.</summary>
+    private static string NameOf(Address address) => address.ToString()!.TrimStart('/');
+
+    /// <summary>Accepts every token.</summary>
+    private void AcceptToken(ReceivingAmqpLink link, AmqpMessage request)
     {
-        private readonly FakeEntity _entity;
-        private readonly ListenerLink _link;
-        private readonly ConcurrentDictionary<Message, byte[]> _locked = new(ReferenceEqualityComparer.Instance);
-
-        // AMQPNetLite reports only by how much the credit changed, and starts counting from zero after a flow that
-        // changes nothing. These fields follow that.
-        private long _credit;
-        private bool _countRestarted;
-        private long _sentSinceRestart;
-        private bool _closed;
-
-        public OutgoingLink(FakeEntity entity, ListenerLink link)
+        var response = AmqpMessage.Create();
+        response.Properties.CorrelationId = request.Properties.MessageId;
+        response.ApplicationProperties.Map["status-code"] = 202;
+        response.ApplicationProperties.Map["status-description"] = "Accepted";
+        if (_cbsReplies.TryGetValue((link.Session, request.Properties.ReplyTo.ToString()!), out var replies))
         {
-            _entity = entity;
-            _link = link;
+            replies.SendMessageNoWait(response, NewTag(), default);
         }
 
-        /// <summary>Called under the lock of the entity.</summary>
+        link.AcceptMessage(request, settled: true, batchable: false);
+        request.Dispose();
+    }
+
+    private static ArraySegment<byte> NewTag() => new(Guid.NewGuid().ToByteArray());
+
+    private static List<byte[]> Unpack(AmqpMessage message)
+    {
+        if (message.MessageFormat != BatchFormat)
+        {
+            return [EncodeWithLock(message)];
+        }
+
+        return [.. message.DataBody.Select(data =>
+        {
+            using var inner = AmqpMessage.CreateAmqpStreamMessage(new BufferListStream([(ArraySegment<byte>)data.Value]));
+            return EncodeWithLock(inner);
+        })];
+    }
+
+    /// <summary>Without a time in the future, the processors of the SDK renew the lock at once.</summary>
+    private static byte[] EncodeWithLock(AmqpMessage message)
+    {
+        message.MessageAnnotations.Map[new AmqpSymbol("x-opt-locked-until")] = DateTime.UtcNow.AddHours(1);
+        return [.. message.GetPayload().SelectMany(segment => segment)];
+    }
+
+    /// <summary>A link to a client that receives. The library counts its credit.</summary>
+    private sealed class OutgoingLink(FakeEntity entity, SendingAmqpLink link)
+    {
+        /// <summary>The messages that the client has not settled. Only for code that holds the lock of the entity.</summary>
+        private readonly Dictionary<Delivery, byte[]> _locked = new(ReferenceEqualityComparer.Instance);
+
+        /// <summary>Returns false when the client has given no credit. Only for code that holds the lock of the entity.</summary>
         public bool TrySend(byte[] encoded)
         {
-            if (_credit <= 0 || _closed)
+            if (link.IsClosing())
             {
                 return false;
             }
 
-            var message = new Message();
-            if (!_link.SettleOnSend)
+            // Sends the bytes as they are. Without payloadInitialized, the library drops every section but the body.
+            var message = AmqpMessage.CreateAmqpStreamMessage(new BufferListStream([new ArraySegment<byte>(encoded)]), payloadInitialized: true);
+            message.DeliveryTag = NewTag();
+
+            // First, because the client can settle the message before TrySendDelivery returns.
+            var settles = link.Settings.SettleType != SettleMode.SettleOnSend;
+            if (settles)
             {
-                _locked[message] = encoded;
+                _locked.Add(message, encoded);
             }
 
-            try
+            if (link.TrySendDelivery(message))
             {
-                _link.SendMessage(message, new ByteBuffer(encoded, 0, encoded.Length, encoded.Length));
-            }
-            catch (AmqpException)
-            {
-                // The link is closing.
-                _locked.TryRemove(message, out _);
-                _closed = true;
-                return false;
+                return true;
             }
 
-            _credit--;
-            _sentSinceRestart++;
-            return true;
+            _locked.Remove(message);
+            return false;
         }
 
-        public override void OnFlow(FlowContext flowContext)
+        /// <summary>The library also calls this for each message that it sends settled.</summary>
+        public void OnDisposition(Delivery delivery)
         {
-            lock (_entity.Lock)
+            lock (entity.Lock)
             {
-                if (flowContext.Messages > 0)
+                if (_locked.Remove(delivery, out var encoded) && delivery.State is not Accepted)
                 {
-                    _credit = flowContext.Messages + (_countRestarted ? -_sentSinceRestart : _credit);
-                    _countRestarted = false;
+                    entity.Enqueue(encoded);
                 }
-                else
-                {
-                    _credit = Math.Max(0, _credit + flowContext.Messages);
-                    _countRestarted = true;
-                    _sentSinceRestart = 0;
-                }
+            }
 
-                _entity.Attach(this);
-                if (_link.IsDraining)
-                {
-                    _credit = 0;
-                    _countRestarted = false;
-                    _link.CompleteDrain();
-                }
+            if (!delivery.Settled)
+            {
+                link.DisposeDelivery(delivery, settled: true, delivery.State);
             }
         }
 
-        public override void OnDisposition(DispositionContext dispositionContext)
+        /// <summary>Only for code that holds the lock of the entity.</summary>
+        public byte[][] TakeLocked()
         {
-            if (_locked.TryRemove(dispositionContext.Message, out var encoded) && dispositionContext.DeliveryState is not Accepted)
-            {
-                _entity.Enqueue(encoded);
-            }
-
-            if (!dispositionContext.Settled)
-            {
-                dispositionContext.Complete();
-            }
-        }
-
-        public override void OnLinkClosed(ListenerLink link, Error error)
-        {
-            lock (_entity.Lock)
-            {
-                _closed = true;
-                _entity.Detach(this);
-            }
+            byte[][] messages = [.. _locked.Values];
+            _locked.Clear();
+            return messages;
         }
     }
 
@@ -271,17 +276,33 @@ internal sealed class FakeServiceBus : ILinkProcessor, IRequestProcessor, IDispo
             }
         }
 
-        public void Attach(OutgoingLink link)
+        public void OnCredit(OutgoingLink link)
         {
-            if (!_links.Contains(link))
+            lock (Lock)
             {
-                _links.AddLast(link);
-            }
+                if (!_links.Contains(link))
+                {
+                    _links.AddLast(link);
+                }
 
-            Deliver();
+                Deliver();
+            }
         }
 
-        public void Detach(OutgoingLink link) => _links.Remove(link);
+        /// <summary>Gives the messages that the client did not settle to the other links.</summary>
+        public void Detach(OutgoingLink link)
+        {
+            lock (Lock)
+            {
+                _links.Remove(link);
+                foreach (var message in link.TakeLocked())
+                {
+                    _messages.Enqueue(message);
+                }
+
+                Deliver();
+            }
+        }
 
         /// <summary>Gives each waiting message to the next link with credit, in turn.</summary>
         private void Deliver()
