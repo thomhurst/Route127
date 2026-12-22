@@ -127,7 +127,7 @@ internal sealed partial class ConnectionTokens(string connectionId, TimeProvider
         {
             foreach (var audience in expired)
             {
-                LogExpired(logger, connectionId, ClientText.Clean(audience));
+                LogExpired(logger, connectionId, ClientText.CleanName(audience));
             }
         }
     }

@@ -2,6 +2,7 @@ using System.Buffers;
 using Microsoft.Extensions.Logging;
 using Route127.Amqp;
 using Route127.Amqp.Server;
+using Route127.Azure.Protocol.Errors;
 
 namespace Route127.Azure.Protocol.RequestResponse;
 
