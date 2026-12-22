@@ -133,7 +133,7 @@ To push a fix to a ready PR, for example after a late review, first run `gh pr r
 
 ## Merge protocol
 
-- `Merge-Pr.ps1` is the only way to merge. A ready PR is a merge candidate once every check has passed.
+- `Merge-Pr.ps1` is the only way to merge, except for a docs-only or comment-only PR, which can land as `AGENTS.md` § Documentation and comment changes describes. A ready PR is a merge candidate once every check has passed.
 - Confirm that `build-test` and `aot` are present on the head. The gate checks every check that was reported, but cannot know that one is missing.
 - Merging requires an open, ready-for-review PR; `MERGEABLE` and `CLEAN`; every applicable check present, terminal, and passing (`SUCCESS`, `SKIPPED`, or `NEUTRAL`, with successful legacy commit statuses); no unresolved threads, unaddressed comments, or outstanding review-body concerns; approval when required; positive verdicts from every required reviewer on the current head; and a bot review/CI cycle after the last fix push. Missing expected checks and nonterminal checks block merging. Reassess if the head changes.
 - `Merge-Pr.ps1` calls `Assert-PrGreen.ps1`, merges on a passing mechanical gate, and cleans up. Judge review dispositions and approval yourself.
