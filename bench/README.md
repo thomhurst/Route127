@@ -28,7 +28,7 @@ You need the .NET SDK from `global.json`. `Load --image` and `Footprint` also ne
 dotnet run --project bench/Micro -c Release -- --filter '*'
 ```
 
-The arguments are those of BenchmarkDotNet, for example `--list flat` or `--filter '*Histogram*'`. Native AOT needs the [platform tools](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites). The result files are `BenchmarkDotNet.Artifacts/micro-*.json`, one for each runtime.
+The arguments are those of BenchmarkDotNet, for example `--list flat` or `--filter '*Histogram*'`. Native AOT needs the [platform tools](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites). The result files are `BenchmarkDotNet.Artifacts/micro-*.json`, one for each runtime. `--artifacts <directory>` puts them in another directory.
 
 To add a benchmark, create a class in the folder of its component, for example `Micro/Codec/FrameDecodeBenchmarks.cs`. Benchmark only code that exists.
 

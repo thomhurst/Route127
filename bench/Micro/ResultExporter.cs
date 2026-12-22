@@ -1,4 +1,5 @@
 using System.Globalization;
+using BenchmarkDotNet.Configs;
 using BenchmarkDotNet.Exporters;
 using BenchmarkDotNet.Helpers;
 using BenchmarkDotNet.Loggers;
@@ -12,23 +13,27 @@ namespace Route127.Bench.Micro;
 /// Writes the results in the format of the other tools, so that the compare command can read them. The normal runtime
 /// and Native AOT get a file each, because they are never compared with each other.
 /// </summary>
-internal sealed class ResultExporter(string directory, EnvironmentFacts environment, DateTimeOffset startedAt)
+internal sealed class ResultExporter(EnvironmentFacts environment, DateTimeOffset startedAt)
 {
     public IReadOnlyList<BenchResult> Export(IReadOnlyList<Summary> summaries)
     {
         var results = summaries
             .SelectMany(summary => summary.Reports)
             .GroupBy(report => report.BenchmarkCase.Job.Id)
-            .Select(CreateResult)
+            .Select(reports => (Directory: ArtifactsDirectoryOf(reports.First()), Result: CreateResult(reports)))
             .ToArray();
 
-        foreach (var result in results)
+        foreach (var (directory, result) in results)
         {
             result.Write(Path.Combine(directory, $"micro-{result.ServerMode}-{startedAt:yyyyMMdd-HHmmss}.json"));
         }
 
-        return results;
+        return [.. results.Select(item => item.Result)];
     }
+
+    // BenchmarkDotNet applies --artifacts to its own copy of the configuration, which only the benchmark cases carry.
+    private static string ArtifactsDirectoryOf(BenchmarkReport report) =>
+        report.BenchmarkCase.Config.ArtifactsPath ?? DefaultConfig.Instance.ArtifactsPath!;
 
     private BenchResult CreateResult(IGrouping<string, BenchmarkReport> reports)
     {

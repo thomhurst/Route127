@@ -23,7 +23,7 @@ internal static class Program
             .AddJob(Job.Default.WithRuntime(NativeAotRuntime.Net11_0).WithId(ServerModes.InProcessNativeAot));
 
         var summaries = BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(arguments, config).ToArray();
-        var results = new ResultExporter(config.ArtifactsPath ?? DefaultConfig.Instance.ArtifactsPath!, environment, startedAt).Export(summaries);
+        var results = new ResultExporter(environment, startedAt).Export(summaries);
 
         // Listing the benchmarks gives no summaries, and is not a failure.
         return summaries.Any(summary => summary.HasCriticalValidationErrors) || results.Any(result => result.Failure is not null) ? 1 : 0;
