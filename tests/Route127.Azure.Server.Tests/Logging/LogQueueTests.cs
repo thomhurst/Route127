@@ -101,6 +101,38 @@ public class LogQueueTests
     }
 
     [Test]
+    public async Task Lost_lines_are_reported_without_another_event()
+    {
+        var output = new BlockingWriter { Failures = 2 };
+        using var queue = new LogQueue(output, new FixedClock(), LongLimit) { RetryDelay = TimeSpan.FromMilliseconds(1) };
+
+        output.Continue();
+        queue.Enqueue(Line("lost"));
+        // The line fails, and so does the first report. Nothing else is logged, and the queue stays open.
+        output.WaitForText("Count=1\n");
+
+        await Assert.That(output.Writes).IsEqualTo(3);
+    }
+
+    [Test]
+    public async Task A_failing_output_does_not_keep_the_buffers()
+    {
+        var output = new BlockingWriter { Failures = int.MaxValue };
+        using var queue = new LogQueue(output, new FixedClock(), LongLimit)
+        {
+            RetryDelay = TimeSpan.FromMilliseconds(1),
+            IdleLimit = LongLimit,
+        };
+
+        queue.Enqueue(Line("lost"));
+        output.WaitForWrite();
+        await Assert.That(queue.BufferSize).IsGreaterThan(0);
+        output.Continue();
+
+        await Assert.That(SpinWait.SpinUntil(() => queue.BufferSize == 0, LongLimit)).IsTrue();
+    }
+
+    [Test]
     public async Task An_output_that_always_fails_is_not_tried_for_each_line()
     {
         var output = new BlockingWriter { Failures = int.MaxValue };

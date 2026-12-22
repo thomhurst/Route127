@@ -55,7 +55,10 @@ internal sealed class LogQueue : IDisposable
     /// <summary>How long the thread waits after a failed write, so that a broken output costs little.</summary>
     public TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(1);
 
-    /// <summary>How long nothing is logged before the queue gives back the memory of its buffers.</summary>
+    /// <summary>
+    /// How long nothing is logged before the queue gives back the memory of its buffers. While the output fails,
+    /// <see cref="RetryDelay"/> applies instead.
+    /// </summary>
     public TimeSpan IdleLimit { get; init; } = TimeSpan.FromSeconds(10);
 
     /// <summary>The characters that both buffers have room for.</summary>
@@ -164,10 +167,13 @@ internal sealed class LogQueue : IDisposable
             {
                 if (lost.Lines > 0)
                 {
+                    // Does not wait for lines, because the output can work again while nothing is logged.
                     WaitToRetry();
                 }
-
-                WaitForLines();
+                else
+                {
+                    WaitForLines();
+                }
 
                 // A closed queue accepts nothing more, so this turn has everything that is left.
                 last = _closed;
@@ -213,6 +219,11 @@ internal sealed class LogQueue : IDisposable
         {
             Monitor.Wait(_gate, remaining);
         }
+
+        if (_waitingLines == 0)
+        {
+            ReleaseBuffers();
+        }
     }
 
     /// <summary>Waits until there are lines or the queue closes. The caller holds the lock.</summary>
@@ -225,10 +236,16 @@ internal sealed class LogQueue : IDisposable
 
             if (!signalled && _waitingLines == 0)
             {
-                _waiting = [];
-                _writing = [];
+                ReleaseBuffers();
             }
         }
+    }
+
+    /// <summary>Gives back the memory of the buffers while they are empty. The caller holds the lock.</summary>
+    private void ReleaseBuffers()
+    {
+        _waiting = [];
+        _writing = [];
     }
 
     private bool TryWriteReport(Gap gap, string prefix)

@@ -95,7 +95,7 @@ The container writes one line for each event to standard output. `ROUTE127_LOG_L
 2026-12-22T18:30:00.123Z Information Route127.Azure.EmulatorServer: Listening for AMQP on port 5672 and HTTP on port 5300. AmqpPort=5672 HttpPort=5300
 ```
 
-If the output is blocked, the server continues and drops lines when its queue is full. A `Warning` then says how many, with the time of the first one. Logging scopes are not in the output.
+If the output is blocked, the server continues and drops lines when its queue is full. A `Warning` then says how many, with the time of the first one. Logging scopes are not in the output. A very long line ends in `...(cut)`, which can be inside a quoted value.
 
 #### Security and hardware
 
