@@ -521,7 +521,7 @@ internal sealed class NamespaceManager(
         }
 
         return new BrokerError(
-            BrokerErrorCode.InvalidArgument,
+            BrokerErrorCode.ForwardingTargetNotFound,
             $"The value supplied must be the name of an existing queue or topic.\r\nParameter name: {property}\r\nActual value was {target}.");
     }
 

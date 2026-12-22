@@ -192,7 +192,7 @@ public class HandlerTests
     [Arguments("<QueueDescription><MaxDeliveryCount>many</MaxDeliveryCount></QueueDescription>", "SubCode=40000. Bad Request. The value of MaxDeliveryCount")]
     [Arguments("<Other />", "SubCode=40000. Bad Request. The body must be")]
     [Arguments("<QueueDescription>", "SubCode=40000. Bad Request. The body is not valid XML")]
-    [Arguments("<QueueDescription><ForwardTo>missing</ForwardTo></QueueDescription>", "SubCode=40000. The value supplied must be the name of an existing queue or topic.")]
+    [Arguments("<QueueDescription><ForwardTo>//</ForwardTo></QueueDescription>", "SubCode=40000. ")]
     public async Task Invalid_description_is_refused(string description, string expected)
     {
         var response = new HandlerFixture().Put("/q", description);
@@ -200,6 +200,32 @@ public class HandlerTests
         await Assert.That(response.StatusCode).IsEqualTo(400);
         await Assert.That(response.Element("Detail")).StartsWith(expected);
         await Assert.That(response.Exception).IsNull();
+    }
+
+    // The text is the one of
+    // https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-resource-manager-exceptions#error-bad-request
+    [Test]
+    [Arguments("ForwardTo")]
+    [Arguments("ForwardDeadLetteredMessagesTo")]
+    public async Task Missing_forwarding_target_has_its_own_sub_code(string property)
+    {
+        var description = $"<QueueDescription><{property}>missing</{property}></QueueDescription>";
+        var expected = $"SubCode=40400. The auto forwarding destination entity doesn't exist. {More}";
+        var fixture = new HandlerFixture();
+        fixture.Put("/existing", "<QueueDescription />");
+
+        await AssertError(fixture.Put("/new", description), 400, expected, "new");
+        await AssertError(fixture.Put("/existing", description, ifMatch: true), 400, expected, "existing");
+        await Assert.That(fixture.Namespaces.GetQueue("new")).IsNull();
+    }
+
+    [Test]
+    public async Task Update_of_a_missing_queue_is_not_found_even_when_its_forwarding_target_is_missing()
+    {
+        var response = new HandlerFixture().Put(
+            "/q", "<QueueDescription><ForwardTo>missing</ForwardTo></QueueDescription>", ifMatch: true);
+
+        await AssertError(response, 404, $"SubCode=40400. Not Found. The Operation doesn't exist. {More}", "q");
     }
 
     [Test]

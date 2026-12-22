@@ -142,9 +142,11 @@ public class NamespaceManagerTests
             fixture.Namespace.CreateSubscription(new SubscriptionDescription("topic", "new") { ForwardTo = "missing" }, null).Error,
             fixture.Namespace.UpdateQueue(new QueueDescription("target") { ForwardTo = "missing" }).Error,
             fixture.Namespace.UpdateSubscription(new SubscriptionDescription("topic", "sub") { ForwardTo = "missing" }).Error,
+            fixture.Namespace.UpdateSubscription(
+                new SubscriptionDescription("topic", "sub") { ForwardDeadLetteredMessagesTo = "missing" }).Error,
         ];
 
-        await Assert.That(refused.Select(error => error.Code).Distinct()).IsEquivalentTo([BrokerErrorCode.InvalidArgument]);
+        await Assert.That(refused.Select(error => error.Code).Distinct()).IsEquivalentTo([BrokerErrorCode.ForwardingTargetNotFound]);
         await Assert.That(refused[1].Detail).IsEqualTo(
             "The value supplied must be the name of an existing queue or topic.\r\nParameter name: ForwardDeadLetteredMessagesTo\r\nActual value was missing.");
         await Assert.That(fixture.Namespace.GetQueue("queue")).IsNull();
