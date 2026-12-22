@@ -450,6 +450,79 @@ public class AttachTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Releases_the_endpoints_before_it_answers_an_end_or_a_close(bool isClose)
+    {
+        var server = await new LinkServer().BeginAsync(begin: Frames.Begin(incomingWindow: 1));
+        var inbox = await server.OpenSenderAsync(0);
+        var feed = await server.OpenReceiverAsync(1);
+        await server.SendAsync(Frames.Credit(1, 10, incomingWindow: 1));
+        await Eventually.IsTrueAsync(() => feed.Flows.Count == 1);
+
+        // The rest of the delivery waits for the window.
+        feed.Add("a", new byte[100_000]);
+        await server.Received.ReadAsync(AmqpDescriptor.Transfer);
+        var reading = server.Received.ReadAsync();
+
+        // Stays true when the client has the answer before the callback is done.
+        var isEarly = true;
+        bool? isAccepted = null;
+        feed.Detached = () =>
+        {
+            // The session has ended for the link, although the client does not have the answer yet.
+            isAccepted = feed.Link.TrySend(new LinkTransfer { DeliveryTag = "b"u8, Settled = true });
+            feed.Link.CompleteDrain();
+            feed.Link.Settle(0, new DeliveryOutcome { Kind = OutcomeKind.Accepted });
+            feed.Link.Detach(null);
+            isEarly = reading.Wait(TestConnection.EarlyFrameLimit);
+        };
+
+        await server.SendAsync(isClose ? Frames.Close() : Frames.End());
+
+        // The answer is the next frame, so nothing else was sent.
+        var answer = await reading;
+        var calls = (inbox.DetachedCalls, feed.DetachedCalls);
+        await Assert.That(answer.Code).IsEqualTo(isClose ? AmqpDescriptor.Close : AmqpDescriptor.End);
+        await Assert.That(answer.Condition).IsNull();
+        await Assert.That(isEarly).IsFalse();
+        await Assert.That(calls).IsEqualTo((1, 1));
+        await Assert.That(isAccepted).IsFalse();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Releases_the_endpoint_before_it_ends_the_session_for_a_reply_that_is_too_large(bool answersLater)
+    {
+        LinkServer? server = null;
+        Task<ReceivedFrame>? reading = null;
+        var isEarly = true;
+        server = await new LinkServer
+        {
+            Answer = async (context, _) =>
+            {
+                if (answersLater)
+                {
+                    await Task.Yield();
+                }
+
+                var result = server!.Accept(context);
+                server.Feeds.Single().Detached = () => isEarly = reading!.Wait(TestConnection.EarlyFrameLimit);
+                return result;
+            },
+        }.BeginAsync(open: Frames.Open(maxFrameSize: 512));
+        reading = server.Received.ReadAsync(AmqpDescriptor.End);
+
+        // The reply repeats the name.
+        await server.SendAsync(Frames.Attach(0, isReceiver: true, name: new string('n', 600)));
+
+        await Assert.That((await reading).Condition).IsEqualTo("amqp:frame-size-too-small");
+        await Assert.That(isEarly).IsFalse();
+        await Assert.That(server.Feeds.Single().DetachedCalls).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task Sends_the_last_transfers_before_its_own_detach()
     {
         var server = await new LinkServer().BeginAsync(begin: Frames.Begin(incomingWindow: 1));

@@ -61,7 +61,8 @@ internal sealed class AmqpSession
     /// <summary>Logs an exception that a link endpoint or its resolver has thrown.</summary>
     public void OnHandlerFailed(Exception exception) => _connection.OnHandlerFailed(exception);
 
-    /// <summary>Ends the session. The client gets the error, if there is one, and all links are told.</summary>
+    /// <summary>Ends the session. All links are told, and then the client gets the end frame, with the error if there is one.</summary>
+    /// <remarks>In this order, a client that has seen the frame can use at once what the links held, also on another connection.</remarks>
     public void End(AmqpErrorInfo? error)
     {
         if (IsEnded)
@@ -70,21 +71,19 @@ internal sealed class AmqpSession
         }
 
         IsEnded = true;
-        Outbox.EndSession(Window, error);
+        Outbox.StopSession(Window);
         _connection.OnSessionEnded(Window.Channel, error);
-
-        var links = _links;
-        _links = null;
-        if (links is null)
+        if (_links is { } links)
         {
-            return;
+            _links = null;
+            _connection.LinkCount -= links.Count;
+            foreach (var link in links.Values)
+            {
+                EndLink(link);
+            }
         }
 
-        _connection.LinkCount -= links.Count;
-        foreach (var link in links.Values)
-        {
-            EndLink(link);
-        }
+        Outbox.SendEnd(Window, error);
     }
 
     public void OnAttach(ReadOnlySpan<byte> body)

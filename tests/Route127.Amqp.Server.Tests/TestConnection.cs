@@ -10,6 +10,12 @@ namespace Route127.Amqp.Server.Tests;
 /// <summary>A client that sends and receives raw frames, connected to an engine through memory.</summary>
 internal sealed class TestConnection
 {
+    /// <summary>
+    /// How long a callback on the read loop waits for a frame that must not arrive before it returns. A correct engine always
+    /// uses all of it. A frame that was queued too early arrives well within it.
+    /// </summary>
+    public static readonly TimeSpan EarlyFrameLimit = TimeSpan.FromSeconds(1);
+
     private static readonly TimeSpan HangLimit = TimeSpan.FromSeconds(30);
 
     private readonly CancellationTokenSource _shutdown = new();

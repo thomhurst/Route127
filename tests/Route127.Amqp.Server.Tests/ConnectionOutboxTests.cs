@@ -355,9 +355,10 @@ public class ConnectionOutboxTests
         var otherLink = new TestQueue(other, 0);
         test.Send(link, "a");
         test.Send(otherLink, "b");
-        test.Outbox.EndSession(test.Session, error: null);
+        test.Outbox.StopSession(test.Session);
         var isAccepted = test.TrySend(link, "c");
         test.Outbox.SendAfterTransfers(link, new TrailingFrame.Detach(null));
+        test.Outbox.SendEnd(test.Session, error: null);
 
         test.Start();
 
@@ -392,12 +393,15 @@ public class ConnectionOutboxTests
     }
 
     [Test]
-    public async Task Nothing_follows_the_close_frame()
+    public async Task Only_the_close_frame_follows_a_stop()
     {
         var test = new OutboxTest(maxFrameSize: 512);
         var link = test.CreateLink(0);
         test.Send(link, "a");
-        test.Outbox.Close(new AmqpErrorInfo("amqp:connection:forced", new string('d', 1000)));
+        test.Outbox.Stop();
+        test.Outbox.SendFlow(test.Session, link: null);
+        test.Outbox.SendEnd(test.Session, error: null);
+        test.Outbox.SendClose(new AmqpErrorInfo("amqp:connection:forced", new string('d', 1000)));
         test.Outbox.SendFlow(test.Session, link: null);
         test.Outbox.SendHeartbeat();
         var isAccepted = test.TrySend(link, "b");

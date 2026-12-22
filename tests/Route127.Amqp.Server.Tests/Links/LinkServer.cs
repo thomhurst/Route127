@@ -159,6 +159,9 @@ internal sealed class Feed(IAmqpLink link) : IOutgoingLink
     /// <summary>Runs during each flow.</summary>
     public Action? Flowing { get; set; }
 
+    /// <summary>Runs when the link has ended.</summary>
+    public Action? Detached { get; set; }
+
     public IReadOnlyList<RecordedFlow> Flows => _recording.Flows;
 
     public IReadOnlyList<RecordedDisposition> Dispositions => _recording.Dispositions;
@@ -217,7 +220,11 @@ internal sealed class Feed(IAmqpLink link) : IOutgoingLink
         Flush();
     }
 
-    public void OnDetached() => _recording.OnDetached();
+    public void OnDetached()
+    {
+        _recording.OnDetached();
+        Detached?.Invoke();
+    }
 
     private void Flush()
     {

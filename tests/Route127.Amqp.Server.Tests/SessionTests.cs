@@ -229,8 +229,6 @@ public class SessionTests
         await Assert.That(end.Channel).IsEqualTo((ushort)2);
         await Assert.That(end.Condition).IsEqualTo("amqp:resource-limit-exceeded");
 
-        // The end frame can arrive before the session has told its links.
-        await connection.SynchronizeAsync();
         await Assert.That(handlers[2].Links.Single().EndCalls).IsEqualTo(1);
 
         // The link of the ended session no longer counts, and neither do those of a session that the client ends.
@@ -242,6 +240,40 @@ public class SessionTests
         await Assert.That(handlers[3].Links.Count).IsEqualTo(5000);
         await Assert.That(handlers[3].Session.IsEnded).IsFalse();
         await Assert.That(handlers[0].Session.IsEnded).IsFalse();
+    }
+
+    public static IEnumerable<Func<(string Name, byte[] Frame, ulong Answer, string? Condition)>> Ends() =>
+    [
+        () => ("end", Frames.End(), AmqpDescriptor.End, null),
+        () => ("close", Frames.Close(), AmqpDescriptor.Close, null),
+        () => ("session error", Frames.Transfer(4999), AmqpDescriptor.End, "amqp:session:unattached-handle"),
+        () => ("connection error", Frames.Open(), AmqpDescriptor.Close, "amqp:illegal-state"),
+    ];
+
+    // The client can continue on another connection as soon as it has the frame, so the links must have let go by then.
+    [Test]
+    [MethodDataSource(nameof(Ends))]
+    public async Task Tells_every_link_before_the_client_sees_the_end(string name, byte[] frame, ulong answer, string? condition)
+    {
+        RecordingHandler? handler = null;
+        var connection = await TestConnection.BeginAsync(session => handler = new RecordingHandler(session));
+        await connection.SendAsync(Frames.Attach(0), Frames.Attach(1), Frames.Attach(2));
+        await connection.SynchronizeAsync();
+        var reading = connection.Received.ReadAsync(answer);
+
+        // Stays true when the client has the answer before the callback is done.
+        var isEarly = true;
+        var links = handler!.Links.ToArray();
+        links[0].Ended = () => throw new InvalidOperationException("ended");
+        links[1].Ended = () => isEarly = reading.Wait(TestConnection.EarlyFrameLimit);
+
+        await connection.SendAsync(frame);
+
+        var received = await reading;
+        var calls = string.Join(' ', links.Select(link => link.EndCalls));
+        await Assert.That(received.Condition).IsEqualTo(condition).Because(name);
+        await Assert.That(isEarly).IsFalse().Because(name);
+        await Assert.That(calls).IsEqualTo("1 1 1").Because(name);
     }
 
     // Same scenario as CloseSessionWithDetachTest in AMQPNetLite/ProtocolTests.cs#L674 and CloseConnectionWithEndTest in L639, where
