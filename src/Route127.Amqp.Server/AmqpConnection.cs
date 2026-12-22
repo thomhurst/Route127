@@ -1,0 +1,791 @@
+using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
+using System.IO.Pipelines;
+using Microsoft.Extensions.Logging;
+
+namespace Route127.Amqp.Server;
+
+/// <summary>Runs one connection: the read loop, the protocol state, the sessions and the timer.</summary>
+/// <remarks>
+/// The state belongs to the read loop, except for the fields that the timer and other threads use to wake it. The read loop
+/// never waits for a handler. It waits only for the client, or for the client to read our answers.
+/// </remarks>
+internal sealed partial class AmqpConnection
+{
+    /// <summary>The largest frame that we accept.</summary>
+    public const int MaxFrameSize = 262_144;
+
+    /// <summary>The highest channel that we accept. It also limits the number of sessions.</summary>
+    public const ushort ChannelMax = 4999;
+
+    /// <summary>
+    /// The most links that all sessions of a connection can have together. Enough for a request and a response link in every
+    /// session, because the .NET SDK opens a session for each sender, receiver or pair.
+    /// </summary>
+    public const int MaxLinks = 2 * (ChannelMax + 1);
+
+    /// <summary>The idle timeout that we announce.</summary>
+    public static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(120);
+
+    /// <summary>
+    /// How long the client may be silent. Longer than announced, because the Python SDK sends heartbeats only while the
+    /// application uses the connection.
+    /// </summary>
+    public static readonly TimeSpan ReceiveLimit = 2 * IdleTimeout;
+
+    /// <summary>How long the client has to answer our close frame, and to read what is left.</summary>
+    public static readonly TimeSpan CloseLimit = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// The shortest idle timeout of a client that we support, in milliseconds. The same as the default of Microsoft's AMQP
+    /// library. Without a minimum, a client could make us send an empty frame every millisecond.
+    /// </summary>
+    public const uint MinClientIdleTimeout = 5_000;
+
+    private const int ProtocolHeaderSize = 8;
+
+    private readonly PipeReader _input;
+    private readonly PipeWriter _output;
+    private readonly TimeProvider _clock;
+    private readonly ILogger _logger;
+    private readonly AsyncSignal _wake = new();
+
+    // Also the lock for itself and for _isWorkRefused.
+    private readonly Queue<Action> _work = new();
+    private bool _isWorkRefused;
+    private readonly Dictionary<ushort, AmqpSession> _sessions = [];
+
+    private Phase _phase;
+    private ushort _channelMax = ChannelMax;
+
+    // Bytes that were received and are not processed yet.
+    private long _unprocessed;
+
+    // The timer. Guarded by _timerLock, except for the timestamp of the last read.
+    private readonly Lock _timerLock = new();
+    private ITimer? _timer;
+    private TimeSpan _heartbeatInterval;
+    private long? _closingSince;
+    private bool _isTimerStopped;
+    private long _lastReceived;
+
+    // Reasons to wake the read loop.
+    private volatile bool _isShutdownRequested;
+    private volatile bool _isClientSilent;
+    private volatile bool _isCloseLimitReached;
+
+    public AmqpConnection(AmqpConnectionHost host, IDuplexPipe transport, ConnectionInfo info)
+    {
+        Host = host;
+        Info = info;
+        _input = transport.Input;
+        _output = transport.Output;
+        _clock = host.ConnectionClock;
+        _logger = host.Logger;
+        _lastReceived = _clock.GetTimestamp();
+        Outbox = new ConnectionOutbox(_clock, Wake);
+    }
+
+    private enum Phase
+    {
+        /// <summary>Waits for the first protocol header.</summary>
+        Header,
+
+        /// <summary>Waits for the client's choice of a SASL mechanism.</summary>
+        Sasl,
+
+        /// <summary>Waits for the AMQP header after SASL.</summary>
+        HeaderAfterSasl,
+
+        /// <summary>Waits for the open frame.</summary>
+        Open,
+
+        /// <summary>In use.</summary>
+        Opened,
+
+        /// <summary>We have sent a close frame and wait for the client's.</summary>
+        Closing,
+
+        /// <summary>Nothing more is read.</summary>
+        Ended,
+    }
+
+    public AmqpConnectionHost Host { get; }
+
+    public ConnectionInfo Info { get; }
+
+    public ConnectionOutbox Outbox { get; }
+
+    /// <summary>The links of all sessions, with those that wait for the client's detach. Used only by the read loop.</summary>
+    public int LinkCount { get; set; }
+
+    public async Task RunAsync(CancellationToken ct)
+    {
+        LogStarted(Info.ConnectionId, Info.RemoteEndPoint);
+        var writer = Outbox.RunWriterAsync(_output);
+        lock (_timerLock)
+        {
+            _timer = _clock.CreateTimer(static state => ((AmqpConnection)state!).OnTimer(), this, ReceiveLimit, Timeout.InfiniteTimeSpan);
+        }
+
+        await using (ct.UnsafeRegister(static state => ((AmqpConnection)state!).RequestShutdown(), this).ConfigureAwait(false))
+        {
+            try
+            {
+                await ReadAsync().ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                LogFailed(exception, Info.ConnectionId);
+            }
+
+            EndSessions();
+            RefuseWork();
+        }
+
+        // The writer gets the same time as the client's answer to write what is left.
+        StartCloseLimit();
+        Outbox.Complete();
+        if (await writer.ConfigureAwait(false) is { } failure)
+        {
+            LogTransportFailed(failure, Info.ConnectionId);
+        }
+
+        lock (_timerLock)
+        {
+            _isTimerStopped = true;
+        }
+
+        await _timer.DisposeAsync().ConfigureAwait(false);
+        try
+        {
+            await _input.CompleteAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            LogTransportFailed(exception, Info.ConnectionId);
+        }
+
+        LogEnded(Info.ConnectionId);
+    }
+
+    /// <summary>Runs an action on the read loop, unless the connection has ended by then. Called on any thread.</summary>
+    public void RunOnReadLoop(Action action)
+    {
+        lock (_work)
+        {
+            if (_isWorkRefused)
+            {
+                return;
+            }
+
+            _work.Enqueue(action);
+        }
+
+        Wake();
+    }
+
+    /// <summary>
+    /// Ends all sessions and tells the client why the connection closes. Without an AMQP header there is no way to tell it, so
+    /// the transport just closes. Called by the read loop.
+    /// </summary>
+    public void CloseWithError(string condition, string description)
+    {
+        switch (_phase)
+        {
+            case Phase.Closing or Phase.Ended:
+                return;
+            case Phase.Header or Phase.Sasl or Phase.HeaderAfterSasl:
+                LogAborted(Info.ConnectionId, description);
+                _phase = Phase.Ended;
+                return;
+            case Phase.Open:
+                // A close frame is valid only after an open frame.
+                SendOpen();
+                break;
+        }
+
+        LogClosedWithError(Info.ConnectionId, condition, description);
+        _phase = Phase.Closing;
+        StartCloseLimit();
+        Outbox.Close(new AmqpErrorInfo(condition, description));
+        EndSessions();
+    }
+
+    public void OnSessionEnded(ushort channel, AmqpErrorInfo? error)
+    {
+        if (error is { } value)
+        {
+            LogSessionEndedWithError(Info.ConnectionId, channel, value.Condition, value.Description);
+        }
+        else
+        {
+            LogSessionEnded(Info.ConnectionId, channel);
+        }
+    }
+
+    public void OnHandlerFailed(Exception exception) => LogFailed(exception, Info.ConnectionId);
+
+    private async Task ReadAsync()
+    {
+        while (_phase != Phase.Ended)
+        {
+            if (Outbox.IsControlFull)
+            {
+                // The client does not read our answers, so do not read more of its requests.
+                await _wake.WaitAsync().ConfigureAwait(false);
+                HandleWake();
+                continue;
+            }
+
+            ReadResult result;
+            try
+            {
+                result = await _input.ReadAsync().ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                LogTransportFailed(exception, Info.ConnectionId);
+                OnDisconnected();
+                return;
+            }
+
+            var buffer = result.Buffer;
+            if (buffer.Length > _unprocessed)
+            {
+                Volatile.Write(ref _lastReceived, _clock.GetTimestamp());
+            }
+
+            var isWaitingForMore = ProcessBuffer(ref buffer);
+            _unprocessed = buffer.Length;
+            _input.AdvanceTo(buffer.Start, isWaitingForMore ? buffer.End : buffer.Start);
+            HandleWake();
+
+            if (result.IsCompleted && isWaitingForMore && _phase != Phase.Ended)
+            {
+                OnDisconnected();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Processes everything that is complete and removes it from the buffer. Returns false when it stopped before that,
+    /// because the client does not read our answers.
+    /// </summary>
+    private bool ProcessBuffer(ref ReadOnlySequence<byte> buffer)
+    {
+        while (_phase != Phase.Ended)
+        {
+            if (Outbox.IsControlFull)
+            {
+                return false;
+            }
+
+            var isProcessed = _phase is Phase.Header or Phase.HeaderAfterSasl
+                ? TryProcessProtocolHeader(ref buffer)
+                : TryProcessFrame(ref buffer);
+            if (!isProcessed)
+            {
+                return true;
+            }
+        }
+
+        return true;
+    }
+
+    private bool TryProcessProtocolHeader(ref ReadOnlySequence<byte> buffer)
+    {
+        if (buffer.Length < ProtocolHeaderSize)
+        {
+            return false;
+        }
+
+        Span<byte> header = stackalloc byte[ProtocolHeaderSize];
+        buffer.Slice(0, ProtocolHeaderSize).CopyTo(header);
+        buffer = buffer.Slice(ProtocolHeaderSize);
+
+        if (header.SequenceEqual(SaslNegotiator.AmqpHeader))
+        {
+            Outbox.SendBytes(SaslNegotiator.AmqpHeader);
+            _phase = Phase.Open;
+        }
+        else if (_phase == Phase.Header && header.SequenceEqual(SaslNegotiator.SaslHeader))
+        {
+            SaslNegotiator.Start(Outbox);
+            _phase = Phase.Sasl;
+        }
+        else
+        {
+            // The answer to an unsupported header is a supported one (part 2, section 2.2).
+            Outbox.SendBytes(SaslNegotiator.SaslHeader);
+            LogAborted(Info.ConnectionId, "The protocol header is not supported.");
+            _phase = Phase.Ended;
+        }
+
+        return true;
+    }
+
+    private bool TryProcessFrame(ref ReadOnlySequence<byte> buffer)
+    {
+        // The size of SASL frames is fixed (part 5, section 5.3.1).
+        var maxFrameSize = _phase == Phase.Sasl ? ConnectionOutbox.MinMaxFrameSize : MaxFrameSize;
+        if (!FrameReader.TryRead(buffer, maxFrameSize, out var header, out var problem))
+        {
+            return false;
+        }
+
+        if (problem is not null)
+        {
+            // The position of the next frame is unknown, so nothing after this one can be read.
+            buffer = buffer.Slice(buffer.End);
+            if (_phase == Phase.Closing)
+            {
+                _phase = Phase.Ended;
+            }
+
+            CloseWithError(AmqpErrorConditions.FramingError, problem);
+            return true;
+        }
+
+        var body = buffer.Slice(header.BodyOffset, header.BodyLength);
+        buffer = buffer.Slice(header.Size);
+        if (body.IsSingleSegment)
+        {
+            ProcessFrame(header, body.FirstSpan);
+            return true;
+        }
+
+        var copy = ArrayPool<byte>.Shared.Rent(header.BodyLength);
+        try
+        {
+            body.CopyTo(copy);
+            ProcessFrame(header, copy.AsSpan(0, header.BodyLength));
+        }
+        finally
+        {
+            // A SASL frame can contain a key.
+            ArrayPool<byte>.Shared.Return(copy, clearArray: header.Type == FrameType.Sasl);
+        }
+
+        return true;
+    }
+
+    private void ProcessFrame(in FrameHeader header, ReadOnlySpan<byte> body)
+    {
+        LogFrame(Info.ConnectionId, header.Type, header.Channel, header.Size);
+        try
+        {
+            switch (_phase)
+            {
+                case Phase.Sasl:
+                    ProcessSaslFrame(header, body);
+                    break;
+                case Phase.Closing:
+                    if (header.Type == FrameType.Amqp && !body.IsEmpty && AmqpDescriptor.Peek(body).Code == AmqpDescriptor.Close)
+                    {
+                        _phase = Phase.Ended;
+                    }
+
+                    break;
+                default:
+                    if (header.Type != FrameType.Amqp)
+                    {
+                        CloseWithError(AmqpErrorConditions.FramingError, "A SASL frame is not allowed here.");
+                    }
+                    else if (!body.IsEmpty)
+                    {
+                        ProcessAmqpFrame(header.Channel, body);
+                    }
+
+                    break;
+            }
+        }
+        catch (AmqpDecodeException exception)
+        {
+            CloseWithError(AmqpErrorConditions.DecodeError, exception.Message);
+        }
+        catch (Exception exception)
+        {
+            OnHandlerFailed(exception);
+            CloseWithError(AmqpErrorConditions.InternalError, "The server failed to process a frame.");
+        }
+    }
+
+    private void ProcessSaslFrame(in FrameHeader header, ReadOnlySpan<byte> body)
+    {
+        var result = header.Type == FrameType.Sasl ? SaslNegotiator.OnFrame(Outbox, body) : SaslResult.Invalid;
+        if (result == SaslResult.Accepted)
+        {
+            _phase = Phase.HeaderAfterSasl;
+            return;
+        }
+
+        LogAborted(Info.ConnectionId, result == SaslResult.Refused ? "The SASL mechanism is unknown." : "The SASL exchange is invalid.");
+        _phase = Phase.Ended;
+    }
+
+    private void ProcessAmqpFrame(ushort channel, ReadOnlySpan<byte> body)
+    {
+        var descriptor = AmqpDescriptor.Peek(body).Code;
+        if (descriptor is < AmqpDescriptor.Open or > AmqpDescriptor.Close)
+        {
+            throw new AmqpDecodeException("The performative is unknown.");
+        }
+
+        if (_phase == Phase.Open)
+        {
+            ProcessOpen(channel, descriptor, body);
+            return;
+        }
+
+        switch (descriptor)
+        {
+            case AmqpDescriptor.Open:
+                CloseWithError(AmqpErrorConditions.IllegalState, "The connection is already open.");
+                return;
+            case AmqpDescriptor.Close:
+                ProcessClose(body);
+                return;
+        }
+
+        if (channel > _channelMax)
+        {
+            CloseWithError(AmqpErrorConditions.FramingError, "The channel is above the agreed maximum.");
+            return;
+        }
+
+        if (!_sessions.TryGetValue(channel, out var session))
+        {
+            if (descriptor == AmqpDescriptor.Begin)
+            {
+                ProcessBegin(channel, body);
+            }
+            else
+            {
+                CloseWithError(AmqpErrorConditions.FramingError, "The channel has no session.");
+            }
+
+            return;
+        }
+
+        if (descriptor == AmqpDescriptor.End)
+        {
+            AmqpEnd.Decode(body);
+            _sessions.Remove(channel);
+            session.End(error: null);
+            return;
+        }
+
+        if (session.IsEnded)
+        {
+            // The client sent it before it saw our end frame.
+            return;
+        }
+
+        switch (descriptor)
+        {
+            case AmqpDescriptor.Begin:
+                CloseWithError(AmqpErrorConditions.FramingError, "The channel already has a session.");
+                break;
+            case AmqpDescriptor.Attach:
+                session.OnAttach(body);
+                break;
+            case AmqpDescriptor.Flow:
+                session.OnFlow(body);
+                break;
+            case AmqpDescriptor.Transfer:
+                session.OnTransfer(body);
+                break;
+            case AmqpDescriptor.Disposition:
+                session.OnDisposition(body);
+                break;
+            case AmqpDescriptor.Detach:
+                session.OnDetach(body);
+                break;
+        }
+    }
+
+    private void ProcessOpen(ushort channel, ulong descriptor, ReadOnlySpan<byte> body)
+    {
+        if (descriptor != AmqpDescriptor.Open)
+        {
+            CloseWithError(AmqpErrorConditions.IllegalState, "The first frame must be an open frame.");
+            return;
+        }
+
+        if (channel != 0)
+        {
+            CloseWithError(AmqpErrorConditions.FramingError, "The open frame must use channel 0.");
+            return;
+        }
+
+        var open = AmqpOpen.Decode(body);
+        if (open.MaxFrameSize < ConnectionOutbox.MinMaxFrameSize)
+        {
+            CloseWithError(AmqpErrorConditions.InvalidField, "The maximum frame size is below 512.");
+            return;
+        }
+
+        // A peer that does not support a timeout should close the connection with an error (part 2, section 2.4.5).
+        if (open.IdleTimeOut is > 0 and < MinClientIdleTimeout)
+        {
+            CloseWithError(AmqpErrorConditions.NotAllowed, "The idle timeout is below 5000 milliseconds.");
+            return;
+        }
+
+        _channelMax = Math.Min(open.ChannelMax, ChannelMax);
+        if (open.IdleTimeOut is > 0 and { } idleTimeOut)
+        {
+            lock (_timerLock)
+            {
+                _heartbeatInterval = TimeSpan.FromMilliseconds(idleTimeOut / 2.0);
+                SetTimer();
+            }
+        }
+
+        SendOpen();
+        Outbox.SetMaxFrameSize(open.MaxFrameSize);
+        _phase = Phase.Opened;
+        LogOpened(Info.ConnectionId, open.MaxFrameSize, _channelMax, open.IdleTimeOut);
+    }
+
+    private void SendOpen() => Outbox.Send(FrameType.Amqp, new AmqpOpen
+    {
+        ContainerId = Host.ContainerId,
+        MaxFrameSize = MaxFrameSize,
+        ChannelMax = ChannelMax,
+        IdleTimeOut = (uint)IdleTimeout.TotalMilliseconds,
+        Properties = Host.OpenProperties,
+    });
+
+    private void ProcessClose(ReadOnlySpan<byte> body)
+    {
+        AmqpClose.Decode(body);
+        LogClosedByClient(Info.ConnectionId);
+        _phase = Phase.Ended;
+        Outbox.Close(error: null);
+        EndSessions();
+    }
+
+    private void ProcessBegin(ushort channel, ReadOnlySpan<byte> body)
+    {
+        var begin = AmqpBegin.Decode(body);
+        var session = new AmqpSession(this, channel, begin);
+        _sessions.Add(channel, session);
+        session.TrySend(new AmqpBegin
+        {
+            RemoteChannel = channel,
+            NextOutgoingId = SessionWindow.InitialOutgoingId,
+            IncomingWindow = SessionWindow.Size,
+            OutgoingWindow = SessionWindow.Size,
+            HandleMax = session.HandleMax,
+        });
+        LogSessionBegun(Info.ConnectionId, channel);
+    }
+
+    private void EndSessions()
+    {
+        foreach (var session in _sessions.Values)
+        {
+            session.End(error: null);
+        }
+
+        _sessions.Clear();
+    }
+
+    private void OnDisconnected()
+    {
+        LogDisconnected(Info.ConnectionId);
+        _phase = Phase.Ended;
+        Outbox.Abort();
+    }
+
+    /// <summary>Wakes the read loop, wherever it waits. Called on any thread, without a lock.</summary>
+    private void Wake()
+    {
+        _wake.Set();
+        _input.CancelPendingRead();
+    }
+
+    private void RequestShutdown()
+    {
+        _isShutdownRequested = true;
+        Wake();
+    }
+
+    /// <summary>Does what other threads asked for.</summary>
+    private void HandleWake()
+    {
+        if (_phase == Phase.Ended)
+        {
+            return;
+        }
+
+        if (_isCloseLimitReached)
+        {
+            _phase = Phase.Ended;
+        }
+        else if (Outbox.IsWriterEnded)
+        {
+            OnDisconnected();
+        }
+        else if (_isShutdownRequested)
+        {
+            CloseWithError(AmqpErrorConditions.ConnectionForced, "The server is shutting down.");
+        }
+        else if (_isClientSilent)
+        {
+            CloseWithError(AmqpErrorConditions.ConnectionForced, "The client was silent for too long.");
+        }
+        else
+        {
+            try
+            {
+                Outbox.NotifyWritable();
+                while (TryDequeueWork(out var action))
+                {
+                    action();
+                }
+            }
+            catch (Exception exception)
+            {
+                OnHandlerFailed(exception);
+                CloseWithError(AmqpErrorConditions.InternalError, "The server failed to process a link.");
+            }
+        }
+    }
+
+    private bool TryDequeueWork([NotNullWhen(true)] out Action? action)
+    {
+        lock (_work)
+        {
+            return _work.TryDequeue(out action);
+        }
+    }
+
+    /// <summary>Drops the work that is left, and all that comes later. Whoever still holds a session must not fill the memory.</summary>
+    private void RefuseWork()
+    {
+        lock (_work)
+        {
+            _isWorkRefused = true;
+            _work.Clear();
+        }
+    }
+
+    private void StartCloseLimit()
+    {
+        lock (_timerLock)
+        {
+            _closingSince ??= _clock.GetTimestamp();
+            SetTimer();
+        }
+    }
+
+    private void OnTimer()
+    {
+        var sendHeartbeat = false;
+        var wake = false;
+        lock (_timerLock)
+        {
+            if (_isTimerStopped)
+            {
+                return;
+            }
+
+            if (_closingSince is { } since)
+            {
+                wake = _isCloseLimitReached = _clock.GetElapsedTime(since) >= CloseLimit;
+            }
+            else
+            {
+                wake = _isClientSilent = _clock.GetElapsedTime(Volatile.Read(ref _lastReceived)) >= ReceiveLimit;
+                sendHeartbeat = _heartbeatInterval > TimeSpan.Zero && _clock.GetElapsedTime(Outbox.LastSent) >= _heartbeatInterval;
+            }
+
+            if (!wake)
+            {
+                SetTimer(sendHeartbeat);
+            }
+        }
+
+        if (sendHeartbeat)
+        {
+            Outbox.SendHeartbeat();
+        }
+
+        if (_isCloseLimitReached)
+        {
+            Outbox.Abort();
+        }
+
+        if (wake)
+        {
+            Wake();
+        }
+    }
+
+    /// <summary>
+    /// Sets the only timer of the connection to the next moment at which there may be something to do. Traffic does not
+    /// touch the timer: when it fires too early, it is set again.
+    /// </summary>
+    private void SetTimer(bool isHeartbeatSent = false)
+    {
+        TimeSpan due;
+        if (_closingSince is { } since)
+        {
+            due = CloseLimit - _clock.GetElapsedTime(since);
+        }
+        else
+        {
+            due = ReceiveLimit - _clock.GetElapsedTime(Volatile.Read(ref _lastReceived));
+            if (_heartbeatInterval > TimeSpan.Zero)
+            {
+                var untilHeartbeat = isHeartbeatSent ? _heartbeatInterval : _heartbeatInterval - _clock.GetElapsedTime(Outbox.LastSent);
+                due = untilHeartbeat < due ? untilHeartbeat : due;
+            }
+        }
+
+        // Timers work in whole milliseconds. Rounding down would make them fire just too early, again and again.
+        _timer!.Change(TimeSpan.FromMilliseconds(Math.Max(Math.Ceiling(due.TotalMilliseconds), 0)), Timeout.InfiniteTimeSpan);
+    }
+
+    [LoggerMessage(EventId = 1, Level = LogLevel.Debug, Message = "Connection {ConnectionId} started from {RemoteEndPoint}.")]
+    private partial void LogStarted(string connectionId, string? remoteEndPoint);
+
+    [LoggerMessage(EventId = 2, Level = LogLevel.Debug, Message = "Connection {ConnectionId} opened. Client: max-frame-size {MaxFrameSize}, idle-time-out {IdleTimeOut}. Agreed channel-max {ChannelMax}.")]
+    private partial void LogOpened(string connectionId, uint maxFrameSize, ushort channelMax, uint? idleTimeOut);
+
+    [LoggerMessage(EventId = 3, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: session {Channel} began.")]
+    private partial void LogSessionBegun(string connectionId, ushort channel);
+
+    [LoggerMessage(EventId = 4, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: session {Channel} ended.")]
+    private partial void LogSessionEnded(string connectionId, ushort channel);
+
+    [LoggerMessage(EventId = 5, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: session {Channel} ended with {Condition}: {Description}")]
+    private partial void LogSessionEndedWithError(string connectionId, ushort channel, string condition, string? description);
+
+    [LoggerMessage(EventId = 6, Level = LogLevel.Debug, Message = "Connection {ConnectionId} closed by the client.")]
+    private partial void LogClosedByClient(string connectionId);
+
+    [LoggerMessage(EventId = 7, Level = LogLevel.Debug, Message = "Connection {ConnectionId} closed with {Condition}: {Description}")]
+    private partial void LogClosedWithError(string connectionId, string condition, string description);
+
+    [LoggerMessage(EventId = 8, Level = LogLevel.Debug, Message = "Connection {ConnectionId} closed before AMQP started: {Reason}")]
+    private partial void LogAborted(string connectionId, string reason);
+
+    [LoggerMessage(EventId = 9, Level = LogLevel.Debug, Message = "Connection {ConnectionId} was disconnected.")]
+    private partial void LogDisconnected(string connectionId);
+
+    [LoggerMessage(EventId = 10, Level = LogLevel.Debug, Message = "Connection {ConnectionId} ended.")]
+    private partial void LogEnded(string connectionId);
+
+    [LoggerMessage(EventId = 11, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: the transport failed.")]
+    private partial void LogTransportFailed(Exception exception, string connectionId);
+
+    [LoggerMessage(EventId = 12, Level = LogLevel.Error, Message = "Connection {ConnectionId}: the server failed.")]
+    private partial void LogFailed(Exception exception, string connectionId);
+
+    [LoggerMessage(EventId = 13, Level = LogLevel.Trace, Message = "Connection {ConnectionId}: received a {Type} frame of {Size} bytes on channel {Channel}.")]
+    private partial void LogFrame(string connectionId, FrameType type, ushort channel, int size);
+}

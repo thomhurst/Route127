@@ -1,0 +1,579 @@
+using System.IO.Pipelines;
+using System.Text;
+using Microsoft.Extensions.Time.Testing;
+
+namespace Route127.Amqp.Server.Tests;
+
+/// <summary>
+/// The order and the limits of what a connection writes. Most tests queue everything before the writer starts, so the order
+/// does not depend on timing.
+/// </summary>
+public class ConnectionOutboxTests
+{
+    [Test]
+    public async Task Control_frames_pass_transfers_that_were_queued_earlier()
+    {
+        var test = new OutboxTest();
+        var link = test.CreateLink(0);
+        test.Send(link, "a");
+        test.Send(link, "b");
+        test.Outbox.TrySend(test.Session, new AmqpDisposition { First = 1 });
+        test.Outbox.SendFlow(test.Session, link: null);
+
+        test.Start();
+
+        await Assert.That(string.Join(' ', (await test.ReadCodesAsync(4)).Select(code => $"{code:x}"))).IsEqualTo("15 13 14 14");
+    }
+
+    [Test]
+    public async Task Detach_waits_for_the_transfers_of_its_own_link_only()
+    {
+        var test = new OutboxTest();
+        var first = test.CreateLink(1);
+        var second = test.CreateLink(2);
+        test.Send(first, "a1");
+        test.Send(first, "a2");
+        for (var i = 0; i < 4; i++)
+        {
+            test.Send(second, $"b{i}");
+        }
+
+        test.Outbox.SendAfterTransfers(first, new TrailingFrame.Detach(new AmqpErrorInfo("amqp:not-found", "gone")));
+        var isAccepted = test.TrySend(first, "too late");
+
+        test.Start();
+
+        await Assert.That(isAccepted).IsFalse();
+        await Assert.That(await test.DescribeAsync(7)).IsEqualTo("1:a1 2:b0 1:a2 2:b1 detach(1) 2:b2 2:b3");
+    }
+
+    [Test]
+    public async Task Detach_of_an_idle_link_goes_first()
+    {
+        var test = new OutboxTest();
+        test.Send(test.CreateLink(1), "a");
+        test.Outbox.SendAfterTransfers(test.CreateLink(2), new TrailingFrame.Detach(null));
+
+        test.Start();
+
+        await Assert.That(await test.DescribeAsync(2)).IsEqualTo("detach(2) 1:a");
+    }
+
+    [Test]
+    public async Task A_drain_answer_follows_the_transfers_and_counts_them()
+    {
+        var test = new OutboxTest();
+        var link = test.CreateLink(1);
+        test.Send(link, "a");
+        test.Send(link, "b");
+        test.Outbox.SendAfterTransfers(link, new TrailingFrame.Flow(new LinkFlow(1, DeliveryCount: 10, LinkCredit: 0, Drain: true)));
+        test.Outbox.SendFlow(test.Session, link: null);
+
+        test.Start();
+
+        var early = (await test.Received.ReadAsync(AmqpDescriptor.Flow)).Flow();
+        await test.Received.ReadAsync(AmqpDescriptor.Transfer);
+        await test.Received.ReadAsync(AmqpDescriptor.Transfer);
+        var drained = (await test.Received.ReadAsync(AmqpDescriptor.Flow)).Flow();
+        await Assert.That(early.NextOutgoingId).IsEqualTo(1u);
+        await Assert.That(drained).IsEqualTo(new FlowFields(0, 65_536, 3, 65_536, 1, 10, 0, Drain: true, Echo: false));
+    }
+
+    [Test]
+    public async Task Repeated_drain_answers_do_not_pile_up_while_the_window_is_closed()
+    {
+        var test = new OutboxTest(window: 1);
+        var link = test.CreateLink(1);
+        test.Outbox.TryEnqueue(link, new LinkTransfer { DeliveryTag = "a"u8, Payload = new byte[100_000] });
+        for (var i = 1u; i <= 10_000; i++)
+        {
+            test.Outbox.SendAfterTransfers(link, new TrailingFrame.Flow(new LinkFlow(1, DeliveryCount: i, LinkCredit: 0, Drain: true)));
+        }
+
+        // The delivery and one answer.
+        await Assert.That(link.Items.Count).IsEqualTo(2);
+
+        test.Start();
+        await Assert.That((await test.Received.ReadAsync(AmqpDescriptor.Transfer)).Transfer().More).IsTrue();
+        test.Outbox.UpdateWindow(test.Session, clientNextIncomingId: 2, clientIncomingWindow: 100);
+
+        await Assert.That((await test.Received.ReadAsync(AmqpDescriptor.Transfer)).Transfer().More).IsFalse();
+        await Assert.That((await test.Received.ReadAsync(AmqpDescriptor.Flow)).Flow().DeliveryCount).IsEqualTo(10_000u);
+        await test.CompleteAsync();
+        await Assert.That(await test.Received.ReadToEndAsync()).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task A_drain_answer_stays_before_the_deliveries_that_follow_it()
+    {
+        var test = new OutboxTest();
+        var link = test.CreateLink(1);
+        test.Send(link, "a");
+        SendDrainAnswer(1);
+        test.Send(link, "b");
+        SendDrainAnswer(2);
+        SendDrainAnswer(3);
+        test.Outbox.SendAfterTransfers(link, new TrailingFrame.Detach(null));
+
+        test.Start();
+
+        await test.Received.ReadAsync(AmqpDescriptor.Transfer);
+        await Assert.That((await test.Received.ReadAsync(AmqpDescriptor.Flow)).Flow().DeliveryCount).IsEqualTo(1u);
+        await test.Received.ReadAsync(AmqpDescriptor.Transfer);
+        await Assert.That((await test.Received.ReadAsync(AmqpDescriptor.Flow)).Flow().DeliveryCount).IsEqualTo(3u);
+        await test.Received.ReadAsync(AmqpDescriptor.Detach);
+
+        void SendDrainAnswer(uint deliveryCount) => test.Outbox.SendAfterTransfers(
+            link, new TrailingFrame.Flow(new LinkFlow(1, deliveryCount, LinkCredit: 0, Drain: true)));
+    }
+
+    [Test]
+    public async Task Links_take_turns_and_share_the_delivery_ids()
+    {
+        var test = new OutboxTest();
+        var links = new[] { test.CreateLink(0), test.CreateLink(1), test.CreateLink(2) };
+        foreach (var link in links)
+        {
+            for (var i = 0; i < 20; i++)
+            {
+                test.Send(link, $"{i}");
+            }
+        }
+
+        test.Start();
+
+        for (var i = 0u; i < 60; i++)
+        {
+            var transfer = (await test.Received.ReadAsync(AmqpDescriptor.Transfer)).Transfer();
+            await Assert.That((transfer.Handle, transfer.DeliveryId, Encoding.ASCII.GetString(transfer.Payload))).IsEqualTo((i % 3, i, $"{i / 3}"));
+        }
+
+        await Assert.That(string.Join(' ', links[1].Started.Take(3))).IsEqualTo("(1, 0) (4, 1) (7, 2)");
+    }
+
+    [Test]
+    [Arguments(0, 0)]
+    [Arguments(0, 432)]
+    [Arguments(0, 433)]
+    [Arguments(500, 0)]
+    [Arguments(500, 3000)]
+    [Arguments(10, 200_000)]
+    public async Task Splits_a_delivery_into_frames_that_the_client_accepts(int prefixLength, int payloadLength)
+    {
+        var test = new OutboxTest(maxFrameSize: 512);
+        var content = Enumerable.Range(0, prefixLength + payloadLength).Select(i => (byte)(i * 7 / 3)).ToArray();
+        test.Outbox.TryEnqueue(test.CreateLink(5), new LinkTransfer
+        {
+            DeliveryTag = "0123456789abcdef0123456789abcdef"u8,
+            MessageFormat = 7,
+            Settled = true,
+            Prefix = content.AsSpan(0, prefixLength),
+            Payload = content.AsMemory(prefixLength),
+        });
+
+        test.Start();
+
+        var received = new List<byte>();
+        for (var isFirst = true; ; isFirst = false)
+        {
+            var frame = await test.Received.ReadAsync(AmqpDescriptor.Transfer);
+            var transfer = frame.Transfer();
+            received.AddRange(transfer.Payload);
+            await Assert.That(frame.Size).IsLessThanOrEqualTo(512);
+            await Assert.That((transfer.DeliveryId, transfer.Tag, transfer.MessageFormat, transfer.Settled)).IsEqualTo(
+                isFirst ? (0u, "0123456789abcdef0123456789abcdef", 7u, true) : (null, null, null, true));
+            if (!transfer.More)
+            {
+                break;
+            }
+        }
+
+        await Assert.That(received.SequenceEqual(content)).IsTrue();
+    }
+
+    [Test]
+    public async Task Rejects_a_tag_that_is_too_long()
+    {
+        var test = new OutboxTest();
+
+        await Assert.That(() => test.Outbox.TryEnqueue(test.CreateLink(0), new LinkTransfer { DeliveryTag = new byte[33] })).Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task Refuses_deliveries_while_the_session_window_is_closed()
+    {
+        var test = new OutboxTest(window: 2);
+        var link = test.CreateLink(0);
+
+        var accepted = new[] { test.TrySend(link, "a"), test.TrySend(link, "b"), test.TrySend(link, "c") };
+        test.Start();
+        await test.ReadCodesAsync(2);
+        test.Outbox.NotifyWritable();
+        var callsWhileClosed = link.Writable;
+        var isAcceptedWhileClosed = test.TrySend(link, "c");
+        test.Outbox.UpdateWindow(test.Session, clientNextIncomingId: 3, clientIncomingWindow: 2);
+        test.Outbox.NotifyWritable();
+
+        await Assert.That(string.Join(' ', accepted)).IsEqualTo("True True False");
+        await Assert.That(callsWhileClosed).IsEqualTo(0);
+        await Assert.That(isAcceptedWhileClosed).IsFalse();
+        await Assert.That(link.Writable).IsEqualTo(1);
+        await Assert.That(test.TrySend(link, "c")).IsTrue();
+        await Assert.That((await test.Received.ReadAsync(AmqpDescriptor.Transfer)).Transfer().DeliveryId).IsEqualTo(2u);
+    }
+
+    [Test]
+    public async Task Continues_a_delivery_when_the_window_opens_again()
+    {
+        var test = new OutboxTest(maxFrameSize: 512, window: 2);
+        var link = test.CreateLink(0);
+        test.Outbox.TryEnqueue(link, new LinkTransfer { DeliveryTag = "t"u8, Payload = new byte[432 * 3] });
+        test.Outbox.SendAfterTransfers(link, new TrailingFrame.Detach(null));
+        test.Start();
+        await test.ReadCodesAsync(2);
+
+        // A control frame does not need the window.
+        test.Outbox.SendFlow(test.Session, link: null);
+        await Assert.That((await test.Received.ReadAsync(AmqpDescriptor.Flow)).Flow().NextOutgoingId).IsEqualTo(3u);
+        test.Outbox.UpdateWindow(test.Session, clientNextIncomingId: 3, clientIncomingWindow: 1);
+
+        var last = (await test.Received.ReadAsync(AmqpDescriptor.Transfer)).Transfer();
+        await Assert.That((last.DeliveryId, last.More)).IsEqualTo((null, false));
+        await test.Received.ReadAsync(AmqpDescriptor.Detach);
+    }
+
+    // Same scenario as SmallSessionWindowTest in
+    // https://github.com/Azure/amqpnetlite/blob/ce7890743859d5d6a414ef83fe3979014ccb7737/test/Common/ProtocolTests.cs#L1160
+    [Test]
+    [Arguments(1u)]
+    [Arguments(uint.MaxValue - 100)]
+    public async Task Never_sends_beyond_a_small_window_also_when_the_ids_wrap(uint firstId)
+    {
+        const uint Window = 37;
+        const int Total = 8000;
+        var test = new OutboxTest(window: Window);
+        test.Session.NextOutgoingId = firstId;
+        var links = Enumerable.Range(0, 8).Select(i => test.CreateLink((uint)i)).ToArray();
+        test.Start();
+        var sent = 0;
+
+        for (var received = 0; received < Total;)
+        {
+            while (sent < Total && test.TrySend(links[sent % links.Length], $"{sent}"))
+            {
+                sent++;
+            }
+
+            await Assert.That(sent - received).IsEqualTo((int)Math.Min(Window, Total - received));
+            while (received < sent)
+            {
+                await test.Received.ReadAsync(AmqpDescriptor.Transfer);
+                received++;
+            }
+
+            test.Outbox.UpdateWindow(test.Session, unchecked(firstId + (uint)received), Window);
+        }
+    }
+
+    [Test]
+    [Arguments(1u, 5000u, 5000u)]
+    [Arguments(11u, 5000u, 5000u)]
+    [Arguments(6u, 5000u, 4995u)]
+    [Arguments(6u, 3u, 0u)]
+    [Arguments(1u, uint.MaxValue, uint.MaxValue)]
+    [Arguments(null, 5000u, 4990u)]
+    [Arguments(20u, 5000u, 5000u)]
+    public async Task Calculates_the_window_from_the_clients_flow(uint? nextIncomingId, uint incomingWindow, uint expected)
+    {
+        // The id of the next frame is 11, except in the cases in which nothing has been sent yet.
+        var session = new SessionWindow(0, 0, 0) { NextOutgoingId = nextIncomingId == 1 ? 1u : 11u };
+
+        session.UpdateRemoteWindow(nextIncomingId, incomingWindow);
+
+        await Assert.That(session.RemoteWindow).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments(1, ConnectionOutbox.HighWaterDeliveries)]
+    [Arguments(1024, ConnectionOutbox.HighWaterBytes / 1024)]
+    public async Task Refuses_deliveries_above_the_high_water_mark_until_half_is_left(int length, int expected)
+    {
+        var test = new OutboxTest(window: 1_000_000);
+        var link = test.CreateLink(0);
+        var payload = new byte[length];
+        var count = 0;
+        while (test.Outbox.TryEnqueue(link, new LinkTransfer { Payload = payload }))
+        {
+            count++;
+        }
+
+        await Assert.That(count).IsEqualTo(expected);
+        await Assert.That(test.Outbox.IsAboveHighWaterMark).IsTrue();
+        test.Outbox.NotifyWritable();
+        await Assert.That(link.Writable).IsEqualTo(0);
+
+        test.Start();
+        await test.ReadCodesAsync(count);
+
+        // The writer has woken the read loop, which then tells the link.
+        await Eventually.IsTrueAsync(() => test.Wakes > 0);
+        await Assert.That(test.Outbox.IsAboveHighWaterMark).IsFalse();
+        test.Outbox.NotifyWritable();
+        test.Outbox.NotifyWritable();
+        await Assert.That(link.Writable).IsEqualTo(1);
+        await Assert.That(test.Outbox.TryEnqueue(link, new LinkTransfer { Payload = payload })).IsTrue();
+    }
+
+    [Test]
+    public async Task A_client_that_does_not_read_stops_the_writer_and_nothing_else()
+    {
+        var test = new OutboxTest(window: 1_000_000);
+        var link = test.CreateLink(0);
+        test.Start();
+        while (test.Outbox.TryEnqueue(link, new LinkTransfer { Payload = new byte[4096] }))
+        {
+            // The transport takes about 64 KB. That is not enough to get down to half of the mark.
+        }
+
+        // None of these calls blocks.
+        test.Outbox.SendFlow(test.Session, link: null);
+        await Assert.That(test.Outbox.IsAboveHighWaterMark).IsTrue();
+        test.Outbox.Discard(link);
+        await Assert.That(test.Outbox.IsAboveHighWaterMark).IsFalse();
+        await Assert.That(test.Writer!.IsCompleted).IsFalse();
+
+        test.Outbox.Abort();
+        await test.Writer!.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    [Test]
+    public async Task Ending_a_session_drops_its_transfers_and_keeps_the_others()
+    {
+        var test = new OutboxTest();
+        var other = new SessionWindow(channel: 1, nextIncomingId: 0, remoteIncomingWindow: 100);
+        var link = test.CreateLink(0);
+        var otherLink = new TestQueue(other, 0);
+        test.Send(link, "a");
+        test.Send(otherLink, "b");
+        test.Outbox.EndSession(test.Session, error: null);
+        var isAccepted = test.TrySend(link, "c");
+        test.Outbox.SendAfterTransfers(link, new TrailingFrame.Detach(null));
+
+        test.Start();
+
+        await Assert.That(isAccepted).IsFalse();
+        await test.Received.ReadAsync(AmqpDescriptor.End);
+        var transfer = await test.Received.ReadAsync(AmqpDescriptor.Transfer);
+        await Assert.That(transfer.Channel).IsEqualTo((ushort)1);
+        await test.CompleteAsync();
+        await Assert.That(await test.Received.ReadToEndAsync()).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Discarding_a_link_in_the_middle_of_a_delivery_frees_its_room()
+    {
+        var test = new OutboxTest(maxFrameSize: 512, window: 1);
+        var link = test.CreateLink(0);
+        var other = test.CreateLink(1);
+        test.Outbox.TryEnqueue(link, new LinkTransfer { Payload = new byte[ConnectionOutbox.HighWaterBytes] });
+        var isRefused = !test.TrySend(other, "b");
+        test.Start();
+        await test.Received.ReadAsync(AmqpDescriptor.Transfer);
+
+        test.Outbox.Discard(link);
+        test.Outbox.UpdateWindow(test.Session, 2, 1);
+        test.Outbox.NotifyWritable();
+
+        await Assert.That(isRefused).IsTrue();
+        await Assert.That(other.Writable).IsEqualTo(1);
+        await Assert.That(test.Outbox.IsAboveHighWaterMark).IsFalse();
+        test.Send(other, "b");
+        await Assert.That((await test.Received.ReadAsync(AmqpDescriptor.Transfer)).Transfer().Handle).IsEqualTo(1u);
+    }
+
+    [Test]
+    public async Task Nothing_follows_the_close_frame()
+    {
+        var test = new OutboxTest(maxFrameSize: 512);
+        var link = test.CreateLink(0);
+        test.Send(link, "a");
+        test.Outbox.Close(new AmqpErrorInfo("amqp:connection:forced", new string('d', 1000)));
+        test.Outbox.SendFlow(test.Session, link: null);
+        test.Outbox.SendHeartbeat();
+        var isAccepted = test.TrySend(link, "b");
+
+        test.Start();
+        await test.CompleteAsync();
+
+        // The text was too long for the client, so only the condition is left.
+        var close = await test.Received.ReadAsync(AmqpDescriptor.Close);
+        await Assert.That((close.Condition, close.Description, isAccepted)).IsEqualTo(("amqp:connection:forced", null, false));
+        await Assert.That(await test.Received.ReadToEndAsync()).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Producers_on_many_threads_lose_and_mix_nothing()
+    {
+        const int Producers = 8;
+        const int Deliveries = 2000;
+        var test = new OutboxTest(maxFrameSize: 512, window: 1000);
+        var links = Enumerable.Range(0, Producers).Select(i => test.CreateLink((uint)i)).ToArray();
+        test.Start();
+        var producers = links.Select(link => Task.Run(async () =>
+        {
+            for (var i = 0; i < Deliveries; i++)
+            {
+                // Between one and three frames.
+                var payload = Enumerable.Repeat((byte)i, 1 + (i % 1200)).ToArray();
+                while (!test.Outbox.TryEnqueue(link, new LinkTransfer { DeliveryTag = Encoding.ASCII.GetBytes($"{i}"), Payload = payload }))
+                {
+                    await Task.Yield();
+                }
+
+                if (i % 10 == 0)
+                {
+                    test.Outbox.SendFlow(test.Session, link: null);
+                }
+            }
+        })).ToArray();
+
+        var nextDelivery = new int[Producers];
+        var partial = new int[Producers];
+        var nextId = 0u;
+        var frames = 0u;
+        var errors = new List<string>();
+        while (nextDelivery.Sum() < Producers * Deliveries)
+        {
+            var frame = await test.Received.ReadAsync();
+            if (frame.Code == AmqpDescriptor.Flow)
+            {
+                // A flow reports exactly the transfers before it.
+                if (frame.Flow().NextOutgoingId != frames + 1)
+                {
+                    errors.Add($"flow after {frames} frames");
+                }
+
+                continue;
+            }
+
+            var transfer = frame.Transfer();
+            frames++;
+            var expected = nextDelivery[transfer.Handle];
+            if (partial[transfer.Handle] == 0 && (transfer.DeliveryId != nextId++ || transfer.Tag != $"{expected}"))
+            {
+                errors.Add($"delivery {transfer.DeliveryId} {transfer.Tag}");
+            }
+
+            partial[transfer.Handle] += transfer.Payload.Length;
+            if (transfer.Payload.Any(value => value != (byte)expected))
+            {
+                errors.Add($"payload of {transfer.Handle}:{expected}");
+            }
+
+            if (!transfer.More)
+            {
+                if (partial[transfer.Handle] != 1 + (expected % 1200))
+                {
+                    errors.Add($"length of {transfer.Handle}:{expected}");
+                }
+
+                partial[transfer.Handle] = 0;
+                nextDelivery[transfer.Handle]++;
+            }
+
+            if (frames % 100 == 0)
+            {
+                test.Outbox.UpdateWindow(test.Session, frames + 1, 1000);
+            }
+        }
+
+        await Task.WhenAll(producers);
+        await Assert.That(errors).IsEmpty();
+    }
+
+    private sealed class TestQueue(SessionWindow session, uint handle) : TransferQueue(session, handle)
+    {
+        public int Writable { get; private set; }
+
+        public List<(uint Id, string Tag)> Started { get; } = [];
+
+        protected internal override void OnDeliveryStarted(uint deliveryId, ReadOnlySpan<byte> deliveryTag, bool settled) =>
+            Started.Add((deliveryId, Encoding.ASCII.GetString(deliveryTag)));
+
+        protected internal override void OnWritable() => Writable++;
+    }
+
+    private sealed class OutboxTest
+    {
+        private readonly Pipe _pipe = new();
+        private int _wakes;
+
+        public OutboxTest(uint maxFrameSize = 65_536, uint window = 5000)
+        {
+            Outbox = new ConnectionOutbox(new FakeTimeProvider(), () => Interlocked.Increment(ref _wakes));
+            Outbox.SetMaxFrameSize(maxFrameSize);
+            Session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: window);
+            Received = new FrameStream(_pipe.Reader);
+        }
+
+        public ConnectionOutbox Outbox { get; }
+
+        public SessionWindow Session { get; }
+
+        public FrameStream Received { get; }
+
+        public Task<Exception?>? Writer { get; private set; }
+
+        public int Wakes => Volatile.Read(ref _wakes);
+
+        public TestQueue CreateLink(uint handle) => new(Session, handle);
+
+        /// <summary>Queues a delivery that has the same text as its tag and its content.</summary>
+        public bool TrySend(TransferQueue link, string text)
+        {
+            var bytes = Encoding.ASCII.GetBytes(text);
+            return Outbox.TryEnqueue(link, new LinkTransfer { DeliveryTag = bytes.AsSpan(0, Math.Min(bytes.Length, 32)), Payload = bytes });
+        }
+
+        public void Send(TransferQueue link, string text)
+        {
+            if (!TrySend(link, text))
+            {
+                throw new InvalidOperationException("The delivery was refused.");
+            }
+        }
+
+        public void Start() => Writer = Outbox.RunWriterAsync(_pipe.Writer);
+
+        public async Task CompleteAsync()
+        {
+            Outbox.Complete();
+            await Assert.That(await Writer!.WaitAsync(TimeSpan.FromSeconds(30))).IsNull();
+        }
+
+        public async Task<List<ulong>> ReadCodesAsync(int count)
+        {
+            var codes = new List<ulong>();
+            while (codes.Count < count)
+            {
+                codes.Add((await Received.ReadAsync()).Code);
+            }
+
+            return codes;
+        }
+
+        public async Task<string> DescribeAsync(int count)
+        {
+            var frames = new List<string>();
+            while (frames.Count < count)
+            {
+                var frame = await Received.ReadAsync();
+                frames.Add(frame.Code == AmqpDescriptor.Detach
+                    ? $"detach({AmqpDetach.Decode(frame.Body).Handle})"
+                    : $"{frame.Transfer().Handle}:{frame.Transfer().Tag}");
+            }
+
+            return string.Join(' ', frames);
+        }
+    }
+}

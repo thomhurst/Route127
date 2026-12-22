@@ -1,0 +1,95 @@
+namespace Route127.Amqp.Server;
+
+/// <summary>
+/// The flow state of one AMQP session (part 2, section 2.5.6). It counts transfer frames, not messages. All ids are serial
+/// numbers that wrap around (RFC 1982), so they are only compared through their difference.
+/// </summary>
+/// <remarks>
+/// The outbox reads and changes the outgoing side under its lock, so that a flow frame always agrees with the transfers
+/// that are written before it. The read loop alone changes the incoming side.
+/// </remarks>
+internal sealed class SessionWindow
+{
+    /// <summary>The window that we announce, in both directions.</summary>
+    public const uint Size = 65_536;
+
+    /// <summary>The id of our first transfer frame.</summary>
+    public const uint InitialOutgoingId = 1;
+
+    private uint _nextIncomingId;
+    private uint _framesReceived;
+    private uint _framesAtLastFlow;
+
+    public SessionWindow(ushort channel, uint nextIncomingId, uint remoteIncomingWindow)
+    {
+        Channel = channel;
+        RemoteWindow = remoteIncomingWindow;
+        _nextIncomingId = nextIncomingId;
+    }
+
+    public ushort Channel { get; }
+
+    /// <summary>The id of our next transfer frame. Only for code that holds the outbox lock.</summary>
+    public uint NextOutgoingId { get; internal set; } = InitialOutgoingId;
+
+    /// <summary>The id of our next delivery, which all links of the session share. Only for code that holds the outbox lock.</summary>
+    public uint NextDeliveryId { get; internal set; }
+
+    /// <summary>The number of transfer frames that the client accepts now. Only for code that holds the outbox lock.</summary>
+    public uint RemoteWindow { get; private set; }
+
+    /// <summary>The deliveries of the session that wait in the outbox. Only for code that holds the outbox lock.</summary>
+    public int QueuedDeliveries { get; set; }
+
+    /// <summary>Whether the session has ended, so that nothing may be sent for it. Only for code that holds the outbox lock.</summary>
+    public bool IsEnded { get; set; }
+
+    /// <summary>The queues that wait for the window to open. Only for code that holds the outbox lock.</summary>
+    public List<TransferQueue> Parked { get; } = [];
+
+    /// <summary>The id that we expect on the client's next transfer frame.</summary>
+    public uint NextIncomingId => Volatile.Read(ref _nextIncomingId);
+
+    /// <summary>Whether half of the incoming window is used, so that the client needs a new flow frame.</summary>
+    public bool NeedsFlow => unchecked(_framesReceived - Volatile.Read(ref _framesAtLastFlow)) >= Size / 2;
+
+    /// <summary>Counts a transfer frame from the client.</summary>
+    public void OnTransferReceived()
+    {
+        unchecked
+        {
+            Volatile.Write(ref _nextIncomingId, _nextIncomingId + 1);
+            Volatile.Write(ref _framesReceived, _framesReceived + 1);
+        }
+    }
+
+    /// <summary>Takes over the client's own count, which can differ from ours (part 2, section 2.5.6).</summary>
+    public void SetNextIncomingId(uint clientNextOutgoingId) => Volatile.Write(ref _nextIncomingId, clientNextOutgoingId);
+
+    /// <summary>Notes that a flow frame has restored the client's window. Only for code that holds the outbox lock.</summary>
+    public void OnFlowSent() => Volatile.Write(ref _framesAtLastFlow, Volatile.Read(ref _framesReceived));
+
+    /// <summary>Counts a transfer frame to the client. Only for code that holds the outbox lock.</summary>
+    public void OnTransferSent()
+    {
+        RemoteWindow--;
+        NextOutgoingId = unchecked(NextOutgoingId + 1);
+    }
+
+    /// <summary>Applies the window of a flow frame. Only for code that holds the outbox lock.</summary>
+    /// <param name="clientNextIncomingId">The next id that the client expects, or null when it has not seen our begin.</param>
+    /// <param name="clientIncomingWindow">The number of frames that the client accepts from that id.</param>
+    public void UpdateRemoteWindow(uint? clientNextIncomingId, uint clientIncomingWindow)
+    {
+        // The frames that were on their way when the client sent the flow.
+        var inFlight = unchecked(NextOutgoingId - (clientNextIncomingId ?? InitialOutgoingId));
+
+        // A negative difference means that the client counted more frames than we sent.
+        if (unchecked((int)inFlight) < 0)
+        {
+            inFlight = 0;
+        }
+
+        RemoteWindow = clientIncomingWindow > inFlight ? clientIncomingWindow - inFlight : 0;
+    }
+}

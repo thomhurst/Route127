@@ -15,4 +15,14 @@ public class DependencyTests
 
         await Assert.That(unexpected).IsEmpty();
     }
+
+    [Test]
+    public async Task References_no_web_framework_or_AMQP_library()
+    {
+        var forbidden = LibraryUnderTest.GetReferencedAssemblyNames()
+            .Where(name => name.StartsWith("Microsoft.AspNetCore.", StringComparison.Ordinal)
+                || name is "Microsoft.Azure.Amqp" or "AMQPNetLite" or "AMQPNetLite.Core");
+
+        await Assert.That(forbidden).IsEmpty();
+    }
 }

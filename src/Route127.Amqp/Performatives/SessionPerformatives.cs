@@ -1,7 +1,7 @@
 namespace Route127.Amqp;
 
 /// <summary>Begins a session (part 2, section 2.7.2). The spans point into the buffer that was read.</summary>
-public readonly ref struct AmqpBegin
+public readonly ref struct AmqpBegin : IAmqpPerformative
 {
     private const int FieldCount = 8;
 
@@ -69,7 +69,7 @@ public readonly ref struct AmqpBegin
 }
 
 /// <summary>Updates the flow state of a session, and of a link when it has a handle (part 2, section 2.7.4).</summary>
-public readonly ref struct AmqpFlow
+public readonly ref struct AmqpFlow : IAmqpPerformative
 {
     private const int FieldCount = 11;
 
@@ -147,7 +147,7 @@ public readonly ref struct AmqpFlow
 }
 
 /// <summary>Ends a session (part 2, section 2.7.8).</summary>
-public readonly ref struct AmqpEnd
+public readonly ref struct AmqpEnd : IAmqpPerformative
 {
     private const int FieldCount = 1;
 
