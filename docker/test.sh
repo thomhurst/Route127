@@ -72,6 +72,14 @@ EOF
   chmod 644 "$files/$1"
 }
 
+# Expects that each line on standard output is a log line or the readiness line.
+expect_log_format() {
+  local other
+  other=$(docker logs "$container" 2>/dev/null \
+    | grep -Ev "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z (Trace|Debug|Information|Warning|Error|Critical) [^ ]+: |^$ready_line\$" || true)
+  [[ -z $other ]] || fail "unexpected standard output: $other"
+}
+
 # Until clients can list entities, the log is the only place that shows them.
 expect_entities() {
   [[ $(docker logs "$container" 2>&1) == *"Created namespace $1 from Config.json."* ]] || fail "the log does not have: $1"
@@ -141,6 +149,8 @@ pass "the process runs as user 1654"
 
 expect_entities "sbemulatorns with 1 queues, 1 topics and 4 subscriptions"
 pass "the default file has the entities of Microsoft's emulator"
+expect_log_format
+pass "each event is one line with its time, level and category"
 # This file sets Logging.Type to File.
 expect_ready_lines 1
 docker restart "$container" >/dev/null
@@ -177,6 +187,29 @@ code=$(docker wait "$container")
 lines=$(docker logs "$container" 2>&1 | wc -l | tr -d ' ')
 [[ $lines == 1 ]] || fail "an invalid EMULATOR_HTTP_PORT prints $lines lines"
 pass "an invalid EMULATOR_HTTP_PORT stops start-up with a one-line error"
+
+start -e ROUTE127_LOG_LEVEL=none -p 127.0.0.1::5300
+wait_ready
+expect_healthy_body 5300
+output=$(docker logs "$container" 2>&1)
+[[ $output == "$ready_line" ]] || fail "unexpected output without a log: $output"
+pass "ROUTE127_LOG_LEVEL=none leaves only the readiness line"
+
+start -e ROUTE127_LOG_LEVEL=debug -p 127.0.0.1::5300
+wait_ready
+expect_healthy_body 5300
+# The log has its own thread, so its lines can come just after the reply.
+deadline=$((SECONDS + 10))
+until [[ $(docker logs "$container" 2>/dev/null) == *" Debug Microsoft.AspNetCore."* ]]; do
+  ((SECONDS < deadline)) || fail "no debug events of ASP.NET Core"
+  sleep 0.1
+done
+expect_log_format
+pass "ROUTE127_LOG_LEVEL=debug also shows the events of ASP.NET Core"
+
+start -e ROUTE127_LOG_LEVEL=verbose
+expect_refused "ROUTE127_LOG_LEVEL must be one of Trace, Debug, Information, Warning, Error, None, but it is 'verbose'."
+pass "an unknown ROUTE127_LOG_LEVEL stops start-up with the allowed values"
 
 write_config valid.json PT30S
 start -v "$files/valid.json:$config_path:ro" -p 127.0.0.1::5300

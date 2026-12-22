@@ -1,3 +1,5 @@
+using Route127.Azure.Server.Logging;
+
 namespace Route127.Azure.Server;
 
 internal static class Program
@@ -19,9 +21,14 @@ internal static class Program
             return await HealthCheckCommand.RunAsync(httpPort, HealthCheckCommand.Timeout);
         }
 
+        if (!LogLevelSetting.TryParse(Environment.GetEnvironmentVariable(LogLevelSetting.Variable), out var logLevel, out error))
+        {
+            return Fail(error);
+        }
+
         try
         {
-            return await ServerCommand.RunAsync(httpPort);
+            return await ServerCommand.RunAsync(httpPort, logLevel);
         }
         catch (ConfigFileException exception)
         {

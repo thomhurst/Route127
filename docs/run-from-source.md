@@ -34,6 +34,8 @@ docker run --rm --name route127 -p 5672:5672 -p 5300:5300 \
 
 Without one, the image uses Microsoft's default file. The server also reads this path when it runs outside a container.
 
+Set `ROUTE127_LOG_LEVEL` to `Trace`, `Debug`, `Information` (the default), `Warning`, `Error` or `None` to choose what the container logs.
+
 The container runs as a non-root user and needs no writable file system or capabilities, so it also works with `--read-only --cap-drop ALL`.
 
 On x64 the image needs a CPU that supports x86-64-v2, which .NET 11 requires.
