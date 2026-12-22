@@ -230,6 +230,58 @@ public class DedupIndexTests
         await Assert.That(index.RemoveExpired(Start + Window.Ticks, 10)).IsEqualTo(2);
     }
 
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Id_added_after_the_clock_is_set_back_behind_a_window_change_is_remembered(bool removeFirst)
+    {
+        var index = new DedupIndex(Window, Unlimited);
+        index.Add("old", Start);
+        var changed = Start + Window.Ticks;
+        index.SetWindow(Window, changed);
+        if (removeFirst)
+        {
+            index.RemoveExpired(changed, 10);
+        }
+
+        // Every entry up to Start is forgotten, and the new one must not count as one of them.
+        var setBack = Start - 100;
+        await Assert.That(index.Add("a", setBack)).IsEqualTo(DedupResult.Added);
+        await Assert.That(index.Add("a", setBack)).IsEqualTo(DedupResult.Duplicate);
+        await Assert.That(index.Add("a", setBack + Window.Ticks - 1)).IsEqualTo(DedupResult.Duplicate);
+        await Assert.That(index.Add("a", Start + 1 + Window.Ticks)).IsEqualTo(DedupResult.Added);
+    }
+
+    [Test]
+    public async Task Id_added_again_after_the_clock_is_set_back_is_remembered()
+    {
+        var index = new DedupIndex(Window, Unlimited);
+        index.Add("a", Start);
+        var position = index.NextPosition;
+        index.Add("a", Start + Window.Ticks);
+        index.Undo(position);
+
+        // Replacing the expired entry forgot every entry up to Start, and the history is empty again.
+        await Assert.That(index.Count).IsEqualTo(0);
+        await Assert.That(index.Add("a", Start - 100)).IsEqualTo(DedupResult.Added);
+        await Assert.That(index.Add("a", Start - 100)).IsEqualTo(DedupResult.Duplicate);
+    }
+
+    [Test]
+    public async Task Stored_id_does_not_grow_a_full_buffer()
+    {
+        var index = new DedupIndex(Window, Unlimited);
+        var capacity = index.Capacity;
+        AddMany(index, capacity, Start);
+        var id = 0.ToString("D36", CultureInfo.InvariantCulture);
+
+        await Assert.That(index.Add(id, Start)).IsEqualTo(DedupResult.Duplicate);
+        await Assert.That(index.Capacity).IsEqualTo(capacity);
+        await Assert.That(index.Add(id, Start + Window.Ticks)).IsEqualTo(DedupResult.Added);
+        await Assert.That(index.Capacity).IsEqualTo(capacity);
+        await Assert.That(index.Count).IsEqualTo(capacity);
+    }
+
     // Just after doubling, the most space is free. 100,000 is the number that issue #85 asks for.
     [Test]
     [NotInParallel]

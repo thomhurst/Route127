@@ -101,7 +101,8 @@ internal sealed class DedupIndex
 
     /// <summary>Looks an id up, and remembers it from now on when it is not known.</summary>
     /// <remarks>
-    /// Removes expired entries only when it needs their room. An id has at most 128 characters, so a few of them are enough.
+    /// Removes expired entries only when it needs their room. The caller checks that an id has at most 128 characters, so a few
+    /// of them are enough.
     /// </remarks>
     public DedupResult Add(string id, long nowTicks)
     {
@@ -118,7 +119,8 @@ internal sealed class DedupIndex
             RemoveFirst();
         }
 
-        if (_tail - _head == _entries.Length)
+        // A stored id is a duplicate or takes the place of its expired entry, so only an unknown one needs a larger buffer.
+        if (_tail - _head == _entries.Length && !_positions.ContainsKey(id))
         {
             Resize(_entries.Length * 2);
         }
@@ -140,8 +142,14 @@ internal sealed class DedupIndex
             return DedupResult.Duplicate;
         }
 
-        // A clock that was set back must not break the order. The entry then stays a little longer.
-        var addedTicks = _head == _tail ? nowTicks : Math.Max(nowTicks, Slot(_tail - 1).AddedTicks);
+        // A clock that was set back must not break the order, or add an entry that already counts as forgotten. The entry then
+        // stays longer, by at most the time that the clock was set back.
+        var addedTicks = Math.Max(nowTicks, _forgottenTicks + 1);
+        if (_head < _tail)
+        {
+            addedTicks = Math.Max(addedTicks, Slot(_tail - 1).AddedTicks);
+        }
+
         Slot(_tail++) = new Entry(id, addedTicks);
         SizeInBytes += charge;
         return DedupResult.Added;
