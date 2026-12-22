@@ -458,7 +458,7 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
             return CreateTooManyLocksError();
         }
 
-        // A caller that waited for any session can have got it when the old lock ended.
+        // Ending the old lock, above, offers the session to the callers that wait for any session. One of them can have it now.
         var session = _table.GetOrAdd(sessionId);
         if (session.Lock is not null)
         {
