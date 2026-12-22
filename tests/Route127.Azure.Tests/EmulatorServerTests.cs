@@ -77,6 +77,29 @@ public class EmulatorServerTests
     }
 
     [Test]
+    public async Task Connection_over_the_limit_of_a_listener_is_closed()
+    {
+        using var loggerFactory = new RecordingLoggerFactory();
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { MaxConnectionsPerListener = 1, LoggerFactory = loggerFactory });
+        using var first = await ConnectAsync(server.HttpPort);
+
+        // A finished request shows that the server has accepted the connection. HTTP/1.1 then keeps it open.
+        await first.GetStream().WriteAsync("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"u8.ToArray());
+        await ReadUntilAsync(first.GetStream(), HealthyBody);
+
+        using var second = await ConnectAsync(server.HttpPort);
+        await AssertClosedAsync(second);
+
+        // The first connection still works, and the AMQP listener has its own limit.
+        await first.GetStream().WriteAsync("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"u8.ToArray());
+        await ReadUntilAsync(first.GetStream(), HealthyBody);
+        using var amqp = await ConnectAsync(server.AmqpPort);
+        await AssertClosedAsync(amqp);
+        await Assert.That(loggerFactory.Entries.Any(entry =>
+            entry.StartsWith("Debug Route127.Azure.AmqpConnectionHandler Closed connection", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
     public async Task Stop_can_be_called_twice()
     {
         await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());

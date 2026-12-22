@@ -60,6 +60,8 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         builder.WebHost.UseKestrelCore().ConfigureKestrel(kestrel =>
         {
             kestrel.AddServerHeader = false;
+            // Kestrel applies this to each listener separately. Its default is no limit.
+            kestrel.Limits.MaxConcurrentConnections = options.MaxConnectionsPerListener;
 
             Listen(kestrel, options.ListenAddress, options.AmqpPort, listener =>
             {
