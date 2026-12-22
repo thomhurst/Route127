@@ -40,7 +40,7 @@ public enum BrokerErrorCode
     /// <summary>The broker is short of resources. The client can try again.</summary>
     ServerBusy,
 
-    /// <summary>The entity is full.</summary>
+    /// <summary>The entity is full, or the number of entities or filters has reached its limit.</summary>
     QuotaExceeded,
 
     /// <summary>The message or state is too large.</summary>

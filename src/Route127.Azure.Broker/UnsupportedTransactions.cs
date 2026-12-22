@@ -5,6 +5,10 @@ namespace Route127.Azure.Broker;
 /// <summary>
 /// Knows no transaction, so every use of one is refused. https://github.com/thomhurst/Route127/issues/34 replaces it.
 /// </summary>
+/// <remarks>
+/// <see cref="ITransactionManager.Begin"/> has no way to return an error, so the refusal comes with the first use. Nothing is
+/// accepted before that: sends and <see cref="Discharge"/> give <see cref="BrokerErrorCode.NotSupported"/>.
+/// </remarks>
 internal sealed class UnsupportedTransactions : ITransactionManager
 {
     /// <summary>
@@ -19,7 +23,7 @@ internal sealed class UnsupportedTransactions : ITransactionManager
     }
 
     public BrokerError Discharge(IBrokerTransaction transaction, bool fail) =>
-        new(BrokerErrorCode.TransactionUnknown, "Transactions are not supported yet.");
+        new(BrokerErrorCode.NotSupported, "Transactions are not supported yet.");
 
     public void RollbackAll(object owner)
     {

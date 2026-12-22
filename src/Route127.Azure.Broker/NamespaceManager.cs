@@ -29,7 +29,12 @@ internal sealed class NamespaceManager(
         created = created with { AuthorizationRules = EntityUpdates.FillKeys(created.AuthorizationRules, current: null) };
         lock (_lock)
         {
-            error = registry.Contains(created.Name) ? EntityErrors.AlreadyExists(created.Name) : CheckForwardingTargets(created);
+            error = registry.CheckCanAdd(created.Name);
+            if (error.IsSuccess)
+            {
+                error = CheckForwardingTargets(created);
+            }
+
             if (!error.IsSuccess)
             {
                 return new BrokerResult<QueueDescription>(error, null);
@@ -50,15 +55,16 @@ internal sealed class NamespaceManager(
         }
 
         // The configuration file allows a shorter window than a request does. A client that sends every value back must not
-        // fail because of it.
+        // fail because of it. Only this check leaves the window out: the change below must still apply it, because another
+        // update can change the window in between.
         var current = (QueueDescription)entity.Description;
-        if (queue.DuplicateDetectionHistoryTimeWindow == current.DuplicateDetectionHistoryTimeWindow)
-        {
-            queue = queue with { DuplicateDetectionHistoryTimeWindow = null };
-        }
+        var validated = queue.DuplicateDetectionHistoryTimeWindow == current.DuplicateDetectionHistoryTimeWindow
+            ? queue with { DuplicateDetectionHistoryTimeWindow = null }
+            : queue;
 
-        // The settings that this compares with the current ones never change.
-        if (IsRefused(EntityValidation.ValidateUpdate(queue, current), out var error))
+        // This needs no lock, because the settings that it compares with the current ones never change. A comparison with a
+        // setting that can change belongs under the lock.
+        if (IsRefused(EntityValidation.ValidateUpdate(validated, current), out var error))
         {
             return new BrokerResult<QueueDescription>(error, null);
         }
@@ -94,9 +100,10 @@ internal sealed class NamespaceManager(
         created = created with { AuthorizationRules = EntityUpdates.FillKeys(created.AuthorizationRules, current: null) };
         lock (_lock)
         {
-            if (registry.Contains(created.Name))
+            error = registry.CheckCanAdd(created.Name);
+            if (!error.IsSuccess)
             {
-                return new BrokerResult<TopicDescription>(EntityErrors.AlreadyExists(created.Name), null);
+                return new BrokerResult<TopicDescription>(error, null);
             }
 
             registry.Add(new TopicEntity(++_lastId, new EntitySettings(created), clocks));
@@ -115,12 +122,11 @@ internal sealed class NamespaceManager(
 
         // As for a queue.
         var current = entity.Description;
-        if (topic.DuplicateDetectionHistoryTimeWindow == current.DuplicateDetectionHistoryTimeWindow)
-        {
-            topic = topic with { DuplicateDetectionHistoryTimeWindow = null };
-        }
+        var validated = topic.DuplicateDetectionHistoryTimeWindow == current.DuplicateDetectionHistoryTimeWindow
+            ? topic with { DuplicateDetectionHistoryTimeWindow = null }
+            : topic;
 
-        if (IsRefused(EntityValidation.ValidateUpdate(topic, current), out var error))
+        if (IsRefused(EntityValidation.ValidateUpdate(validated, current), out var error))
         {
             return new BrokerResult<TopicDescription>(error, null);
         }
@@ -164,7 +170,17 @@ internal sealed class NamespaceManager(
 
             created = created with { TopicName = topic.Path };
             var path = GetPath(created.TopicName, created.Name);
-            error = topic.TryGetSubscription(created.Name, out _) ? EntityErrors.AlreadyExists(path) : CheckForwardingTargets(created);
+            error = topic.TryGetSubscription(created.Name, out _) ? EntityErrors.AlreadyExists(path) : topic.CheckSubscriptionLimit();
+            if (error.IsSuccess)
+            {
+                error = topic.CheckFilterLimit(removed: null, rule.Value);
+            }
+
+            if (error.IsSuccess)
+            {
+                error = CheckForwardingTargets(created);
+            }
+
             if (!error.IsSuccess)
             {
                 return new BrokerResult<SubscriptionDescription>(error, null);
@@ -231,6 +247,12 @@ internal sealed class NamespaceManager(
                 return EntityErrors.AlreadyExists(GetRulePath(topic, subscription, rule.Name));
             }
 
+            var error = parent.CheckFilterLimit(removed: null, added.Value);
+            if (!error.IsSuccess)
+            {
+                return error;
+            }
+
             existing.AddRule(added.Value);
             parent.OnRuleChanged(removed: null, added.Value);
         }
@@ -258,6 +280,12 @@ internal sealed class NamespaceManager(
             {
                 Description = rule with { Name = current.Description.Name, CreatedAt = current.Description.CreatedAt },
             };
+            error = parent.CheckFilterLimit(current, updated);
+            if (!error.IsSuccess)
+            {
+                return error;
+            }
+
             existing.ReplaceRule(updated);
             parent.OnRuleChanged(current, updated);
         }
@@ -450,7 +478,8 @@ internal sealed class NamespaceManager(
 
     /// <summary>
     /// Checks that the forwarding targets in a request exist. A queue can forward to itself: a recorded update shows that the
-    /// service accepts it. Called under the lock.
+    /// service accepts it. Chains and circles of several entities are not checked here: that belongs to
+    /// https://github.com/thomhurst/Route127/issues/33. Called under the lock.
     /// </summary>
     private BrokerError CheckForwardingTargets(ReceivableDescription entity)
     {

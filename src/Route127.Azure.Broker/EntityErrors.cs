@@ -11,4 +11,8 @@ internal static class EntityErrors
 
     public static BrokerError Disabled(string path) =>
         new(BrokerErrorCode.EntityDisabled, $"The messaging entity '{path}' is currently disabled.");
+
+    /// <summary>The number of entities or filters has reached its limit.</summary>
+    public static BrokerError LimitReached(string parent, int limit, string items) =>
+        new(BrokerErrorCode.QuotaExceeded, $"{parent} already has the maximum number of {items}, {limit}.");
 }

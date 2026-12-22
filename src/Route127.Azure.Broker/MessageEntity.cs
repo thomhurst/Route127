@@ -11,9 +11,10 @@ namespace Route127.Azure.Broker;
 internal sealed class MessageEntity : IMessageEntity
 {
     // Guards the store, the waiting consumers and the state of every consumer. While it is held: no await, I/O, logging,
-    // filter evaluation, message rewriting or timer creation, and no calls to other code except the clock,
+    // filter evaluation, message rewriting or timer creation, and no calls to other code except
     // IDeliverySink.TryDeliver and IDeliverySink.OnDrained. Those two only append to an outbox, so the order on the wire is
-    // the order of the queue. See "Threads and locks" in docs/architecture.md for the order of locks.
+    // the order of the queue. The clock is read before the lock: that holds it for less time, and the clock of a test can run
+    // timer callbacks when it is read. See "Threads and locks" in docs/architecture.md for the order of locks.
     private readonly Lock _lock = new();
 
     // Nothing limits what it holds yet. The size limit of the entity and the memory budget of the broker are
@@ -83,6 +84,7 @@ internal sealed class MessageEntity : IMessageEntity
     {
         ArgumentNullException.ThrowIfNull(message);
         var error = CheckSend(options, transaction);
+        var now = EntityTimes.GetTicks(_clock);
 
         lock (_lock)
         {
@@ -93,7 +95,6 @@ internal sealed class MessageEntity : IMessageEntity
                 return new SendResult(stateError.IsSuccess ? error : stateError, 0);
             }
 
-            var now = EntityTimes.GetTicks(_clock);
             var number = _store.Add(message, now, StoredState.Ready);
             DispatchSent(now);
             return new SendResult(default, number);
@@ -115,6 +116,7 @@ internal sealed class MessageEntity : IMessageEntity
             }
         }
 
+        var enqueuedTicks = EntityTimes.GetTicks(_clock);
         lock (_lock)
         {
             var stateError = CheckCanSend();
@@ -123,7 +125,6 @@ internal sealed class MessageEntity : IMessageEntity
                 return stateError.IsSuccess ? error : stateError;
             }
 
-            var enqueuedTicks = EntityTimes.GetTicks(_clock);
             for (var i = 0; i < items.Length; i++)
             {
                 sequenceNumbers[i] = _store.Add(items[i].Message, enqueuedTicks, StoredState.Ready);
@@ -208,10 +209,11 @@ internal sealed class MessageEntity : IMessageEntity
     /// </summary>
     internal ClosedConsumers Update(EntitySettings settings)
     {
+        var now = EntityTimes.GetTicks(_clock);
         lock (_lock)
         {
             _settings = settings;
-            _times.MarkUpdated(EntityTimes.GetTicks(_clock));
+            _times.MarkUpdated(now);
 
             return settings.CanReceive ? new ClosedConsumers([], default) : RemoveConsumers(EntityErrors.Disabled(Path));
         }
@@ -262,6 +264,7 @@ internal sealed class MessageEntity : IMessageEntity
     /// </summary>
     internal bool TryUnlock(long sequenceNumber)
     {
+        var now = EntityTimes.GetTicks(_clock);
         lock (_lock)
         {
             if (!_store.TryGetState(sequenceNumber, out var state) || state != StoredState.Locked)
@@ -270,7 +273,7 @@ internal sealed class MessageEntity : IMessageEntity
             }
 
             _store.SetState(sequenceNumber, StoredState.Ready);
-            DispatchAndMarkAccessed();
+            DispatchAndMarkAccessed(now);
             return true;
         }
     }
@@ -278,6 +281,7 @@ internal sealed class MessageEntity : IMessageEntity
     /// <summary>Implements <see cref="IConsumer.UpdateCredit"/>.</summary>
     internal void UpdateCredit(Consumer consumer, uint credit, bool drain)
     {
+        var now = credit > 0 ? EntityTimes.GetTicks(_clock) : 0;
         lock (_lock)
         {
             if (consumer.IsClosed)
@@ -289,7 +293,7 @@ internal sealed class MessageEntity : IMessageEntity
             if (credit > 0)
             {
                 // A request to receive is an access, also when there is no message for it.
-                _times.MarkAccessed(EntityTimes.GetTicks(_clock));
+                _times.MarkAccessed(now);
                 Dispatch();
             }
 
@@ -306,6 +310,7 @@ internal sealed class MessageEntity : IMessageEntity
     /// <summary>Implements <see cref="IConsumer.NotifyWritable"/>.</summary>
     internal void NotifyWritable(Consumer consumer)
     {
+        var now = EntityTimes.GetTicks(_clock);
         lock (_lock)
         {
             if (consumer.IsClosed || !consumer.IsBlocked)
@@ -315,7 +320,7 @@ internal sealed class MessageEntity : IMessageEntity
 
             consumer.IsBlocked = false;
             SetCredit(consumer, consumer.Credit);
-            DispatchAndMarkAccessed();
+            DispatchAndMarkAccessed(now);
         }
     }
 
@@ -438,11 +443,11 @@ internal sealed class MessageEntity : IMessageEntity
     }
 
     /// <summary>Dispatches after a message or a consumer became available again. Called under the lock.</summary>
-    private void DispatchAndMarkAccessed()
+    private void DispatchAndMarkAccessed(long nowTicks)
     {
         if (Dispatch())
         {
-            _times.MarkAccessed(EntityTimes.GetTicks(_clock));
+            _times.MarkAccessed(nowTicks);
         }
     }
 

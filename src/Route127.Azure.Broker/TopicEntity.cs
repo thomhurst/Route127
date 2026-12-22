@@ -89,6 +89,30 @@ internal sealed class TopicEntity : IMessageEntity
     public bool TryGetSubscription(ReadOnlySpan<char> name, [NotNullWhen(true)] out Subscription? subscription) =>
         _subscriptions.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(name, out subscription);
 
+    /// <summary>Checks that there is room for one more subscription. Called under the namespace lock.</summary>
+    public BrokerError CheckSubscriptionLimit() => _subscriptions.Count < EntityLimits.SubscriptionsPerTopic
+        ? default
+        : EntityErrors.LimitReached($"The topic '{Path}'", EntityLimits.SubscriptionsPerTopic, "subscriptions");
+
+    /// <summary>Checks that there is room for the filter of a new or changed rule. Called under the namespace lock.</summary>
+    /// <param name="removed">The rule that it replaces, or null.</param>
+    /// <param name="added">The rule.</param>
+    public BrokerError CheckFilterLimit(StoredRule? removed, StoredRule added)
+    {
+        var isCorrelation = IsCorrelation(added);
+        if (removed is not null && IsCorrelation(removed) == isCorrelation)
+        {
+            return default;
+        }
+
+        // The counts change only under the namespace lock, so they can be read without the lock of the topic.
+        var (count, limit, items) = isCorrelation
+            ? (_correlationFilterCount, EntityLimits.CorrelationFiltersPerTopic, "correlation filters")
+            : (_sqlFilterCount, EntityLimits.SqlFiltersPerTopic, "SQL filters");
+
+        return count < limit ? default : EntityErrors.LimitReached($"The topic '{Path}'", limit, items);
+    }
+
     /// <summary>
     /// Adds a complete subscription, which counts as an access. The name must be free. Called under the namespace lock.
     /// </summary>
@@ -153,6 +177,7 @@ internal sealed class TopicEntity : IMessageEntity
     {
         lock (_lock)
         {
+            // The size stays 0 until the topic distributes messages: https://github.com/thomhurst/Route127/issues/21.
             return _isDeleted
                 ? null
                 : new EntityRuntimeInfo(
@@ -161,14 +186,21 @@ internal sealed class TopicEntity : IMessageEntity
         }
     }
 
+    // The service counts the filters that match everything or nothing as SQL filters.
+    private static bool IsCorrelation(StoredRule rule) => rule.Description.Filter is CorrelationFilter;
+
     private void CountFilter(StoredRule? rule, int change)
     {
-        // The service counts the filters that match everything or nothing as SQL filters.
-        if (rule?.Description.Filter is CorrelationFilter)
+        if (rule is null)
+        {
+            return;
+        }
+
+        if (IsCorrelation(rule))
         {
             _correlationFilterCount += change;
         }
-        else if (rule is not null)
+        else
         {
             _sqlFilterCount += change;
         }

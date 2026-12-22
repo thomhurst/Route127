@@ -44,6 +44,19 @@ internal sealed class EntityRegistry
     /// <summary>Whether a queue or topic has this name.</summary>
     public bool Contains(string name) => _entities.ContainsKey(name);
 
+    /// <summary>Checks that the name of a new queue or topic is free and that there is room for it. Called under the namespace lock.</summary>
+    public BrokerError CheckCanAdd(string name)
+    {
+        if (Contains(name))
+        {
+            return EntityErrors.AlreadyExists(name);
+        }
+
+        return _entities.Count < EntityLimits.EntitiesPerNamespace
+            ? default
+            : EntityErrors.LimitReached("The namespace", EntityLimits.EntitiesPerNamespace, "queues and topics");
+    }
+
     /// <summary>Finds a queue or topic by its name alone.</summary>
     /// <typeparam name="T"><see cref="MessageEntity"/> for a queue, or <see cref="TopicEntity"/>.</typeparam>
     public bool TryGet<T>(string name, [NotNullWhen(true)] out T? entity)

@@ -346,7 +346,7 @@ public class NamespaceManagerTests
         var sent = fixture.GetEntity().Enqueue(TestMessages.CreateText(), default, transaction);
 
         await Assert.That(fixture.Broker.Transactions.TryGet(owner, transaction.Id.Span, out _)).IsFalse();
-        await Assert.That(fixture.Broker.Transactions.Discharge(transaction, fail: false).Code).IsEqualTo(BrokerErrorCode.TransactionUnknown);
+        await Assert.That(fixture.Broker.Transactions.Discharge(transaction, fail: false).Code).IsEqualTo(BrokerErrorCode.NotSupported);
         await Assert.That(sent.Error.Code).IsEqualTo(BrokerErrorCode.NotSupported);
     }
 }
