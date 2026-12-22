@@ -1,3 +1,5 @@
+using Route127.Tests.Shared;
+
 namespace Route127.Amqp.Tests;
 
 public class AllocationTests
@@ -7,16 +9,7 @@ public class AllocationTests
     {
         var buffer = new byte[512];
         byte[] tag = Guid.NewGuid().ToByteArray();
-        RoundTrip(buffer, tag);
-
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 1000; i++)
-        {
-            RoundTrip(buffer, tag);
-        }
-
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        await Assert.That(allocated).IsEqualTo(0);
+        await Assert.That(Allocations.Measure(() => RoundTrip(buffer, tag))).IsEqualTo(0);
     }
 
     [Test]
@@ -24,16 +17,7 @@ public class AllocationTests
     {
         var output = new System.Buffers.ArrayBufferWriter<byte>(4096);
         byte[] tag = Guid.NewGuid().ToByteArray();
-        Write();
-
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 1000; i++)
-        {
-            Write();
-        }
-
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        await Assert.That(allocated).IsEqualTo(0);
+        await Assert.That(Allocations.Measure(Write)).IsEqualTo(0);
 
         void Write()
         {
