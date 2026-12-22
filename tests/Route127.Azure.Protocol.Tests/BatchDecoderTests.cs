@@ -170,15 +170,17 @@ public class BatchDecoderTests
 
     // The provisional target of https://github.com/thomhurst/Route127/issues/17 is the payload and 200 bytes for each message.
     [Test]
-    public async Task Allocates_little_more_than_the_messages()
+    [Arguments(1)]
+    [Arguments(10)]
+    [Arguments(100)]
+    public async Task Allocates_little_more_than_the_messages(int count)
     {
-        const int Count = 100;
         var body = Join(Wire.Bytes("00 53 75 b0 00 00 04 00"), new byte[1024]);
         var message = Join(Properties((0, Text(new string('a', 32)))), body);
-        var envelope = Join([.. Enumerable.Repeat(BatchEntry(message), Count)]);
+        var envelope = Join([.. Enumerable.Repeat(BatchEntry(message), count)]);
 
         // Measure returns the bytes of 1,000 calls.
-        var perMessage = Allocations.Measure(() => Decode(envelope)) / (1000 * Count);
+        var perMessage = Allocations.Measure(() => Decode(envelope)) / (1000 * count);
 
         await Assert.That(perMessage).IsLessThanOrEqualTo(message.Length + 200);
 

@@ -38,10 +38,32 @@ internal static class DeadLettering
     /// </remarks>
     public const string FilterException = "FilterException";
 
+    /// <summary>The reason for a message whose header and properties are too large together.</summary>
+    /// <remarks>This and the description: https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-dead-letter-queues</remarks>
+    public const string HeaderSizeExceeded = "HeaderSizeExceeded";
+
+    /// <summary>The description for a message whose header and properties are too large together.</summary>
+    public const string HeaderSizeExceededDescription = "The size quota for this stream exceeded the limit.";
+
+    /// <summary>The most bytes of the header, message annotations, properties and application properties together.</summary>
+    /// <remarks>
+    /// Provisional, see docs/compatibility.md: https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas
+    /// </remarks>
+    public const int MaxHeaderSize = 65_536;
+
     /// <summary>The description for a message that failed too often.</summary>
     /// <remarks>https://learn.microsoft.com/en-us/archive/blogs/servicebus/cross-post-abandon-with-reason</remarks>
     public static string DescribeMaxDeliveryCount(int maxDeliveryCount) =>
         string.Create(CultureInfo.InvariantCulture, $"Message could not be consumed after {maxDeliveryCount} delivery attempts.");
+
+    /// <summary>Checks whether everything before the body of a message is larger than <see cref="MaxHeaderSize"/>.</summary>
+    public static bool IsHeaderTooLarge(EncodedMessage message)
+    {
+        var sections = message.Sections;
+
+        return sections.Header.Length + sections.MessageAnnotations.Length + sections.Properties.Length
+            + sections.ApplicationProperties.Length > MaxHeaderSize;
+    }
 
     /// <summary>
     /// Adds the reason and the description to the changes of a client. Returns null when nothing changes. A null reason or

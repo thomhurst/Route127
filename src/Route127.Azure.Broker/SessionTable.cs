@@ -95,7 +95,8 @@ internal sealed class SessionTable
     public void EndDelivery(SessionMessage message) => LeaveGroup(message);
 
     /// <summary>
-    /// Removes a message in any state. Does nothing for one that never had a session: see <see cref="MessageEntity.EnqueueCopy"/>.
+    /// Removes a message in any state. Does nothing for one that is not in the table, because it goes straight to the dead-letter
+    /// subqueue: see <see cref="MessageEntity.EnqueueCopy"/> and <see cref="DeadLettering.IsHeaderTooLarge"/>.
     /// </summary>
     public void Remove(long number)
     {

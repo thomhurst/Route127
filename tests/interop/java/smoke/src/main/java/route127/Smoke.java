@@ -13,7 +13,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Sends, receives, completes, abandons and dead-letters messages. Throws when a result is wrong.
+ * Sends one message at a time and in a batch, receives, completes, abandons and dead-letters messages. Throws when a result is wrong.
  * Arguments: connection string, queue name. The queue must be empty.
  */
 public final class Smoke {
@@ -55,6 +55,16 @@ public final class Smoke {
             check("dead-letter reason", "reason", message.getDeadLetterReason());
             check("dead-letter description", "description", message.getDeadLetterErrorDescription());
             deadLetterReceiver.complete(message);
+
+            var batch = sender.createMessageBatch();
+            check("batch size limit", 262144, batch.getMaxSizeInBytes());
+            for (int i = 4; i <= 6; i++) {
+                check("added to the batch", true, batch.tryAddMessage(new ServiceBusMessage("batch " + i).setMessageId("" + i)));
+            }
+            sender.sendMessages(batch);
+            for (int i = 4; i <= 6; i++) {
+                receiver.complete(receive(receiver, "" + i, "batch " + i, 0));
+            }
 
             check("messages left", 0L, receiver.receiveMessages(1, SHORT_WAIT).stream().count());
             check("dead-lettered messages left", 0L, deadLetterReceiver.receiveMessages(1, SHORT_WAIT).stream().count());

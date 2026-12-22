@@ -122,6 +122,9 @@ public class EntityLinkResolverTests
         var standard = _fixture.OpenSender();
 
         await Assert.That(standard.Result.MaxMessageSize).IsEqualTo(262_144ul);
+        // The type has to be a long (0x81), because .NET ignores every other one.
+        await Assert.That(standard.Result.EncodedProperties.ToArray())
+            .IsEquivalentTo(EntityLinkFixture.Map(("com.microsoft:max-message-batch-size", "81 00 00 00 00 00 04 00 00")));
         await Assert.That(standard.Link.GrantedCredit).IsEqualTo(1_000u);
         await Assert.That(_fixture.OpenSender("small").Result.MaxMessageSize).IsEqualTo(3_072ul);
     }
@@ -136,6 +139,8 @@ public class EntityLinkResolverTests
         sender.Send(TestMessage.Join(Wire(TestMessage.Data)));
 
         await Assert.That(sender.Result.MaxMessageSize).IsEqualTo(3_072ul);
+        await Assert.That(sender.Result.EncodedProperties.ToArray())
+            .IsEquivalentTo(EntityLinkFixture.Map(("com.microsoft:max-message-batch-size", "81 00 00 00 00 00 00 0c 00")));
         await Assert.That(topic.Enqueued.Count).IsEqualTo(1);
     }
 

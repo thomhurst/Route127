@@ -4,7 +4,7 @@ Route127 is a family of lightweight, in-memory service bus emulators. The first 
 
 This file holds the project's requirements and working rules. Read it before starting an issue. If an issue conflicts with it, raise the conflict on the issue instead of picking one silently.
 
-**Status:** early development. A client can send single messages to a queue, and receive, complete, abandon and dead-letter them. Most other features are missing, and return `amqp:not-implemented`. The work is scoped into GitHub issues, which hold the detailed protocol and behaviour specifications. Start with the tracking issue, #1.
+**Status:** early development. A client can send messages to a queue, one at a time or in a batch, and receive, complete, abandon and dead-letter them. Most other features are missing, and return `amqp:not-implemented`. The work is scoped into GitHub issues, which hold the detailed protocol and behaviour specifications. Start with the tracking issue, #1.
 
 ## Goal
 

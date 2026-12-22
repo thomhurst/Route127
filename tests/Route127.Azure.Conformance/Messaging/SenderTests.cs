@@ -38,7 +38,7 @@ public sealed class SenderTests(Route127Session broker)
         await Assert.That(received.LockToken).IsNotEqualTo(Guid.Empty.ToString());
     }
 
-    // The original cancels one send of 300 messages. This cancels single sends (https://github.com/thomhurst/Route127/issues/17).
+    // The original cancels one send of 300 messages. This repeats the send, in case the first one is fast enough.
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Sender/SenderLiveTests.cs#L544-L561
     [Test]
     public async Task CancellingSendDoesNotBlockSubsequentSends(CancellationToken ct)
@@ -46,6 +46,7 @@ public sealed class SenderTests(Route127Session broker)
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
         await using var client = broker.CreateClient();
         var sender = client.CreateSender(scope["queue"]);
+        ServiceBusMessage[] messages = [.. Enumerable.Range(0, 300).Select(_ => new ServiceBusMessage(new byte[100]))];
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cancellation.CancelAfter(TimeSpan.FromMilliseconds(20));
 
@@ -53,7 +54,7 @@ public sealed class SenderTests(Route127Session broker)
         {
             while (true)
             {
-                await sender.SendMessageAsync(new ServiceBusMessage(), cancellation.Token);
+                await sender.SendMessagesAsync(messages, cancellation.Token);
             }
         }).Throws<TaskCanceledException>();
 

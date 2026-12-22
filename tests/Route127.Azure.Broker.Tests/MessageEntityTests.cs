@@ -131,6 +131,22 @@ public class MessageEntityTests
     }
 
     [Test]
+    public async Task Refused_batch_leaves_the_counts_the_size_and_the_next_number_unchanged()
+    {
+        var fixture = new EntityFixture();
+        fixture.Send("123");
+        var before = fixture.Entity.GetRuntimeInfo();
+        var item = new EnqueueItem(TestMessages.CreateText(), default);
+        var scheduled = item with { Options = new SendOptions { ScheduledEnqueueTime = fixture.Clock.GetUtcNow().AddHours(1) } };
+
+        var error = fixture.Entity.EnqueueBatch([item, scheduled, item], new long[3]);
+
+        await Assert.That(error.IsSuccess).IsFalse();
+        await Assert.That(fixture.Entity.GetRuntimeInfo()).IsEqualTo(before);
+        await Assert.That(fixture.Send()).IsEqualTo(2);
+    }
+
+    [Test]
     public async Task Batch_needs_room_for_all_numbers()
     {
         var fixture = new EntityFixture();

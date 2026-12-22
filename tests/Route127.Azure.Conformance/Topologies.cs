@@ -13,6 +13,7 @@ public static class Topologies
     public static Topology Queue { get; } = new()
     {
         Queues = [new("queue")],
+        Copies = 64,
     };
 
     /// <summary>One queue for a test that must wait for a lock to expire.</summary>

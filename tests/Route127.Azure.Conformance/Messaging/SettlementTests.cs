@@ -12,8 +12,7 @@ using Route127.Azure.Conformance.Harness;
 
 namespace Route127.Azure.Conformance.Messaging;
 
-// The originals send batches and look at the queue with a peek. These send single messages and receive instead, until
-// https://github.com/thomhurst/Route127/issues/17 and https://github.com/thomhurst/Route127/issues/18.
+// The originals look at the queue with a peek. These receive instead, until https://github.com/thomhurst/Route127/issues/18.
 [ClassDataSource<Route127Session>(Shared = SharedType.PerTestSession)]
 public sealed class SettlementTests(Route127Session broker)
 {

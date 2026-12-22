@@ -9,10 +9,12 @@ name=route127-java-smoke-$$
 cleanup() {
   docker rm -f "$name" >/dev/null 2>&1 || true
   docker network rm "$name" >/dev/null 2>&1 || true
+  docker rmi "$name" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
-docker build -f smoke/Dockerfile -t route127-java-smoke .
+# A tag of its own, so that runs at the same time do not use each other's image.
+docker build -f smoke/Dockerfile -t "$name" .
 docker network create "$name" >/dev/null
 docker run -d --name "$name" --network "$name" "$image" >/dev/null
 
@@ -22,7 +24,7 @@ for ((i = 0; i < 300; i++)); do
 done
 
 # SAS_KEY_VALUE is literal text, not a secret.
-if ! docker run --rm --network "$name" route127-java-smoke \
+if ! docker run --rm --network "$name" "$name" \
   "Endpoint=sb://$name:5672;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;" queue.1; then
   echo "FAILED. The log of the server:" >&2
   docker logs "$name" >&2

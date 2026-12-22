@@ -16,6 +16,8 @@ internal sealed class EntityLinkResolver(IBroker broker, TimeProvider connection
     /// <summary>How many messages a client can send before it has to wait for more credit. Our own choice.</summary>
     internal const uint SendCredit = 1_000;
 
+    private static ReadOnlySpan<byte> MaxBatchSizeProperty => "com.microsoft:max-message-batch-size"u8;
+
     private static ReadOnlySpan<byte> SessionFilter => "com.microsoft:session-filter"u8;
 
     /// <inheritdoc/>
@@ -53,12 +55,31 @@ internal sealed class EntityLinkResolver(IBroker broker, TimeProvider connection
             return Refuse(new BrokerError(BrokerErrorCode.EntityNotFound), entity.Path);
         }
 
+        var maxBytes = kilobytes * 1024;
         context.Link.GrantCredit(SendCredit);
         return new LinkAttachResult
         {
             Incoming = new IncomingEntityLink(entity, context.Link, context.Connection.ConnectionId, connectionClock, logger),
-            MaxMessageSize = (ulong)kilobytes * 1024,
+            MaxMessageSize = (ulong)maxBytes,
+            EncodedProperties = EncodeSenderProperties(maxBytes),
         };
+    }
+
+    /// <summary>Encodes the link properties that tell a sender the largest batch.</summary>
+    /// <remarks>
+    /// The value has to be a long. .NET ignores every other type and then assumes 1 MB.
+    /// https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/AmqpSender.cs#L655-L667
+    /// </remarks>
+    private static ReadOnlyMemory<byte> EncodeSenderProperties(long maxBatchSize)
+    {
+        var buffer = new byte[64];
+        var writer = new AmqpWriter(buffer);
+        var map = writer.BeginMap();
+        writer.WriteSymbol(MaxBatchSizeProperty);
+        writer.WriteInt64(maxBatchSize);
+        writer.EndMap(map, 1);
+
+        return buffer.AsMemory(0, (int)writer.BytesWritten);
     }
 
     private LinkAttachResult AttachReceiver(AttachContext context, IMessageEntity entity)

@@ -9,4 +9,12 @@
     <ProjectReference Include="../../src/Route127.Azure/Route127.Azure.csproj" />
   </ItemGroup>
 
+  <!-- The client of the raw protocol tests. -->
+  <ItemGroup>
+    <Compile Include="../Route127.Amqp.ProtocolTests/Harness/Frames.cs" LinkBase="Protocol" />
+    <Compile Include="../Route127.Amqp.ProtocolTests/Harness/ProtocolClient.cs" LinkBase="Protocol" />
+    <Compile Include="../Route127.Amqp.ProtocolTests/Harness/ServerFrames.cs" LinkBase="Protocol" />
+    <Compile Include="../Route127.Amqp.ProtocolTests/Smoke/TcpTransport.cs" LinkBase="Protocol" />
+  </ItemGroup>
+
 </Project>
