@@ -66,8 +66,9 @@ def test_send_receive_and_complete():
             receiver.complete_message(received)
 
             # Peek also returns locked messages. Up to 7.14.3 the client does not wait until a message is settled.
+            # Without a sequence number, peek starts after the last received message and would never return that one.
             deadline = time.monotonic() + 10
-            while receiver.peek_messages():
+            while receiver.peek_messages(sequence_number=1):
                 assert time.monotonic() < deadline, "the queue still has a message"
                 time.sleep(0.1)
 

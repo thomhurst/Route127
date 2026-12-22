@@ -36,6 +36,10 @@ other_settings=${delimited/";UseDevelopmentEmulator=true;"/;}
 if [[ $other_settings == "$delimited" ]] || grep -qi usedevelopmentemulator <<<"$other_settings"; then
   fail "the connection string must contain UseDevelopmentEmulator=true, and only once"
 fi
+# An SDK could ignore the flag. Every Azure cloud has its namespaces under a domain that starts with "servicebus".
+if grep -qi '\.servicebus\.' <<<"$connection_string"; then
+  fail "the connection string must not name a host of Azure Service Bus"
+fi
 
 # Prints the lines of languages.txt as: directory|name|versions|expected number of scenarios
 languages() {
@@ -61,7 +65,8 @@ if (($# == 0)); then
 fi
 selected=()
 for language in "$@"; do
-  entry=$(languages | grep "^$language|") || fail "languages.txt has no language with the directory: $language"
+  entry=$(languages | awk -F '|' -v directory="$language" '$1 == directory')
+  [[ -n $entry ]] || fail "languages.txt has no language with the directory: $language"
   IFS='|' read -r _ name versions expected <<<"$entry"
   [[ -n $versions && $expected =~ ^[1-9][0-9]*$ ]] || fail "languages.txt: the entry of $language is not valid"
   for version in $versions; do

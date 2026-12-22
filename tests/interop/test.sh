@@ -150,11 +150,17 @@ run "$work/run.sh" 1 "$connection_string"
 expect_output "FAILED: scenarios.md: scenario 1 needs 'runs' or 'not run: <reason>' under 'Fake unknown'"
 run "$work/run.sh" 1 "$connection_string" other
 expect_output 'FAILED: languages.txt has no language with the directory: other'
+run "$work/run.sh" 1 "$connection_string" 'f.ke'
+expect_output 'FAILED: languages.txt has no language with the directory: f.ke'
 echo "passed: a language or a version without an entry"
 
 language good 2
 for flags in '' ';UseDevelopmentEmulator=true;UseDevelopmentEmulator=false' ';UseDevelopmentEmulator=true; usedevelopmentemulator = false'; do
   run "$work/run.sh" 1 "Endpoint=sb://example.invalid;SharedAccessKeyName=a;SharedAccessKey=b$flags"
   expect_output 'must contain UseDevelopmentEmulator=true'
+done
+for host in example.servicebus.windows.net Example.ServiceBus.Windows.Net:5672/ example.servicebus.windows.net. example.servicebus.chinacloudapi.cn; do
+  run "$work/run.sh" 1 "Endpoint=sb://$host;SharedAccessKeyName=a;SharedAccessKey=b;UseDevelopmentEmulator=true"
+  expect_output 'must not name a host of Azure Service Bus'
 done
 echo "passed: connection strings that could reach a real namespace"

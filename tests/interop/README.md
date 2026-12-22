@@ -16,7 +16,7 @@ The Java SDK is different: [java](java/README.md) builds and runs Microsoft's ow
 
 To run only some languages, add the names of their directories, for example `python`.
 
-`SAS_KEY_VALUE` is literal text, not a secret. The runner refuses a connection string that does not contain `UseDevelopmentEmulator=true` exactly once, so it cannot reach a real namespace.
+`SAS_KEY_VALUE` is literal text, not a secret. To keep the tests away from real namespaces, the runner refuses a connection string that does not contain `UseDevelopmentEmulator=true` exactly once, or that names a host with `.servicebus.` in it, such as `example.servicebus.windows.net`.
 
 | Option | Meaning | Default |
 |---|---|---|
@@ -48,7 +48,7 @@ If you adapt an existing test, name the source as [THIRD-PARTY-NOTICES.md](../..
    scenario <number>: passed
    ```
 
-   Print one `scenario` line for each test, as soon as it ends. Any other word than `passed` is a failure. A scenario with several tests passes when all of them pass.
+   Print one `scenario` line for each test, as soon as it ends. Any other word than `passed` is a failure. A scenario with several tests passes when all of them pass. The runner reads the whole output, so no other line may start with `scenario <number>: `.
 3. Add its entities to `Config.json`, and its columns to `scenarios.md`.
 4. Add one line to `languages.txt`, and the name of the directory to the matrix in `.github/workflows/interop.yml`.
 
