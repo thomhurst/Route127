@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 namespace Route127.Amqp.Server.Links;
 
 /// <summary>A delivery that one side still has to settle.</summary>
-internal readonly struct TrackedDelivery
+internal struct TrackedDelivery
 {
     private readonly TagBytes _tag;
     private readonly byte _tagLength;
@@ -18,10 +18,13 @@ internal readonly struct TrackedDelivery
         tag.CopyTo(_tag);
     }
 
-    public Link Link { get; }
+    public readonly Link Link { get; }
+
+    /// <summary>Whether the client has given its outcome. The delivery stays here until one side settles it.</summary>
+    public bool HasOutcome { get; set; }
 
     [UnscopedRef]
-    public ReadOnlySpan<byte> Tag => ((ReadOnlySpan<byte>)_tag)[.._tagLength];
+    public readonly ReadOnlySpan<byte> Tag => ((ReadOnlySpan<byte>)_tag)[.._tagLength];
 
     [InlineArray(ConnectionOutbox.MaxTagLength)]
     private struct TagBytes
@@ -55,7 +58,28 @@ internal sealed class DeliveryTracker
         link.TrackedDeliveries++;
     }
 
-    public bool TryGet(uint id, out TrackedDelivery delivery) => _deliveries.TryGetValue(id, out delivery);
+    /// <summary>
+    /// Notes that the client has given its outcome for a delivery, and removes the delivery if the client has settled it.
+    /// Returns false when the delivery is not here or already had an outcome, so that each one is handled once.
+    /// </summary>
+    public bool TryTakeOutcome(uint id, bool settled, out TrackedDelivery delivery)
+    {
+        ref var entry = ref CollectionsMarshal.GetValueRefOrNullRef(_deliveries, id);
+        if (Unsafe.IsNullRef(ref entry))
+        {
+            delivery = default;
+            return false;
+        }
+
+        delivery = entry;
+        entry.HasOutcome = true;
+        if (settled)
+        {
+            Remove(id, delivery.Link);
+        }
+
+        return !delivery.HasOutcome;
+    }
 
     /// <summary>Removes a delivery if it belongs to the link. Returns whether it did.</summary>
     public bool Remove(uint id, Link link)

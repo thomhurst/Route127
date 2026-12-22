@@ -211,8 +211,9 @@ public interface IOutgoingLink
 
     /// <summary>Handles the client's outcome for one delivery.</summary>
     /// <remarks>
-    /// Called by the read loop, once per delivery. The spans are valid only during the call. Answer with
-    /// <see cref="IAmqpLink.Settle"/>, now or later, because most clients wait for it.
+    /// Called by the read loop, once per delivery. When the client sends another outcome later, the first one counts. The
+    /// spans are valid only during the call. Answer with <see cref="IAmqpLink.Settle"/>, now or later, because most clients
+    /// wait for it.
     /// </remarks>
     void OnDisposition(uint deliveryId, ReadOnlySpan<byte> deliveryTag, in DeliveryOutcome outcome);
 

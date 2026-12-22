@@ -148,14 +148,10 @@ internal sealed class LinkRegistry(AmqpSession session, ILinkEndpointResolver re
         TrackedDelivery delivery;
         lock (Session.Outbox.Lock)
         {
-            if (!deliveries.TryGet(deliveryId, out delivery))
+            // A client can repeat an outcome while the endpoint has not settled the delivery. Only the first one counts.
+            if (!deliveries.TryTakeOutcome(deliveryId, disposition.Settled, out delivery))
             {
                 return;
-            }
-
-            if (disposition.Settled)
-            {
-                deliveries.Remove(deliveryId, delivery.Link);
             }
         }
 

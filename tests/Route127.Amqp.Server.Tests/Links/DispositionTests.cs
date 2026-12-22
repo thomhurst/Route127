@@ -29,6 +29,43 @@ public class DispositionTests
         await Assert.That(feed.Dispositions.Count).IsEqualTo(1);
     }
 
+    [Test]
+    public async Task An_outcome_reaches_the_endpoint_once_while_it_has_not_settled()
+    {
+        var (server, feed) = await SendAsync("a", "b", "c");
+        feed.SettlesAtOnce = false;
+
+        // A repeated disposition, one that overlaps, a different outcome and a range that is larger than the tracker.
+        await server.SendAsync(
+            Frames.Disposition(0, 1, AcceptedState),
+            Frames.Disposition(0, 1, AcceptedState),
+            Frames.Disposition(1, 2, AcceptedState),
+            Frames.Disposition(0, null, Convert.FromHexString(Released)),
+            Frames.Disposition(0, uint.MaxValue, AcceptedState));
+        await server.ExpectNothingElseAsync();
+        await Assert.That(string.Join(' ', feed.Dispositions.Select(item => $"{item.DeliveryId}:{item.Outcome.Kind}"))).IsEqualTo("0:Accepted 1:Accepted 2:Accepted");
+
+        // The endpoint can still settle, and the client gets its reply.
+        feed.Link.Settle(0, new DeliveryOutcome { Kind = OutcomeKind.Accepted });
+        var reply = (await server.Received.ReadAsync(AmqpDescriptor.Disposition)).Disposition();
+        await Assert.That(reply).IsEqualTo(new DispositionFields(false, 0, 0, true, Accepted));
+    }
+
+    [Test]
+    public async Task A_client_can_settle_after_its_outcome_without_a_second_call()
+    {
+        var (server, feed) = await SendAsync("a");
+        feed.SettlesAtOnce = false;
+
+        await server.SendAsync(Frames.Disposition(0, null, AcceptedState), Frames.Disposition(0, null, AcceptedState, settled: true));
+        await server.ExpectNothingElseAsync();
+        await Assert.That(feed.Dispositions.Count).IsEqualTo(1);
+
+        // The client has forgotten the delivery, so it gets no reply.
+        feed.Link.Settle(0, new DeliveryOutcome { Kind = OutcomeKind.Accepted });
+        await server.ExpectNothingElseAsync();
+    }
+
     // Python up to 7.14.3 settles first and expects no reply.
     [Test]
     public async Task A_settled_disposition_reaches_the_endpoint_and_gets_no_reply()
