@@ -79,7 +79,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Publish the AMQP tests with Native AOT | `dotnet publish tests/Route127.Amqp.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true` |
 | Build the Docker image | `docker build -f docker/Dockerfile -t route127-azure:local .` |
 | Test the Docker image | `docker/test.sh` |
-| Measure the Docker image, on Linux | `docker/measure.sh` |
+| Measure the Docker image | `dotnet run --project bench/Footprint -c Release -- measure --image route127-azure:local --output results/footprint.json` |
 | Run the conformance tests, after building the image | `dotnet run --project tests/Route127.Azure.Conformance -c Release` |
 | Build the documentation site, with Node.js 24 | `npm --prefix website ci`, then `npm --prefix website run build` |
 

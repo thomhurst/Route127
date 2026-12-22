@@ -1,4 +1,5 @@
 # Build from the repository root: docker build -f docker/Dockerfile -t route127-azure:local .
+# docker/build.sh does the same, and also fills the label for the .NET version.
 FROM mcr.microsoft.com/dotnet/sdk:11.0-resolute-aot AS build
 WORKDIR /source
 
@@ -18,14 +19,22 @@ RUN dotnet restore src/Route127.Azure.Server
 COPY .editorconfig ./
 COPY src/ src/
 RUN dotnet publish src/Route127.Azure.Server -c Release --no-restore -o /publish
+# Keeps the label route127.gc-mode below true.
+RUN test "$(dotnet msbuild src/Route127.Azure.Server -p:Configuration=Release -getProperty:ServerGarbageCollection)" = true \
+  && test "$(dotnet msbuild src/Route127.Azure.Server -p:Configuration=Release -getProperty:ConcurrentGarbageCollection)" != false \
+  || { echo "The garbage collector settings changed. Update the label route127.gc-mode in docker/Dockerfile." >&2; exit 1; }
 
 # The base image runs as the non-root user 1654.
 FROM mcr.microsoft.com/dotnet/runtime-deps:11.0-resolute-chiseled
 WORKDIR /app
 COPY --from=build /publish/route127-azure ./
 
-# Limits glibc to one memory pool. docker/measure.sh shows the effect on idle memory.
+# Limits glibc to one memory pool. bench/Footprint shows the effect on idle memory.
 ENV GLIBC_TUNABLES=glibc.malloc.arena_max=1
+
+# Facts for the result files of bench/, which cannot be read from a Native AOT executable.
+ARG DOTNET_VERSION
+LABEL route127.dotnet-version="$DOTNET_VERSION" route127.gc-mode="server, concurrent"
 
 EXPOSE 5672 5300
 HEALTHCHECK --interval=30s --timeout=3s --start-period=30s --start-interval=500ms CMD ["/app/route127-azure", "healthcheck"]

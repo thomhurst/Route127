@@ -66,7 +66,7 @@ The container runs as a non-root user and needs no writable file system or capab
 
 On x64 the image needs a CPU that supports x86-64-v2, which .NET 11 requires. A very old CPU, or a virtual machine that hides newer instructions from its guest, cannot run it.
 
-`docker/test.sh` tests the image, and `docker/measure.sh` measures its size, start-up time and idle memory on Linux.
+`docker/test.sh` tests the image, and [`bench/Footprint`](bench/README.md#footprint) measures its size, start-up time and memory.
 
 ## Contributing
 

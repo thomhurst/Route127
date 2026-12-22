@@ -42,23 +42,12 @@ jobs:
 
       - name: Build the tools
         run: |
-          for project in bench/Micro bench/Load bench/Footprint tests/Route127.Bench.SampleServer; do
+          for project in bench/Micro bench/Load bench/Footprint; do
             dotnet build "$project" -c Release
           done
 
       - name: Build the server image
-        run: |
-          if [ -f docker/Dockerfile ]; then
-            gc=$(dotnet msbuild src/Route127.Azure.Server -getProperty:ServerGarbageCollection)
-            docker build -f docker/Dockerfile -t route127-azure:local \
-              --label "route127.gc-mode=$([ "$gc" = true ] && echo server || echo workstation)" .
-            echo "IMAGE=route127-azure:local" >> "$GITHUB_ENV"
-          else
-            # Shows that the tools work. The result files name this image, so nobody can mistake it for Route127.
-            echo "::warning::There is no server image yet. The footprint and load results are for the sample server."
-            docker build -t route127-bench-sample:local tests/Route127.Bench.SampleServer/bin/Release/net11.0
-            echo "IMAGE=route127-bench-sample:local" >> "$GITHUB_ENV"
-          fi
+        run: docker/build.sh route127-azure:local
 
       - name: Micro benchmarks
         # A benchmark process that hangs must not cost the results of the later steps.
@@ -70,7 +59,7 @@ jobs:
         run: |
           set -o pipefail
           dotnet run --project bench/Footprint -c Release --no-build -- measure \
-            --image "$IMAGE" --server-config bench/Config.json --output results/footprint.json | tee -a "$GITHUB_STEP_SUMMARY"
+            --image route127-azure:local --server-config bench/Config.json --output results/footprint.json | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Load
         if: ${{ !cancelled() }}
@@ -81,7 +70,7 @@ jobs:
           for preset in "${presets[@]}"; do
             code=0
             dotnet run --project bench/Load -c Release --no-build -- throughput \
-              --image "$IMAGE" --server-config bench/Config.json --preset "$preset" --duration "$DURATION" \
+              --image route127-azure:local --server-config bench/Config.json --preset "$preset" --duration "$DURATION" \
               --output "results/throughput-$preset.json" | tee -a "$GITHUB_STEP_SUMMARY" || code=$?
             if [ "$code" -eq 3 ]; then
               echo "::warning::The server does not support the preset $preset yet."

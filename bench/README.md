@@ -9,10 +9,14 @@ Tools that measure the speed, start time, memory and size of Route127. They meas
 | `Footprint` | Binary size, image size, start time and memory |
 | `Common` | The result format, the comparison and the Docker code that the tools share |
 
-You need the .NET SDK from `global.json`. `Load --image` and `Footprint` also need Docker, on Linux or macOS. Run every command from the repository root.
+You need the .NET SDK from `global.json`. `Load --image` and `Footprint` also need Docker, on Linux or macOS. Run every command from the repository root. Build the server image first:
+
+```shell
+docker/build.sh route127-azure:local
+```
 
 > [!NOTE]
-> Route127 has no server image and no broker yet. Until it does, only `Micro` measures anything real. To try the other tools, build the sample image:
+> Route127 has no broker yet. Until it does, `Footprint` gives `null` for the rows that need AMQP, and `Load` ends with exit code 3. To try them, build the sample image:
 >
 > ```shell
 > dotnet build tests/Route127.Bench.SampleServer -c Release
@@ -73,7 +77,7 @@ With 64 clients and large messages, lower `--in-flight`. Up to twice `clients ×
 
 ### When a run fails
 
-Every run receives everything it sends, also when it measures only sending. The exit code is 1 when an accepted message is lost or arrives twice, when an operation fails, or when the run ends before it measured the number of `--messages`. The result file then has a `failure`, and `compare` refuses it. The exit code is 3 when the server does not support the preset or does not have its queue or topic.
+Every run receives everything it sends, also when it measures only sending. The exit code is 1 when an accepted message is lost or arrives twice, when an operation fails, or when the run ends before it measured the number of `--messages`. The result file then has a `failure`, and `compare` refuses it. The exit code is 3 when the server does not speak AMQP, does not support the preset or does not have its queue or topic.
 
 A message that comes back after its lock expires is only noticed while the run lasts. To check that completed messages stay completed, run for longer than the lock duration, which is one minute in `Config.json`.
 
@@ -102,7 +106,7 @@ Start time is measured to `/health` because the server does not speak AMQP yet. 
 
 Each run writes one JSON file, with a `schemaVersion`. Keep the files out of the repository.
 
-`serverMode` says how the measured code ran: `container-native-aot`, `container-jit`, `in-process-jit`, `in-process-native-aot` or `external`. `environment` describes the machine, the image and the limits. A fact that could not be found is `null`. These two cannot be read from a Native AOT executable, so the image must have a label, or the command an option:
+`serverMode` says how the measured code ran: `container-native-aot`, `container-jit`, `in-process-jit`, `in-process-native-aot` or `external`. `environment` describes the machine, the image and the limits. A fact that could not be found is `null`. These two cannot be read from a Native AOT executable, so they come from a label of the image or an option of the command. `docker/build.sh` sets both labels. A plain `docker build` leaves the .NET version empty, which gives `null`:
 
 | Fact | Image label | Option |
 |---|---|---|

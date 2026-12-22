@@ -93,9 +93,13 @@ public static class Docker
             root.GetProperty("Id").GetString()!,
             [.. ReadList(config, "Entrypoint"), .. ReadList(config, "Cmd")],
             config.TryGetProperty("WorkingDir", out var directory) ? directory.GetString() : null,
-            labels.GetValueOrDefault(DotnetVersionLabel) ?? environment.GetValueOrDefault("DOTNET_VERSION"),
-            labels.GetValueOrDefault(GcModeLabel));
+            ReadLabel(labels, DotnetVersionLabel) ?? environment.GetValueOrDefault("DOTNET_VERSION"),
+            ReadLabel(labels, GcModeLabel));
     }
+
+    /// <summary>A label is empty when the image was built without the argument that sets it.</summary>
+    private static string? ReadLabel(Dictionary<string, string> labels, string name) =>
+        labels.GetValueOrDefault(name) is { Length: > 0 } value ? value : null;
 
     /// <summary>Removes containers, and ignores the ones that do not exist.</summary>
     public static async Task RemoveContainersAsync(params string[] names) =>

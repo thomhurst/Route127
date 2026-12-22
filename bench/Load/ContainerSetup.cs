@@ -14,6 +14,8 @@ internal static class ContainerSetup
 
     private const string ServerHost = "route127";
 
+    private const int AmqpPort = 5672;
+
     public static async Task<BenchResult> RunAsync(ServerContainer server, LoadOptions options, CancellationToken cancellationToken)
     {
         var name = Docker.NewName("server");
@@ -65,6 +67,11 @@ internal static class ContainerSetup
         CancellationToken cancellationToken)
     {
         HealthProbe.WaitUntilReady(host, HealthProbe.DefaultPort, TimeSpan.FromSeconds(30), cancellationToken);
+        if (!await AmqpHeader.IsAnsweredAsync(host, AmqpPort, cancellationToken))
+        {
+            throw new UnsupportedTargetException($"The server does not support the preset {options.Preset}: nothing speaks AMQP on port {AmqpPort}.");
+        }
+
         return await LoadResult.RunAsync(
             new SdkTarget($"Endpoint=sb://{host};SharedAccessKeyName=bench;SharedAccessKey=bench;UseDevelopmentEmulator=true"),
             options,

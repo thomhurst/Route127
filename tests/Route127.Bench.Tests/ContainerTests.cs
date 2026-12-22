@@ -76,6 +76,27 @@ public class ContainerTests
     }
 
     [Test]
+    public async Task An_empty_label_counts_as_a_missing_one()
+    {
+        var image = $"route127-bench-labels:{Guid.NewGuid():N}";
+        await Docker.RunAsync(
+            ["build", "--quiet", "--tag", image, "--label", $"{Docker.DotnetVersionLabel}=", "--label", $"{Docker.GcModeLabel}=", AppContext.BaseDirectory],
+            CancellationToken.None);
+        try
+        {
+            var facts = await Docker.InspectImageAsync(image, CancellationToken.None);
+
+            // The base image sets the variable DOTNET_VERSION, which is the fallback.
+            await Assert.That(facts.DotnetVersion).StartsWith("11.0.");
+            await Assert.That(facts.GcMode).IsNull();
+        }
+        finally
+        {
+            await Docker.RunAsync(["image", "rm", image], CancellationToken.None);
+        }
+    }
+
+    [Test]
     public async Task Load_runs_the_client_in_a_second_container()
     {
         var result = await RunToolAsync(
@@ -86,6 +107,16 @@ public class ContainerTests
         await Assert.That(result.MemorySamples![0].ServerRssBytes!.Value).IsGreaterThan(0);
         await Assert.That(result.MemorySamples![0].ServerCgroupBytes!.Value).IsGreaterThan(0);
         await AssertCompleteAsync(result.Environment);
+    }
+
+    [Test]
+    public async Task Load_says_that_a_server_without_AMQP_is_not_supported()
+    {
+        var exception = await Assert.That(() => RunToolAsync(
+            "Load", "throughput", "--image", Image, "--preset", "send-single", "--duration", "1", "--warm-up", "0",
+            "--server-env", "SAMPLE_AMQP=false")).Throws<InvalidOperationException>();
+
+        await Assert.That(exception!.Message).Contains("exit code 3").And.Contains("nothing speaks AMQP");
     }
 
     private static async Task AssertCompleteAsync(EnvironmentFacts facts)
