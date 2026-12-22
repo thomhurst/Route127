@@ -23,7 +23,7 @@ internal static class ArchitectureRules
 
     /// <summary>
     /// Returns the uses of the console, environment variables, process exit and signals, and the static fields that can
-    /// change. Returns nothing for an executable, because those belong there.
+    /// change or that hold a collection that can change. Returns nothing for an executable, because those belong there.
     /// </summary>
     public static string[] FindProcessAccessAndStaticState(Stream assembly)
     {
@@ -50,8 +50,8 @@ internal static class ArchitectureRules
         {
             var field = metadata.GetFieldDefinition(handle);
             if (!field.Attributes.HasFlag(FieldAttributes.Static)
-                || field.Attributes.HasFlag(FieldAttributes.InitOnly)
-                || field.Attributes.HasFlag(FieldAttributes.Literal))
+                || field.Attributes.HasFlag(FieldAttributes.Literal)
+                || (field.Attributes.HasFlag(FieldAttributes.InitOnly) && !HoldsMutableCollection(metadata, field)))
             {
                 continue;
             }
@@ -66,6 +66,46 @@ internal static class ArchitectureRules
                 yield return $"static field {type}.{name}";
             }
         }
+    }
+
+    /// <summary>
+    /// Whether the declared type of the field is a collection that can change. Read-only interfaces and frozen or immutable
+    /// collections are allowed. So are arrays, because constant tables use them.
+    /// </summary>
+    private static bool HoldsMutableCollection(MetadataReader metadata, FieldDefinition field)
+    {
+        var signature = metadata.GetBlobReader(field.Signature);
+        signature.ReadSignatureHeader();
+        var code = signature.ReadSignatureTypeCode();
+        if (code == SignatureTypeCode.GenericTypeInstance)
+        {
+            code = signature.ReadSignatureTypeCode();
+        }
+
+        if (code != SignatureTypeCode.TypeHandle)
+        {
+            return false;
+        }
+
+        var handle = signature.ReadTypeHandle();
+        if (handle.Kind != HandleKind.TypeReference)
+        {
+            return false;
+        }
+
+        var type = metadata.GetTypeReference((TypeReferenceHandle)handle);
+        var name = metadata.GetString(type.Name);
+
+        return metadata.GetString(type.Namespace) switch
+        {
+            "System.Collections.Concurrent" => true,
+            "System.Collections" or "System.Collections.Generic" =>
+                !name.StartsWith("IReadOnly", StringComparison.Ordinal)
+                && !name.StartsWith("IEnumerable", StringComparison.Ordinal)
+                && !name.StartsWith("KeyValuePair", StringComparison.Ordinal)
+                && !name.Contains("Comparer", StringComparison.Ordinal),
+            _ => false,
+        };
     }
 
     private static IEnumerable<(string Type, string Name)> GetReferencedMembers(MetadataReader metadata) =>

@@ -104,8 +104,8 @@ public interface IMessageEntity
     /// <param name="fromSequenceNumber">The first number to include.</param>
     /// <param name="sessionId">Only messages of this session, or null for all.</param>
     /// <param name="destination">Receives the messages. Its length is the largest number to return.</param>
-    /// <returns>The number of messages written.</returns>
-    int Peek(long fromSequenceNumber, string? sessionId, Span<OutgoingDelivery> destination);
+    /// <returns>The number of messages written. Zero is success: no message matches.</returns>
+    BrokerResult<int> Peek(long fromSequenceNumber, string? sessionId, Span<OutgoingDelivery> destination);
 
     /// <summary>Receives deferred messages by number.</summary>
     /// <remarks>Called on any thread. Keeps neither span.</remarks>

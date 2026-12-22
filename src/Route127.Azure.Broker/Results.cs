@@ -85,17 +85,23 @@ public readonly record struct BrokerError(BrokerErrorCode Code, string? Detail =
 
 /// <summary>The result of an operation that returns a value.</summary>
 /// <typeparam name="T">
-/// The type of the value. When it is nullable, null can be a successful value, and <see cref="IsSuccess"/> says only that
-/// the operation succeeded.
+/// The type of the value. It cannot be nullable, because a successful result always has a value. An operation for which
+/// null is a successful answer has its own result type, such as <see cref="SessionStateResult"/>.
 /// </typeparam>
 /// <param name="Error">The reason of a failure, or the default value for success.</param>
 /// <param name="Value">The value. Meaningful only for success.</param>
 public readonly record struct BrokerResult<T>(BrokerError Error, T? Value)
+    where T : notnull
 {
     /// <summary>Whether the operation succeeded, so that <see cref="Value"/> can be used.</summary>
     [MemberNotNullWhen(true, nameof(Value))]
     public bool IsSuccess => Error.IsSuccess;
 }
+
+/// <summary>The result of reading the state of a session.</summary>
+/// <param name="Error">The reason of a failure, or the default value for success.</param>
+/// <param name="State">The state. Null after success means that the session has none, which differs from empty.</param>
+public readonly record struct SessionStateResult(BrokerError Error, ReadOnlyMemory<byte>? State);
 
 /// <summary>The result of sending one message.</summary>
 /// <param name="Error">The reason of a failure, or the default value for success.</param>

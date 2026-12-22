@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Runtime.InteropServices;
 using Route127.Tests.Shared;
 
@@ -32,6 +34,8 @@ public class ArchitectureRulesTests
         await Assert.That(found.Where(item => item.Contains(nameof(Breaches), StringComparison.Ordinal))).IsEquivalentTo(
         [
             "static field Breaches._counter", "static field Breaches.<Property>k__BackingField", "static field Breaches.Event",
+            "static field Breaches.ReadOnlyDictionaryField", "static field Breaches.ReadOnlyQueueField",
+            "static field Breaches.<ReadOnlyListProperty>k__BackingField",
         ]);
     }
 
@@ -63,6 +67,18 @@ public class ArchitectureRulesTests
 
         public static readonly int ReadOnlyField = 2;
 
+        public static readonly Dictionary<string, int> ReadOnlyDictionaryField = [];
+
+        public static readonly ConcurrentQueue<int> ReadOnlyQueueField = new();
+
+        public static readonly FrozenSet<string> FrozenField = FrozenSet<string>.Empty;
+
+        public static readonly IReadOnlyList<int> ReadOnlyInterfaceField = [1];
+
+        public static readonly IEqualityComparer<string> ComparerField = StringComparer.Ordinal;
+
+        public static readonly int[] ArrayField = [1];
+
         private static int _counter;
 
         public static event Action? Event;
@@ -70,6 +86,8 @@ public class ArchitectureRulesTests
         public static int Property { get; set; }
 
         public static int ReadOnlyProperty { get; } = 3;
+
+        public static List<int> ReadOnlyListProperty { get; } = [];
 
         public static Func<int, int> CachedLambda => value => value + 1;
 

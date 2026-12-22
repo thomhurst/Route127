@@ -37,11 +37,13 @@ public class ResultTests
     }
 
     [Test]
-    public async Task Null_can_be_a_successful_value_of_a_nullable_type()
+    public async Task Successful_session_state_tells_null_from_empty()
     {
-        var result = new BrokerResult<ReadOnlyMemory<byte>?>(default, null);
+        var none = new SessionStateResult(default, null);
+        var empty = new SessionStateResult(default, ReadOnlyMemory<byte>.Empty);
 
-        await Assert.That(result.IsSuccess).IsTrue();
-        await Assert.That(result.Value.HasValue).IsFalse();
+        await Assert.That(none.Error.IsSuccess).IsTrue();
+        await Assert.That(none.State.HasValue).IsFalse();
+        await Assert.That(empty.State.HasValue).IsTrue();
     }
 }

@@ -29,7 +29,7 @@ public interface ISessionManager
 
     /// <summary>Returns the state of a session. A successful null means that it has none, which differs from empty.</summary>
     /// <remarks>Called on any thread. Does not block. The returned memory is never modified.</remarks>
-    BrokerResult<ReadOnlyMemory<byte>?> GetState(string sessionId, ISessionLock? holder = null);
+    SessionStateResult GetState(string sessionId, ISessionLock? holder = null);
 
     /// <summary>Replaces the state of a session. Null clears it.</summary>
     /// <remarks>Called on any thread. Does not block. Copies the bytes before it returns.</remarks>
@@ -40,7 +40,7 @@ public interface ISessionManager
     /// <param name="stateUpdatedAfter">Only sessions whose state changed after this time, or null for all active sessions.</param>
     /// <param name="skip">The number of sessions to leave out at the start.</param>
     /// <param name="top">The largest number to return.</param>
-    IReadOnlyList<string> List(DateTimeOffset? stateUpdatedAfter, int skip, int top);
+    BrokerResult<IReadOnlyList<string>> List(DateTimeOffset? stateUpdatedAfter, int skip, int top);
 }
 
 /// <summary>The lock that one receiver has on a session. Implemented by the broker and held by the protocol layer.</summary>

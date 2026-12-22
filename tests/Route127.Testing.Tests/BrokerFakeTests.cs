@@ -142,13 +142,14 @@ public class BrokerFakeTests
             entity.AddConsumer(new RecordingDeliverySink(), default).Error,
             entity.Settle(Guid.NewGuid(), new Settlement(SettlementKind.Complete)),
             entity.RenewLock(Guid.NewGuid()).Error,
+            entity.Peek(1, null, new OutgoingDelivery[1]).Error,
             entity.ReceiveBySequenceNumber([1], ReceiveMode.PeekLock, null, new OutgoingDelivery[1]).Error,
             entity.DeleteMessages(1, default, null).Error,
         ];
 
         await Assert.That(errors.Distinct()).IsEquivalentTo([Busy]);
         await Assert.That(entity.Enqueued.Count + entity.EnqueuedTransfers.Count + entity.Cancellations.Count + entity.Consumers.Count
-            + entity.Settlements.Count + entity.Renewals.Count + entity.Receives.Count + entity.Deletions.Count).IsEqualTo(0);
+            + entity.Settlements.Count + entity.Renewals.Count + entity.Peeks.Count + entity.Receives.Count + entity.Deletions.Count).IsEqualTo(0);
     }
 
     [Test]
@@ -161,7 +162,7 @@ public class BrokerFakeTests
         };
         var destination = new OutgoingDelivery[2];
 
-        await Assert.That(entity.Peek(1, "session", destination)).IsEqualTo(2);
+        await Assert.That(entity.Peek(1, "session", destination).Value).IsEqualTo(2);
         await Assert.That(destination[1].SequenceNumber).IsEqualTo(2);
         await Assert.That(entity.Peeks.Single()).IsEqualTo(new RecordedPeek(1, "session", 2));
         await Assert.That(entity.ReceiveBySequenceNumber([1], ReceiveMode.PeekLock, null, destination).Value).IsEqualTo(1);
@@ -251,11 +252,11 @@ public class BrokerFakeTests
         var cleared = sessions.GetState("a");
 
         await Assert.That(withoutLock.Code).IsEqualTo(BrokerErrorCode.SessionLockLost);
-        await Assert.That(initial.IsSuccess).IsTrue();
-        await Assert.That(initial.Value.HasValue).IsFalse();
-        await Assert.That(empty.Value.HasValue).IsTrue();
-        await Assert.That(cleared.Value.HasValue).IsFalse();
-        await Assert.That(sessions.List(null, 0, 10)).IsEquivalentTo(["a"]);
+        await Assert.That(initial.Error.IsSuccess).IsTrue();
+        await Assert.That(initial.State.HasValue).IsFalse();
+        await Assert.That(empty.State.HasValue).IsTrue();
+        await Assert.That(cleared.State.HasValue).IsFalse();
+        await Assert.That(sessions.List(null, 0, 10).Value!).IsEquivalentTo(["a"]);
     }
 
     [Test]

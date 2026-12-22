@@ -165,11 +165,16 @@ public sealed class FakeMessageEntity(string path, EntityKind kind = EntityKind.
         return new BrokerResult<DateTimeOffset>(default, LockedUntil);
     }
 
-    public int Peek(long fromSequenceNumber, string? sessionId, Span<OutgoingDelivery> destination)
+    public BrokerResult<int> Peek(long fromSequenceNumber, string? sessionId, Span<OutgoingDelivery> destination)
     {
+        if (!Error.IsSuccess)
+        {
+            return new BrokerResult<int>(Error, 0);
+        }
+
         _peeks.Add(new RecordedPeek(fromSequenceNumber, sessionId, destination.Length));
 
-        return CopyStoredMessages(destination);
+        return new BrokerResult<int>(default, CopyStoredMessages(destination));
     }
 
     public BrokerResult<int> ReceiveBySequenceNumber(

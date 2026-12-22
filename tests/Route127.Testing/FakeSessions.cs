@@ -79,17 +79,17 @@ public sealed class FakeSessionManager(TimeProvider? connectionClock = null) : I
         }
     }
 
-    public BrokerResult<ReadOnlyMemory<byte>?> GetState(string sessionId, ISessionLock? holder = null)
+    public SessionStateResult GetState(string sessionId, ISessionLock? holder = null)
     {
         lock (_lock)
         {
             if (!IsHeld(sessionId, holder))
             {
-                return new BrokerResult<ReadOnlyMemory<byte>?>(new BrokerError(BrokerErrorCode.SessionLockLost), null);
+                return new SessionStateResult(new BrokerError(BrokerErrorCode.SessionLockLost), null);
             }
 
             // Without the cast, null would become an empty ReadOnlyMemory through its conversion from an array.
-            return new BrokerResult<ReadOnlyMemory<byte>?>(
+            return new SessionStateResult(
                 default, _states.TryGetValue(sessionId, out var state) ? state : (ReadOnlyMemory<byte>?)null);
         }
     }
@@ -119,11 +119,12 @@ public sealed class FakeSessionManager(TimeProvider? connectionClock = null) : I
     }
 
     /// <summary>Lists the sessions that are locked or have state. Ignores <paramref name="stateUpdatedAfter"/>.</summary>
-    public IReadOnlyList<string> List(DateTimeOffset? stateUpdatedAfter, int skip, int top)
+    public BrokerResult<IReadOnlyList<string>> List(DateTimeOffset? stateUpdatedAfter, int skip, int top)
     {
         lock (_lock)
         {
-            return [.. _locks.Keys.Union(_states.Keys).Order(StringComparer.Ordinal).Skip(skip).Take(top)];
+            return new BrokerResult<IReadOnlyList<string>>(
+                default, [.. _locks.Keys.Union(_states.Keys).Order(StringComparer.Ordinal).Skip(skip).Take(top)]);
         }
     }
 

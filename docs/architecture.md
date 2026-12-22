@@ -53,7 +53,7 @@ A test can inject and advance the broker clock. If both were one clock, moving i
 
 ## State and process access
 
-Libraries keep no mutable static state, so several brokers can run in one process. Counters, caches, ids and meters belong to a broker instance. Libraries do not use `Console`, read environment variables, handle process signals, exit the process or configure logging. Those belong in `Route127.Azure.Server`.
+Libraries keep no mutable static state, so several brokers can run in one process. That includes a `static readonly` collection whose contents can change. Counters, caches, ids and meters belong to a broker instance. Libraries do not use `Console`, read environment variables, handle process signals, exit the process or configure logging. Those belong in `Route127.Azure.Server`.
 
 `ArchitectureTests` in `tests/Shared` checks the clock, process access and static field rules. It runs in every test project, against the assembly that the project tests, so a new project under `src/` needs a test project.
 
