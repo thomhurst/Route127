@@ -1,5 +1,6 @@
+using System.Net;
+using System.Net.Sockets;
 using Azure.Messaging.ServiceBus;
-using Route127.Bench.Common;
 using Route127.Bench.SampleServer;
 
 namespace Route127.Bench.Tests;
@@ -68,15 +69,72 @@ public class FakeServiceBusTests
         await Assert.That((await second.ReceiveMessageAsync()).Body.ToString()).IsEqualTo("again");
     }
 
+    [Test]
+    public async Task A_taken_port_leads_to_another()
+    {
+        using var other = ListenOnEveryAddress();
+        var taken = ((IPEndPoint)other.LocalEndpoint).Port;
+        var choices = 0;
+
+        using var server = FakeServiceBus.StartOnFreePort(choosePort: () =>
+        {
+            if (++choices == 1)
+            {
+                return taken;
+            }
+
+            using var free = ListenOnEveryAddress();
+            return ((IPEndPoint)free.LocalEndpoint).Port;
+        });
+
+        await Assert.That(choices).IsGreaterThanOrEqualTo(2);
+        await Assert.That(server.Port).IsNotEqualTo(taken);
+    }
+
+    [Test]
+    public async Task Gives_up_when_every_port_is_taken()
+    {
+        using var other = ListenOnEveryAddress();
+        var choices = 0;
+
+        var exception = await Assert.That(() => FakeServiceBus.StartOnFreePort(choosePort: () =>
+        {
+            choices++;
+            return ((IPEndPoint)other.LocalEndpoint).Port;
+        })).Throws<SocketException>();
+
+        await Assert.That(exception!.SocketErrorCode).IsEqualTo(SocketError.AddressAlreadyInUse);
+        await Assert.That(choices).IsEqualTo(FakeServiceBus.MaxPortAttempts);
+    }
+
+    [Test]
+    public async Task Only_a_taken_port_leads_to_another()
+    {
+        var choices = 0;
+
+        await Assert.That(() => FakeServiceBus.StartOnFreePort(choosePort: () =>
+        {
+            choices++;
+            throw new SocketException((int)SocketError.AccessDenied);
+        })).Throws<SocketException>();
+
+        await Assert.That(choices).IsEqualTo(1);
+    }
+
+    private static TcpListener ListenOnEveryAddress()
+    {
+        var listener = new TcpListener(IPAddress.Any, 0);
+        listener.Start();
+        return listener;
+    }
+
     private sealed class Bus : IAsyncDisposable
     {
-        private readonly FakeServiceBus _server;
+        private readonly FakeServiceBus _server = FakeServiceBus.StartOnFreePort();
 
         public Bus()
         {
-            var port = Docker.FindFreePort();
-            _server = new FakeServiceBus(port);
-            Client = new ServiceBusClient($"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=bench;SharedAccessKey=bench;UseDevelopmentEmulator=true");
+            Client = new ServiceBusClient($"Endpoint=sb://127.0.0.1:{_server.Port};SharedAccessKeyName=bench;SharedAccessKey=bench;UseDevelopmentEmulator=true");
             Sender = Client.CreateSender(FakeServiceBus.Queue);
         }
 

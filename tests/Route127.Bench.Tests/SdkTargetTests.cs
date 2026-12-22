@@ -1,5 +1,4 @@
 using Azure.Messaging.ServiceBus;
-using Route127.Bench.Common;
 using Route127.Bench.Load;
 using Route127.Bench.SampleServer;
 
@@ -45,9 +44,8 @@ public class SdkTargetTests
 
     private static async Task<LoadOutcome> RunAsync(string preset)
     {
-        var port = Docker.FindFreePort();
-        using var server = new FakeServiceBus(port);
-        var target = new SdkTarget($"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=bench;SharedAccessKey=bench;UseDevelopmentEmulator=true");
+        using var server = FakeServiceBus.StartOnFreePort();
+        var target = new SdkTarget($"Endpoint=sb://127.0.0.1:{server.Port};SharedAccessKeyName=bench;SharedAccessKey=bench;UseDevelopmentEmulator=true");
         return await new LoadRun(
             target,
             LoadRunTests.CreateOptions(preset) with { Messages = 500 },
