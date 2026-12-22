@@ -1,3 +1,4 @@
+using System.Buffers;
 using Microsoft.Extensions.Logging;
 using Route127.Amqp.Server;
 using Route127.Azure.Broker;
@@ -43,7 +44,7 @@ internal sealed partial class IncomingEntityLink(
     {
     }
 
-    /// <summary>Returns the reason why the message was not stored, or null.</summary>
+    /// <summary>Returns the reason why the message, or the whole batch, was not stored, or null.</summary>
     private AmqpErrorInfo? Store(in IncomingDelivery delivery)
     {
         if (!delivery.TransactionId.IsEmpty)
@@ -52,22 +53,51 @@ internal sealed partial class IncomingEntityLink(
             return Map(new BrokerError(BrokerErrorCode.NotSupported, "Sending in a transaction is not supported yet."));
         }
 
-        if (delivery.MessageFormat != 0)
+        return delivery.MessageFormat switch
         {
-            // https://github.com/thomhurst/Route127/issues/17
-            return Map(new BrokerError(BrokerErrorCode.NotSupported, "The message format is not supported. Send each message on its own."));
-        }
+            0 => StoreMessage(delivery.Payload),
+            BatchDecoder.MessageFormat => StoreBatch(delivery.Payload),
+            _ => Map(new BrokerError(BrokerErrorCode.NotSupported, "The message format is not supported.")),
+        };
+    }
 
-        if (!MessageDecoder.TryDecode(delivery.Payload, out var item, out var invalid))
+    private AmqpErrorInfo? StoreMessage(ReadOnlySpan<byte> payload)
+    {
+        if (!MessageDecoder.TryDecode(payload, out var item, out var invalid))
         {
-            return invalid.Kind == MessageDecodeErrorKind.InvalidAmqp
-                ? new AmqpErrorInfo(ErrorConditions.DecodeError, invalid.Text)
-                : Map(new BrokerError(invalid.Code, invalid.Text));
+            return Map(invalid);
         }
 
         var error = entity.Enqueue(item.Message, item.Options).Error;
         return error.IsSuccess ? null : Map(error);
     }
+
+    private AmqpErrorInfo? StoreBatch(ReadOnlySpan<byte> payload)
+    {
+        if (!BatchDecoder.TryDecode(payload, out var batch, out var invalid))
+        {
+            return Map(invalid);
+        }
+
+        using (batch)
+        {
+            // The client gets one answer without numbers, but the broker needs room for them.
+            var numbers = ArrayPool<long>.Shared.Rent(batch.Items.Length);
+            try
+            {
+                var error = entity.EnqueueBatch(batch.Items, numbers);
+                return error.IsSuccess ? null : Map(error);
+            }
+            finally
+            {
+                ArrayPool<long>.Shared.Return(numbers);
+            }
+        }
+    }
+
+    private AmqpErrorInfo Map(in MessageDecodeError error) => error.Kind == MessageDecodeErrorKind.InvalidAmqp
+        ? new AmqpErrorInfo(ErrorConditions.DecodeError, error.Text)
+        : Map(new BrokerError(error.Code, error.Text));
 
     private AmqpErrorInfo Map(in BrokerError error) => ErrorMapper.Map(
         error, new ErrorContext { EntityPath = entity.Path, EntityKind = entity.Kind }, connectionClock.GetUtcNow()).Error;

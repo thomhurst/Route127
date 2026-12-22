@@ -5,8 +5,7 @@ namespace Route127.Azure.Conformance.Messaging;
 /// <summary>Steps that many messaging tests share.</summary>
 internal static class MessagingExtensions
 {
-    /// <summary>Sends messages with different ids and bodies, one at a time, and returns them.</summary>
-    /// <remarks>The tests of the SDK send batches, which need https://github.com/thomhurst/Route127/issues/17.</remarks>
+    /// <summary>Sends messages with different ids and bodies, in one batch, and returns them.</summary>
     public static async Task<IReadOnlyList<ServiceBusMessage>> SendManyAsync(
         this ServiceBusSender sender, int count, CancellationToken cancellationToken)
     {
@@ -14,8 +13,9 @@ internal static class MessagingExtensions
         for (var i = 0; i < count; i++)
         {
             messages[i] = new ServiceBusMessage($"body {i}") { MessageId = Guid.NewGuid().ToString() };
-            await sender.SendMessageAsync(messages[i], cancellationToken);
         }
+
+        await sender.SendMessagesAsync(messages, cancellationToken);
 
         return messages;
     }

@@ -154,6 +154,7 @@ internal sealed class MessageEntity : IMessageEntity
         ArgumentNullException.ThrowIfNull(message);
         var now = GetNow();
         var error = CheckSend(options, transaction, now);
+        var isHeaderTooLarge = DeadLettering.IsHeaderTooLarge(message);
         long number;
         lock (_lock)
         {
@@ -164,11 +165,16 @@ internal sealed class MessageEntity : IMessageEntity
                 return new SendResult(stateError.IsSuccess ? error : stateError, 0);
             }
 
-            number = AddReady(message, options.SessionId, now);
+            number = AddSent(message, options.SessionId, isHeaderTooLarge, now);
             DispatchSent(now);
         }
 
         _locks.UpdateTimer();
+        if (isHeaderTooLarge)
+        {
+            DeadLetterLargeHeader(number, message);
+        }
+
         return new SendResult(default, number);
     }
 
@@ -179,9 +185,11 @@ internal sealed class MessageEntity : IMessageEntity
         // Check everything first, so that a refused batch stores nothing and uses no sequence number.
         var now = GetNow();
         var error = default(BrokerError);
+        var hasLargeHeader = false;
         foreach (ref readonly var item in items)
         {
             ArgumentNullException.ThrowIfNull(item.Message, nameof(items));
+            hasLargeHeader |= DeadLettering.IsHeaderTooLarge(item.Message);
             if (error.IsSuccess)
             {
                 error = CheckSend(item.Options, transaction, now);
@@ -198,13 +206,22 @@ internal sealed class MessageEntity : IMessageEntity
 
             for (var i = 0; i < items.Length; i++)
             {
-                sequenceNumbers[i] = AddReady(items[i].Message, items[i].Options.SessionId, now);
+                var message = items[i].Message;
+                sequenceNumbers[i] = AddSent(message, items[i].Options.SessionId, DeadLettering.IsHeaderTooLarge(message), now);
             }
 
             DispatchSent(now);
         }
 
         _locks.UpdateTimer();
+        for (var i = 0; hasLargeHeader && i < items.Length; i++)
+        {
+            if (DeadLettering.IsHeaderTooLarge(items[i].Message))
+            {
+                DeadLetterLargeHeader(sequenceNumbers[i], items[i].Message);
+            }
+        }
+
         return default;
     }
 
@@ -853,14 +870,26 @@ internal sealed class MessageEntity : IMessageEntity
         }
     }
 
-    /// <summary>Stores a message that is available at once, and returns its number. The caller dispatches. Called under the lock.</summary>
-    private long AddReady(EncodedMessage message, string? sessionId, long now)
+    /// <summary>
+    /// Stores a message, and returns its number. It is available at once, unless its header is too large: then nobody can
+    /// receive it, and the caller dead-letters it after the lock. The caller also dispatches. Called under the lock.
+    /// </summary>
+    private long AddSent(EncodedMessage message, string? sessionId, bool isHeaderTooLarge, long now)
     {
+        if (isHeaderTooLarge)
+        {
+            return _store.Add(message, EntityTimes.ToMilliseconds(now), StoredState.Locked);
+        }
+
         var number = _store.Add(message, EntityTimes.ToMilliseconds(now), StoredState.Ready);
         _sessions?.Add(number, sessionId!, now);
 
         return number;
     }
+
+    /// <summary>Moves a message that <see cref="AddSent"/> did not make available. Called without a lock.</summary>
+    private void DeadLetterLargeHeader(long number, EncodedMessage message) =>
+        DeadLetter(number, message, DeadLettering.HeaderSizeExceeded, DeadLettering.HeaderSizeExceededDescription);
 
     /// <summary>Removes a message in any state. Called under the lock.</summary>
     private void RemoveMessage(long number)

@@ -1,0 +1,151 @@
+using System.Globalization;
+using Microsoft.Extensions.Time.Testing;
+using Route127.Amqp;
+using Route127.Amqp.Server;
+using Route127.Amqp.Tests;
+using Route127.Azure.Broker;
+
+namespace Route127.Azure.Protocol.Tests;
+
+/// <summary>Links on the real broker, for behaviour that neither side shows alone.</summary>
+public class BrokerBoundaryTests
+{
+    private const uint BatchFormat = 0x80013700;
+
+    private readonly Broker.Broker _broker;
+    private readonly TestClient _client;
+
+    public BrokerBoundaryTests()
+    {
+        var clock = new FakeTimeProvider();
+        _broker = new Broker.Broker(new BrokerClocks(clock, clock), new MessageRewriter());
+        _broker.Namespace.CreateQueue(new QueueDescription("orders"));
+        _broker.Namespace.CreateQueue(new QueueDescription("sessions") { RequiresSession = true });
+        _client = TestClient.For(new ServiceBusLinkResolver(_broker, clock, new RecordingLogger()));
+    }
+
+    [Test]
+    public async Task A_batch_arrives_as_separate_messages_in_order()
+    {
+        var sender = OpenSender();
+
+        // The envelope has values of its own, which no message gets.
+        sender.Send(
+            TestMessage.Join(
+                TestMessage.Annotations(("x-opt-partition-key", TestMessage.Text("envelope"))),
+                TestMessage.Properties((0, TestMessage.Text("envelope")), (10, TestMessage.Text("envelope"))),
+                TestMessage.BatchEntry(CreateMessage(1)), TestMessage.BatchEntry(CreateMessage(2)), TestMessage.BatchEntry(CreateMessage(3))),
+            format: BatchFormat);
+
+        await Assert.That(sender.Outcomes).IsEquivalentTo(["Accepted"]);
+        var receiver = OpenReceiver();
+        await Assert.That(TestMessage.Join(receiver.Link.Transfers.Select(Describe))).IsEqualTo("id1 n=1;id2 n=2;id3 n=3");
+        await Assert.That(receiver.Link.Transfers.All(transfer => transfer.MessageFormat == 0)).IsTrue();
+    }
+
+    [Test]
+    public async Task A_batch_with_one_bad_message_stores_nothing_and_gets_one_answer()
+    {
+        var sender = OpenSender();
+        var good = TestMessage.BatchEntry(CreateMessage(1));
+
+        sender.Send(TestMessage.Join(good, TestMessage.BatchEntry(Wire.Bytes("00 53 75 a0 ff 01")), good), format: BatchFormat);
+        sender.Send(TestMessage.Annotations(("a", "40")), format: BatchFormat);
+        sender.Send(CreateMessage(2));
+
+        await Assert.That(sender.Outcomes).IsEquivalentTo(
+            ["Rejected amqp:decode-error", "Rejected com.microsoft:argument-error", "Accepted"]);
+        await Assert.That(PeekNumbers("orders")).IsEquivalentTo([1L]);
+    }
+
+    [Test]
+    public async Task A_batch_with_one_message_without_a_session_stores_nothing()
+    {
+        var sender = _client.OpenSender(new object(), address: "sessions");
+        var withSession = TestMessage.BatchEntry(
+            TestMessage.Join(TestMessage.Properties((10, TestMessage.Text("a"))), Wire.Bytes(TestMessage.Data)));
+
+        // The session id of the envelope does not help the second message.
+        sender.Send(
+            TestMessage.Join(TestMessage.Properties((10, TestMessage.Text("a"))), withSession, TestMessage.BatchEntry(CreateMessage(1))),
+            format: BatchFormat);
+        sender.Send(TestMessage.Join(withSession, withSession), format: BatchFormat);
+
+        await Assert.That(sender.Outcomes).IsEquivalentTo(["Rejected amqp:not-allowed", "Accepted"]);
+        await Assert.That(PeekNumbers("sessions")).IsEquivalentTo([1L, 2L]);
+    }
+
+    // So many properties are also more bytes than a header can have.
+    [Test]
+    public async Task A_message_with_the_most_properties_is_dead_lettered_and_can_be_read()
+    {
+        var sender = OpenSender();
+
+        sender.Send(TestMessage.Join(
+            TestMessage.ManyPairs(AmqpDescriptor.ApplicationProperties, MessageLimits.MaxApplicationProperties), Wire.Bytes(TestMessage.Data)));
+
+        await Assert.That(sender.Outcomes).IsEquivalentTo(["Accepted"]);
+        await Assert.That(PeekNumbers("orders")).IsEmpty();
+        var receiver = OpenReceiver("orders/$DeadLetterQueue");
+        await Assert.That(GetPairs(receiver.Link.Transfers.Single()))
+            .EndsWith($";DeadLetterReason={Hex("HeaderSizeExceeded")};DeadLetterErrorDescription={Hex("The size quota for this stream exceeded the limit.")}");
+
+        static string Hex(string text) => Wire.Hex(Wire.Bytes(TestMessage.Text(text)));
+    }
+
+    // The rewriter throws for this. The exception must not reach the read loop, where it would end the connection.
+    [Test]
+    [Arguments(OutcomeKind.Modified)]
+    [Arguments(OutcomeKind.Rejected)]
+    public async Task Too_many_properties_to_modify_are_refused_and_the_message_keeps_its_lock(OutcomeKind kind)
+    {
+        OpenSender().Send(CreateMessage(1));
+        var receiver = OpenReceiver();
+        var tag = receiver.Link.Transfers.Single().DeliveryTag;
+        // The message has one property, so these are one too many.
+        var changes = TestMessage.ManyPairs(AmqpDescriptor.MessageAnnotations, MessageLimits.MaxPairs)[3..];
+
+        receiver.Endpoint.OnDisposition(1, tag, new DeliveryOutcome { Kind = kind, EncodedInfo = changes });
+        receiver.Endpoint.OnDisposition(2, tag, new DeliveryOutcome { Kind = OutcomeKind.Accepted });
+
+        await Assert.That(receiver.Link.Settlements.Select(item => $"{item.Outcome.Kind} {item.Outcome.Error?.Condition}".TrimEnd()))
+            .IsEquivalentTo(["Rejected com.microsoft:argument-error", "Accepted"]);
+        await Assert.That(PeekNumbers("orders")).IsEmpty();
+        await Assert.That(PeekNumbers("orders/$DeadLetterQueue")).IsEmpty();
+    }
+
+    private static byte[] CreateMessage(int number)
+    {
+        var text = number.ToString(CultureInfo.InvariantCulture);
+        return TestMessage.Join(
+            TestMessage.Properties((0, TestMessage.Text("id" + text))),
+            TestMessage.ApplicationProperties(("n", TestMessage.Text(text))),
+            Wire.Bytes(TestMessage.Data));
+    }
+
+    private static byte[] GetBytes(Testing.RecordedTransfer transfer) => [.. transfer.Prefix, .. transfer.Payload.Span];
+
+    private static string GetPairs(Testing.RecordedTransfer transfer)
+    {
+        var message = GetBytes(transfer);
+        return TestMessage.Pairs(SectionScanner.Scan(message).ApplicationProperties.Slice(message));
+    }
+
+    private static string Describe(Testing.RecordedTransfer transfer)
+    {
+        var item = TestMessage.Decode(GetBytes(transfer));
+        new MessagePropertyReaderFactory().Create(item.Message).TryGetUser("n", out var number);
+        return $"{item.Options.MessageId}{item.Options.SessionId}{item.Options.PartitionKey} n={number.Reference}";
+    }
+
+    private TestSender OpenSender() => _client.OpenSender(new object(), address: "orders");
+
+    private TestReceiver OpenReceiver(string address = "orders") => _client.OpenReceiver(new object(), address: address);
+
+    private long[] PeekNumbers(string path)
+    {
+        var destination = new OutgoingDelivery[10];
+        _broker.TryGetEntity(path, out var entity);
+        return [.. destination[..entity!.Peek(0, sessionId: null, destination).Value].Select(delivery => delivery.SequenceNumber)];
+    }
+}

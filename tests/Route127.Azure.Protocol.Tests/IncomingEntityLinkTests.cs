@@ -54,15 +54,29 @@ public class IncomingEntityLinkTests
     }
 
     [Test]
-    public async Task Batches_and_transactions_are_refused()
+    public async Task Other_formats_and_transactions_are_refused()
     {
         var sender = _fixture.OpenSender();
 
-        sender.Send(Message, format: BatchFormat);
+        sender.Send(Message, format: BatchFormat + 1);
         sender.Send(Message, transactionId: "01");
 
         await Assert.That(sender.Outcomes).IsEquivalentTo(["Rejected amqp:not-implemented", "Rejected amqp:not-implemented"]);
         await Assert.That(_fixture.Queue.Enqueued).IsEmpty();
+    }
+
+    [Test]
+    public async Task A_batch_gets_one_answer()
+    {
+        var sender = _fixture.OpenSender();
+        var batch = TestMessage.Join(TestMessage.BatchEntry(Message), TestMessage.BatchEntry(Message));
+
+        sender.Send(batch, format: BatchFormat);
+        _fixture.Queue.Error = new BrokerError(BrokerErrorCode.EntityDisabled);
+        sender.Send(batch, format: BatchFormat);
+
+        await Assert.That(sender.Outcomes).IsEquivalentTo(["Accepted", "Rejected com.microsoft:entity-disabled"]);
+        await Assert.That(_fixture.Queue.Enqueued.Count).IsEqualTo(2);
     }
 
     [Test]
@@ -72,7 +86,7 @@ public class IncomingEntityLinkTests
 
         sender.Send(Message, settled: true);
         await Assert.That(sender.Link.IsDetached).IsFalse();
-        sender.Send(Message, settled: true, format: BatchFormat);
+        sender.Send(Message, settled: true, format: BatchFormat + 1);
 
         await Assert.That(sender.Outcomes).IsEmpty();
         await Assert.That(sender.Link.DetachError?.Condition).IsEqualTo("amqp:not-implemented");

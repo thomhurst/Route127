@@ -25,17 +25,6 @@ public sealed class UnsupportedTests(Route127Session broker)
         await Assert.That(async () => await client.CreateReceiver(scope["queue"]).PeekMessageAsync(cancellationToken: ct)).Throws<NotSupportedException>();
     }
 
-    // https://github.com/thomhurst/Route127/issues/17
-    [Test]
-    public async Task Batch(CancellationToken ct)
-    {
-        await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
-        await using var client = broker.CreateClient();
-        ServiceBusMessage[] messages = [new("1"), new("2")];
-
-        await Assert.That(async () => await client.CreateSender(scope["queue"]).SendMessagesAsync(messages, ct)).Throws<NotSupportedException>();
-    }
-
     // https://github.com/thomhurst/Route127/issues/28
     [Test]
     public async Task Scheduled_message(CancellationToken ct)
