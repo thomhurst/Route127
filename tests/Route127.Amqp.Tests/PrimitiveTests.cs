@@ -248,6 +248,18 @@ public class PrimitiveTests
     }
 
     [Test]
+    [Arguments(long.MinValue, false)]
+    [Arguments(-62135596800001, false)]
+    [Arguments(-62135596800000, true)]
+    [Arguments(253402300800000, true)]
+    [Arguments(253402300800001, false)]
+    [Arguments(long.MaxValue, false)]
+    public async Task Knows_the_range_of_DateTime(long milliseconds, bool expected)
+    {
+        await Assert.That(AmqpTimestamp.IsInRange(milliseconds)).IsEqualTo(expected);
+    }
+
+    [Test]
     public async Task Converts_the_ends_of_the_range_of_DateTime()
     {
         await Assert.That(AmqpTimestamp.FromDateTime(DateTime.MaxValue)).IsEqualTo(253402300800000);
