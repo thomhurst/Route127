@@ -52,7 +52,7 @@ public sealed class AdminHandler
         var target = AdminTarget.Parse(request.Target);
         var call = new AdminCall(
             request,
-            target ?? AdminTarget.Parse("/")!,
+            target ?? AdminTarget.Root,
             new AdminRequest
             {
                 Scheme = request.Scheme,
@@ -84,6 +84,9 @@ public sealed class AdminHandler
     }
 
     /// <summary>Whether a path belongs to the server itself, so that no entity can be managed under it.</summary>
+    /// <remarks>
+    /// Azure allows the name <c>health</c>, but Microsoft's emulator has its health check there. See docs/compatibility.md.
+    /// </remarks>
     private static bool IsReserved(string path) =>
         path.Equals("health", StringComparison.OrdinalIgnoreCase)
         || path.Equals(".route127", StringComparison.OrdinalIgnoreCase)

@@ -170,6 +170,7 @@ public class HandlerTests
     [Arguments("GET", "/$unknown")]
     [Arguments("GET", "/health")]
     [Arguments("PUT", "/Health")]
+    [Arguments("DELETE", "/health")]
     [Arguments("GET", "/.route127/state")]
     [Arguments("GET", "/q/$deadletterqueue")]
     [Arguments("DELETE", "/q/$DeadLetterQueue")]

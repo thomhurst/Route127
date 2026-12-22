@@ -6,6 +6,9 @@ internal sealed class AdminTarget
     /// <summary>The largest page of the service, and the size of a page when the client does not ask for one.</summary>
     private const int MaxTop = 100;
 
+    /// <summary>Stands in for a target that cannot be read.</summary>
+    public static readonly AdminTarget Root = new("", "/");
+
     private AdminTarget(string path, string display) => (Path, Display) = (path, display);
 
     /// <summary>The path without its first <c>/</c>, decoded once.</summary>
