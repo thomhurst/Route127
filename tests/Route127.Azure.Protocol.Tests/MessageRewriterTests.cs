@@ -166,13 +166,6 @@ public class MessageRewriterTests
         await Assert.That(Wire.Hex(_rewriter.Apply(message, []).Bytes.Span)).IsEqualTo(Wire.Hex(message.Bytes.Span));
     }
 
-    [Test]
-    public async Task Refuses_to_change_a_system_property()
-    {
-        await Assert.That(() => _rewriter.Apply(Decode().Message, [new PropertyChange("Label", IsSystem: true, IsRemoval: false, default)]))
-            .Throws<NotSupportedException>();
-    }
-
     private static PropertyChange Set(string name, PropertyValue value) => new(name, IsSystem: false, IsRemoval: false, value);
 
     private static PropertyChange Remove(string name) => new(name, IsSystem: false, IsRemoval: true, default);

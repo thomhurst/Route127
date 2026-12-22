@@ -3,7 +3,7 @@ using Route127.Azure.Broker;
 
 namespace Route127.Azure.Filters;
 
-/// <summary>Compiles the SQL, correlation, true and false filters of rules.</summary>
+/// <summary>Compiles the filters and SQL actions of rules.</summary>
 /// <remarks>Thread-safe. The evaluators copy what they need, so a later change to a dictionary of the rule has no effect.</remarks>
 public sealed class RuleCompiler : IRuleCompiler
 {
@@ -24,9 +24,7 @@ public sealed class RuleCompiler : IRuleCompiler
             case SqlFilter filter:
                 if (SqlParser.ParseFilter(filter.Expression, filter.Parameters, out var error) is not { } condition)
                 {
-                    var position = error.Position.ToString(CultureInfo.InvariantCulture);
-
-                    return Refuse($"Invalid filter expression at position {position}: {error.Reason}.");
+                    return Refuse("filter", error);
                 }
 
                 evaluator = new SqlEvaluator(condition);
@@ -43,8 +41,21 @@ public sealed class RuleCompiler : IRuleCompiler
                 return Refuse("The type of the filter is not supported.");
         }
 
-        return new BrokerResult<IRuleEvaluator>(default, rule.Action is null ? evaluator : new UnsupportedActionEvaluator(evaluator));
+        if (rule.Action is { } action)
+        {
+            if (SqlParser.ParseAction(action.SqlExpression, action.Parameters, out var error) is not { } statements)
+            {
+                return Refuse("action", error);
+            }
+
+            evaluator = new ActionEvaluator(evaluator, statements);
+        }
+
+        return new BrokerResult<IRuleEvaluator>(default, evaluator);
     }
+
+    private static BrokerResult<IRuleEvaluator> Refuse(string part, SqlSyntaxError error) =>
+        Refuse($"Invalid {part} expression at position {error.Position.ToString(CultureInfo.InvariantCulture)}: {error.Reason}.");
 
     private static BrokerResult<IRuleEvaluator> Refuse(string detail) => new(new BrokerError(BrokerErrorCode.InvalidArgument, detail), null);
 }

@@ -32,10 +32,9 @@ public class RuleCompilerTests
     }
 
     [Test]
-    public async Task Rule_with_an_action_fails_only_for_messages_that_match()
+    public async Task Action_runs_only_for_messages_that_match_any_type_of_filter()
     {
-        var action = new RuleAction("this is not parsed yet");
-        var notImplemented = new RuleEvaluation(RuleOutcome.Error, null, "SQL rule actions are not implemented yet.", ActionFailed: true);
+        var action = new RuleAction("SET a = 1");
         var red = Rules.Message(("Color", "red"));
         RuleFilter[] matching =
             [new TrueFilter(), new SqlFilter("Color = 'red'"), new CorrelationFilter { Properties = Rules.ToProperties([("Color", "red")]) }];
@@ -44,17 +43,25 @@ public class RuleCompilerTests
 
         foreach (var filter in matching)
         {
-            await Assert.That(Rules.Compile(filter, action).Evaluate(red)).IsEqualTo(notImplemented);
+            var result = Rules.Compile(filter, action).Evaluate(red);
+            await Assert.That(result.Outcome).IsEqualTo(RuleOutcome.Match);
+            await Assert.That(result.Changes!.Single()).IsEqualTo(new PropertyChange("a", IsSystem: false, IsRemoval: false, PropertyValue.FromInt64(1)));
         }
 
         foreach (var filter in others)
         {
             await Assert.That(Rules.Compile(filter, action).Evaluate(red)).IsEqualTo(new RuleEvaluation(RuleOutcome.NoMatch, null, null));
         }
+    }
 
-        var failing = Rules.Compile(new SqlFilter("1 / 0 = 1"), action).Evaluate(red);
-        await Assert.That(failing.Outcome).IsEqualTo(RuleOutcome.Error);
-        await Assert.That(failing.ActionFailed).IsFalse();
+    [Test]
+    public async Task Error_says_whether_the_filter_or_the_action_failed()
+    {
+        var filter = Rules.Compile(new SqlFilter("1 / 0 = 1"), new RuleAction("SET a = 1")).Evaluate(Rules.Message());
+        var action = Rules.Compile(new TrueFilter(), new RuleAction("SET a = 1; SET b = 1 / 0")).Evaluate(Rules.Message());
+
+        await Assert.That(filter).IsEqualTo(new RuleEvaluation(RuleOutcome.Error, null, "An integer was divided by zero."));
+        await Assert.That(action).IsEqualTo(new RuleEvaluation(RuleOutcome.Error, null, "An integer was divided by zero.", ActionFailed: true));
     }
 
     [Test]
