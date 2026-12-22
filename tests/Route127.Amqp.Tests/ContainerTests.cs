@@ -174,6 +174,13 @@ public class ContainerTests
     }
 
     [Test]
+    public async Task Validates_a_value_with_a_reserved_descriptor()
+    {
+        // Descriptors other than a symbol or ulong are reserved, but "not syntactically invalid" (part 1, section 1.5).
+        await Assert.That(static () => AmqpReader.Validate(Wire.Bytes("00 40 40"))).ThrowsNothing();
+    }
+
+    [Test]
     public async Task Returns_the_descriptor_of_a_custom_type()
     {
         var bytes = Wire.Bytes(Wire.Write(static (ref w) =>

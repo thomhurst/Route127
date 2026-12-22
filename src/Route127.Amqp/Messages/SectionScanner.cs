@@ -110,7 +110,9 @@ public static class SectionScanner
     /// <summary>Copies a message with its sections in the order of the specification.</summary>
     /// <param name="message">The message.</param>
     /// <param name="layout">The result of <see cref="Scan"/> for the message.</param>
-    /// <param name="destination">Receives the copy, which has the same length as the message.</param>
+    /// <param name="destination">
+    /// Receives the copy, which has the same length as the message. The copy must not overlap the message.
+    /// </param>
     /// <returns>The layout of the copy.</returns>
     public static AmqpMessageLayout CopyInOrder(
         ReadOnlySpan<byte> message,
@@ -120,6 +122,12 @@ public static class SectionScanner
         if (destination.Length < message.Length)
         {
             throw new ArgumentException("The destination is shorter than the message.", nameof(destination));
+        }
+
+        if (message.Overlaps(destination[..message.Length]))
+        {
+            // Moving one section could overwrite another before it is copied.
+            throw new ArgumentException("The destination overlaps the message.", nameof(destination));
         }
 
         var position = 0;

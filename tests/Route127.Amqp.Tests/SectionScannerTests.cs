@@ -119,6 +119,23 @@ public class SectionScannerTests
     }
 
     [Test]
+    [Arguments(0)]
+    [Arguments(1)]
+    public async Task Refuses_to_copy_a_message_over_itself(int offset)
+    {
+        var message = Join(Data, Properties);
+        var buffer = new byte[message.Length + offset];
+        message.CopyTo(buffer, 0);
+
+        await Assert.That(() => SectionScanner.CopyInOrder(
+                buffer.AsSpan(0, message.Length),
+                SectionScanner.Scan(message),
+                buffer.AsSpan(offset)))
+            .Throws<ArgumentException>();
+        await Assert.That(Wire.Hex(buffer.AsSpan(0, message.Length))).IsEqualTo(Wire.Hex(message));
+    }
+
+    [Test]
     [Arguments(Header + " " + Header)] // repeated sections
     [Arguments(DeliveryAnnotations + " " + DeliveryAnnotations)]
     [Arguments(MessageAnnotations + " " + MessageAnnotations)]

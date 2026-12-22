@@ -506,7 +506,7 @@ public ref struct AmqpWriter
     /// </summary>
     internal void WriteSymbols(scoped ReadOnlySpan<byte> encoded)
     {
-        if (encoded.IsEmpty || encoded[0] is FormatCode.Array8 or FormatCode.Array32)
+        if (encoded.IsEmpty || encoded[0] is FormatCode.Null or FormatCode.Array8 or FormatCode.Array32)
         {
             WriteEncodedOrNull(encoded);
             return;

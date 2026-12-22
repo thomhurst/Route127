@@ -503,6 +503,18 @@ public class PerformativeTests
     }
 
     [Test]
+    [Arguments("00 53 40 45")] // left out
+    [Arguments("00 53 40 c0 02 01 40")] // null
+    [Arguments("00 53 40 c0 04 01 e0 01 00")] // an empty array, without and with a constructor
+    [Arguments("00 53 40 c0 05 01 e0 02 00 b3")]
+    public async Task Refuses_a_mechanism_list_without_a_mechanism(string hex)
+    {
+        // "It is invalid for this list to be null or empty" (part 5, section 5.3.3.1).
+        await Assert.That(() => { SaslMechanisms.Decode(Wire.Bytes(hex)); }).Throws<AmqpDecodeException>()
+            .WithMessage("A mandatory field is missing.");
+    }
+
+    [Test]
     public async Task Accepts_any_integer_type_in_a_field()
     {
         // JavaScript sends zero and negative numbers as signed types.
@@ -523,6 +535,7 @@ public class PerformativeTests
     [Arguments("00 53 12 c0 08 05 a1 00 43 42 40 50 02")] // an unknown receiver settle mode
     [Arguments("00 53 12 c0 07 06 a1 00 43 42 40 40")] // fewer fields than the count says
     [Arguments("00 53 12 c0 09 06 a1 00 43 42 40 40 54 01")] // a source that is not a described value
+    [Arguments("00 53 12 c0 0a 06 a1 00 43 42 40 40 00 40 45")] // a source with a descriptor of another type
     [Arguments("00 53 12 c0 0a 08 a1 00 43 42 40 40 40 40 45")] // an unsettled map that is a list
     public async Task Refuses_a_field_with_an_invalid_value(string hex)
     {
@@ -551,6 +564,13 @@ public class PerformativeTests
         // The Python SDK indexes into the mechanism list, so it must be an array.
         await Assert.That(Write(static (ref w) => SaslMechanisms.Decode(Bytes("00 53 40 c0 04 01 a3 01 61")).WriteTo(ref w)))
             .IsEqualTo("00 53 40 c0 0a 01 e0 07 01 b3 00 00 00 01 61");
+    }
+
+    [Test]
+    public async Task Writes_an_encoded_null_where_several_symbols_are_allowed()
+    {
+        await Assert.That(Write(static (ref w) => new AmqpOpen { ContainerId = "c"u8, OfferedCapabilities = Bytes("40") }.WriteTo(ref w)))
+            .IsEqualTo(Write(static (ref w) => new AmqpOpen { ContainerId = "c"u8 }.WriteTo(ref w)));
     }
 
     [Test]

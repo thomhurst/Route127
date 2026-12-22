@@ -130,7 +130,10 @@ internal ref struct FieldReader
         return _fields.PeekType() == AmqpType.Map ? _fields.ReadValidatedValue() : throw DecodeError.UnexpectedType("a map");
     }
 
-    /// <summary>Like <see cref="Encoded"/>, for a field that must be a described value.</summary>
+    /// <summary>
+    /// Like <see cref="Encoded"/>, for a field that must be a described value. Its descriptor must be a symbol or a number,
+    /// because the other types are reserved (part 1, section 1.5).
+    /// </summary>
     public ReadOnlySpan<byte> EncodedComposite()
     {
         if (!HasValue())
@@ -138,9 +141,14 @@ internal ref struct FieldReader
             return default;
         }
 
-        return _fields.PeekType() == AmqpType.Described
-            ? _fields.ReadValidatedValue()
-            : throw DecodeError.UnexpectedType("a described value");
+        if (_fields.PeekType() != AmqpType.Described)
+        {
+            throw DecodeError.UnexpectedType("a described value");
+        }
+
+        var encoded = _fields.ReadValidatedValue();
+        AmqpDescriptor.Peek(encoded);
+        return encoded;
     }
 
     /// <summary>Like <see cref="Encoded"/>, for a field that allows several symbols.</summary>
@@ -153,6 +161,16 @@ internal ref struct FieldReader
         }
 
         return encoded;
+    }
+
+    /// <summary>
+    /// Like <see cref="EncodedSymbols"/>, for a mandatory field. Null and an array without elements are both invalid
+    /// (part 1, section 1.4).
+    /// </summary>
+    public ReadOnlySpan<byte> RequiredEncodedSymbols()
+    {
+        var encoded = EncodedSymbols();
+        return new AmqpSymbolReader(encoded).MoveNext() ? encoded : throw DecodeError.MissingField();
     }
 
     private bool HasValue() => !_fields.AtEnd && !_fields.TryReadNull();

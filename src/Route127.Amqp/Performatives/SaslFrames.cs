@@ -5,7 +5,7 @@ public readonly ref struct SaslMechanisms
 {
     private const int FieldCount = 1;
 
-    /// <summary>The encoded array of mechanism names.</summary>
+    /// <summary>The encoded array of mechanism names. It must have at least one.</summary>
     public ReadOnlySpan<byte> Mechanisms { get; init; }
 
     /// <summary>Reads the encoded value, which must fill the whole buffer.</summary>
@@ -14,7 +14,7 @@ public readonly ref struct SaslMechanisms
         var fields = FieldReader.Open(encoded, AmqpDescriptor.SaslMechanisms, FieldCount);
         return new SaslMechanisms
         {
-            Mechanisms = fields.EncodedSymbols(),
+            Mechanisms = fields.RequiredEncodedSymbols(),
         };
     }
 
