@@ -1,0 +1,72 @@
+using System.IO.Pipelines;
+using Microsoft.Extensions.Time.Testing;
+using Route127.Testing;
+
+namespace Route127.Amqp.ProtocolTests;
+
+/// <summary>The client must fail with a clear message when the server is broken, instead of waiting for ever.</summary>
+public class ProtocolClientTests
+{
+    [Test]
+    public async Task Fails_when_the_server_never_answers()
+    {
+        var clock = new FakeTimeProvider();
+        var client = new ProtocolClient(new DuplexPipePair().Client, clock);
+        await client.SendAsync(Frames.AmqpHeader, Frames.Open());
+
+        var waiting = client.ExpectAsync<Open>();
+        clock.Advance(ProtocolClient.Limit);
+
+        await Assert.That(async () => await waiting).ThrowsExactly<ProtocolException>()
+            .WithMessage("Waited 5 seconds for Open. Received before: no frames.");
+    }
+
+    [Test]
+    public async Task Fails_when_the_server_never_reads()
+    {
+        var clock = new FakeTimeProvider();
+        var client = new ProtocolClient(new DuplexPipePair(new PipeOptions(pauseWriterThreshold: 10, resumeWriterThreshold: 5)).Client, clock);
+
+        var sending = client.SendRawAsync(new byte[100]);
+        clock.Advance(ProtocolClient.Limit);
+
+        await Assert.That(async () => await sending).ThrowsExactly<ProtocolException>()
+            .WithMessage("Waited 5 seconds for the server to read what the client sends. Received before: no frames.");
+    }
+
+    [Test]
+    public async Task Fails_when_the_server_drops_the_connection()
+    {
+        var pair = new DuplexPipePair();
+        var client = new ProtocolClient(pair.Client);
+        await pair.Server.Output.WriteAsync(Frames.Open());
+        await client.ExpectAsync<Open>();
+
+        await pair.Server.Output.CompleteAsync();
+
+        await Assert.That(async () => await client.ExpectAsync<Begin>()).ThrowsExactly<ProtocolException>()
+            .WithMessage("Expected Begin but the server closed the transport. Received before: Open.");
+    }
+
+    [Test]
+    public async Task Fails_when_another_frame_arrives()
+    {
+        var pair = new DuplexPipePair();
+        var client = new ProtocolClient(pair.Client);
+        await pair.Server.Output.WriteAsync(Frames.Close());
+
+        await Assert.That(async () => await client.ExpectAsync<Begin>()).ThrowsExactly<ProtocolException>()
+            .WithMessage("Expected Begin but received Close (no error). Received before: Close (no error).");
+    }
+
+    [Test]
+    public async Task Fails_when_more_arrives_than_expected()
+    {
+        var pair = new DuplexPipePair();
+        var client = new ProtocolClient(pair.Client);
+        await pair.Server.Output.WriteAsync(Frames.Empty);
+
+        await Assert.That(async () => await client.ExpectClosedTransportAsync()).ThrowsExactly<ProtocolException>()
+            .WithMessage("Expected a closed transport but 8 more bytes arrived. Received before: no frames.");
+    }
+}
