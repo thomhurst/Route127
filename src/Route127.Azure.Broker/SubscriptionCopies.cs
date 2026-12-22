@@ -21,6 +21,8 @@ internal static class SubscriptionCopies
     /// <summary>The application property with the name of the rule, on a copy that a rule changed.</summary>
     public const string RuleNameProperty = "RuleName";
 
+    private const string TimeToLiveProperty = "TimeToLive";
+
     /// <summary>
     /// Adds the copies to the end of <paramref name="copies"/>: first the unchanged copy, then the changed ones in the order of
     /// the rules, then the one for the dead-letter subqueue.
@@ -113,9 +115,7 @@ internal static class SubscriptionCopies
 
             var properties = published.Read(result.Value);
             var sessionId = properties.TryGetSystem("SessionId", out var session) ? session.Reference as string : null;
-            changed = new SubscriptionCopy(
-                result.Value, sessionId,
-                properties.TryGetSystem("TimeToLive", out var timeToLive) ? TimeSpan.FromTicks(timeToLive.Bits) : null);
+            changed = new SubscriptionCopy(result.Value, sessionId, SetsTimeToLive(changes) ? ReadTimeToLive(properties) : null);
 
             // A sender could not have used this id either.
             error = sessionId is null ? null : SessionManager.CheckSend(sessionId).Detail;
@@ -131,4 +131,25 @@ internal static class SubscriptionCopies
             return false;
         }
     }
+
+    /// <summary>Whether an action changes the time-to-live.</summary>
+    /// <remarks>
+    /// The message alone does not tell: one that never expires can still have a value in its header, which the decoder replaces.
+    /// </remarks>
+    private static bool SetsTimeToLive(IReadOnlyList<PropertyChange> changes)
+    {
+        foreach (var change in changes)
+        {
+            if (change.IsSystem && string.Equals(change.Name, TimeToLiveProperty, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Returns the time-to-live of a changed message, or null when the action cleared it.</summary>
+    private static TimeSpan? ReadTimeToLive(IMessagePropertyReader properties) =>
+        properties.TryGetSystem(TimeToLiveProperty, out var value) ? TimeSpan.FromTicks(value.Bits) : null;
 }

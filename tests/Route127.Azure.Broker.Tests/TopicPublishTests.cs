@@ -384,6 +384,23 @@ public class TopicPublishTests
     }
 
     [Test]
+    public async Task Subscription_that_is_deleted_before_its_dead_letter_copy_is_stored_lets_go_of_it()
+    {
+        var fixture = new TopicFixture();
+        var subscription = fixture.Subscribe(
+            "sub", ("a", FakeRuleEvaluator.MatchAll()), ("b", FakeRuleEvaluator.Failing("error")));
+        var (sink, _) = BrokerFixture.Receive(subscription, credit: 1, ReceiveMode.PeekLock);
+
+        // The lock of the delivered copy starts the timer, after the first copy is stored and before the dead-lettered one is.
+        fixture.Broker.Timers.OnCreate = () => BrokerFixture.Require(fixture.Namespace.DeleteSubscription("topic", "sub"));
+        fixture.Send();
+
+        await Assert.That(sink.Deliveries.Count).IsEqualTo(1);
+        await Assert.That(subscription.DeadLetterQueue!.SizeInBytes).IsEqualTo(0);
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
+    }
+
+    [Test]
     [Arguments(true, BrokerErrorCode.EntityNotFound)]
     [Arguments(false, BrokerErrorCode.EntityDisabled)]
     public async Task Topic_that_goes_away_during_a_publish_refuses_the_message(bool isDeleted, BrokerErrorCode expected)

@@ -268,6 +268,18 @@ public class SubscriptionCopiesTests
     }
 
     [Test]
+    public async Task Copy_has_no_time_to_live_when_only_the_sender_set_one()
+    {
+        // As for a message that never expires: its header has a value, but the decoder gives none to the broker.
+        _properties.SetProperties(_message, new FakeMessagePropertyReader(system: new Dictionary<string, PropertyValue>
+        {
+            ["TimeToLive"] = PropertyValue.FromTimeSpan(TimeSpan.FromMilliseconds(uint.MaxValue)),
+        }));
+
+        await Assert.That(GetCopies(Rule("a", Set("Color", "blue"))).Single().TimeToLive).IsNull();
+    }
+
+    [Test]
     public async Task Action_that_sets_a_session_id_that_is_too_long_fails()
     {
         var evaluator = FakeRuleEvaluator.MatchAll(

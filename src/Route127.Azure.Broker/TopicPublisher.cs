@@ -141,6 +141,7 @@ internal sealed class TopicPublisher(
             isDeadLettered = false;
         }
 
+        // When the send is refused, nobody releases this hold: the payload is dropped, and its reserved size is returned as a whole.
         return new TopicCopy(payload.Hold(), index, copy.SessionId, isDeadLettered);
     }
 
