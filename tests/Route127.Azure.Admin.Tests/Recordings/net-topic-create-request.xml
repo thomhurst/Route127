@@ -1,0 +1,34 @@
+<entry xmlns="http://www.w3.org/2005/Atom">
+  <content type="application/xml">
+    <TopicDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect">
+      <DefaultMessageTimeToLive>P2D</DefaultMessageTimeToLive>
+      <MaxSizeInMegabytes>1024</MaxSizeInMegabytes>
+      <RequiresDuplicateDetection>true</RequiresDuplicateDetection>
+      <DuplicateDetectionHistoryTimeWindow>PT1M</DuplicateDetectionHistoryTimeWindow>
+      <EnableBatchedOperations>true</EnableBatchedOperations>
+      <FilteringMessagesBeforePublishing>false</FilteringMessagesBeforePublishing>
+      <IsAnonymousAccessible>false</IsAnonymousAccessible>
+      <AuthorizationRules>
+        <AuthorizationRule p5:type="SharedAccessAuthorizationRule" xmlns:p5="http://www.w3.org/2001/XMLSchema-instance">
+          <ClaimType>SharedAccessKey</ClaimType>
+          <ClaimValue>None</ClaimValue>
+          <Rights>
+            <AccessRights>Manage</AccessRights>
+            <AccessRights>Send</AccessRights>
+            <AccessRights>Listen</AccessRights>
+          </Rights>
+          <KeyName>allClaims</KeyName>
+          <PrimaryKey>SanitizedSanitizedSanitizedSanitizedSanitize</PrimaryKey>
+          <SecondaryKey>SanitizedSanitizedSanitizedSanitizedSanitize</SecondaryKey>
+        </AuthorizationRule>
+      </AuthorizationRules>
+      <Status>Active</Status>
+      <UserMetadata>BasicTopicCrudOperations</UserMetadata>
+      <SupportOrdering>false</SupportOrdering>
+      <AutoDeleteOnIdle>PT1H</AutoDeleteOnIdle>
+      <EnablePartitioning>false</EnablePartitioning>
+      <EnableSubscriptionPartitioning>false</EnableSubscriptionPartitioning>
+      <EnableExpress>false</EnableExpress>
+    </TopicDescription>
+  </content>
+</entry>

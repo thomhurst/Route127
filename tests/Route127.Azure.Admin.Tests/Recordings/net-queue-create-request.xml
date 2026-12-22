@@ -1,0 +1,35 @@
+<entry xmlns="http://www.w3.org/2005/Atom">
+  <content type="application/xml">
+    <QueueDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect">
+      <LockDuration>PT45S</LockDuration>
+      <MaxSizeInMegabytes>1024</MaxSizeInMegabytes>
+      <RequiresDuplicateDetection>true</RequiresDuplicateDetection>
+      <RequiresSession>false</RequiresSession>
+      <DefaultMessageTimeToLive>P2D</DefaultMessageTimeToLive>
+      <DeadLetteringOnMessageExpiration>true</DeadLetteringOnMessageExpiration>
+      <DuplicateDetectionHistoryTimeWindow>PT1M</DuplicateDetectionHistoryTimeWindow>
+      <MaxDeliveryCount>8</MaxDeliveryCount>
+      <EnableBatchedOperations>false</EnableBatchedOperations>
+      <IsAnonymousAccessible>false</IsAnonymousAccessible>
+      <AuthorizationRules>
+        <AuthorizationRule p5:type="SharedAccessAuthorizationRule" xmlns:p5="http://www.w3.org/2001/XMLSchema-instance">
+          <ClaimType>SharedAccessKey</ClaimType>
+          <ClaimValue>None</ClaimValue>
+          <Rights>
+            <AccessRights>Manage</AccessRights>
+            <AccessRights>Send</AccessRights>
+            <AccessRights>Listen</AccessRights>
+          </Rights>
+          <KeyName>allClaims</KeyName>
+          <PrimaryKey>SanitizedSanitizedSanitizedSanitizedSanitize</PrimaryKey>
+          <SecondaryKey>SanitizedSanitizedSanitizedSanitizedSanitize</SecondaryKey>
+        </AuthorizationRule>
+      </AuthorizationRules>
+      <Status>Disabled</Status>
+      <UserMetadata>BasicQueueCrudOperations</UserMetadata>
+      <AutoDeleteOnIdle>PT1H</AutoDeleteOnIdle>
+      <EnablePartitioning>false</EnablePartitioning>
+      <EnableExpress>false</EnableExpress>
+    </QueueDescription>
+  </content>
+</entry>

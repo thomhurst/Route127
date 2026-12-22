@@ -58,6 +58,11 @@ This document records where the behaviour of Route127.Azure could not be confirm
 | A `put-token` request in a transaction | Status 400 | No source. The SDKs do not send one | [#10](https://github.com/thomhurst/Route127/issues/10) |
 | A request to `$cbs` without a link for the response | Rejected with `amqp:not-allowed` | No source | [#10](https://github.com/thomhurst/Route127/issues/10) |
 | More than 1,000 responses that wait for one client link | Further requests are rejected with `com.microsoft:server-busy` | Our own limit | [#10](https://github.com/thomhurst/Route127/issues/10) |
+| `EnableExpress` in a request to the management API | Accepted, but not stored: responses always have `false` | The recorded service returns the value that the client sent. The setting only changes when messages are written to disk, which Route127 never does | [#82](https://github.com/thomhurst/Route127/issues/82) |
+| `IsAnonymousAccessible`, and `SupportOrdering` of a queue, in a request to the management API | Accepted, but not stored: responses always have `false` and `true` | No recording has another value in a request. Route127 checks no credentials and always keeps the order of a queue | [#82](https://github.com/thomhurst/Route127/issues/82) |
+| `FilteringMessagesBeforePublishing` or `EnableSubscriptionPartitioning` set to `true` in a request to the management API | Refused as not supported | No recording has them. Route127 has neither feature, and does not accept a setting that it would ignore | [#82](https://github.com/thomhurst/Route127/issues/82) |
+| The place of `ForwardTo` and `ForwardDeadLetteredMessagesTo` in the XML of a queue | Always behind `Status` and `EntityAvailabilityStatus` | That is where they are in the recordings of the Java SDK. For the Python SDK, which sends them last, the service keeps them near the end. SDKs find elements by name | [#82](https://github.com/thomhurst/Route127/issues/82) |
+| Characters that XML 1.0 does not allow, in a name or error text in a response of the management API | Replaced with U+FFFD | No source shows what Azure does | [#82](https://github.com/thomhurst/Route127/issues/82) |
 
 ## Known differences
 
