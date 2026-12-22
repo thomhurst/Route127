@@ -20,7 +20,7 @@ public class DecoderFuzzTests
         await Assert.That(goAmqp.Length).IsEqualTo(215);
 
         var target = new DecoderTarget();
-        await new FuzzRunner(target.Run).RunAsync([.. goAmqp, .. FuzzInputs.Values()], Seed, Mutations);
+        await new FuzzRunner(target.Run).RunWithSettingsAsync([.. goAmqp, .. FuzzInputs.Values()], Seed, Mutations);
 
         // Without this, values that the library cannot write could hide that nothing is compared.
         Console.WriteLine($"{target.RepeatedValues} values were compared and {target.SkippedValues} were skipped.");
@@ -32,7 +32,7 @@ public class DecoderFuzzTests
     public async Task Performatives_and_other_composite_types()
     {
         var target = new DecoderTarget();
-        await new FuzzRunner(target.Run).RunAsync([.. FuzzInputs.Composites()], Seed, Mutations);
+        await new FuzzRunner(target.Run).RunWithSettingsAsync([.. FuzzInputs.Composites()], Seed, Mutations);
 
         foreach (var (symbol, count) in target.Composites)
         {
@@ -49,7 +49,7 @@ public class DecoderFuzzTests
     public async Task Messages()
     {
         var target = new DecoderTarget();
-        await new FuzzRunner(target.Run).RunAsync([.. FuzzInputs.Messages()], Seed, Mutations);
+        await new FuzzRunner(target.Run).RunWithSettingsAsync([.. FuzzInputs.Messages()], Seed, Mutations);
 
         Console.WriteLine($"{target.Messages} messages had valid sections.");
         await Assert.That(target.Messages).IsGreaterThan(1_000);

@@ -16,6 +16,8 @@ concurrency:
 env:
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
+  # Where the fuzz tests save an input that fails.
+  ROUTE127_FUZZ_FAILURES: ${{ github.workspace }}/artifacts/fuzz-failures
 
 # `CI Passed` needs every other job, so add a new job to its `needs`. scripts/workflows/CiPassedPolicyTests.py checks this.
 jobs:
@@ -39,6 +41,14 @@ jobs:
       - run: dotnet build Route127.slnx -c Release --no-restore
 
       - run: dotnet test --solution Route127.slnx -c Release --no-build
+
+      - name: Upload the fuzz inputs that failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-failures-build-test
+          path: artifacts/fuzz-failures
+          if-no-files-found: ignore
 
   aot:
     if: github.event.pull_request.draft == false
@@ -95,6 +105,14 @@ jobs:
 
       - name: Run the Admin tests
         run: ./artifacts/admin-tests/Route127.Azure.Admin.Tests
+
+      - name: Upload the fuzz inputs that failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-failures-aot
+          path: artifacts/fuzz-failures
+          if-no-files-found: ignore
 
   image:
     if: github.event.pull_request.draft == false

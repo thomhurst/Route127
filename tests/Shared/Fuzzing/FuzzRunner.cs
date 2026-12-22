@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 
 namespace Route127.Tests.Shared.Fuzzing;
 
@@ -18,13 +19,57 @@ internal sealed class FuzzRunner(Action<byte[]> target)
     /// <summary>After this time, an input counts as one that never ends. The run then stops without waiting for it.</summary>
     public TimeSpan HangTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>The bytes that one input can allocate on the thread of the target.</summary>
+    /// <summary>The bytes that one input can allocate.</summary>
     public long AllocationLimit { get; init; } = 16 * 1024 * 1024;
 
+    /// <summary>
+    /// Whether to count the allocations of all threads, for a target whose work continues on others. No other test can run at
+    /// the same time then. Otherwise only the thread of the target counts.
+    /// </summary>
+    public bool MeasuresAllThreads { get; init; }
+
+    /// <summary>Gives the mutation with a number. It must depend only on its arguments.</summary>
+    public Func<IReadOnlyList<byte[]>, ulong, int, byte[]> Mutate { get; init; } = Mutator.Mutate;
+
+    /// <summary>Measures the length of a run. The limits of a single input always use real time.</summary>
+    public TimeProvider Clock { get; init; } = TimeProvider.System;
+
+    /// <summary>Where to save the bytes of an input that failed, or null to only report them.</summary>
+    public string? FailureDirectory { get; set; }
+
     /// <summary>Runs every input once as it is, and then the mutations with the numbers from zero.</summary>
+    /// <returns>The number of mutations that ran.</returns>
     /// <exception cref="FuzzFailureException">An input failed. The rest did not run.</exception>
-    public async Task RunAsync(IReadOnlyList<FuzzInput> inputs, ulong seed, int mutations)
+    public Task<int> RunAsync(IReadOnlyList<FuzzInput> inputs, ulong seed, int mutations) =>
+        RunAsync(inputs, seed, number => number < mutations);
+
+    /// <summary>Runs every input once as it is, and then mutations until the time is over.</summary>
+    /// <returns>The number of mutations that ran.</returns>
+    /// <exception cref="FuzzFailureException">An input failed. The rest did not run.</exception>
+    public Task<int> RunAsync(IReadOnlyList<FuzzInput> inputs, ulong seed, TimeSpan duration)
     {
+        var start = Clock.GetTimestamp();
+        return RunAsync(inputs, seed, _ => Clock.GetElapsedTime(start) < duration);
+    }
+
+    private async Task<int> RunAsync(IReadOnlyList<FuzzInput> inputs, ulong seed, Func<int, bool> hasMutation)
+    {
+        try
+        {
+            return await RunCasesAsync(inputs, seed, hasMutation);
+        }
+        catch (FuzzFailureException exception) when (FailureDirectory is not null)
+        {
+            Directory.CreateDirectory(FailureDirectory);
+            var path = Path.Combine(FailureDirectory, $"{Convert.ToHexStringLower(SHA256.HashData(exception.Input))[..16]}.bin");
+            await File.WriteAllBytesAsync(path, exception.Input);
+            throw new FuzzFailureException($"{exception.Message}\nSaved as {path}", exception.Input, exception.InnerException);
+        }
+    }
+
+    private async Task<int> RunCasesAsync(IReadOnlyList<FuzzInput> inputs, ulong seed, Func<int, bool> hasMutation)
+    {
+        var mutations = 0;
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Case? current = null;
 
@@ -33,10 +78,15 @@ internal sealed class FuzzRunner(Action<byte[]> target)
         {
             try
             {
-                foreach (var next in GetCases(inputs, seed, mutations))
+                foreach (var input in inputs)
                 {
-                    Volatile.Write(ref current, next);
-                    RunOne(next);
+                    Run(new Case($"Input '{input.Name}'", seed, input.Bytes));
+                }
+
+                byte[][] bytes = [.. inputs.Select(input => input.Bytes)];
+                for (; hasMutation(mutations); mutations++)
+                {
+                    Run(new Case($"Mutation {mutations}", seed, Mutate(bytes, seed, mutations)));
                 }
 
                 completion.SetResult();
@@ -44,6 +94,12 @@ internal sealed class FuzzRunner(Action<byte[]> target)
             catch (Exception exception)
             {
                 completion.SetException(exception);
+            }
+
+            void Run(Case next)
+            {
+                Volatile.Write(ref current, next);
+                RunOne(next);
             }
         })
         {
@@ -58,7 +114,7 @@ internal sealed class FuzzRunner(Action<byte[]> target)
             try
             {
                 await completion.Task.WaitAsync(HangTimeout);
-                return;
+                return mutations;
             }
             catch (TimeoutException)
             {
@@ -68,20 +124,6 @@ internal sealed class FuzzRunner(Action<byte[]> target)
                     throw before.Fail($"did not end within {HangTimeout.TotalSeconds} seconds");
                 }
             }
-        }
-    }
-
-    private static IEnumerable<Case> GetCases(IReadOnlyList<FuzzInput> inputs, ulong seed, int mutations)
-    {
-        foreach (var input in inputs)
-        {
-            yield return new Case($"Input '{input.Name}'", seed, input.Bytes);
-        }
-
-        byte[][] bytes = [.. inputs.Select(input => input.Bytes)];
-        for (var number = 0; number < mutations; number++)
-        {
-            yield return new Case($"Mutation {number}", seed, Mutator.Mutate(bytes, seed, number));
         }
     }
 
@@ -106,7 +148,7 @@ internal sealed class FuzzRunner(Action<byte[]> target)
 
     private (TimeSpan Elapsed, long Allocated) Measure(Case next)
     {
-        var allocated = GC.GetAllocatedBytesForCurrentThread();
+        var allocated = GetAllocatedBytes();
         var start = Stopwatch.GetTimestamp();
         try
         {
@@ -117,13 +159,17 @@ internal sealed class FuzzRunner(Action<byte[]> target)
             throw next.Fail($"gave {exception.GetType().Name}: {exception.Message}", exception);
         }
 
-        return (Stopwatch.GetElapsedTime(start), GC.GetAllocatedBytesForCurrentThread() - allocated);
+        return (Stopwatch.GetElapsedTime(start), GetAllocatedBytes() - allocated);
     }
+
+    // The total is a few kilobytes per thread behind without a precise count. That does not matter for a limit of megabytes.
+    private long GetAllocatedBytes() =>
+        MeasuresAllThreads ? GC.GetTotalAllocatedBytes() : GC.GetAllocatedBytesForCurrentThread();
 
     private sealed record Case(string Name, ulong Seed, byte[] Bytes)
     {
         public FuzzFailureException Fail(string problem, Exception? cause = null) =>
-            new($"{Name} with seed {Seed} {problem}\nInput ({Bytes.Length} bytes): {Convert.ToHexStringLower(Bytes)}", cause);
+            new($"{Name} with seed {Seed} {problem}\nInput ({Bytes.Length} bytes): {Convert.ToHexStringLower(Bytes)}", Bytes, cause);
     }
 }
 
@@ -131,4 +177,7 @@ internal sealed class FuzzRunner(Action<byte[]> target)
 internal sealed record FuzzInput(string Name, byte[] Bytes);
 
 /// <summary>Reports the input that failed, and how to get it again.</summary>
-internal sealed class FuzzFailureException(string message, Exception? cause) : Exception(message, cause);
+internal sealed class FuzzFailureException(string message, byte[] input, Exception? cause) : Exception(message, cause)
+{
+    public byte[] Input { get; } = input;
+}

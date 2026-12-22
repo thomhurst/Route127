@@ -17,17 +17,27 @@ internal sealed class TestNode : ILinkEndpointResolver
     private readonly Queue<byte[]> _available = new();
     private readonly SemaphoreSlim _attached = new(0);
     private int _sent;
+    private int _attachCount;
+
+    // $cbs and $management, which send a response for each message instead of the messages of the queue.
+    private readonly Lazy<TestNode> _requestNode = new(static () => new TestNode { IsRequestNode = true });
+    private readonly List<IAmqpLink> _receivers = [];
 
     /// <summary>The credit of a client that sends.</summary>
     public uint Credit { get; init; } = 100;
 
     public ulong MaxMessageSize { get; init; } = 1_048_576;
 
+    private bool IsRequestNode { get; init; }
+
     /// <summary>The messages that were accepted.</summary>
     public ConcurrentQueue<RecordedMessage> Messages { get; } = new();
 
     /// <summary>The outcomes of clients that receive.</summary>
     public ConcurrentQueue<ClientOutcome> Outcomes { get; } = new();
+
+    /// <summary>The number of links that clients have attached.</summary>
+    public int AttachCount => Volatile.Read(ref _attachCount);
 
     /// <summary>The number of messages that were given to clients.</summary>
     public int Sent => Volatile.Read(ref _sent);
@@ -66,14 +76,42 @@ internal sealed class TestNode : ILinkEndpointResolver
 
     public ValueTask<LinkAttachResult> AttachAsync(AttachContext context, CancellationToken ct)
     {
+        Interlocked.Increment(ref _attachCount);
         _attached.Release();
+        var isRequestNode = context.Address is { } address && address[(address.LastIndexOf('/') + 1)..].StartsWith('$');
+        var node = isRequestNode ? _requestNode.Value : this;
         if (context.Direction == LinkDirection.Outgoing)
         {
-            return new(new LinkAttachResult { Outgoing = new Sender(this, context.Link) });
+            node.AddReceiver(context.Link);
+            return new(new LinkAttachResult { Outgoing = new Sender(node, context.Link) });
         }
 
         context.Link.GrantCredit(Credit);
-        return new(new LinkAttachResult { Incoming = new Receiver(this, context.Link), MaxMessageSize = MaxMessageSize });
+        return new(new LinkAttachResult { Incoming = new Receiver(node, context.Link), MaxMessageSize = MaxMessageSize });
+    }
+
+    private void AddReceiver(IAmqpLink link)
+    {
+        lock (_lock)
+        {
+            _receivers.Insert(0, link);
+        }
+    }
+
+    /// <summary>Gives a response to the newest link that can take it. Its content does not matter here.</summary>
+    private void Respond()
+    {
+        IAmqpLink[] receivers;
+        lock (_lock)
+        {
+            receivers = [.. _receivers];
+        }
+
+        Put("response");
+        foreach (var receiver in receivers)
+        {
+            SendTo(receiver);
+        }
     }
 
     private void SendTo(IAmqpLink link)
@@ -118,6 +156,10 @@ internal sealed class TestNode : ILinkEndpointResolver
                 delivery.TransactionId.ToArray(),
                 delivery.Payload.ToArray()));
             link.Settle(delivery.DeliveryId, new DeliveryOutcome { Kind = OutcomeKind.Accepted });
+            if (node.IsRequestNode)
+            {
+                node.Respond();
+            }
         }
 
         public void OnDetached()
