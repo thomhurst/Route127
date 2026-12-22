@@ -137,7 +137,7 @@ public interface IAmqpLink
 {
     /// <summary>
     /// Queues a delivery. Returns false, without any effect, when the link has no credit, the AMQP session window is
-    /// closed, the outbox is full or the link has ended.
+    /// closed, the outbox is full, the client has too many unsettled deliveries or the link has ended.
     /// </summary>
     /// <remarks>
     /// Called on any thread, normally under the lock of the entity that delivers. Copies the tag and
@@ -200,7 +200,10 @@ public interface IOutgoingLink
 {
     /// <summary>Tells the current credit.</summary>
     /// <remarks>Called by the read loop. May call the broker, which may deliver before the call returns.</remarks>
-    /// <param name="credit">The number of deliveries that the client can accept now. Replaces the earlier value.</param>
+    /// <param name="credit">
+    /// The number of deliveries that the client can accept now. Replaces the earlier value. A delivery on another thread can use
+    /// it before this call, so only the result of <see cref="IAmqpLink.TrySend"/> is certain.
+    /// </param>
     /// <param name="drain">
     /// When true, send what is available and then call <see cref="IAmqpLink.CompleteDrain"/>, also when the credit is zero.
     /// </param>

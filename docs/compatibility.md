@@ -122,6 +122,7 @@ This document records where the behaviour of Route127.Azure could not be confirm
 | A message that arrives before the reply to the `attach` | Answered with `released`, so that the client can send it again | The client has no credit at that point. No source shows what Azure does | [#9](https://github.com/thomhurst/Route127/issues/9) |
 | The credit that a sender gets when its link opens | 1,000, chosen by the endpoint of the link | No source shows what Azure gives. The value is provisional | [#9](https://github.com/thomhurst/Route127/issues/9) |
 | Messages of a client that wait for an outcome | At most 65,536 in one AMQP session. The next one detaches its link with `amqp:resource-limit-exceeded` | Our own limit, so that one client cannot fill the memory. Clients can ignore the credit of a link | [#9](https://github.com/thomhurst/Route127/issues/9) |
+| Messages to a client that it has not settled | At most 65,536 in one AMQP session. Messages that need no settlement are still sent. The others wait until the client settles one or closes a link that has some | Our own limit, so that one client cannot fill the memory. No source shows what Azure does | [#9](https://github.com/thomhurst/Route127/issues/9) |
 
 ## Known differences
 

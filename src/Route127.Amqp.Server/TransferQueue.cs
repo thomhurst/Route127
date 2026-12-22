@@ -36,6 +36,9 @@ internal abstract class TransferQueue(SessionWindow session, uint handle)
     /// <summary>Whether a delivery was refused since the last <see cref="OnWritable"/>.</summary>
     internal bool IsRefused { get; set; }
 
+    /// <summary>Whether all deliveries that were refused are unsettled, so that they also need room for those.</summary>
+    internal bool IsRefusedUnsettled { get; set; }
+
     /// <summary>Whether the link takes no more deliveries.</summary>
     internal bool IsClosed { get; set; }
 

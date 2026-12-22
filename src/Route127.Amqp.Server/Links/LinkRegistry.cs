@@ -15,12 +15,12 @@ internal sealed class LinkRegistry(AmqpSession session, ILinkEndpointResolver re
     // The attached links. A Java client uses one name for both links of a pair, so the direction belongs to the key.
     private readonly Dictionary<(string Name, LinkDirection Direction), Link> _links = [];
     private readonly DeliveryTracker _incoming = new();
-    private readonly DeliveryTracker _outgoing = new();
 
     public AmqpSession Session { get; } = session;
 
     /// <summary>The unsettled deliveries of one direction. Only for code that holds the outbox lock.</summary>
-    public DeliveryTracker GetDeliveries(LinkDirection direction) => direction == LinkDirection.Incoming ? _incoming : _outgoing;
+    public DeliveryTracker GetDeliveries(LinkDirection direction) =>
+        direction == LinkDirection.Incoming ? _incoming : Session.Window.Unsettled;
 
     public ILinkHandler OnAttach(in AmqpAttach attach)
     {
@@ -120,9 +120,16 @@ internal sealed class LinkRegistry(AmqpSession session, ILinkEndpointResolver re
             _links.Remove(key);
         }
 
+        bool wasFull;
         lock (Session.Outbox.Lock)
         {
+            wasFull = Session.Window.IsUnsettledFull;
             GetDeliveries(link.Direction).RemoveAll(link);
+        }
+
+        if (wasFull)
+        {
+            Session.Outbox.WakeRefused();
         }
     }
 
@@ -132,7 +139,7 @@ internal sealed class LinkRegistry(AmqpSession session, ILinkEndpointResolver re
         lock (Session.Outbox.Lock)
         {
             _incoming.Clear();
-            _outgoing.Clear();
+            Session.Window.Unsettled.Clear();
         }
     }
 

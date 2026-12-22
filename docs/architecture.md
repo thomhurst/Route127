@@ -57,7 +57,7 @@ One lock per entity was chosen over a mailbox or channel per entity because it w
 - **State.** The read loop owns a link. What `IAmqpLink` needs on other threads, such as credit and unsettled deliveries, is guarded by the lock of the connection outbox. A link can therefore check its credit and queue a delivery in one step, and there is no further lock in the lock order.
 - **End.** A link ends when either side detaches, when a new link takes its name, or with its session or connection. Each way leads to one `OnDetached` call. When the client detaches, that call comes before our answer, so the client can use at once what the link held.
 - **Waiting attaches.** A connection does not finish before the resolver has answered every attach, because an endpoint that arrives late must still be released. A resolver that ignores its cancellation token keeps the connection from finishing.
-- **Unsettled deliveries.** They are in a dictionary, not in a ring buffer over their ids. A client can leave a message unsettled for ever, for example when its lock has expired, and a ring buffer would then grow with every later delivery.
+- **Unsettled deliveries.** They are in a dictionary, not in a ring buffer over their ids. A client can leave a message unsettled for ever, for example when its lock has expired, and a ring buffer would then grow with every later delivery. One AMQP session has at most 65,536 of them in each direction. At the limit, a link of a client that sends is detached, and unsettled deliveries to a client are refused, as with a full outbox, until it settles one.
 
 ## Clocks
 

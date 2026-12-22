@@ -66,6 +66,7 @@ internal sealed class ConnectionOutbox
     private int _queuedDeliveries;
     private long _lastSent;
     private bool _isAboveMark;
+    private bool _hasFreedUnsettled;
     private bool _isHeartbeatDue;
     private bool _isSealed;
     private bool _isCompleted;
@@ -229,8 +230,9 @@ internal sealed class ConnectionOutbox
     }
 
     /// <summary>
-    /// Queues a delivery. Returns false, without any effect, when the session window is closed, the outbox is full or the
-    /// link has ended. In the first two cases, <see cref="TransferQueue.OnWritable"/> follows.
+    /// Queues a delivery. Returns false, without any effect, when the session window is closed, the outbox is full, the client
+    /// has too many unsettled deliveries or the link has ended. Except in the last case, <see cref="TransferQueue.OnWritable"/>
+    /// follows.
     /// </summary>
     /// <remarks>Copies the tag and the prefix. The caller checks the link credit.</remarks>
     public bool TryEnqueue(TransferQueue queue, in LinkTransfer transfer)
@@ -247,14 +249,16 @@ internal sealed class ConnectionOutbox
                 return false;
             }
 
-            if (!CanAccept(queue.Session))
+            if (!CanAccept(queue.Session, isUnsettled: !transfer.Settled))
             {
                 if (!queue.IsRefused)
                 {
                     queue.IsRefused = true;
+                    queue.IsRefusedUnsettled = true;
                     _refused.Add(queue);
                 }
 
+                queue.IsRefusedUnsettled &= !transfer.Settled;
                 return false;
             }
 
@@ -262,6 +266,11 @@ internal sealed class ConnectionOutbox
             queue.Items.Enqueue(item);
             queue.LastFlow = null;
             queue.Session.QueuedDeliveries++;
+            if (!transfer.Settled)
+            {
+                queue.Session.QueuedUnsettled++;
+            }
+
             _queuedDeliveries++;
             _queuedBytes += item.Length;
             _isAboveMark = _queuedBytes >= HighWaterBytes || _queuedDeliveries >= HighWaterDeliveries;
@@ -434,7 +443,7 @@ internal sealed class ConnectionOutbox
             for (var i = _refused.Count - 1; i >= 0; i--)
             {
                 var queue = _refused[i];
-                if (CanAccept(queue.Session))
+                if (CanAccept(queue.Session, queue.IsRefusedUnsettled))
                 {
                     queue.IsRefused = false;
                     _refused.RemoveAt(i);
@@ -447,6 +456,24 @@ internal sealed class ConnectionOutbox
         for (var i = (writable?.Count ?? 0) - 1; i >= 0; i--)
         {
             writable![i].OnWritable();
+        }
+    }
+
+    /// <summary>
+    /// Makes the read loop call <see cref="NotifyWritable"/> if a link waits for that. Called without the lock, after unsettled
+    /// deliveries were removed from a full session.
+    /// </summary>
+    public void WakeRefused()
+    {
+        bool wake;
+        lock (_lock)
+        {
+            wake = _refused.Count > 0;
+        }
+
+        if (wake)
+        {
+            _wakeReadLoop();
         }
     }
 
@@ -602,6 +629,8 @@ internal sealed class ConnectionOutbox
                 _isControlFull = false;
                 count = PickTransfers(FlushThreshold - written - control.Count);
                 wake |= LeaveHighWaterMark();
+                wake |= _hasFreedUnsettled && _refused.Count > 0;
+                _hasFreedUnsettled = false;
                 hasMoreControl = _control.Length > 0;
                 if (_isHeartbeatDue)
                 {
@@ -722,7 +751,16 @@ internal sealed class ConnectionOutbox
             deliveryId = session.NextDeliveryId;
             session.NextDeliveryId = unchecked(session.NextDeliveryId + 1);
             queue.DeliveryCount = unchecked(queue.DeliveryCount + 1);
+            var wasFull = session.IsUnsettledFull;
+            if (!item.Settled)
+            {
+                session.QueuedUnsettled--;
+            }
+
             queue.OnDeliveryStarted(deliveryId.Value, item.Head.AsSpan(0, item.TagLength), item.Settled);
+
+            // A link that has ended does not track the delivery.
+            _hasFreedUnsettled |= wasFull && !session.IsUnsettledFull;
         }
 
         var remaining = item.Length - queue.Offset;
@@ -742,8 +780,8 @@ internal sealed class ConnectionOutbox
 
     // Counting whole deliveries is enough to keep them out of the outbox while the window is closed. The writer checks the
     // window again for every frame.
-    private bool CanAccept(SessionWindow session) =>
-        !_isAboveMark && session.RemoteWindow > (uint)session.QueuedDeliveries;
+    private bool CanAccept(SessionWindow session, bool isUnsettled) =>
+        !_isAboveMark && session.RemoteWindow > (uint)session.QueuedDeliveries && !(isUnsettled && session.IsUnsettledFull);
 
     private void Schedule(TransferQueue queue)
     {
@@ -829,6 +867,8 @@ internal sealed class ConnectionOutbox
     /// </remarks>
     private void DropItems(TransferQueue queue)
     {
+        // The first delivery is no longer counted as queued once it has started.
+        var isStarted = queue.IsStarted;
         foreach (var item in queue.Items)
         {
             if (item.Trailing is null)
@@ -836,7 +876,13 @@ internal sealed class ConnectionOutbox
                 _queuedBytes -= item.Length;
                 _queuedDeliveries--;
                 queue.Session.QueuedDeliveries--;
+                if (!item.Settled && !isStarted)
+                {
+                    queue.Session.QueuedUnsettled--;
+                }
             }
+
+            isStarted = false;
         }
 
         _queuedBytes += queue.Offset;

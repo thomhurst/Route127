@@ -139,12 +139,20 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
 
     public void Settle(uint deliveryId, in DeliveryOutcome outcome)
     {
+        var hasFreedRoom = false;
         lock (Outbox.Lock)
         {
+            var wasFull = Session.IsUnsettledFull;
             if (!IsClosed && Registry.GetDeliveries(Direction).Remove(deliveryId, this))
             {
                 Outbox.SendDisposition(Session, isReceiver: Direction == LinkDirection.Incoming, deliveryId, outcome);
+                hasFreedRoom = wasFull && !Session.IsUnsettledFull;
             }
+        }
+
+        if (hasFreedRoom)
+        {
+            Outbox.WakeRefused();
         }
     }
 
