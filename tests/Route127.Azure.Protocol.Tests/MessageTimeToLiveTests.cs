@@ -115,13 +115,14 @@ public class MessageTimeToLiveTests
             EnqueuedTime = DateTimeOffset.FromUnixTimeMilliseconds(0x0102),
         };
 
-        // The bytes that the encoder wrote before it knew expiry times.
+        // Without an expiry time, the header keeps the ttl of the sender, and the prefix has no properties.
         await Assert.That(Wire.Hex(WritePrefix(delivery))).IsEqualTo(
             "00 53 70 c0 07 05 40 40 52 07 40 43 "
             + Wire.Hex(Annotations(
                 ("x-opt-sequence-number", "55 01"),
                 ("x-opt-enqueue-sequence-number", "55 01"),
-                ("x-opt-enqueued-time", "83 00 00 00 00 00 00 01 02"))));
+                ("x-opt-enqueued-time", "83 00 00 00 00 00 00 01 02"),
+                ("x-opt-message-state", "54 00"))));
         await Assert.That(Wire.Hex(MessageEncoder.GetPayload(delivery).Span)).IsEqualTo($"{Wire.Hex(properties)} {Data}");
     }
 
@@ -178,7 +179,7 @@ public class MessageTimeToLiveTests
     [Arguments(500)]
     public async Task The_maximum_length_is_enough_for_the_largest_values(int textLength)
     {
-        var properties = textLength < 0 ? [] : PropertiesList(textLength == 0 ? [] : [Text(new string('a', textLength))]);
+        var properties = textLength < 0 ? [] : PropertiesList(textLength == 0 ? [] : ["40", "40", Text(new string('a', textLength))]);
         var delivery = new OutgoingDelivery
         {
             Message = Decode(properties, Wire.Bytes(Data)).Message,
@@ -200,7 +201,7 @@ public class MessageTimeToLiveTests
     [Arguments(true)]
     public async Task Writing_a_delivery_does_not_allocate(bool expires)
     {
-        var item = Decode(Header(7), Properties((0, Text(new string('a', 300))), (10, Text("session"))), Wire.Bytes(Data));
+        var item = Decode(Header(7), Properties((2, Text(new string('a', 300))), (10, Text("session"))), Wire.Bytes(Data));
         var delivery = CreateDelivery(item, expires ? TimeSpan.FromDays(100) : null);
         var buffer = new byte[1024];
         await Assert.That(Allocations.Measure(() => Encode(delivery, buffer))).IsEqualTo(0);

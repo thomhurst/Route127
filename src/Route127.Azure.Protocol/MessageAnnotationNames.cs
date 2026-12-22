@@ -24,6 +24,9 @@ internal static class MessageAnnotationNames
 
     public static ReadOnlySpan<byte> ScheduledEnqueueTime => "x-opt-scheduled-enqueue-time"u8;
 
+    /// <summary>The number of a partition. Route127 has no partitions, so it never writes this.</summary>
+    public static ReadOnlySpan<byte> PartitionId => "x-opt-partition-id"u8;
+
     /// <summary>Whether only the broker may set the annotation, so that a value from a sender is dropped.</summary>
     /// <param name="encodedKey">The encoded key of the annotation.</param>
     public static bool IsBrokerOwned(ReadOnlySpan<byte> encodedKey)
@@ -41,6 +44,7 @@ internal static class MessageAnnotationNames
                 || key.SequenceEqual(EnqueuedTime)
                 || key.SequenceEqual(LockedUntil)
                 || key.SequenceEqual(MessageState)
-                || key.SequenceEqual(DeadLetterSource));
+                || key.SequenceEqual(DeadLetterSource)
+                || key.SequenceEqual(PartitionId));
     }
 }

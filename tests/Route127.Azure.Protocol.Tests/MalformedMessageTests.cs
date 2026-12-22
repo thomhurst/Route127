@@ -15,7 +15,7 @@ public class MalformedMessageTests
     private static readonly byte[] Valid = Join(
         Wire.Bytes("00 53 70 c0 0c 05 42 50 09 70 00 01 00 00 41 52 09"),
         Annotations(
-            ("x-opt-partition-key", Text("pk")), ("x-opt-via-partition-key", Text("pk")), ("x-opt-sequence-number", Number(1)),
+            ("x-opt-partition-key", Text("session")), ("x-opt-via-partition-key", Text("pk")), ("x-opt-sequence-number", Number(1)),
             ("x-opt-scheduled-enqueue-time", "83 00 00 00 00 00 00 03 e8")),
         Properties((0, "98 00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff"), (3, Text("subject")), (5, "53 07"), (8, "83 00 00 00 00 00 00 03 e8"),
             (9, "83 00 00 00 00 00 00 00 01"), (10, Text("session"))),
@@ -75,6 +75,48 @@ public class MalformedMessageTests
         }
 
         await Assert.That(accepted).IsGreaterThan(0);
+    }
+
+    [Test]
+    public async Task Every_truncated_batch_is_handled()
+    {
+        var envelope = Join(Properties((0, Text("id"))), BatchEntry(Valid, hasLongSize: true), BatchEntry(Valid));
+        var accepted = new List<int>();
+        for (var length = 0; length <= envelope.Length; length++)
+        {
+            using var batch = BatchDecoder.TryDecode(envelope.AsSpan(0, length), out var decoded, out _) ? decoded : default;
+            if (batch.Items.Length > 0)
+            {
+                accepted.Add(length);
+            }
+        }
+
+        // An envelope that ends after its first message is complete.
+        await Assert.That(accepted).IsEquivalentTo([envelope.Length - BatchEntry(Valid).Length, envelope.Length]);
+    }
+
+    [Test]
+    public async Task No_changed_byte_of_a_batch_causes_an_exception()
+    {
+        var original = Join(BatchEntry(Valid), BatchEntry(Valid));
+        var envelope = original.ToArray();
+        var accepted = 0;
+        for (var i = 0; i < envelope.Length; i++)
+        {
+            for (var value = 0; value <= byte.MaxValue; value++)
+            {
+                envelope[i] = (byte)value;
+                if (BatchDecoder.TryDecode(envelope, out var batch, out _))
+                {
+                    accepted++;
+                    batch.Dispose();
+                }
+            }
+
+            envelope[i] = original[i];
+        }
+
+        await Assert.That(accepted).IsGreaterThan(envelope.Length);
     }
 
     /// <summary>Decodes a message and, when that succeeds, does everything with it that the broker can do.</summary>

@@ -1,3 +1,4 @@
+using Route127.Amqp;
 using Route127.Amqp.Tests;
 using Route127.Azure.Broker;
 using static Route127.Azure.Protocol.Tests.TestMessage;
@@ -164,6 +165,19 @@ public class MessageRewriterTests
         var message = Decode(ApplicationProperties(("a", Number(1)))).Message;
 
         await Assert.That(Wire.Hex(_rewriter.Apply(message, []).Bytes.Span)).IsEqualTo(Wire.Hex(message.Bytes.Span));
+    }
+
+    [Test]
+    public async Task Refuses_more_application_properties_than_a_map_can_hold()
+    {
+        var message = Decode(ManyPairs(AmqpDescriptor.ApplicationProperties, MessageLimits.MaxApplicationProperties)).Message;
+        var room = MessageLimits.MaxPairs - MessageLimits.MaxApplicationProperties;
+        var changes = Enumerable.Range(0, room + 1).Select(i => Set($"new{i}", PropertyValue.FromInt64(i))).ToArray();
+
+        var full = _rewriter.Apply(message, changes[..room]);
+
+        await Assert.That(Wire.Validate(full.GetSection(full.Sections.ApplicationProperties).ToArray())).IsNull();
+        await Assert.That(() => _rewriter.Apply(message, changes)).Throws<ArgumentException>();
     }
 
     private static PropertyChange Set(string name, PropertyValue value) => new(name, IsSystem: false, IsRemoval: false, value);

@@ -42,8 +42,67 @@ public class MessageEncoderTests
             "x-opt-sequence-number=81 00 00 00 01 02 03 04 05",
             "x-opt-enqueue-sequence-number=55 07",
             "x-opt-enqueued-time=83 00 00 00 00 00 00 01 02",
+            "x-opt-message-state=54 00",
             "x-opt-locked-until=83 00 00 00 00 00 00 03 04",
         ]));
+    }
+
+    // 54 is int.
+    [Test]
+    [Arguments(MessageState.Active, "54 00")]
+    [Arguments(MessageState.Deferred, "54 01")]
+    [Arguments(MessageState.Scheduled, "54 02")]
+    public async Task The_state_is_always_written_as_an_int(MessageState state, string expected)
+    {
+        var delivery = CreateDelivery(Decode()) with { State = state };
+
+        await Assert.That(GetAnnotations(delivery)).Contains($"x-opt-message-state={expected}");
+        await Assert.That(GetAnnotations(delivery with { LockToken = Guid.Empty })).Contains($"x-opt-message-state={expected}");
+    }
+
+    [Test]
+    [Arguments("orders", "a1 06 6f 72 64 65 72 73")]
+    [Arguments("é", "a1 02 c3 a9")]
+    [Arguments("", "a1 00")]
+    public async Task The_dead_letter_source_is_a_string(string source, string expected)
+    {
+        var annotations = GetAnnotations(CreateDelivery(Decode()) with { DeadLetterSource = source });
+
+        await Assert.That(annotations).EndsWith($";x-opt-deadletter-source={expected}");
+    }
+
+    [Test]
+    public async Task Adds_no_more_than_the_reserved_number_of_annotations()
+    {
+        var annotations = GetAnnotations(CreateDelivery(Decode()) with { DeadLetterSource = "orders" });
+
+        await Assert.That(annotations.Split(';').Length).IsEqualTo(MessageEncoder.MaxAddedAnnotations);
+    }
+
+    [Test]
+    public async Task Values_of_a_sender_do_not_replace_those_of_the_broker()
+    {
+        var item = Decode(Annotations(
+            ("x-opt-message-state", "54 02"), ("x-opt-deadletter-source", Text("other")), ("x-opt-partition-id", "60 00 01")));
+
+        var annotations = GetAnnotations(CreateDelivery(item) with { DeadLetterSource = "orders" });
+
+        await Assert.That(annotations).IsEqualTo(GetAnnotations(CreateDelivery(Decode()) with { DeadLetterSource = "orders" }));
+        await Assert.That(annotations).DoesNotContain("x-opt-partition-id");
+    }
+
+    [Test]
+    public async Task Annotations_that_belong_to_the_sender_keep_their_type_and_value()
+    {
+        var sent = new[]
+        {
+            ("x-opt-partition-key", Text("pk")), ("x-opt-via-partition-key", Text("via")),
+            ("x-opt-scheduled-enqueue-time", "83 00 00 00 00 00 00 00 01"), ("x-opt-other", "60 00 01"),
+        };
+
+        var annotations = GetAnnotations(CreateDelivery(Decode(Annotations(sent))));
+
+        await Assert.That(annotations).EndsWith(";" + Pairs(Annotations(sent)));
     }
 
     [Test]
@@ -52,12 +111,12 @@ public class MessageEncoderTests
         var types = new List<AmqpType>();
         CollectKeyTypes();
 
-        await Assert.That(types.Count).IsEqualTo(4);
+        await Assert.That(types.Count).IsEqualTo(6);
         await Assert.That(types.All(type => type == AmqpType.Symbol)).IsTrue();
 
         void CollectKeyTypes()
         {
-            var map = new AmqpMapReader(SplitPrefix(CreateDelivery(Decode())).Annotations);
+            var map = new AmqpMapReader(SplitPrefix(CreateDelivery(Decode()) with { DeadLetterSource = "orders" }).Annotations);
             while (map.MoveNext())
             {
                 types.Add(new AmqpReader(map.Key).PeekType());
@@ -70,7 +129,7 @@ public class MessageEncoderTests
     {
         var annotations = GetAnnotations(CreateDelivery(Decode()) with { LockToken = Guid.Empty });
 
-        await Assert.That(annotations.Split(';').Length).IsEqualTo(3);
+        await Assert.That(annotations.Split(';').Length).IsEqualTo(4);
         await Assert.That(annotations).DoesNotContain("x-opt-locked-until");
     }
 
@@ -104,7 +163,7 @@ public class MessageEncoderTests
         var annotations = GetAnnotations(CreateDelivery(Decode(sent)));
 
         // The value of the sequence number is that of the broker, and it is not repeated.
-        await Assert.That(annotations.Split(';').Length).IsEqualTo(6);
+        await Assert.That(annotations.Split(';').Length).IsEqualTo(7);
         await Assert.That(annotations).StartsWith("x-opt-sequence-number=55 01;");
         await Assert.That(annotations).EndsWith($";x-opt-partition-key={Text("pk")};x-custom=00 a3 01 74 54 05");
     }
@@ -148,6 +207,8 @@ public class MessageEncoderTests
             EnqueuedTime = DateTimeOffset.MaxValue,
             LockedUntil = DateTimeOffset.MaxValue,
             DeliveryCount = int.MaxValue,
+            State = (MessageState)int.MaxValue,
+            DeadLetterSource = new string('é', textLength),
         };
 
         // WritePrefix gives a buffer of exactly the maximum length.
@@ -158,7 +219,7 @@ public class MessageEncoderTests
     public async Task Encoding_does_not_allocate()
     {
         var delivery = CreateDelivery(Decode(
-            Wire.Bytes("00 53 70 c0 04 02 41 50 07"), Annotations(("x-custom", Text(new string('a', 300)))), Wire.Bytes(Data)));
+            Wire.Bytes("00 53 70 c0 04 02 41 50 07"), Annotations(("x-custom", Text(new string('a', 300)))), Wire.Bytes(Data))) with { DeadLetterSource = new string('é', 100) };
         var buffer = new byte[1024];
         await Assert.That(Allocations.Measure(() => Encode(delivery, buffer))).IsEqualTo(0);
 

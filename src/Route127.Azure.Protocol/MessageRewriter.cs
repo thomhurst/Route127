@@ -17,6 +17,9 @@ public sealed class MessageRewriter : IMessageRewriter
     /// <summary>The most application properties that the action of a rule adds to a message: one for each statement.</summary>
     public const int MaxAddedApplicationProperties = 32;
 
+    /// <summary>The most application properties that dead-lettering adds: the reason and the description.</summary>
+    public const int MaxDeadLetterProperties = 2;
+
     /// <summary>The most message annotations that the action of a rule adds: the partition key and the scheduled time.</summary>
     public const int MaxAddedAnnotations = 2;
 
@@ -27,6 +30,7 @@ public sealed class MessageRewriter : IMessageRewriter
     /// </remarks>
     /// <exception cref="ArgumentException">
     /// A change is for a system property that cannot be set, or its value does not have the type of that property.
+    /// Or the message would have more application properties than an AMQP map can hold.
     /// </exception>
     public EncodedMessage Apply(EncodedMessage message, IReadOnlyList<PropertyChange> changes)
     {
@@ -164,6 +168,13 @@ public sealed class MessageRewriter : IMessageRewriter
         if (properties.Count == 0)
         {
             return default;
+        }
+
+        // The decoder leaves room for one action and for dead-lettering. A client that changes properties, or the actions of
+        // several topics in a chain, can still add too many. Nobody could read such a message again.
+        if (properties.Count > MessageLimits.MaxPairs)
+        {
+            throw new ArgumentException("The message would have too many application properties.", nameof(properties));
         }
 
         var output = new ArrayBufferWriter<byte>(section.Length + 256);

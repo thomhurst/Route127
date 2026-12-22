@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text;
 using Route127.Amqp;
 using Route127.Azure.Broker;
 
@@ -15,6 +16,12 @@ internal static class MessageEncoder
     /// <summary>The number of bytes in a delivery tag.</summary>
     public const int DeliveryTagLength = 16;
 
+    /// <summary>
+    /// The most message annotations that a delivery adds to those of the sender. Keep it equal to what
+    /// <see cref="WriteAnnotations"/> writes.
+    /// </summary>
+    public const int MaxAddedAnnotations = 6;
+
     // The fields of the header before the delivery count: durable, priority, ttl and first-acquirer.
     private const int HeaderFieldsFromSender = 4;
     private const int TimeToLiveField = 2;
@@ -23,9 +30,10 @@ internal static class MessageEncoder
     private const int PropertiesFieldsToCreationTime = 10;
     private const int AbsoluteExpiryTimeField = 8;
 
-    // Two descriptors and two containers with sizes of four bytes, four null fields, a delivery count, and four annotations
-    // with a value of nine bytes and a key with a prefix of two bytes. The keys add their own lengths.
-    private const int MaxFixedLength = (2 * (3 + 9)) + HeaderFieldsFromSender + 5 + (4 * (9 + 2));
+    // Two descriptors and two containers with sizes of four bytes, four null fields, a delivery count, four annotations
+    // with a value of nine bytes, and the state with a value of five bytes. Each key has a prefix of two bytes, and adds its
+    // own length.
+    private const int MaxFixedLength = (2 * (3 + 9)) + HeaderFieldsFromSender + 5 + (4 * (9 + 2)) + (5 + 2);
 
     // A ttl in the header, and the properties: a descriptor, a container with sizes of four bytes, two timestamps and null
     // for the other fields up to the creation time.
@@ -38,6 +46,8 @@ internal static class MessageEncoder
         + MessageAnnotationNames.EnqueueSequenceNumber.Length
         + MessageAnnotationNames.EnqueuedTime.Length
         + MessageAnnotationNames.LockedUntil.Length
+        + MessageAnnotationNames.MessageState.Length
+        + GetMaxDeadLetterSourceLength(delivery.DeadLetterSource)
         + delivery.Message.Sections.Header.Length
         + delivery.Message.Sections.MessageAnnotations.Length
         + (delivery.ExpiresAt is null ? 0 : MaxExpiryLength + delivery.Message.Sections.Properties.Length);
@@ -101,6 +111,10 @@ internal static class MessageEncoder
         destination.Clear();
         BinaryPrimitives.WriteInt64BigEndian(destination[8..], delivery.SequenceNumber);
     }
+
+    // A key with a prefix of two bytes, and a string with a prefix of five.
+    private static int GetMaxDeadLetterSourceLength(string? source) =>
+        source is null ? 0 : MessageAnnotationNames.DeadLetterSource.Length + 2 + 5 + Encoding.UTF8.GetByteCount(source);
 
     private static bool IsLocked(in OutgoingDelivery delivery) => delivery.LockToken != Guid.Empty;
 
@@ -193,7 +207,7 @@ internal static class MessageEncoder
     {
         writer.WriteDescriptor(AmqpDescriptor.MessageAnnotations);
         var map = writer.BeginMap();
-        var count = 3;
+        var count = 4;
 
         writer.WriteSymbol(MessageAnnotationNames.SequenceNumber);
         writer.WriteInt64(delivery.SequenceNumber);
@@ -201,11 +215,22 @@ internal static class MessageEncoder
         writer.WriteInt64(delivery.EnqueuedSequenceNumber);
         writer.WriteSymbol(MessageAnnotationNames.EnqueuedTime);
         writer.WriteTimestamp(AmqpTimestamp.FromDateTime(delivery.EnqueuedTime.UtcDateTime));
+
+        // .NET casts the value to an enumeration based on int, which fails for every other integer type.
+        writer.WriteSymbol(MessageAnnotationNames.MessageState);
+        writer.WriteInt32((int)delivery.State);
         if (IsLocked(delivery))
         {
             count++;
             writer.WriteSymbol(MessageAnnotationNames.LockedUntil);
             writer.WriteTimestamp(AmqpTimestamp.FromDateTime(delivery.LockedUntil.UtcDateTime));
+        }
+
+        if (delivery.DeadLetterSource is { } source)
+        {
+            count++;
+            writer.WriteSymbol(MessageAnnotationNames.DeadLetterSource);
+            writer.WriteString(source.AsSpan());
         }
 
         var section = delivery.Message.GetSection(delivery.Message.Sections.MessageAnnotations);
