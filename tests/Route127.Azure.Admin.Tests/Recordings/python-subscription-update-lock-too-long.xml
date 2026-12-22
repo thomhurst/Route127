@@ -1,0 +1,3 @@
+<Error><Code>400</Code><Detail>The supplied lock time exceeds the allowed maximum of '5' minutes. To know more visit https://aka.ms/sbResourceMgrExceptions. &#xD;
+Parameter name: LockDuration&#xD;
+Actual value was 25.00:00:00. TrackingId:8d30b328-13ff-481c-a4cf-e2d818faac8e_G4, SystemTracker:example:Topic:dfjfj, Timestamp:2024-09-04T18:19:47</Detail></Error>

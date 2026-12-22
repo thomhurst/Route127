@@ -1,0 +1,1 @@
+<Error><Code>404</Code><Detail>The incoming request is not recognized as a namespace policy put request. To know more visit https://aka.ms/sbResourceMgrExceptions. TrackingId:2b277035-d062-46ee-886d-3f80260b66cd_G14, SystemTracker:example.servicebus.windows.net:NonExistingTopic/Subscriptions/NonExistingPath, Timestamp:2024-09-06T21:27:48</Detail></Error>

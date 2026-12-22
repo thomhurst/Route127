@@ -6,9 +6,9 @@ namespace Route127.Azure.Admin.Tests;
 /// <summary>Replays recorded requests in order, with a real broker, and compares whole responses.</summary>
 public class HandlerGoldenTests
 {
-    private const string EntryType = "application/atom+xml; type=entry; charset=utf-8";
-    private const string FeedType = "application/atom+xml; type=feed; charset=utf-8";
-    private const string ErrorType = "application/xml; charset=utf-8";
+    internal const string EntryType = "application/atom+xml; type=entry; charset=utf-8";
+    internal const string FeedType = "application/atom+xml; type=feed; charset=utf-8";
+    internal const string ErrorType = "application/xml; charset=utf-8";
     private const string Version = "?api-version=2021-05";
 
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Administration/ServiceBusManagementClientLiveTests.cs#L98
@@ -157,23 +157,26 @@ public class HandlerGoldenTests
         await AssertRecorded(response, 200, FeedType, "python-queue-list-special-name");
     }
 
-    private static async Task AssertRecorded(AdminHttpResponse response, int statusCode, string contentType, string recording)
+    internal static async Task AssertRecorded(AdminHttpResponse response, int statusCode, string contentType, string recording)
     {
         await Assert.That((response.StatusCode, response.ContentType)).IsEqualTo((statusCode, contentType));
         await Assert.That(Mask(response.Text()))
             .IsEqualTo(Mask(GoldenTests.WithKnownAvailability(Recording.ReadResponse(recording))));
     }
 
-    /// <summary>Replaces times and ids. A time that means "never" stays, and so does the form of every time.</summary>
-    private static string Mask(string xml)
+    /// <summary>
+    /// Replaces times and ids. A time that means "never" stays, and so does a final <c>Z</c>. The number of decimal places does
+    /// not: <see cref="GoldenTests"/> and <see cref="SubscriptionGoldenTests"/> compare it.
+    /// </summary>
+    internal static string Mask(string xml)
     {
-        xml = Regex.Replace(xml, @"(?!0001)\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,3})?(Z?)", "TIME$2");
-        xml = Regex.Replace(xml, @"TrackingId:[0-9a-f-]{36}_G\d+", "TrackingId:ID");
+        xml = Regex.Replace(xml, @"(?!0001)\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,7})?(Z?)", "TIME$2");
+        xml = Regex.Replace(xml, @"TrackingId:[0-9a-f-]{36}(_[GB]\d+)+", "TrackingId:ID");
 
         return Regex.Replace(xml, @"uuid:[0-9a-f-]{36};id=\d+", "uuid:ID");
     }
 
-    private static string MaskTracker(string xml) => Regex.Replace(xml, "SystemTracker:[^,]*", "SystemTracker:ANY");
+    internal static string MaskTracker(string xml) => Regex.Replace(xml, "SystemTracker:[^,]*", "SystemTracker:ANY");
 
     private static string ReadETag(AdminHttpResponse response) =>
         Recording.ReadTime(response.Text(), "UpdatedAt").UtcTicks.ToString(CultureInfo.InvariantCulture);
