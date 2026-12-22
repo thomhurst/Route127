@@ -222,15 +222,15 @@ public class GoldenTests
         default(EntityRuntimeInfo) with { UpdatedAt = Recording.ReadTime(recorded, "updated") };
 
     // Shortly after a change the service does not know the availability yet. Route127 always does.
-    private static string WithKnownAvailability(string recorded) => recorded.Replace(">Unknown</Entity", ">Available</Entity");
+    internal static string WithKnownAvailability(string recorded) => recorded.Replace(">Unknown</Entity", ">Available</Entity");
 
     // The recorded client turned on EnableExpress, which Route127 accepts but does not store.
-    private static string WithoutExpress(string recorded) =>
+    internal static string WithoutExpress(string recorded) =>
         recorded.Replace("<EnableExpress>true</EnableExpress>", "<EnableExpress>false</EnableExpress>");
 
     // For a queue, the service keeps the place where Python puts the forwarding settings. In the Java recordings (tag
     // java/servicebus/azure-messaging-servicebus_b03e11cf36) they have the places that Route127 always uses.
-    private static string InUsualOrder(string recorded) => MoveBehind(
+    internal static string InUsualOrder(string recorded) => MoveBehind(
         MoveBehind(recorded, "ForwardTo", "</Status>"), "ForwardDeadLetteredMessagesTo", "</EntityAvailabilityStatus>");
 
     private static string MoveBehind(string xml, string element, string previous)

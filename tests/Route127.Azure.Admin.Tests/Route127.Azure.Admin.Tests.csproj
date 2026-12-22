@@ -8,6 +8,7 @@
     <ProjectReference Include="../../src/Route127.Azure.Admin/Route127.Azure.Admin.csproj" />
     <!-- The real rule compiler, for the check of SQL expressions. -->
     <ProjectReference Include="../../src/Route127.Azure.Filters/Route127.Azure.Filters.csproj" />
+    <ProjectReference Include="../Route127.Testing/Route127.Testing.csproj" />
   </ItemGroup>
 
   <ItemGroup>

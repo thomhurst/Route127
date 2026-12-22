@@ -1,0 +1,1 @@
+<Error><Code>404</Code><Detail>SubCode=40400. Not Found. The Operation doesn't exist. To know more visit https://aka.ms/sbResourceMgrExceptions. . TrackingId:3cfea906-fbe9-4342-bcf0-f497b4b01e0a_G14, SystemTracker:example.servicebus.windows.net:NonExistingPath, Timestamp:2024-09-06T21:27:48</Detail></Error>
