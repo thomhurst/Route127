@@ -14,13 +14,13 @@ internal sealed class TestConnection
     private readonly CancellationTokenSource _shutdown = new();
     private readonly IDuplexPipe _client;
 
-    public TestConnection(Func<AmqpSession, ISessionHandler>? createHandler = null, PipeOptions? pipeOptions = null, ILogger? logger = null)
+    public TestConnection(Func<AmqpSession, ISessionHandler>? createHandler = null, PipeOptions? pipeOptions = null, ILogger? logger = null, AmqpServerIdentity? identity = null)
     {
         var pair = new DuplexPipePair(pipeOptions);
         _client = pair.Client;
         Received = new FrameStream(_client.Input);
         var host = new AmqpConnectionHost(
-            new AmqpServerIdentity("Test", "1.2.3"), Clock, logger ?? NullLogger.Instance, createHandler ?? (session => new RefusingSessionHandler(session)));
+            identity ?? new AmqpServerIdentity("Test", "1.2.3"), Clock, logger ?? NullLogger.Instance, createHandler ?? (session => new RefusingSessionHandler(session)));
         Completion = host.RunAsync(pair.Server, new ConnectionInfo("c1", null, IsTls: false, IsWebSocket: false), _shutdown.Token);
     }
 

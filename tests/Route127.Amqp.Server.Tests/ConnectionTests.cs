@@ -45,6 +45,37 @@ public class ConnectionTests
             .Throws<ArgumentException>();
     }
 
+    // The open frame is also part of the answer to an invalid first frame, so it must fit before the client has sent its limit.
+    [Test]
+    public async Task The_longest_accepted_identity_fits_into_the_open_frame()
+    {
+        var length = 256;
+        while (!IsAccepted(length))
+        {
+            length--;
+        }
+
+        var connection = new TestConnection(identity: new AmqpServerIdentity(new string('p', length), "1"));
+        await connection.SendAsync(Frames.AmqpHeader, Frames.Begin());
+
+        await connection.Received.ReadBytesAsync(8);
+        await Assert.That((await connection.Received.ReadAsync(AmqpDescriptor.Open)).Size).IsLessThanOrEqualTo(512);
+        await connection.ExpectCloseAsync("amqp:illegal-state");
+
+        static bool IsAccepted(int length)
+        {
+            try
+            {
+                _ = new TestConnection(identity: new AmqpServerIdentity(new string('p', length), "1"));
+                return true;
+            }
+            catch (ArgumentException)
+            {
+                return false;
+            }
+        }
+    }
+
     public static IEnumerable<Func<(byte[] Frame, string Condition)>> InvalidOpens() =>
     [
         // Same scenario as failOpenOnChannelNotZero in Qpid/connection/OpenTest.java#L153.
@@ -53,6 +84,9 @@ public class ConnectionTests
         () => (Frames.Open(maxFrameSize: 511), "amqp:invalid-field"),
         () => (Frames.Open(maxFrameSize: 0), "amqp:invalid-field"),
         () => (Frames.Begin(), "amqp:illegal-state"),
+        // Without a minimum, a client could make the server send an empty frame every millisecond.
+        () => (Frames.Open(idleTimeOut: 1), "amqp:not-allowed"),
+        () => (Frames.Open(idleTimeOut: 4_999), "amqp:not-allowed"),
     ];
 
     [Test]
@@ -204,6 +238,16 @@ public class ConnectionTests
         await connection.SendAsync(Frames.End());
         await connection.Received.ReadAsync(AmqpDescriptor.End);
         connection.Clock.Advance(TimeSpan.FromSeconds(15));
+        await Assert.That((await connection.Received.ReadAsync()).Size).IsEqualTo(8);
+    }
+
+    [Test]
+    public async Task Accepts_the_shortest_timeout_of_a_client()
+    {
+        var connection = await TestConnection.OpenAsync(open: Frames.Open(idleTimeOut: 5_000));
+
+        connection.Clock.Advance(TimeSpan.FromMilliseconds(2_500));
+
         await Assert.That((await connection.Received.ReadAsync()).Size).IsEqualTo(8);
     }
 

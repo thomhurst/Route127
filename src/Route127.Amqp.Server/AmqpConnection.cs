@@ -36,6 +36,12 @@ internal sealed partial class AmqpConnection
     /// <summary>How long the client has to answer our close frame, and to read what is left.</summary>
     public static readonly TimeSpan CloseLimit = TimeSpan.FromSeconds(1);
 
+    /// <summary>
+    /// The shortest idle timeout of a client that we support, in milliseconds. The same as the default of Microsoft's AMQP
+    /// library. Without a minimum, a client could make us send an empty frame every millisecond.
+    /// </summary>
+    public const uint MinClientIdleTimeout = 5_000;
+
     private const int ProtocolHeaderSize = 8;
 
     private readonly PipeReader _input;
@@ -44,8 +50,9 @@ internal sealed partial class AmqpConnection
     private readonly ILogger _logger;
     private readonly AsyncSignal _wake = new();
 
-    // Also the lock for itself.
+    // Also the lock for itself and for _isWorkRefused.
     private readonly Queue<Action> _work = new();
+    private bool _isWorkRefused;
     private readonly Dictionary<ushort, AmqpSession> _sessions = [];
 
     private Phase _phase;
@@ -133,6 +140,7 @@ internal sealed partial class AmqpConnection
             }
 
             EndSessions();
+            RefuseWork();
         }
 
         // The writer gets the same time as the client's answer to write what is left.
@@ -166,6 +174,11 @@ internal sealed partial class AmqpConnection
     {
         lock (_work)
         {
+            if (_isWorkRefused)
+            {
+                return;
+            }
+
             _work.Enqueue(action);
         }
 
@@ -314,7 +327,9 @@ internal sealed partial class AmqpConnection
 
     private bool TryProcessFrame(ref ReadOnlySequence<byte> buffer)
     {
-        if (!FrameReader.TryRead(buffer, MaxFrameSize, out var header, out var problem))
+        // The size of SASL frames is fixed (part 5, section 5.3.1).
+        var maxFrameSize = _phase == Phase.Sasl ? ConnectionOutbox.MinMaxFrameSize : MaxFrameSize;
+        if (!FrameReader.TryRead(buffer, maxFrameSize, out var header, out var problem))
         {
             return false;
         }
@@ -511,13 +526,19 @@ internal sealed partial class AmqpConnection
             return;
         }
 
+        // A peer that does not support a timeout should close the connection with an error (part 2, section 2.4.5).
+        if (open.IdleTimeOut is > 0 and < MinClientIdleTimeout)
+        {
+            CloseWithError(AmqpErrorConditions.NotAllowed, "The idle timeout is below 5000 milliseconds.");
+            return;
+        }
+
         _channelMax = Math.Min(open.ChannelMax, ChannelMax);
         if (open.IdleTimeOut is > 0 and { } idleTimeOut)
         {
             lock (_timerLock)
             {
-                // Half of the client's timeout, but not less than the resolution of a timer.
-                _heartbeatInterval = TimeSpan.FromMilliseconds(Math.Max(idleTimeOut / 2.0, 1));
+                _heartbeatInterval = TimeSpan.FromMilliseconds(idleTimeOut / 2.0);
                 SetTimer();
             }
         }
@@ -639,6 +660,16 @@ internal sealed partial class AmqpConnection
         lock (_work)
         {
             return _work.TryDequeue(out action);
+        }
+    }
+
+    /// <summary>Drops the work that is left, and all that comes later. Whoever still holds a session must not fill the memory.</summary>
+    private void RefuseWork()
+    {
+        lock (_work)
+        {
+            _isWorkRefused = true;
+            _work.Clear();
         }
     }
 

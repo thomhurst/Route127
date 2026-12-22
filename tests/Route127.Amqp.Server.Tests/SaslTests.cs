@@ -91,6 +91,8 @@ public class SaslTests
         () => ("an empty frame", Frames.Raw([], type: 1)),
         () => ("a frame size below 8", Frames.Raw([], type: 1, size: 7)),
         () => ("an unknown frame type", Frames.Raw([], type: 2)),
+        // Part 5, section 5.3.1 limits SASL frames to 512 bytes. Only the header is sent, so the server does not wait for the rest.
+        () => ("a frame above 512 bytes", Frames.Raw([], type: 1, size: 513)),
     ];
 
     [Test]
@@ -105,6 +107,20 @@ public class SaslTests
         await connection.Received.ReadAsync(AmqpDescriptor.SaslMechanisms);
         await Assert.That(await connection.Received.ReadToEndAsync()).IsEqualTo(0).Because(name);
         await connection.WaitForCompletionAsync();
+    }
+
+    [Test]
+    public async Task Accepts_a_SASL_frame_of_the_maximum_size()
+    {
+        var connection = new TestConnection();
+        var init = Frames.SaslInit("PLAIN", new byte[512 - Frames.SaslInit("PLAIN", new byte[300]).Length + 300]);
+
+        await connection.SendAsync(Frames.SaslHeader, init);
+
+        await Assert.That(init.Length).IsEqualTo(512);
+        await connection.Received.ReadBytesAsync(8);
+        await connection.Received.ReadAsync(AmqpDescriptor.SaslMechanisms);
+        await Assert.That(ReadOutcome(await connection.Received.ReadAsync(AmqpDescriptor.SaslOutcome))).IsEqualTo((0, false));
     }
 
     [Test]

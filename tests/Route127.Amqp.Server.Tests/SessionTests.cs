@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Route127.Amqp.Server.Tests;
 
 /// <summary>Begin, end, channels, incoming windows and session errors.</summary>
@@ -305,6 +307,35 @@ public class SessionTests
         handler!.Session.RunOnReadLoop(() => handler.Session.End(new AmqpErrorInfo("amqp:not-allowed", null)));
 
         await Assert.That((await connection.Received.ReadAsync(AmqpDescriptor.End)).Condition).IsEqualTo("amqp:not-allowed");
+    }
+
+    // The broker can keep a session for longer than its connection, so work that never runs must not stay in memory.
+    [Test]
+    public async Task Drops_work_that_arrives_after_the_connection_has_ended()
+    {
+        RecordingHandler? handler = null;
+        var connection = await TestConnection.BeginAsync(session => handler = new RecordingHandler(session));
+        await connection.SendAsync(Frames.Close());
+        await connection.WaitForCompletionAsync();
+        var hasRun = new StrongBox<bool>();
+
+        var work = AddWork(handler!.Session, hasRun);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        await Assert.That(work.IsAlive).IsFalse();
+        await Assert.That(hasRun.Value).IsFalse();
+        GC.KeepAlive(handler);
+
+        // A separate method, so that no local variable keeps the action.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference AddWork(AmqpSession session, StrongBox<bool> hasRun)
+        {
+            Action action = () => hasRun.Value = true;
+            session.RunOnReadLoop(action);
+            return new WeakReference(action);
+        }
     }
 
     // The exchange for a refused link: https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-amqp-protocol-guide

@@ -7,6 +7,7 @@ internal static class AmqpErrorConditions
     public const string DecodeError = "amqp:decode-error";
     public const string InvalidField = "amqp:invalid-field";
     public const string IllegalState = "amqp:illegal-state";
+    public const string NotAllowed = "amqp:not-allowed";
     public const string NotImplemented = "amqp:not-implemented";
     public const string ResourceLimitExceeded = "amqp:resource-limit-exceeded";
     public const string FrameSizeTooSmall = "amqp:frame-size-too-small";
