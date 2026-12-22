@@ -10,6 +10,9 @@ internal enum SqlTokenKind : byte
     Name,
     DelimitedName,
     Constant,
+
+    /// <summary>The digits of the smallest Int64 without its sign. Only valid directly after a minus sign.</summary>
+    SmallestInt64Digits,
     Parameter,
     And,
     Or,
@@ -57,6 +60,11 @@ internal readonly record struct SqlSyntaxError(int Position, string Reason);
 /// <summary>Splits an expression into tokens.</summary>
 internal ref struct SqlLexer
 {
+    /// <summary>The reason for a number that its type cannot hold.</summary>
+    public const string OutOfRange = "the number is out of range";
+
+    private const ulong SmallestInt64Magnitude = 1UL << 63;
+
     private readonly string _text;
     private readonly List<SqlToken> _tokens = [];
     private int _position;
@@ -204,6 +212,12 @@ internal ref struct SqlLexer
         {
             Add(SqlTokenKind.Constant, start, value: PropertyValue.FromInt64(integer));
         }
+        else if (isInteger && ulong.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var magnitude)
+            && magnitude == SmallestInt64Magnitude)
+        {
+            // In range only with a minus sign, which is a token of its own. The parser decides.
+            Add(SqlTokenKind.SmallestInt64Digits, start);
+        }
         else if (!isInteger
             && double.TryParse(digits, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number))
         {
@@ -211,7 +225,7 @@ internal ref struct SqlLexer
         }
         else
         {
-            Fail(start, "the number is out of range");
+            Fail(start, OutOfRange);
         }
     }
 

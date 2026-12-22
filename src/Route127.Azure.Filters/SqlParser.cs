@@ -148,6 +148,12 @@ internal sealed class SqlParser
                 _index++;
 
                 return Nested(static parser => parser.ParseCondition(Binding.Not)) is { } condition ? new NotNode(condition) : null;
+            case SqlTokenKind.Minus when _tokens[_index + 1].Kind == SqlTokenKind.SmallestInt64Digits:
+                _index += 2;
+
+                return new ConstantNode(PropertyValue.FromInt64(long.MinValue));
+            case SqlTokenKind.SmallestInt64Digits:
+                return Fail<SqlNode>(token.Position, SqlLexer.OutOfRange);
             case SqlTokenKind.Plus or SqlTokenKind.Minus:
                 _index++;
 
