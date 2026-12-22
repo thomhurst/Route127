@@ -21,7 +21,7 @@ These rules win over `SKILL.md` and the other references:
 - **One issue per PR.** `AGENTS.md` § Working on issues allows one issue per branch and pull request, so § Issue groups and small-fix bundles does not apply, including where the driver's prompt asks for overlapping work. Still search for related issues and open PRs before branching. When a change also delivers part of another issue, comment on that issue with what shipped instead of widening the PR.
 - **Other problems.** Fix a trivial, low-risk problem in the current PR and mention it in the PR body. Open an issue for anything larger, as `AGENTS.md` § Continuous self-improvement describes.
 - **No auto-merge.** There is no `scripts/Enable-AutoMerge.ps1`. The repository does not allow auto-merge and `main` has no required checks, so `gh pr merge --auto` could merge without waiting for CI. Never use it. See [Draft review lifecycle](#draft-review-lifecycle) for promotion and [Merge protocol](#merge-protocol) for merging.
-- **Docs-only and comment-only changes go straight to `main`.** `AGENTS.md` § Documentation and comment changes allows this without a PR, review or CI run, and says what qualifies. Follow `SKILL.md` § Implement and ship, and put `[skip ci]` in the commit message. Everything else uses a PR.
+- **Docs-only and comment-only changes go straight to `main`.** `AGENTS.md` § Documentation and comment changes allows this without a PR, review or CI run, and says what qualifies. Follow `SKILL.md` § Implement and ship. Everything else uses a PR.
 - **Never wait on results.** Do not sleep, poll, or watch for CI or reviews. Push or record what you have, release the item, and take another one.
 
 ## Lock commands
