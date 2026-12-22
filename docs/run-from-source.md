@@ -3,7 +3,7 @@ title: Run from source
 description: Build and run Route127.Azure from its source code.
 ---
 
-No image or package has been published yet, so the only way to run Route127.Azure is to build it. It starts and reports its health, but it closes every AMQP connection for now.
+No image or package has been published yet, so the only way to run Route127.Azure is to build it. It reads a `Config.json`, starts and reports its health, but it closes every AMQP connection for now.
 
 ## Docker image
 
@@ -24,6 +24,15 @@ curl http://localhost:5300/health
 |---|---|
 | 5672 | AMQP without TLS |
 | 5300 | HTTP. Set `EMULATOR_HTTP_PORT` to change it |
+
+To use your own entities, mount a `Config.json` for Microsoft's emulator:
+
+```shell
+docker run --rm --name route127 -p 5672:5672 -p 5300:5300 \
+  -v "$PWD/Config.json:/ServiceBus_Emulator/ConfigFiles/Config.json:ro" route127-azure:local
+```
+
+Without one, the image uses Microsoft's default file. The server also reads this path when it runs outside a container.
 
 The container runs as a non-root user and needs no writable file system or capabilities, so it also works with `--read-only --cap-drop ALL`.
 

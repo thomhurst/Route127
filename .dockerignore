@@ -3,6 +3,7 @@
 !.editorconfig
 !Directory.Build.props
 !Directory.Packages.props
+!docker/Config.json
 !global.json
 !nuget.config
 !src

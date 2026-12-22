@@ -6,10 +6,12 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Route127.Azure.Admin/Route127.Azure.Admin.csproj" />
+    <!-- The real rule compiler, for the check of SQL expressions. -->
+    <ProjectReference Include="../../src/Route127.Azure.Filters/Route127.Azure.Filters.csproj" />
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Microsoft/Config.json" LogicalName="Microsoft.Config.json" />
+    <EmbeddedResource Include="../../docker/Config.json" LogicalName="Microsoft.Config.json" />
   </ItemGroup>
 
 </Project>

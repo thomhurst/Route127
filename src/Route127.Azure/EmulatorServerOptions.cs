@@ -25,6 +25,15 @@ internal sealed class EmulatorServerOptions
     /// </summary>
     public int MaxConnectionsPerListener { get; init; } = 5_000;
 
+    /// <summary>
+    /// The path of a <c>Config.json</c> for Microsoft's emulator, which is read once. Without a path and without
+    /// <see cref="ConfigJson"/>, the server starts without entities.
+    /// </summary>
+    public string? ConfigPath { get; init; }
+
+    /// <summary>The text of a <c>Config.json</c>, instead of <see cref="ConfigPath"/>.</summary>
+    public string? ConfigJson { get; init; }
+
     /// <summary>Receives all log output. The caller keeps ownership. Without it, the server logs nothing.</summary>
     public ILoggerFactory? LoggerFactory { get; init; }
 }

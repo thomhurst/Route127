@@ -23,6 +23,12 @@ internal static class Program
         {
             return await ServerCommand.RunAsync(httpPort);
         }
+        catch (ConfigFileException exception)
+        {
+            // Has a line for each error.
+            Console.Error.WriteLine(exception.Message);
+            return 1;
+        }
         catch (Exception exception)
         {
             return Fail($"Route127 failed: {exception.Message}");

@@ -11,7 +11,7 @@ Lightweight, in-memory service bus emulators for development and testing.
 The first is **Route127.Azure**, which emulates Azure Service Bus. The aim is for an application using an official Azure Service Bus SDK to work against it by changing only the connection string.
 
 > [!IMPORTANT]
-> **Route127 is not usable yet.** The server and its Docker image start and report their health, but the emulator does not send or receive messages, and no Docker image or NuGet package has been published. Follow [the tracking issue](https://github.com/thomhurst/Route127/issues/1) for progress.
+> **Route127 is not usable yet.** The server and its Docker image read a `Config.json`, start and report their health, but the emulator does not send or receive messages, and no Docker image or NuGet package has been published. Follow [the tracking issue](https://github.com/thomhurst/Route127/issues/1) for progress.
 
 ## What it will do
 
@@ -63,6 +63,31 @@ docker run --rm --name route127 -p 5672:5672 -p 5300:5300 route127-azure:local
 |---|---|
 | 5672 | AMQP without TLS |
 | 5300 | HTTP. Set `EMULATOR_HTTP_PORT` to change it |
+
+#### Configuration
+
+The container reads the same `Config.json` as Microsoft's emulator, from `/ServiceBus_Emulator/ConfigFiles/Config.json`, once at start-up. The image has Microsoft's default file, with `queue.1`, and `topic.1` with four subscriptions. Mount your own file to replace it. If a file is not valid, the container stops and prints every error with its JSON path.
+
+To switch a Docker Compose file from Microsoft's emulator, change only the image:
+
+```yaml
+services:
+  emulator:
+    image: route127-azure:local # was mcr.microsoft.com/azure-messaging/servicebus-emulator:latest
+    volumes:
+      - "./Config.json:/ServiceBus_Emulator/ConfigFiles/Config.json"
+    ports:
+      - "5672:5672"
+      - "5300:5300"
+    environment:
+      SQL_SERVER: mssql
+      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD}"
+      ACCEPT_EULA: "${ACCEPT_EULA}"
+```
+
+`ACCEPT_EULA`, `SQL_SERVER`, `MSSQL_SA_PASSWORD` and `SQL_WAIT_INTERVAL` are accepted and ignored. Route127 has no EULA and never connects to SQL Server, so you can also remove these variables and the SQL Server service. Until an image is published, remove `pull_policy: always` if your file has it, because Docker cannot pull a local image.
+
+#### Security and hardware
 
 The container runs as a non-root user and needs no writable file system or capabilities, so it also works with `--read-only --cap-drop ALL`.
 

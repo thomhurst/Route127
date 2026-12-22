@@ -9,6 +9,8 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Route127.Azure.Admin;
+using Route127.Azure.Broker;
 
 namespace Route127.Azure;
 
@@ -19,9 +21,12 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
     private readonly Lock _stopLock = new();
     private Task? _stopTask;
 
-    private EmulatorServer(WebApplication app, ReadinessState readiness, int amqpPort, int httpPort)
+    private EmulatorServer(WebApplication app, ConfiguredBroker configured, ReadinessState readiness, int amqpPort, int httpPort)
     {
         _app = app;
+        Broker = configured.Broker;
+        NamespaceName = configured.NamespaceName;
+        Logging = configured.Logging;
         Readiness = readiness;
         AmqpPort = amqpPort;
         HttpPort = httpPort;
@@ -35,10 +40,25 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
 
     public ReadinessState Readiness { get; }
 
+    /// <summary>Holds the entities. Those of the configuration exist before a listener opens.</summary>
+    public IBroker Broker { get; }
+
+    /// <summary>The name of the namespace in the configuration.</summary>
+    public string NamespaceName { get; }
+
+    /// <summary>
+    /// Where the configuration asks for the log. The library does not act on it, because logging belongs to the caller.
+    /// </summary>
+    public ConfigFileLogging Logging { get; }
+
     /// <summary>The services of the host, for tests.</summary>
     internal IServiceProvider Services => _app.Services;
 
-    /// <summary>Starts a server and returns it when it is ready. Throws, and releases both ports, when it cannot start.</summary>
+    /// <summary>
+    /// Creates the entities of the configuration, starts a server and returns it when it is ready. Throws, and releases both
+    /// ports, when it cannot start.
+    /// </summary>
+    /// <exception cref="ConfigFileException">The configuration cannot be used.</exception>
     public static async Task<EmulatorServer> StartAsync(EmulatorServerOptions options, CancellationToken cancellationToken = default)
     {
         var server = await StartListenersAsync(options, cancellationToken).ConfigureAwait(false);
@@ -46,10 +66,12 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         return server;
     }
 
-    /// <summary>Starts the listeners only. <c>/health</c> reports 503 until <see cref="Readiness"/> is set to ready.</summary>
+    /// <summary>Does everything but the last step of a start. <c>/health</c> reports 503 until <see cref="Readiness"/> is set to ready.</summary>
     internal static async Task<EmulatorServer> StartListenersAsync(EmulatorServerOptions options, CancellationToken cancellationToken = default)
     {
         var loggerFactory = options.LoggerFactory ?? NullLoggerFactory.Instance;
+        // First, so that no client can connect before all entities exist.
+        var configured = await ConfigLoader.LoadAsync(options, loggerFactory, cancellationToken).ConfigureAwait(false);
         var readiness = new ReadinessState();
         ListenOptions? amqpListener = null;
         ListenOptions? httpListener = null;
@@ -96,7 +118,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
             var httpPort = httpListener!.IPEndPoint!.Port;
 
             LogListening(loggerFactory.CreateLogger<EmulatorServer>(), amqpPort, httpPort);
-            return new EmulatorServer(app, readiness, amqpPort, httpPort);
+            return new EmulatorServer(app, configured, readiness, amqpPort, httpPort);
         }
         catch
         {

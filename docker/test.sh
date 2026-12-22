@@ -4,10 +4,16 @@ set -euo pipefail
 
 image=${1:-route127-azure:local}
 healthy_body='{"status":"healthy","message":"Service is healthy."}'
+ready_line='Emulator Service is Successfully Up!'
+config_path=/ServiceBus_Emulator/ConfigFiles/Config.json
 containers=()
+# The server runs as another user, which must be able to read the files.
+files=$(mktemp -d)
+chmod 755 "$files"
 
 cleanup() {
-  exec 3>&- 4>&-
+  exec 3>&- 4>&- 5<&-
+  rm -rf "$files"
   if ((${#containers[@]})); then
     docker rm -f "${containers[@]}" >/dev/null
   fi
@@ -46,9 +52,64 @@ wait_healthy() {
   while true; do
     status=$(docker inspect -f '{{.State.Health.Status}}' "$container")
     [[ $status == healthy ]] && return
+    [[ $(docker inspect -f '{{.State.Running}}' "$container") == true ]] || fail "the container stopped"
     ((SECONDS < deadline)) || fail "the container is $status after 30 seconds"
     sleep 0.1
   done
+}
+
+# Writes a file with two queues and no topics, unlike the default file. The arguments are its name and a lock duration.
+write_config() {
+  cat >"$files/$1" <<EOF
+{
+  // Comments and trailing commas are allowed.
+  "UserConfig": {
+    "Namespaces": [{"Name": "test", "Queues": [{"Name": "a"}, {"Name": "b", "Properties": {"LockDuration": "$2"}},]}],
+    "Logging": {"Type": "Console"}
+  }
+}
+EOF
+  chmod 644 "$files/$1"
+}
+
+# Until clients can list entities, the log is the only place that shows them.
+expect_entities() {
+  [[ $(docker logs "$container" 2>&1) == *"Created namespace $1 from Config.json."* ]] || fail "the log does not have: $1"
+}
+
+# Returns as soon as the server prints the readiness line.
+wait_ready() {
+  local line
+  exec 5< <(docker logs -f "$container" 2>/dev/null)
+  while IFS= read -r -t 30 line <&5; do
+    if [[ $line == "$ready_line"* ]]; then
+      exec 5<&-
+      return
+    fi
+  done
+  fail "no readiness line"
+}
+
+# Expects this number of readiness lines since the container was created. They can come just after the health check.
+expect_ready_lines() {
+  local deadline=$((SECONDS + 10)) count
+  while true; do
+    count=$(docker logs "$container" 2>/dev/null | grep -c "^$ready_line" || true)
+    ((count < $1 && SECONDS < deadline)) || break
+    sleep 0.1
+  done
+  [[ $count == "$1" ]] || fail "$count readiness lines instead of $1"
+}
+
+# Expects that the server refused its configuration with exactly this text on standard error.
+expect_refused() {
+  local code output
+  code=$(docker wait "$container")
+  [[ $code == 1 ]] || fail "exit code $code instead of 1"
+  output=$(docker logs "$container" 2>/dev/null)
+  [[ -z $output ]] || fail "unexpected standard output: $output"
+  output=$(docker logs "$container" 2>&1 >/dev/null)
+  [[ $output == "$1" ]] || fail "unexpected standard error: $output"
 }
 
 expect_healthy_body() {
@@ -77,6 +138,15 @@ pass "/health returns the healthy body"
 user=$(docker top "$container" -o pid,uid | awk 'END { print $2 }')
 [[ $user == 1654 ]] || fail "the process runs as user $user"
 pass "the process runs as user 1654"
+
+expect_entities "sbemulatorns with 1 queues, 1 topics and 4 subscriptions"
+pass "the default file has the entities of Microsoft's emulator"
+# This file sets Logging.Type to File.
+expect_ready_lines 1
+docker restart "$container" >/dev/null
+wait_healthy
+expect_ready_lines 2
+pass "the readiness line appears once on each start"
 
 expect_clean_stop "docker stop without a connection"
 
@@ -107,3 +177,60 @@ code=$(docker wait "$container")
 lines=$(docker logs "$container" 2>&1 | wc -l | tr -d ' ')
 [[ $lines == 1 ]] || fail "an invalid EMULATOR_HTTP_PORT prints $lines lines"
 pass "an invalid EMULATOR_HTTP_PORT stops start-up with a one-line error"
+
+write_config valid.json PT30S
+start -v "$files/valid.json:$config_path:ro" -p 127.0.0.1::5300
+wait_healthy
+expect_entities "test with 2 queues, 0 topics and 0 subscriptions"
+expect_ready_lines 1
+pass "a read-only bind mount replaces the default file"
+
+# Docker cannot copy into a container with a read-only file system. The copy belongs to root.
+container=$(docker create --cap-drop ALL "$image")
+containers+=("$container")
+docker cp "$files/valid.json" "$container:$config_path" >/dev/null 2>&1
+docker start "$container" >/dev/null
+wait_healthy
+expect_entities "test with 2 queues, 0 topics and 0 subscriptions"
+pass "a file copied in before the start replaces the default file"
+
+# As Testcontainers sets them:
+# https://github.com/testcontainers/testcontainers-dotnet/blob/5896e96d011997a9278c90e0db245151d0ee6ff6/src/Testcontainers.ServiceBus/ServiceBusBuilder.cs#L110-L175
+password='not-A-real-passw0rd'
+start -e ACCEPT_EULA=Y -e SQL_SERVER=database-container -e "MSSQL_SA_PASSWORD=$password" -e SQL_WAIT_INTERVAL=0 \
+  -e EMULATOR_HTTP_PORT=5300 -p 127.0.0.1::5300
+wait_healthy
+expect_ready_lines 1
+[[ $(docker logs "$container" 2>&1) != *"$password"* ]] || fail "the log contains the password"
+pass "the variables of Microsoft's emulator are accepted, and the password is not logged"
+
+start -e ACCEPT_EULA= -e SQL_SERVER= -e MSSQL_SA_PASSWORD= -e SQL_WAIT_INTERVAL= -e EMULATOR_HTTP_PORT= -p 127.0.0.1::5300
+wait_healthy
+expect_ready_lines 1
+pass "the variables of Microsoft's emulator can be empty"
+
+# Docker can accept a connection to a published port before the server listens, so this connects from another container.
+probe=$(docker run -d --entrypoint sleep busybox:1.37.0 600)
+containers+=("$probe")
+for ((i = 1; i <= 20; i++)); do
+  start -p 127.0.0.1::5300
+  wait_ready
+  expect_healthy_body 5300
+  address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container")
+  docker exec "$probe" nc -z -w 2 "$address" 5672 || fail "cannot connect to the AMQP port after the readiness line, start $i"
+  docker rm -f "$container" >/dev/null
+  unset 'containers[${#containers[@]}-1]'
+done
+pass "clients can connect as soon as the readiness line appears, 20 times"
+
+write_config invalid.json PT10M
+start -v "$files/invalid.json:$config_path:ro"
+expect_refused "Config.json is not valid: $config_path
+  \$.UserConfig.Namespaces[0].Queues[1].Properties.LockDuration: \"PT10M\" is not allowed. Use a duration from PT5S to PT5M."
+pass "an invalid file stops start-up with the path, the value and the allowed values"
+
+mkdir -m 755 "$files/empty"
+start -v "$files/empty:${config_path%/*}:ro"
+expect_refused "Config.json cannot be read: $config_path
+  The file does not exist."
+pass "a missing file stops start-up with its path"
