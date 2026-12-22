@@ -46,7 +46,7 @@ public class SdkTargetTests
     private static async Task<LoadOutcome> RunAsync(string preset)
     {
         var port = Docker.FindFreePort();
-        using var server = new FakeServiceBus("127.0.0.1", port);
+        using var server = new FakeServiceBus(port);
         var target = new SdkTarget($"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=bench;SharedAccessKey=bench;UseDevelopmentEmulator=true");
         return await new LoadRun(
             target,

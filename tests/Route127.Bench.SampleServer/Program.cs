@@ -20,7 +20,7 @@ internal static class Program
 
         using var broker = Environment.GetEnvironmentVariable("SAMPLE_AMQP") == "false"
             ? null
-            : new FakeServiceBus("0.0.0.0", 5672);
+            : new FakeServiceBus(5672);
 
         try
         {

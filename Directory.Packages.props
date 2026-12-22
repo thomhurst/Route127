@@ -10,6 +10,8 @@
     <PackageVersion Include="Azure.Messaging.ServiceBus" Version="7.21.0" />
     <!-- 0.15.8, the latest stable version, cannot run benchmarks with Native AOT for .NET 11. -->
     <PackageVersion Include="BenchmarkDotNet" Version="[0.16.0-preview.2]" />
+    <!-- For tests only, like AMQPNetLite. The version that Azure.Messaging.ServiceBus uses. -->
+    <PackageVersion Include="Microsoft.Azure.Amqp" Version="2.7.0" />
     <!-- The lowest version that supports every target framework, so that an embedding application can use its own. -->
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
