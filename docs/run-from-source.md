@@ -1,0 +1,41 @@
+---
+title: Run from source
+description: Build and run Route127.Azure from its source code.
+---
+
+No image or package has been published yet, so the only way to run Route127.Azure is to build it. It starts and reports its health, but it closes every AMQP connection for now.
+
+## Docker image
+
+You need Docker. From the root of [the repository](https://github.com/thomhurst/Route127):
+
+```shell
+docker build -f docker/Dockerfile -t route127-azure:local .
+docker run --rm --name route127 -p 5672:5672 -p 5300:5300 route127-azure:local
+```
+
+Then check that the server is ready:
+
+```shell
+curl http://localhost:5300/health
+```
+
+| Port | Use |
+|---|---|
+| 5672 | AMQP without TLS |
+| 5300 | HTTP. Set `EMULATOR_HTTP_PORT` to change it |
+
+The container runs as a non-root user and needs no writable file system or capabilities, so it also works with `--read-only --cap-drop ALL`.
+
+On x64 the image needs a CPU that supports x86-64-v2, which .NET 11 requires.
+
+## Build and test
+
+You need the .NET SDK version in [`global.json`](https://github.com/thomhurst/Route127/blob/main/global.json) and the .NET 10 runtimes. From the repository root:
+
+```shell
+dotnet build Route127.slnx -c Release
+dotnet test --solution Route127.slnx -c Release
+```
+
+[AGENTS.md](https://github.com/thomhurst/Route127/blob/main/AGENTS.md) has the other commands, the requirements and the testing rules.

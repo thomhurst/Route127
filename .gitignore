@@ -56,6 +56,11 @@ CodeCoverage/
 TestResult.xml
 nunit-*.xml
 
+# Documentation site
+website/node_modules/
+website/build/
+website/.docusaurus/
+
 # Python tooling
 __pycache__/
 *.py[cod]

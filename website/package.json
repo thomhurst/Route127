@@ -1,0 +1,65 @@
+{
+  "name": "route127-docs",
+  "version": "0.0.0",
+  "description": "Documentation website for Route127.",
+  "private": true,
+  "license": "MIT",
+  "homepage": "https://route127.tomlonghurst.dev/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/thomhurst/Route127.git",
+    "directory": "website"
+  },
+  "bugs": {
+    "url": "https://github.com/thomhurst/Route127/issues"
+  },
+  "packageManager": "npm@12.2.3",
+  "scripts": {
+    "start": "docusaurus start",
+    "build": "docusaurus build",
+    "serve": "docusaurus serve",
+    "clear": "docusaurus clear"
+  },
+  "dependencies": {
+    "@docusaurus/core": "^3.10.2",
+    "@docusaurus/preset-classic": "^3.10.2",
+    "@easyops-cn/docusaurus-search-local": "^0.55.3",
+    "@mdx-js/react": "^3.1.1",
+    "@signalwire/docusaurus-plugin-llms-txt": "^1.2.2",
+    "clsx": "^2.1.1",
+    "prism-react-renderer": "^2.4.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@docusaurus/module-type-aliases": "^3.10.2",
+    "@docusaurus/types": "^3.10.2"
+  },
+  "overrides": {
+    "@docusaurus/core": {
+      "tinypool": "2.2.0"
+    },
+    "@docusaurus/bundler@3.10.2": {
+      "postcss-selector-parser": "7.2.1",
+      "serialize-javascript": "7.1.5"
+    },
+    "sockjs@0.3.24": {
+      "uuid": "14.0.3"
+    }
+  },
+  "browserslist": {
+    "production": [
+      ">0.5%",
+      "not dead",
+      "not op_mini all"
+    ],
+    "development": [
+      "last 3 chrome version",
+      "last 3 firefox version",
+      "last 5 safari version"
+    ]
+  },
+  "engines": {
+    "node": ">=24 <25"
+  }
+}
