@@ -42,6 +42,7 @@ public class ErrorMapperTests
     [Arguments(BrokerErrorCode.NotAllowed, "amqp:not-allowed", 400)]
     [Arguments(BrokerErrorCode.NotSupported, "amqp:not-implemented", 501)]
     [Arguments(BrokerErrorCode.InvalidArgument, "com.microsoft:argument-error", 400)]
+    [Arguments(BrokerErrorCode.ForwardingTargetNotFound, "com.microsoft:argument-error", 400)]
     [Arguments(BrokerErrorCode.ArgumentOutOfRange, "com.microsoft:argument-out-of-range", 400)]
     [Arguments(BrokerErrorCode.TransactionUnknown, "amqp:transaction:unknown-id", 400)]
     [Arguments(BrokerErrorCode.TransactionRolledBack, "amqp:transaction:rollback", 400)]

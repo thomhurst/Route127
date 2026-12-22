@@ -86,6 +86,8 @@ internal sealed class AdminCall(
         BrokerErrorCode.EntityAlreadyExists => Error(
             409, $"SubCode=40900. Conflict. You're requesting an operation that isn't allowed in the resource's current state. {More}"),
         BrokerErrorCode.EntityNotFound => Error(404, $"SubCode=40400. Not Found. The Operation doesn't exist. {More}"),
+        BrokerErrorCode.ForwardingTargetNotFound => Error(
+            400, $"SubCode=40400. The auto forwarding destination entity doesn't exist. {More}"),
         BrokerErrorCode.QuotaExceeded => Error(403, $"SubCode=40300. {error.Detail}"),
         BrokerErrorCode.ServerBusy => Error(503, $"SubCode=50004. {error.Detail}"),
         BrokerErrorCode.InternalError => Failed(new InvalidOperationException(error.Detail)),
