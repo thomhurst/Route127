@@ -78,7 +78,11 @@ A request on `$cbs` or `$management` is answered on a response link in the same 
 2. The link whose name equals `reply-to`.
 3. The most recently opened response link to the same node. This is also the rule for a request without `reply-to`.
 
+Only links to the same node count. When several links match a rule, the most recently opened one wins, because an older one can be left over.
+
 .NET, Java and Go repeat the address in `reply-to`. JavaScript sends the link name instead, and Python sends no `reply-to` on `$cbs`.
+
+`RequestResponseNode` in `Route127.Azure.Protocol` does this for every node that answers requests. It also decodes requests, keeps responses until the link has credit, and cancels slow operations when the response link ends. A new node implements `IRequestHandler` and registers an `ILinkNode` with `ServiceBusLinkResolver`.
 
 ## Errors
 

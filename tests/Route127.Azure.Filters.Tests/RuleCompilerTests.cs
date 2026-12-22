@@ -1,5 +1,6 @@
 using Route127.Azure.Broker;
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Filters.Tests;
 
@@ -113,16 +114,13 @@ public class RuleCompilerTests
             rule.Evaluate(message);
         }
 
-        var matches = 0;
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 1_000; i++)
+        return Allocations.Measure(() =>
         {
-            matches += rule.Evaluate(message).Outcome == RuleOutcome.Match ? 1 : 0;
-        }
-
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-
-        return matches == 1_000 ? allocated : throw new InvalidOperationException("The rule should match.");
+            if (rule.Evaluate(message).Outcome != RuleOutcome.Match)
+            {
+                throw new InvalidOperationException("The rule should match.");
+            }
+        });
     }
 
     private sealed record OtherFilter : RuleFilter;

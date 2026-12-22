@@ -1,0 +1,204 @@
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Extensions.Logging;
+using Route127.Amqp;
+using Route127.Amqp.Server;
+using Route127.Azure.Protocol.RequestResponse;
+
+namespace Route127.Azure.Protocol.Cbs;
+
+/// <summary>The node <c>$cbs</c>, to which clients send their tokens (claims-based security).</summary>
+/// <remarks>
+/// It accepts every token and gives no protection. It never logs a token, and keeps only its audience and expiry time.
+/// https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-amqp-protocol-guide
+/// </remarks>
+internal sealed partial class CbsNode : ILinkNode, IRequestHandler
+{
+    private const string Address = "$cbs";
+    private const int Accepted = 202;
+
+    // Our own choice. A token is much smaller, also a JWT with many claims.
+    private const uint MaxRequestSize = 64 * 1024;
+
+    // Longer than any address of an entity, and still small when a connection has the largest number of audiences.
+    private const int MaxAudienceLength = 1024;
+
+    // The names are those of the SDKs:
+    // https://github.com/Azure/azure-amqp/blob/a09e9eb5b166245a9fe11e64cb5f3f0d8657d835/src/Cbs/CbsConstants.cs#L23-L80
+    private static readonly RequestResponseOptions Options = new("status-code", "status-description", MaxRequestSize);
+
+    private readonly ILogger _logger;
+    private readonly RequestResponseNode _requests;
+
+    // Go closes its links after each token, so the tokens belong to the connection and not to a link. There is one
+    // ConnectionInfo for each connection, and this table compares by reference and does not keep it alive.
+    private readonly ConditionalWeakTable<ConnectionInfo, ConnectionTokens> _tokens = [];
+    private readonly ConditionalWeakTable<ConnectionInfo, ConnectionTokens>.CreateValueCallback _createTokens;
+
+    public CbsNode(TimeProvider connectionClock, ILogger logger)
+    {
+        _logger = logger;
+        _createTokens = connection => new ConnectionTokens(connection.ConnectionId, connectionClock, logger);
+        _requests = new RequestResponseNode(this, Options, logger);
+    }
+
+    /// <summary>The number of AMQP sessions that have an open link to the node.</summary>
+    internal int SessionCount => _requests.GroupCount;
+
+    /// <inheritdoc/>
+    public bool TryAttach(AttachContext context, CancellationToken ct, out ValueTask<LinkAttachResult> result)
+    {
+        // The address of a transaction coordinator is null, which gives an empty span. .NET and Python can send a whole URI.
+        var address = context.Address.AsSpan();
+        if (!address[(address.LastIndexOf('/') + 1)..].Equals(Address, StringComparison.OrdinalIgnoreCase))
+        {
+            result = default;
+            return false;
+        }
+
+        result = new(_requests.Attach(context, Address));
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public ValueTask<NodeResponse> HandleAsync(scoped in NodeRequest request, CancellationToken ct)
+    {
+        var response = PutToken(in request);
+        if (response.StatusCode != Accepted)
+        {
+            LogRefused(_logger, request.Connection.ConnectionId, response.StatusCode, response.StatusDescription);
+        }
+
+        return new(response);
+    }
+
+    /// <summary>Returns the tokens of a connection.</summary>
+    internal ConnectionTokens GetTokens(ConnectionInfo connection) => _tokens.GetValue(connection, _createTokens);
+
+    /// <summary>Decides whether a token is valid for an audience. Accepts everything: checks can be added here.</summary>
+    internal static bool Validate(ReadOnlySpan<byte> token, string audience) => true;
+
+    private NodeResponse PutToken(scoped in NodeRequest request)
+    {
+        ReadOnlySpan<byte> operation = default;
+        ReadOnlySpan<byte> name = default;
+        ReadOnlySpan<byte> expiration = default;
+        var properties = new AmqpMapReader(request.ApplicationProperties);
+        while (properties.MoveNext())
+        {
+            if (properties.KeyEquals("operation"u8))
+            {
+                operation = ReadText(properties.Value);
+            }
+            else if (properties.KeyEquals("name"u8))
+            {
+                name = ReadText(properties.Value);
+            }
+            else if (properties.KeyEquals("expiration"u8))
+            {
+                expiration = properties.Value;
+            }
+        }
+
+        if (!operation.SequenceEqual("put-token"u8))
+        {
+            return new NodeResponse(400, operation.IsEmpty
+                ? "The request does not name an operation."
+                : $"The operation '{ClientText.Clean(Encoding.UTF8.GetString(operation))}' is not supported.");
+        }
+
+        if (!request.TransactionId.IsEmpty)
+        {
+            return new NodeResponse(400, "The operation 'put-token' cannot be part of a transaction.");
+        }
+
+        var token = ReadToken(request.Body);
+        if (token.Trim((byte)' ').IsEmpty)
+        {
+            return new NodeResponse(400, "The token is missing or malformed.");
+        }
+
+        var audience = GetAudience(name);
+        if (!Validate(token, audience))
+        {
+            return new NodeResponse(401, "The token is not valid.");
+        }
+
+        return GetTokens(request.Connection).TryRecord(audience, ReadExpiry(expiration, token))
+            ? new NodeResponse(Accepted, "Accepted")
+            : new NodeResponse(403, "The maximum number of '1000' tokens per connection has been reached.");
+    }
+
+    private static ReadOnlySpan<byte> ReadToken(ReadOnlySpan<byte> body)
+    {
+        if (body.IsEmpty)
+        {
+            return default;
+        }
+
+        var reader = new AmqpReader(body);
+        return reader.PeekType() == AmqpType.Binary ? reader.ReadBinary() : ReadText(body);
+    }
+
+    /// <summary>Returns the text of a string or symbol, or empty for another type.</summary>
+    private static ReadOnlySpan<byte> ReadText(ReadOnlySpan<byte> encoded)
+    {
+        var reader = new AmqpReader(encoded);
+        return reader.PeekType() is AmqpType.String or AmqpType.Symbol ? reader.ReadUtf8() : default;
+    }
+
+    /// <summary>Returns the audience. A very long one becomes its start and a hash, so that it is still unique.</summary>
+    private static string GetAudience(ReadOnlySpan<byte> name)
+    {
+        var audience = Encoding.UTF8.GetString(name);
+        return audience.Length <= MaxAudienceLength
+            ? audience
+            : string.Concat(audience.AsSpan(0, MaxAudienceLength), "#", Convert.ToHexString(SHA256.HashData(name)));
+    }
+
+    /// <summary>
+    /// Returns the expiry time from the request, or else from the token, or else <see cref="DateTime.MaxValue"/>.
+    /// </summary>
+    /// <remarks>
+    /// .NET, Java and Python send a timestamp, Go a string with Unix seconds, and JavaScript nothing. A number counts as
+    /// Unix seconds.
+    /// https://github.com/Azure/azure-sdk-for-go/blob/534275c0903d028c52e654a4208bd4b8eadc3b21/sdk/messaging/azservicebus/internal/cbs.go#L62-L70
+    /// </remarks>
+    private static DateTime ReadExpiry(ReadOnlySpan<byte> expiration, ReadOnlySpan<byte> token)
+    {
+        if (!expiration.IsEmpty)
+        {
+            try
+            {
+                var reader = new AmqpReader(expiration);
+                switch (reader.PeekType())
+                {
+                    case AmqpType.Timestamp:
+                        return AmqpTimestamp.ToDateTime(reader.ReadTimestamp());
+                    case AmqpType.String or AmqpType.Symbol:
+                        if (SasToken.TryParseSeconds(reader.ReadUtf8(), out var text))
+                        {
+                            return FromUnixSeconds(text);
+                        }
+
+                        break;
+                    default:
+                        return FromUnixSeconds(reader.ReadWholeNumber());
+                }
+            }
+            catch (AmqpDecodeException)
+            {
+                // Another type, or a number that is out of range. An unreadable expiry never makes a token invalid.
+            }
+        }
+
+        return SasToken.TryReadExpiry(token, out var seconds) ? FromUnixSeconds(seconds) : DateTime.MaxValue;
+    }
+
+    private static DateTime FromUnixSeconds(long seconds) =>
+        AmqpTimestamp.ToDateTime(Math.Clamp(seconds, long.MinValue / 1000, long.MaxValue / 1000) * 1000);
+
+    [LoggerMessage(EventId = 3, Level = LogLevel.Warning, Message = "Connection {ConnectionId}: refused a $cbs request with status {StatusCode}: {Description}")]
+    private static partial void LogRefused(ILogger logger, string connectionId, int statusCode, string description);
+}

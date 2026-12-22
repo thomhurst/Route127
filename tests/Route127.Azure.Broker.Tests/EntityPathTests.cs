@@ -1,3 +1,5 @@
+using Route127.Tests.Shared;
+
 namespace Route127.Azure.Broker.Tests;
 
 public class EntityPathTests
@@ -60,17 +62,9 @@ public class EntityPathTests
         [
             "queue", "/Queue/$DeadLetterQueue", "topic/Subscriptions/sub", "a/topic/subscriptions/sub/$Transfer/$DeadLetterQueue",
         ];
-        var parsed = ParseAll();
 
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 1000; i++)
-        {
-            parsed += ParseAll();
-        }
-
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        await Assert.That(allocated).IsEqualTo(0);
-        await Assert.That(parsed).IsEqualTo(1001 * paths.Length);
+        await Assert.That(ParseAll()).IsEqualTo(paths.Length);
+        await Assert.That(Allocations.Measure(() => ParseAll())).IsEqualTo(0);
 
         int ParseAll()
         {

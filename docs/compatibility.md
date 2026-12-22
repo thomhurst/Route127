@@ -51,3 +51,20 @@ This document records where the behaviour of Route127.Azure could not be confirm
 | Which version of the default `Config.json` Microsoft's image contains | [The one in its repository](https://github.com/Azure/azure-service-bus-emulator-installer/blob/c2791685c540ac74a06416fa1280db2872f6ba17/ServiceBus-Emulator/Config/Config.json) | The copy in Microsoft's documentation has more conditions on `subscription.1` | [#76](https://github.com/thomhurst/Route127/issues/76) |
 | Queues in `Config.json` that forward to each other or themselves in a circle | Refused. A circle through a topic and its subscription is accepted, and the hop limit has to stop the messages | Every target must exist before its source is created, so no order works for queues, but one does for a subscription. What Microsoft's emulator does is not documented | [#76](https://github.com/thomhurst/Route127/issues/76) |
 | An absolute URI as a forwarding target in `Config.json` | Refused. The target must be the name of a queue or topic in the file | The schema allows only names | [#76](https://github.com/thomhurst/Route127/issues/76) |
+| The status of a successful `put-token` request | 202 with `Accepted` | The [protocol guide](https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-amqp-protocol-guide) says only that it is an HTTP status code. All five SDKs accept 200 and 202 | [#10](https://github.com/thomhurst/Route127/issues/10) |
+| The texts for a malformed `put-token` request | Status 400 with `The token is missing or malformed.`, or a text that names the operation | No source | [#10](https://github.com/thomhurst/Route127/issues/10) |
+| Tokens that count towards the limit of 1,000 for each connection | Those that have not expired, one for each audience | The [troubleshooting guide](https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-troubleshooting-guide) gives the limit and the text, but not what counts | [#10](https://github.com/thomhurst/Route127/issues/10) |
+| A `put-token` request in a transaction | Status 400 | No source. The SDKs do not send one | [#10](https://github.com/thomhurst/Route127/issues/10) |
+| A request to `$cbs` without a link for the response | Rejected with `amqp:not-allowed` | No source | [#10](https://github.com/thomhurst/Route127/issues/10) |
+| More than 1,000 responses that wait for one client link | Further requests are rejected with `com.microsoft:server-busy` | Our own limit | [#10](https://github.com/thomhurst/Route127/issues/10) |
+
+## Known differences
+
+Azure documents this behaviour, but Route127.Azure deliberately does not copy it.
+
+| Azure | Route127.Azure | Source | Issue |
+|---|---|---|---|
+| Closes a connection that has not sent a valid token within 20 seconds | Keeps the connection | The [protocol guide](https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-amqp-protocol-guide) | [#10](https://github.com/thomhurst/Route127/issues/10) |
+| Closes the links of an entity when its token expires | Keeps the links, so it cannot show that an application fails to renew its tokens | The [protocol guide](https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-amqp-protocol-guide) | [#10](https://github.com/thomhurst/Route127/issues/10) |
+| Allows only `$cbs` traffic on an anonymous connection before it has a valid token | Allows everything | The [protocol guide](https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-amqp-protocol-guide) | [#10](https://github.com/thomhurst/Route127/issues/10) |
+| Checks the signature of a token and its `Send`, `Listen` and `Manage` rights | Accepts every token, and gives no protection | [Access control with SAS](https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-sas) | [#10](https://github.com/thomhurst/Route127/issues/10) |
