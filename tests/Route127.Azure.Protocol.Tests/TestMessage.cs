@@ -50,6 +50,27 @@ internal static class TestMessage
             ? item
             : throw new InvalidOperationException(error.Text);
 
+    /// <summary>Builds a delivery without a lock from encoded sections.</summary>
+    public static OutgoingDelivery CreateDelivery(long number, params byte[][] sections) => new()
+    {
+        Message = Decode(sections).Message,
+        SequenceNumber = number,
+        EnqueuedSequenceNumber = number,
+        EnqueuedTime = DateTimeOffset.FromUnixTimeMilliseconds(0x0102),
+    };
+
+    /// <summary>Builds a data section with a number of zero bytes.</summary>
+    public static byte[] CreateBody(int size)
+    {
+        var output = new ArrayBufferWriter<byte>();
+        var writer = new AmqpWriter(output);
+        writer.WriteDescriptor(AmqpDescriptor.Data);
+        writer.WriteBinary(new byte[size]);
+        writer.Flush();
+        writer.Dispose();
+        return output.WrittenSpan.ToArray();
+    }
+
     /// <summary>Returns the reason why a message cannot be decoded, or the default value.</summary>
     public static MessageDecodeError GetError(params byte[][] sections)
     {

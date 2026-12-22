@@ -342,25 +342,6 @@ public class ManagementOperationTests
         await AssertFailure(response, 400, "com.microsoft:entity-disabled", "The messaging entity 'orders' is currently disabled.");
     }
 
-    private static OutgoingDelivery CreateDelivery(long number, params byte[][] sections) => new()
-    {
-        Message = Decode(sections).Message,
-        SequenceNumber = number,
-        EnqueuedSequenceNumber = number,
-        EnqueuedTime = DateTimeOffset.FromUnixTimeMilliseconds(0x0102),
-    };
-
-    private static byte[] CreateBody(int size)
-    {
-        var output = new System.Buffers.ArrayBufferWriter<byte>();
-        var writer = new AmqpWriter(output);
-        writer.WriteDescriptor(AmqpDescriptor.Data);
-        writer.WriteBinary(new byte[size]);
-        writer.Flush();
-        writer.Dispose();
-        return output.WrittenSpan.ToArray();
-    }
-
     /// <summary>Reads the reply of a peek. Fails when a value does not have its exact type.</summary>
     private static List<byte[]> ReadMessages(byte[] reply)
     {
