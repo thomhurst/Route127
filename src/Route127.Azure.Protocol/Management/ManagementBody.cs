@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Text;
 using Route127.Amqp;
 using Route127.Azure.Broker;
@@ -91,30 +92,8 @@ internal readonly ref struct ManagementBody(ReadOnlySpan<byte> map)
     public bool TryReadGuids(ReadOnlySpan<byte> key, [NotNullWhen(true)] out Guid[]? values, out BrokerError error)
     {
         values = null;
-        if (!TryFind(key, out var encoded))
+        if (!TryReadArray(key, AmqpType.Uuid, "an array of uuid", out var elements, out var count, out error))
         {
-            error = Missing(key);
-            return false;
-        }
-
-        var reader = new AmqpReader(encoded);
-        if (reader.PeekType() != AmqpType.Array)
-        {
-            error = WrongType(key, "an array of uuid");
-            return false;
-        }
-
-        var elements = reader.ReadArray(out var count);
-        if (count == 0)
-        {
-            error = Invalid($"The array '{Encoding.UTF8.GetString(key)}' is empty.");
-            return false;
-        }
-
-        // All elements share one type.
-        if (elements.PeekType() != AmqpType.Uuid)
-        {
-            error = WrongType(key, "an array of uuid");
             return false;
         }
 
@@ -124,7 +103,38 @@ internal readonly ref struct ManagementBody(ReadOnlySpan<byte> map)
             values[i] = elements.ReadGuid();
         }
 
-        error = default;
+        return true;
+    }
+
+    /// <summary>Reads a required array of long with at least one element.</summary>
+    /// <param name="key">The key.</param>
+    /// <param name="maxCount">The largest number of elements. More are refused before memory is reserved for them.</param>
+    /// <param name="values">The elements in their order.</param>
+    /// <param name="error">The reason when the method returns false.</param>
+    public bool TryReadLongs(ReadOnlySpan<byte> key, int maxCount, [NotNullWhen(true)] out long[]? values, out BrokerError error)
+    {
+        values = null;
+        if (!TryReadArray(key, AmqpType.Long, "an array of long", out var elements, out var count, out error))
+        {
+            return false;
+        }
+
+        if (count > maxCount)
+        {
+            error = new BrokerError(
+                BrokerErrorCode.ArgumentOutOfRange,
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"The array '{Encoding.UTF8.GetString(key)}' has {count} elements, but can have at most {maxCount}."));
+            return false;
+        }
+
+        values = new long[count];
+        for (var i = 0; i < count; i++)
+        {
+            values[i] = elements.ReadInt64();
+        }
+
         return true;
     }
 
@@ -147,6 +157,36 @@ internal readonly ref struct ManagementBody(ReadOnlySpan<byte> map)
                 value = 0;
                 return false;
         }
+    }
+
+    /// <summary>Opens a required array that has at least one element. All elements share one type.</summary>
+    private bool TryReadArray(
+        ReadOnlySpan<byte> key, AmqpType elementType, string expected, out AmqpReader elements, out int count, out BrokerError error)
+    {
+        elements = default;
+        count = 0;
+        if (!TryFind(key, out var encoded))
+        {
+            error = Missing(key);
+            return false;
+        }
+
+        var reader = new AmqpReader(encoded);
+        if (reader.PeekType() != AmqpType.Array)
+        {
+            error = WrongType(key, expected);
+            return false;
+        }
+
+        elements = reader.ReadArray(out count);
+        if (count == 0)
+        {
+            error = Invalid($"The array '{Encoding.UTF8.GetString(key)}' is empty.");
+            return false;
+        }
+
+        error = elements.PeekType() == elementType ? default : WrongType(key, expected);
+        return error.IsSuccess;
     }
 
     private static BrokerError Missing(ReadOnlySpan<byte> key) => Invalid($"The key '{Encoding.UTF8.GetString(key)}' is missing.");
