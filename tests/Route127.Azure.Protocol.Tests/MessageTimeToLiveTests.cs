@@ -1,6 +1,7 @@
 using Route127.Amqp;
 using Route127.Amqp.Tests;
 using Route127.Azure.Broker;
+using Route127.Tests.Shared;
 using static Route127.Azure.Protocol.Tests.TestMessage;
 
 namespace Route127.Azure.Protocol.Tests;
@@ -202,16 +203,7 @@ public class MessageTimeToLiveTests
         var item = Decode(Header(7), Properties((0, Text(new string('a', 300))), (10, Text("session"))), Wire.Bytes(Data));
         var delivery = CreateDelivery(item, expires ? TimeSpan.FromDays(100) : null);
         var buffer = new byte[1024];
-        Encode(delivery, buffer);
-
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 1000; i++)
-        {
-            Encode(delivery, buffer);
-        }
-
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        await Assert.That(allocated).IsEqualTo(0);
+        await Assert.That(Allocations.Measure(() => Encode(delivery, buffer))).IsEqualTo(0);
 
         static void Encode(in OutgoingDelivery delivery, Span<byte> buffer)
         {
