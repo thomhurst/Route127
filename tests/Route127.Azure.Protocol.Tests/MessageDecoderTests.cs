@@ -11,7 +11,7 @@ public class MessageDecoderTests
     private static readonly string[] BrokerOwned =
     [
         "x-opt-sequence-number", "x-opt-enqueue-sequence-number", "x-opt-enqueued-time", "x-opt-locked-until",
-        "x-opt-message-state", "x-opt-deadletter-source",
+        "x-opt-message-state", "x-opt-deadletter-source", "x-opt-partition-id",
     ];
 
     [Test]
@@ -71,12 +71,12 @@ public class MessageDecoderTests
     {
         var item = Decode(
             Wire.Bytes("00 53 70 c0 05 03 40 40 52 05"),
-            Annotations(("x-opt-partition-key", Text("pk")), ("x-opt-scheduled-enqueue-time", "83 00 00 00 00 00 00 00 01")),
+            Annotations(("x-opt-partition-key", Text("session")), ("x-opt-scheduled-enqueue-time", "83 00 00 00 00 00 00 00 01")),
             Properties((0, Text("id")), (10, Text("session"))));
 
         await Assert.That(item.Options.MessageId).IsEqualTo("id");
         await Assert.That(item.Options.SessionId).IsEqualTo("session");
-        await Assert.That(item.Options.PartitionKey).IsEqualTo("pk");
+        await Assert.That(item.Options.PartitionKey).IsEqualTo("session");
         await Assert.That(item.Options.TimeToLive).IsEqualTo(TimeSpan.FromMilliseconds(5));
 
         // The issue for scheduling fills this.
@@ -168,12 +168,12 @@ public class MessageDecoderTests
     [Arguments("00 53 74 c1 09 02 a1 01 61 73 00 00 d8 00", DisplayName = "An application property with an invalid char")]
     public async Task Returns_an_error_for_a_message_that_cannot_be_parsed(string hex)
     {
-        await Assert.That(GetError(Wire.Bytes(hex))).IsNotNull();
+        await Assert.That(GetError(Wire.Bytes(hex)).Kind).IsEqualTo(MessageDecodeErrorKind.InvalidAmqp);
     }
 
     [Test]
     public async Task Refuses_a_partition_key_that_is_not_text()
     {
-        await Assert.That(GetError(Annotations(("x-opt-partition-key", "54 01")))).IsNotNull();
+        await Assert.That(GetError(Annotations(("x-opt-partition-key", "54 01"))).Kind).IsEqualTo(MessageDecodeErrorKind.InvalidAmqp);
     }
 }

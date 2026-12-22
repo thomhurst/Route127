@@ -13,22 +13,32 @@ internal static class MessageIdText
     /// <summary>Returns the text, or null when the field is absent.</summary>
     /// <param name="encoded">The encoded id, or empty.</param>
     /// <exception cref="AmqpDecodeException">The type is not allowed for an id.</exception>
-    public static string? Read(ReadOnlySpan<byte> encoded)
+    public static string? Read(ReadOnlySpan<byte> encoded) => Read(encoded, out _);
+
+    /// <summary>Returns the text, or null when the field is absent.</summary>
+    /// <param name="encoded">The encoded id, or empty.</param>
+    /// <param name="length">The number of characters, or of bytes when the id is binary. Its text has two for each byte.</param>
+    /// <exception cref="AmqpDecodeException">The type is not allowed for an id.</exception>
+    public static string? Read(ReadOnlySpan<byte> encoded, out int length)
     {
+        length = 0;
         if (encoded.IsEmpty)
         {
             return null;
         }
 
         var reader = new AmqpReader(encoded);
-        CheckType(reader.PeekType());
-        return reader.PeekType() switch
+        var type = reader.PeekType();
+        CheckType(type);
+        var text = type switch
         {
             AmqpType.String or AmqpType.Symbol => reader.ReadString(),
             AmqpType.Uuid => reader.ReadGuid().ToString("D", CultureInfo.InvariantCulture),
             AmqpType.Binary => Convert.ToHexString(reader.ReadBinary()),
             _ => reader.ReadUInt64().ToString(CultureInfo.InvariantCulture),
         };
+        length = type == AmqpType.Binary ? text.Length / 2 : text.Length;
+        return text;
     }
 
     /// <summary>Checks the type of an id without creating its text.</summary>

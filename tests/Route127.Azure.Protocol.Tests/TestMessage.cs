@@ -1,3 +1,4 @@
+using System.Buffers;
 using Route127.Amqp;
 using Route127.Amqp.Tests;
 using Route127.Azure.Broker;
@@ -47,10 +48,46 @@ internal static class TestMessage
     public static EnqueueItem Decode(params byte[][] sections) =>
         MessageDecoder.TryDecode(Join(sections), out var item, out var error)
             ? item
-            : throw new InvalidOperationException(error);
+            : throw new InvalidOperationException(error.Text);
 
-    public static string? GetError(params byte[][] sections) =>
-        MessageDecoder.TryDecode(Join(sections), out _, out var error) ? null : error;
+    /// <summary>Returns the reason why a message cannot be decoded, or the default value.</summary>
+    public static MessageDecodeError GetError(params byte[][] sections)
+    {
+        MessageDecoder.TryDecode(Join(sections), out _, out var error);
+        return error;
+    }
+
+    /// <summary>Builds a map section with different short keys. Each value is <c>true</c>.</summary>
+    public static byte[] ManyPairs(ulong descriptor, int count)
+    {
+        var output = new ArrayBufferWriter<byte>();
+        var writer = new AmqpWriter(output);
+        writer.WriteDescriptor(descriptor);
+        var map = writer.BeginMap();
+        for (var i = 0; i < count; i++)
+        {
+            if (descriptor == AmqpDescriptor.MessageAnnotations)
+            {
+                writer.WriteSymbol($"{i:x4}");
+            }
+            else
+            {
+                writer.WriteString($"{i:x4}");
+            }
+
+            writer.WriteBoolean(true);
+        }
+
+        writer.EndMap(map, count);
+        writer.Flush();
+        writer.Dispose();
+        return output.WrittenSpan.ToArray();
+    }
+
+    /// <summary>Builds the data section of a batch that holds one encoded message.</summary>
+    public static byte[] BatchEntry(byte[] message, bool hasLongSize = false) => message.Length <= byte.MaxValue && !hasLongSize
+        ? [0x00, 0x53, 0x75, 0xa0, (byte)message.Length, .. message]
+        : [0x00, 0x53, 0x75, 0xb0, (byte)(message.Length >> 24), (byte)(message.Length >> 16), (byte)(message.Length >> 8), (byte)message.Length, .. message];
 
     public static string Hex(EncodedMessage message, SectionRange range) => Wire.Hex(message.GetSection(range));
 
