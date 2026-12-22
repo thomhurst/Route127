@@ -81,6 +81,26 @@ public class BatchDecoderTests
         await Assert.That(error.Kind).IsEqualTo(MessageDecodeErrorKind.InvalidAmqp);
     }
 
+    // The type and size of each section are correct, but it contains the byte ff, which is not a format code.
+    [Test]
+    [Arguments("00 53 70 c0 02 01 ff", DisplayName = "Header")]
+    [Arguments("00 53 71 c1 04 02 a3 00 ff", DisplayName = "Delivery annotations")]
+    [Arguments("00 53 72 c1 04 02 a3 00 ff", DisplayName = "Message annotations")]
+    [Arguments("00 53 73 c0 02 01 ff", DisplayName = "Properties")]
+    [Arguments("00 53 74 c1 04 02 a1 00 ff", DisplayName = "Application properties")]
+    [Arguments("00 53 78 c1 04 02 a3 00 ff", DisplayName = "Footer")]
+    public async Task An_envelope_with_a_damaged_section_is_invalid_AMQP(string hex)
+    {
+        var section = Wire.Bytes(hex);
+        var entry = BatchEntry(CreateMessage(1));
+
+        await Assert.That(GetBatchError(Join(section, entry)).Kind).IsEqualTo(MessageDecodeErrorKind.InvalidAmqp);
+        await Assert.That(GetBatchError(Join(entry, section)).Kind).IsEqualTo(MessageDecodeErrorKind.InvalidAmqp);
+
+        // Invalid AMQP is reported before the missing messages.
+        await Assert.That(GetBatchError(section).Kind).IsEqualTo(MessageDecodeErrorKind.InvalidAmqp);
+    }
+
     // .NET copies the message id, session id and partition keys of the first message. Go copies all properties.
     [Test]
     public async Task Ignores_the_values_of_the_envelope()

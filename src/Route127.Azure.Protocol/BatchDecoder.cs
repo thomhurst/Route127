@@ -8,6 +8,7 @@ namespace Route127.Azure.Protocol;
 /// <remarks>
 /// The envelope is an AMQP message with one data section for each message of the batch. The binary value of the section is a
 /// complete encoded message. Clients copy other sections of the envelope from the first message, so their values are ignored.
+/// Those sections must still be valid AMQP.
 /// </remarks>
 internal static class BatchDecoder
 {
@@ -28,6 +29,12 @@ internal static class BatchDecoder
         try
         {
             var layout = SectionScanner.Scan(envelope);
+            ValidateSection(layout.Header.Slice(envelope));
+            ValidateSection(layout.DeliveryAnnotations.Slice(envelope));
+            ValidateSection(layout.MessageAnnotations.Slice(envelope));
+            ValidateSection(layout.Properties.Slice(envelope));
+            ValidateSection(layout.ApplicationProperties.Slice(envelope));
+            ValidateSection(layout.Footer.Slice(envelope));
             if (layout.BodyKind != AmqpBodyKind.Data)
             {
                 error = MessageDecodeError.EmptyBatch();
@@ -60,6 +67,15 @@ internal static class BatchDecoder
         batch = decoded;
         error = default;
         return true;
+    }
+
+    /// <summary>Checks everything inside a section, which the scanner does not do. The section can be absent.</summary>
+    private static void ValidateSection(ReadOnlySpan<byte> section)
+    {
+        if (!section.IsEmpty)
+        {
+            AmqpReader.Validate(section);
+        }
     }
 
     /// <summary>Counts the sections that are really there, so that memory use follows the size of the envelope.</summary>
