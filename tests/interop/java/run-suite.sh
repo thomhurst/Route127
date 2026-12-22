@@ -21,10 +21,13 @@ shift
   fail "the connection string must contain UseDevelopmentEmulator=true"
 
 if (($# > 0)); then
-  classes=("$@")
+  for argument in "$@"; do
+    [[ $argument =~ ^[A-Za-z0-9_]+(#[A-Za-z0-9_]+)?$ ]] || fail "expected a class or class#method, got: $argument"
+  done
+  selected=("$@")
   minimum=1
 else
-  classes=(
+  selected=(
     ServiceBusSenderClientIntegrationTest
     ServiceBusSenderAsyncClientIntegrationTest
     ServiceBusReceiverClientIntegrationTest
@@ -38,12 +41,12 @@ else
 fi
 [[ $minimum =~ ^[1-9][0-9]*$ ]] || fail "minimum-tests.txt must contain one positive number"
 
-selection=$(IFS=,; echo "${classes[*]}")
+maven_selection=$(IFS=,; echo "${selected[*]}")
 while IFS= read -r line; do
   [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
   [[ $line =~ ^([A-Za-z0-9_]+#[A-Za-z0-9_]+)\ \|\ [^|]*[^|[:space:]][^|]*\ \|\ https://[^[:space:]]+$ ]] ||
     fail "exclusions.txt: expected '<class>#<method> | <reason> | <link>', got: $line"
-  selection+=",!${BASH_REMATCH[1]}"
+  maven_selection+=",!${BASH_REMATCH[1]}"
 done <"$suite/exclusions.txt"
 
 mkdir -p "$results"
@@ -55,27 +58,45 @@ env -i \
   PATH="$PATH" HOME="$HOME" JAVA_HOME="$JAVA_HOME" LANG=C.UTF-8 \
   AZURE_TEST_MODE="${AZURE_TEST_MODE:-RECORD}" \
   AZURE_SERVICEBUS_NAMESPACE_CONNECTION_STRING="$connection_string" \
-  mvn -f "$module/pom.xml" -o -B -ntp surefire:test -Dtest="$selection" -DparallelizeTests=same_thread || status=$?
+  mvn -f "$module/pom.xml" -o -B -ntp surefire:test -Dtest="$maven_selection" -DparallelizeTests=same_thread || status=$?
 
 cp "$module"/target/surefire-reports/TEST-*.xml "$module"/target/*-test.log "$results"/ || true
 
-# Prints the number of tests in a report that were not skipped.
+# Prints the number of tests in a report that were not skipped. With a method name, counts only that method.
+# Fails when the report is not complete.
 count_run() {
-  sed -n '/<testsuite /{s/.* tests="\([0-9]*\)".* skipped="\([0-9]*\)".*/\1 \2/p;q;}' "$1" |
-    { read -r tests skipped && echo $((tests - skipped)); }
+  awk -v method="${2:-}" '
+    /^ *<testcase / {
+      name = $0
+      sub(/^ *<testcase name="/, "", name)
+      sub(/[^A-Za-z0-9_].*/, "", name)
+      counted = method == "" || name == method
+      ran += counted
+    }
+    /^ *<skipped/ { ran -= counted; counted = 0 }
+    /^<\/testsuite>/ { complete = 1 }
+    END { if (!complete) exit 1; print ran + 0 }
+  ' "$1"
 }
 
 total=0
 problems=()
-for class in "${classes[@]}"; do
-  report=$module/target/surefire-reports/TEST-com.azure.messaging.servicebus.${class%%#*}.xml
+declare -A counted_classes=()
+for selection in "${selected[@]}"; do
+  class=${selection%%#*}
+  method=${selection#"$class"}
+  report=$module/target/surefire-reports/TEST-com.azure.messaging.servicebus.$class.xml
   ran=0
   if [[ -f $report ]]; then
-    ran=$(count_run "$report") || fail "cannot read the test counts in $report"
+    ran=$(count_run "$report" "${method#\#}") || fail "cannot read the test counts in $report"
+    # Methods of the same class share a report, so the total takes each report once.
+    if [[ -z ${counted_classes[$class]:-} ]]; then
+      counted_classes[$class]=1
+      total=$((total + $(count_run "$report")))
+    fi
   fi
-  echo "$class: $ran tests ran"
-  ((ran > 0)) || problems+=("no test ran in $class")
-  total=$((total + ran))
+  echo "$selection: $ran tests ran"
+  ((ran > 0)) || problems+=("no test ran in $selection")
 done
 echo "Total: $total tests ran, and the minimum is $minimum"
 ((total >= minimum)) || problems+=("only $total tests ran, and the minimum is $minimum")

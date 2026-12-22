@@ -73,6 +73,28 @@ check_closed_port() {
   ! grep -qi 'test-proxy\|TestProxy' "$log" "$work/closed.out" || fail "the recording proxy was started"
 }
 
+# receiveTwice is disabled upstream. The other two methods share a report and have two cases each.
+check_methods() {
+  local status=0 sender=ServiceBusSenderClientIntegrationTest disabled=ServiceBusReceiverAsyncClientIntegrationTest#receiveTwice
+  run_suite "$image" 240 /suite/run-suite.sh "$connection_string" \
+    "$sender#nonSessionQueueSendMessage" "$sender#nonSessionMessageBatch" "$disabled" 2>&1 |
+    tee "$work/methods.out" || status=$?
+  ((status != 124)) || fail "the run did not end within 240 seconds"
+  ((status != 0)) || fail "the run passed without a server"
+  grep -qx "$sender#nonSessionQueueSendMessage: 2 tests ran" "$work/methods.out" || fail "the first method was miscounted"
+  grep -qx "$sender#nonSessionMessageBatch: 2 tests ran" "$work/methods.out" || fail "the second method was miscounted"
+  grep -qx "$disabled: 0 tests ran" "$work/methods.out" || fail "the disabled method was counted"
+  grep -q '^Total: 4 tests ran' "$work/methods.out" || fail "the total is wrong"
+}
+
+check_bad_selection() {
+  local status=0
+  run_suite "$image" 60 /suite/run-suite.sh "$connection_string" 'First,!Second' 2>&1 |
+    tee "$work/selection.out" || status=$?
+  ((status == 1)) || fail "an invalid selection exited with $status"
+  grep -q 'expected a class or class#method' "$work/selection.out" || fail "the run failed for another reason"
+}
+
 check_real_namespace() {
   local status=0
   run_suite "$image" 60 /suite/run-suite.sh 'Endpoint=sb://example.invalid;SharedAccessKeyName=a;SharedAccessKey=b' 2>&1 |
@@ -81,7 +103,7 @@ check_real_namespace() {
   grep -q 'must contain UseDevelopmentEmulator=true' "$work/namespace.out" || fail "the run failed for another reason"
 }
 
-checks=(config patch skipped closed_port real_namespace)
+checks=(config patch skipped closed_port methods bad_selection real_namespace)
 pids=()
 for check in "${checks[@]}"; do
   "check_$check" >"$work/$check.log" 2>&1 &

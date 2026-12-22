@@ -33,7 +33,7 @@ To run part of the suite, add class names or `Class#method` names after the conn
 
 The JUnit XML and the Java log are written to `/results`. The exit code is the suite's own. The runner also fails when:
 
-- a selected class ran no test
+- a selected class or method ran no test
 - a full run ran fewer tests than `minimum-tests.txt`
 
 Skipped tests do not count as run. The minimum is 83, one for each method that upstream has not disabled in the eight classes. Most methods are parameterised, so the classes report 261 cases. #42 sets the final number.
@@ -61,7 +61,7 @@ The runner starts Maven with an empty environment and sets only what the suite n
 
 ## Exclusions
 
-`exclusions.txt` lists tests that must not run, each with a reason and a link. The file explains the format and the accepted reasons.
+`exclusions.txt` lists tests that must not run, each with a reason and a link. The file explains the format and the accepted reasons. An excluded test no longer counts towards `minimum-tests.txt`, so check the minimum in the same change.
 
 ## Test the tooling
 
