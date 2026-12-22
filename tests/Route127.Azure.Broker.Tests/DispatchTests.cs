@@ -140,8 +140,8 @@ public class DispatchTests
         fixture.AddConsumer(locking, credit: 2500, ReceiveMode.PeekLock);
 
         // The cursor is in the third segment. These are in the second and the first.
-        fixture.Entity.TryUnlock(1500);
-        fixture.Entity.TryUnlock(7);
+        fixture.Settle(locking.Deliveries[1499], SettlementKind.Release);
+        fixture.Settle(locking.Deliveries[6], SettlementKind.Release);
         var sink = new RecordingDeliverySink();
         fixture.AddConsumer(sink, credit: 4);
 
@@ -157,9 +157,8 @@ public class DispatchTests
         var sink = new RecordingDeliverySink();
         fixture.AddConsumer(sink, credit: 2, ReceiveMode.PeekLock);
 
-        await Assert.That(fixture.Entity.TryUnlock(1)).IsTrue();
+        await Assert.That(fixture.Settle(sink.Deliveries[0], SettlementKind.Release)).IsEqualTo(BrokerErrorCode.None);
         await Assert.That(sink.Numbers()).IsEquivalentTo([1L, 1L]);
-        await Assert.That(fixture.Entity.TryUnlock(2)).IsFalse();
     }
 
     [Test]

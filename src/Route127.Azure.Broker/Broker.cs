@@ -9,6 +9,7 @@ public sealed class Broker : IBroker
 
     /// <summary>Creates a broker without entities.</summary>
     /// <param name="clocks">The clocks.</param>
+    /// <param name="rewriter">Changes the properties of messages, for example to add the reason for dead-lettering.</param>
     /// <param name="ruleCompiler">
     /// Compiles the rules of subscriptions. Without one, rules are stored and returned but not checked.
     /// </param>
@@ -16,13 +17,15 @@ public sealed class Broker : IBroker
     /// The size limit of one message for entities whose description does not set one, from 1 to 1024.
     /// </param>
     /// <exception cref="ArgumentOutOfRangeException">The size limit is not one that a description could have.</exception>
-    public Broker(BrokerClocks clocks, IRuleCompiler? ruleCompiler = null, long maxMessageSizeInKilobytes = 256)
+    public Broker(
+        BrokerClocks clocks, IMessageRewriter rewriter, IRuleCompiler? ruleCompiler = null, long maxMessageSizeInKilobytes = 256)
     {
         ArgumentNullException.ThrowIfNull(clocks);
+        ArgumentNullException.ThrowIfNull(rewriter);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxMessageSizeInKilobytes, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maxMessageSizeInKilobytes, EntityValidation.MaxMessageSizeInKilobytes);
 
-        Namespace = new NamespaceManager(_registry, clocks, ruleCompiler, maxMessageSizeInKilobytes);
+        Namespace = new NamespaceManager(_registry, clocks, rewriter, ruleCompiler, maxMessageSizeInKilobytes);
     }
 
     /// <inheritdoc/>

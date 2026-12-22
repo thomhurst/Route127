@@ -175,23 +175,27 @@ public class SdkNamespaceTests
         await Assert.That(entities.ListRules("topic", "sub", 0, 100).Count).IsEqualTo(2);
     }
 
-    // The dead-lettered message of the original needs https://github.com/thomhurst/Route127/issues/12, and the scheduled one
-    // needs https://github.com/thomhurst/Route127/issues/28.
+    // The scheduled message of the original needs https://github.com/thomhurst/Route127/issues/28.
     [Test]
     public async Task Queue_runtime_information_has_ascending_times_and_counts()
     {
         var fixture = new BrokerFixture();
         var queue = fixture.CreateQueue();
         BrokerFixture.Require(fixture.Namespace.UpdateQueue(queue with { AutoDeleteOnIdle = TimeSpan.FromMinutes(100) }));
-        BrokerFixture.Send(fixture.GetEntity());
-        BrokerFixture.Send(fixture.GetEntity());
+        var entity = fixture.GetEntity();
+        BrokerFixture.Send(entity);
+        BrokerFixture.Send(entity);
+        BrokerFixture.Send(entity);
+        var (sink, _) = BrokerFixture.Receive(entity, credit: 1, ReceiveMode.PeekLock);
+        BrokerFixture.Require(entity.Settle(sink.Deliveries.Single().LockToken, new Settlement(SettlementKind.DeadLetter)));
 
         var info = fixture.Namespace.GetRuntimeInfo("queue")!.Value;
 
         await Assert.That(info.CreatedAt).IsLessThan(info.UpdatedAt);
         await Assert.That(info.UpdatedAt).IsLessThan(info.AccessedAt);
         await Assert.That(info.ActiveMessageCount).IsEqualTo(2);
-        await Assert.That(info.SizeInBytes).IsEqualTo(8);
+        await Assert.That(info.DeadLetterMessageCount).IsEqualTo(1);
+        await Assert.That(info.SizeInBytes).IsEqualTo(12);
         await Assert.That(fixture.Namespace.GetRuntimeInfo("queue")).IsEqualTo(info);
     }
 

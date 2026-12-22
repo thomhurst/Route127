@@ -24,23 +24,23 @@ internal sealed class EntityRegistry
     {
         entity = null;
 
-        // Dead-letter subqueues come with https://github.com/thomhurst/Route127/issues/12, and those for transfers with
-        // https://github.com/thomhurst/Route127/issues/33.
+        // The subqueues for transfers come with https://github.com/thomhurst/Route127/issues/33.
         if (!EntityPath.TryParse(path, out var parts)
-            || parts.Kind is EntityKind.DeadLetterQueue or EntityKind.TransferDeadLetterQueue
+            || parts.Kind is EntityKind.TransferDeadLetterQueue
             || !_entities.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(parts.Name, out var main))
         {
             return false;
         }
 
-        if (parts.Kind is not EntityKind.Subscription)
+        if (!parts.SubscriptionName.IsEmpty)
         {
-            entity = main;
+            main = main is TopicEntity topic && topic.TryGetSubscription(parts.SubscriptionName, out var subscription)
+                ? subscription.Entity
+                : null;
         }
-        else if (main is TopicEntity topic && topic.TryGetSubscription(parts.SubscriptionName, out var subscription))
-        {
-            entity = subscription.Entity;
-        }
+
+        // A topic has no dead-letter subqueue.
+        entity = parts.Kind is EntityKind.DeadLetterQueue ? (main as MessageEntity)?.DeadLetterQueue : main;
 
         return entity is not null;
     }

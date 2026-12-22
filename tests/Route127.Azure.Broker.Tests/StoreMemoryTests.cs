@@ -73,7 +73,7 @@ public class StoreMemoryTests
         TestContext.Current!.Output.WriteLine($"{perMessage} bytes for a segment with one message");
         await Assert.That(store.ReadyCount).IsEqualTo(Remaining);
         await Assert.That(store.SegmentCount).IsBetween(Remaining, Remaining + 1);
-        await Assert.That(perMessage).IsLessThanOrEqualTo(2560);
+        await Assert.That(perMessage).IsLessThanOrEqualTo(3072);
     }
 
     [Test]

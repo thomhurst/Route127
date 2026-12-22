@@ -44,7 +44,11 @@ internal sealed class MessageStore
     public ref StoredMessage this[long sequenceNumber] => ref GetSegment(sequenceNumber)[SlotOf(sequenceNumber)];
 
     /// <summary>Stores a message under the next sequence number and returns that number.</summary>
-    public long Add(EncodedMessage message, long enqueuedTicks, StoredState state)
+    public long Add(EncodedMessage message, long enqueuedTicks, StoredState state) =>
+        Add(new StoredMessage { Message = message, EnqueuedTicks = enqueuedTicks }, state);
+
+    /// <summary>Stores a message with its values under the next sequence number and returns that number.</summary>
+    public long Add(in StoredMessage message, StoredState state)
     {
         var number = _nextNumber++;
         var firstNumber = FirstNumberOf(number);
@@ -56,9 +60,8 @@ internal sealed class MessageStore
             _segments.Add(added);
         }
 
-        var stored = new StoredMessage { Message = message, EnqueuedTicks = enqueuedTicks, DeliveryCount = 0 };
-        _segments[_segments.Count - 1].Add(SlotOf(number), stored, state, ref _spareBlock);
-        SizeInBytes += message.Bytes.Length;
+        _segments[_segments.Count - 1].Add(SlotOf(number), message, state, ref _spareBlock);
+        SizeInBytes += message.Message.Bytes.Length;
         Count++;
         CountEntered(state, number);
 
@@ -83,6 +86,15 @@ internal sealed class MessageStore
             _segments.RemoveAt(FindSegment(segment.FirstNumber));
             _spareSegment ??= segment;
         }
+    }
+
+    /// <summary>Replaces the encoded message and keeps the other values.</summary>
+    /// <exception cref="InvalidOperationException">There is no message with this number.</exception>
+    public void Replace(long sequenceNumber, EncodedMessage message)
+    {
+        ref var stored = ref this[sequenceNumber];
+        SizeInBytes += message.Bytes.Length - stored.Message.Bytes.Length;
+        stored.Message = message;
     }
 
     /// <summary>Changes the state of a message. A message that becomes ready again is back at its original position.</summary>

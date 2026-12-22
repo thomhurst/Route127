@@ -28,6 +28,10 @@ internal struct StoredMessage
     /// <summary>The enqueued time in UTC ticks, in whole milliseconds.</summary>
     public long EnqueuedTicks;
 
+    /// <summary>The number of the message in the entity to which it was first sent, or 0 when that is this entity.</summary>
+    public long EnqueuedSequenceNumber;
+
+    /// <summary>The number of failed deliveries.</summary>
     public int DeliveryCount;
 
     /// <summary>Describes the message for a consumer or a peek, without a lock.</summary>
@@ -35,7 +39,7 @@ internal struct StoredMessage
     {
         Message = Message,
         SequenceNumber = sequenceNumber,
-        EnqueuedSequenceNumber = sequenceNumber,
+        EnqueuedSequenceNumber = EnqueuedSequenceNumber == 0 ? sequenceNumber : EnqueuedSequenceNumber,
         EnqueuedTime = new DateTimeOffset(EnqueuedTicks, TimeSpan.Zero),
         DeliveryCount = DeliveryCount,
         State = state switch
