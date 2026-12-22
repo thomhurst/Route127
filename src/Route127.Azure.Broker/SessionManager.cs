@@ -22,6 +22,15 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
     /// </remarks>
     internal const int MaxWaiters = 5000;
 
+    /// <summary>
+    /// The most sessions that can be locked at the same time. A caller that waits counts as well, because it can get a lock at any
+    /// time. The next one is refused as server busy.
+    /// </summary>
+    /// <remarks>
+    /// Our own limit, because Azure documents none. A session can be locked without having a message, so nothing else limits them.
+    /// </remarks>
+    internal const int MaxLocks = 65_536;
+
     // The longest time that a timer accepts, about 49 days.
     private static readonly TimeSpan MaxTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
@@ -48,6 +57,12 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
             return ValueTask.FromCanceled<BrokerResult<ISessionLock>>(ct);
         }
 
+        // Any other negative time is a mistake of the caller, as for the timers and tasks of .NET.
+        if (timeout != Timeout.InfiniteTimeSpan)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero);
+        }
+
         var now = entity.GetNow();
         var followUp = default(FollowUp);
         SessionWaiter? waiter = null;
@@ -61,17 +76,21 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
                 error = sessionId is null ? AcceptNext(now, ref followUp, out accepted) : Accept(sessionId, now, ref followUp, out accepted);
             }
 
-            if (error.Code == BrokerErrorCode.Timeout && timeout > TimeSpan.Zero)
+            if (error.Code == BrokerErrorCode.Timeout && timeout != TimeSpan.Zero)
             {
-                if (_waiterCount < MaxWaiters)
+                if (_waiterCount >= MaxWaiters)
+                {
+                    error = new BrokerError(BrokerErrorCode.ServerBusy, $"{MaxWaiters} callers already wait for a session.");
+                }
+                else if (!HasRoomForLock(now, ref followUp))
+                {
+                    error = CreateTooManyLocksError();
+                }
+                else
                 {
                     waiter = new SessionWaiter();
                     _waiters.AddLast(waiter);
                     _waiterCount++;
-                }
-                else
-                {
-                    error = new BrokerError(BrokerErrorCode.ServerBusy, $"{MaxWaiters} callers already wait for a session.");
                 }
             }
         }
@@ -179,6 +198,8 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
 
     public BrokerResult<IReadOnlyList<string>> List(DateTimeOffset? stateUpdatedAfter, int skip, int top)
     {
+        // Looks at every session under the lock, about 5 ms for a million of them on an Apple silicon Mac. An ordered index would
+        // avoid that, but every message that starts a session would pay for it. Sorting comes after the lock.
         var after = stateUpdatedAfter?.UtcTicks;
         var ids = new List<string>();
         lock (entity.SyncRoot)
@@ -415,6 +436,9 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
     private static BrokerError CreateIdTooLongError() =>
         new(BrokerErrorCode.InvalidArgument, $"A session id can have at most {MaxIdLength} characters.");
 
+    private static BrokerError CreateTooManyLocksError() =>
+        new(BrokerErrorCode.ServerBusy, $"{MaxLocks} sessions of the entity are already locked or waited for.");
+
     private BrokerError Accept(string sessionId, long now, ref FollowUp followUp, out SessionLock? accepted)
     {
         accepted = null;
@@ -426,6 +450,12 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
         if (_table.Find(sessionId)?.Lock is { } held && !EndIfOver(held, now, ref followUp))
         {
             return new BrokerError(BrokerErrorCode.SessionCannotBeLocked);
+        }
+
+        // Before the session is created, so that a refused call leaves nothing behind.
+        if (!HasRoomForLock(now, ref followUp))
+        {
+            return CreateTooManyLocksError();
         }
 
         // A caller that waited for any session can have got it when the old lock ended.
@@ -448,8 +478,38 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
             Expire(lockId, now, ref followUp);
         }
 
-        accepted = _table.FirstAvailable is { } session ? Lock(session, now) : null;
-        return accepted is null ? new BrokerError(BrokerErrorCode.Timeout) : default;
+        accepted = null;
+        if (_table.FirstAvailable is not { } session)
+        {
+            return new BrokerError(BrokerErrorCode.Timeout);
+        }
+
+        if (!HasRoomForLock(now, ref followUp))
+        {
+            return CreateTooManyLocksError();
+        }
+
+        accepted = Lock(session, now);
+        return default;
+    }
+
+    /// <summary>
+    /// Returns whether one more session can be locked or waited for. At the limit, locks that are over end here if the timer has not
+    /// rung yet.
+    /// </summary>
+    private bool HasRoomForLock(long now, ref FollowUp followUp)
+    {
+        while (_table.LockCount + _waiterCount >= MaxLocks)
+        {
+            if (!ends.TryTakeEnded(now, out var lockId))
+            {
+                return false;
+            }
+
+            Expire(lockId, now, ref followUp);
+        }
+
+        return true;
     }
 
     private SessionLock Lock(Session session, long now)

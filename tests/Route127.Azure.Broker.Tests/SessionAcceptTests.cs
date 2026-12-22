@@ -181,6 +181,31 @@ public class SessionAcceptTests
     }
 
     [Test]
+    public async Task Infinite_timeout_waits_until_there_is_a_session()
+    {
+        var fixture = new SessionFixture();
+
+        var waiting = fixture.Sessions.AcceptAsync(null, Timeout.InfiniteTimeSpan, CancellationToken.None).AsTask();
+        fixture.ConnectionClock.Advance(TimeSpan.FromDays(100));
+        await Assert.That(waiting.IsCompleted).IsFalse();
+        fixture.Send();
+
+        await Assert.That((await waiting).IsSuccess).IsTrue();
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("session")]
+    public async Task Other_negative_timeouts_are_errors_of_the_caller(string? sessionId)
+    {
+        var fixture = new SessionFixture();
+
+        await Assert.That(async () => await fixture.Sessions.AcceptAsync(sessionId, TimeSpan.FromSeconds(-1), CancellationToken.None))
+            .Throws<ArgumentOutOfRangeException>();
+        await Assert.That(fixture.Sessions.Count).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task Cancelled_caller_gets_no_session()
     {
         var fixture = new SessionFixture();
@@ -257,6 +282,49 @@ public class SessionAcceptTests
             }
 
             await AssertFull();
+        }
+    }
+
+    // The limit is our own: see docs/compatibility.md.
+    [Test]
+    public async Task Number_of_locked_sessions_is_limited_and_every_end_of_a_lock_makes_room()
+    {
+        var clock = new SilentClock();
+        var fixture = new SessionFixture(clock: clock);
+        var first = fixture.Accept("0");
+        for (var i = 1; i < SessionManager.MaxLocks - 1; i++)
+        {
+            fixture.Accept($"{i}");
+        }
+
+        // The caller that waits takes the last place, and keeps it when it gets a session.
+        var waiting = fixture.StartAccept();
+        await AssertFull();
+        fixture.Send("waited for");
+        await Assert.That((await waiting).IsSuccess).IsTrue();
+        await AssertFull();
+
+        // Refused calls leave no session behind, and the other refusals stay as they are.
+        await Assert.That(fixture.Sessions.Count).IsEqualTo(SessionManager.MaxLocks);
+        await Assert.That(fixture.TryAccept("0").Error.Code).IsEqualTo(BrokerErrorCode.SessionCannotBeLocked);
+        await Assert.That(fixture.TryAccept(null).Error.Code).IsEqualTo(BrokerErrorCode.Timeout);
+
+        fixture.Send("available");
+        await Assert.That(fixture.TryAccept(null).Error.Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+        first.Release();
+        await Assert.That(fixture.Accept(null).SessionId).IsEqualTo("available");
+        await AssertFull();
+
+        // The timer never rings here, so the next call has to end the locks that are over.
+        clock.Now += LockDuration;
+        await Assert.That(fixture.TryAccept("new").IsSuccess).IsTrue();
+
+        async Task AssertFull()
+        {
+            await Assert.That(fixture.TryAccept("one more").Error.Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+            var refused = fixture.StartAccept();
+            await Assert.That(refused.IsCompleted).IsTrue();
+            await Assert.That((await refused).Error.Code).IsEqualTo(BrokerErrorCode.ServerBusy);
         }
     }
 

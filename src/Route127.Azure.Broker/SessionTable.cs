@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 
@@ -28,6 +29,9 @@ internal sealed class SessionTable
 
     /// <summary>The number of sessions in memory.</summary>
     public int Count => _sessions.Count;
+
+    /// <summary>The number of locked sessions, with those whose lock is over but has not been ended.</summary>
+    public int LockCount => _locks.Count;
 
     /// <summary>The number of entries that fit without new memory, for tests.</summary>
     internal int Capacity => _sessions.Capacity + _messages.Capacity + _delivered.Capacity + _locks.Capacity;
@@ -246,6 +250,7 @@ internal sealed class SessionTable
         {
             before = before.Previous!;
             after = after.Next!;
+            Debug.Assert(before is not null && after is not null, "The message is not between two of its group.");
         }
 
         list.InsertBefore(after.Group == group ? after : before.NextInGroup, message);
