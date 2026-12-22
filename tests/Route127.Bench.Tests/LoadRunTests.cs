@@ -123,7 +123,7 @@ public class LoadRunTests
     public async Task Latency_includes_the_wait_behind_a_stalled_server()
     {
         // The server stops answering one second into the measurement, and continues two seconds later.
-        var outcome = await RunWithStallAsync(
+        var outcome = await RunOnFakeClockAsync(
             CreateOptions("send-single") with
             {
                 Mode = LoadMode.Latency,
@@ -147,7 +147,7 @@ public class LoadRunTests
     [Arguments("receive-and-delete")]
     public async Task Throughput_of_an_open_loop_includes_what_finishes_after_the_duration(string preset)
     {
-        var outcome = await RunWithStallAsync(
+        var outcome = await RunOnFakeClockAsync(
             CreateOptions(preset) with
             {
                 Mode = LoadMode.Latency,
@@ -165,15 +165,40 @@ public class LoadRunTests
     }
 
     [Test]
-    public async Task A_stall_that_ends_the_measurement_early_fails_the_run()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task A_stall_that_ends_the_measurement_early_fails_the_run(bool openLoop)
     {
         // The server continues after the tool gave up, so every accepted message still arrives.
-        var outcome = await RunWithStallAsync(
-            CreateOptions("receive-and-delete") with { Messages = 1_000_000_000, DrainLimit = TimeSpan.FromSeconds(1) },
+        var outcome = await RunOnFakeClockAsync(
+            CreateOptions("receive-and-delete") with
+            {
+                Mode = openLoop ? LoadMode.Latency : LoadMode.Throughput,
+                Rate = 100,
+                Messages = 1_000_000_000,
+                DrainLimit = TimeSpan.FromSeconds(1),
+            },
             stallFrom: TimeSpan.FromSeconds(1),
             stallUntil: TimeSpan.FromSeconds(5));
 
         await Assert.That(outcome.Failure!).StartsWith("only ").And.EndsWith(" of 1000000000 requested messages were measured");
+    }
+
+    [Test]
+    public async Task Time_between_the_sends_of_a_slow_rate_is_not_a_stall()
+    {
+        // A batch of 100 messages every two seconds. That is longer than each time limit of the run.
+        var outcome = await RunOnFakeClockAsync(CreateOptions("send-batch") with
+        {
+            Mode = LoadMode.Latency,
+            Rate = 50,
+            Messages = 300,
+            Duration = TimeSpan.FromMilliseconds(100),
+            DrainLimit = TimeSpan.FromMilliseconds(500),
+        });
+
+        await Assert.That(outcome.Failure).IsNull();
+        await Assert.That(ValueOf(outcome, "messages")).IsEqualTo(300);
     }
 
     [Test]
@@ -208,8 +233,8 @@ public class LoadRunTests
     private static Task<LoadOutcome> RunAsync(ILoadTarget target, LoadOptions options) =>
         new LoadRun(target, options, TimeProvider.System, OpenLoop.WaitPreciselyAsync, () => null).RunAsync(CancellationToken.None);
 
-    /// <summary>Runs on a fake clock, against a server that answers no send between two moments of the run.</summary>
-    private static async Task<LoadOutcome> RunWithStallAsync(LoadOptions options, TimeSpan stallFrom, TimeSpan stallUntil)
+    /// <summary>Runs on a fake clock. The server can stall: it then answers no send between two moments of the run.</summary>
+    private static async Task<LoadOutcome> RunOnFakeClockAsync(LoadOptions options, TimeSpan? stallFrom = null, TimeSpan? stallUntil = null)
     {
         var time = new FakeTimeProvider();
         var stall = new TaskCompletionSource();

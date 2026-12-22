@@ -20,7 +20,7 @@ internal sealed class OpenLoop(TimeProvider time, int slots, Func<CancellationTo
 
     /// <summary>
     /// Calls <paramref name="send"/> with the intended timestamp of each operation until the next one would be at or
-    /// after <paramref name="end"/>, or <paramref name="isDone"/> returns true.
+    /// after <paramref name="end"/>, or <paramref name="stop"/> is cancelled. Then waits for the running operations.
     /// </summary>
     /// <param name="countLateFrom">Operations intended before this timestamp are warm-up, and do not count as late.</param>
     public async Task RunAsync(
@@ -28,13 +28,14 @@ internal sealed class OpenLoop(TimeProvider time, int slots, Func<CancellationTo
         long countLateFrom,
         long end,
         double operationsPerSecond,
-        Func<bool> isDone,
         Func<long, Task> send,
+        CancellationToken stop,
         CancellationToken cancellationToken)
     {
+        using var stopWaiting = CancellationTokenSource.CreateLinkedTokenSource(stop, cancellationToken);
         using var free = new SemaphoreSlim(slots);
         var running = new List<Task>();
-        for (long index = 0; !isDone(); index++)
+        for (long index = 0; !stop.IsCancellationRequested; index++)
         {
             // Calculated from the index each time, so that rounding errors do not add up.
             var intended = start + (long)(index * (time.TimestampFrequency / operationsPerSecond));
@@ -43,9 +44,18 @@ internal sealed class OpenLoop(TimeProvider time, int slots, Func<CancellationTo
                 break;
             }
 
-            await wait(intended, cancellationToken);
-            await free.WaitAsync(cancellationToken);
-            await admit(cancellationToken);
+            try
+            {
+                await wait(intended, stopWaiting.Token);
+                await free.WaitAsync(stopWaiting.Token);
+                await admit(stopWaiting.Token);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                // At a low rate, the next operation can be minutes away.
+                break;
+            }
+
             running.Add(SendOneAsync(intended));
             if (running.Count >= slots * 2)
             {

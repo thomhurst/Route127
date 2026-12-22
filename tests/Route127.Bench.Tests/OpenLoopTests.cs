@@ -20,12 +20,12 @@ public class OpenLoopTests
             countLateFrom: start,
             end: start + time.TimestampFrequency,
             operationsPerSecond: 10,
-            isDone: () => false,
             async intended =>
             {
                 await stall.Task;
                 latencies.Add(time.GetElapsedTime(intended));
             },
+            stop: CancellationToken.None,
             CancellationToken.None);
 
         time.Advance(TimeSpan.FromSeconds(1));
@@ -55,7 +55,7 @@ public class OpenLoopTests
             },
             (_, _) => ValueTask.CompletedTask);
 
-        await loop.RunAsync(start, start, start + time.TimestampFrequency, 1, () => false, _ => Task.CompletedTask, CancellationToken.None);
+        await loop.RunAsync(start, start, start + time.TimestampFrequency, 1, _ => Task.CompletedTask, CancellationToken.None, CancellationToken.None);
 
         await Assert.That(loop.Late).IsEqualTo(1);
     }
@@ -79,7 +79,6 @@ public class OpenLoopTests
             countLateFrom: start,
             end: start + time.TimestampFrequency,
             operationsPerSecond: 3,
-            isDone: () => false,
             timestamp =>
             {
                 lock (intended)
@@ -89,6 +88,7 @@ public class OpenLoopTests
 
                 return Task.CompletedTask;
             },
+            stop: CancellationToken.None,
             CancellationToken.None);
 
         await Assert.That(intended.Order().Select(seconds => Math.Round(seconds, 3))).IsEquivalentTo([0, 0.333, 0.667]);
@@ -108,8 +108,8 @@ public class OpenLoopTests
             countLateFrom: start + (time.TimestampFrequency / 2),
             end: start + time.TimestampFrequency,
             operationsPerSecond: 10,
-            isDone: () => false,
             _ => Task.CompletedTask,
+            stop: CancellationToken.None,
             CancellationToken.None);
 
         await Assert.That(loop.Late).IsEqualTo(5);

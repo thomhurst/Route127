@@ -219,8 +219,8 @@ internal sealed class LoadRun
                 measureFrom,
                 measureUntil,
                 _options.Rate / _batch,
-                () => _enough.Task.IsCompleted,
                 intended => guard(SendAsync(connections, intended, cancellationToken)),
+                stopSending.Token,
                 cancellationToken));
         }
         else
@@ -263,9 +263,9 @@ internal sealed class LoadRun
         await stopSampling.CancelAsync();
         var samples = sampling is null ? null : await sampling;
 
-        if (openLoop is null)
+        if (openLoop is null || _options.Messages is not null)
         {
-            // An open loop ends by itself, and must still send what it is late with.
+            // An open loop with a duration ends by itself, and must still send what it is late with.
             await stopSending.CancelAsync();
         }
 
@@ -348,7 +348,10 @@ internal sealed class LoadRun
         return true;
     }
 
-    /// <summary>Returns false when nothing has arrived for the time limit and the condition is still not met.</summary>
+    /// <summary>
+    /// Returns false when messages are under way, none has arrived for the time limit, and the condition is still not met.
+    /// Time without messages under way does not count, because a slow open loop has long pauses between its sends.
+    /// </summary>
     private async Task<bool> WaitForProgressAsync(Func<bool> condition, CancellationToken cancellationToken)
     {
         var lastProgress = _time.GetTimestamp();
@@ -356,7 +359,7 @@ internal sealed class LoadRun
         while (!condition())
         {
             await Task.Delay(TimeSpan.FromMilliseconds(10), _time, cancellationToken);
-            if (_tracker.Received != received)
+            if (_tracker.Received != received || _tracker.UnderWay == 0)
             {
                 received = _tracker.Received;
                 lastProgress = _time.GetTimestamp();
