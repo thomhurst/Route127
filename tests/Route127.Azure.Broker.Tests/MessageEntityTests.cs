@@ -204,7 +204,9 @@ public class MessageEntityTests
     [Test]
     public async Task Topic_cannot_store_messages()
     {
-        await Assert.That(() => new MessageEntity("topic", EntityKind.Topic, new BrokerClocks(TimeProvider.System, TimeProvider.System)))
+        var settings = new EntitySettings(EntityDefaults.Fill(new TopicDescription("topic"), maxMessageSizeInKilobytes: 256));
+
+        await Assert.That(() => new MessageEntity(1, "topic", EntityKind.Topic, settings, new BrokerClocks(TimeProvider.System, TimeProvider.System), createdTicks: 0))
             .Throws<ArgumentOutOfRangeException>();
     }
 

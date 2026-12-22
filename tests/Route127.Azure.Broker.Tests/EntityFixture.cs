@@ -6,7 +6,9 @@ namespace Route127.Azure.Broker.Tests;
 /// <summary>An empty queue on a clock that the test controls, with short forms of the calls that most tests make.</summary>
 internal sealed class EntityFixture
 {
-    public EntityFixture() => Entity = new MessageEntity("queue", EntityKind.Queue, new BrokerClocks(Clock, new FakeTimeProvider()));
+    public EntityFixture() => Entity = new MessageEntity(
+        id: 1, "queue", EntityKind.Queue, new EntitySettings(EntityDefaults.Fill(new QueueDescription("queue"), maxMessageSizeInKilobytes: 256)),
+        new BrokerClocks(Clock, new FakeTimeProvider()), EntityTimes.GetTicks(Clock));
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
 

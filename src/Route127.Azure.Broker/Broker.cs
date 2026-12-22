@@ -1,0 +1,41 @@
+using System.Diagnostics.CodeAnalysis;
+
+namespace Route127.Azure.Broker;
+
+/// <summary>One namespace in memory. Several can exist in one process and share nothing.</summary>
+public sealed class Broker : IBroker
+{
+    private readonly EntityRegistry _registry = new();
+
+    /// <summary>Creates a broker without entities.</summary>
+    /// <param name="clocks">The clocks.</param>
+    /// <param name="ruleCompiler">
+    /// Compiles the rules of subscriptions. Without one, rules are stored and returned but not checked.
+    /// </param>
+    /// <param name="maxMessageSizeInKilobytes">
+    /// The size limit of one message for entities whose description does not set one, from 1 to 1024.
+    /// </param>
+    /// <exception cref="ArgumentOutOfRangeException">The size limit is not one that a description could have.</exception>
+    public Broker(BrokerClocks clocks, IRuleCompiler? ruleCompiler = null, long maxMessageSizeInKilobytes = 256)
+    {
+        ArgumentNullException.ThrowIfNull(clocks);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxMessageSizeInKilobytes, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxMessageSizeInKilobytes, EntityValidation.MaxMessageSizeInKilobytes);
+
+        Namespace = new NamespaceManager(_registry, clocks, ruleCompiler, maxMessageSizeInKilobytes);
+    }
+
+    /// <inheritdoc/>
+    public INamespaceManager Namespace { get; }
+
+    /// <inheritdoc/>
+    public ITransactionManager Transactions { get; } = new UnsupportedTransactions();
+
+    /// <inheritdoc/>
+    public bool TryGetEntity(string path, [NotNullWhen(true)] out IMessageEntity? entity)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        return _registry.TryGetEntity(path, out entity);
+    }
+}
