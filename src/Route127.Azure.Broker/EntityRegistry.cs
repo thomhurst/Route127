@@ -1,0 +1,62 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
+
+namespace Route127.Azure.Broker;
+
+/// <summary>The queues and topics of one namespace by name. Subscriptions belong to their topic.</summary>
+/// <remarks>Any thread can read it without a lock. Changes only under the namespace lock.</remarks>
+internal sealed class EntityRegistry
+{
+    // One dictionary, because a queue and a topic cannot share a name. The namespace lock already serialises changes, so one
+    // internal lock is enough.
+    private readonly ConcurrentDictionary<string, IMessageEntity> _entities =
+        new(concurrencyLevel: 1, capacity: 16, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The queues and topics at this moment, in no order.</summary>
+    public ICollection<IMessageEntity> Entities => _entities.Values;
+
+    /// <summary>Finds the entity that a path names. Takes no lock and does not allocate.</summary>
+    public bool TryGetEntity(ReadOnlySpan<char> path, [NotNullWhen(true)] out IMessageEntity? entity)
+    {
+        entity = null;
+
+        // Dead-letter subqueues come with https://github.com/thomhurst/Route127/issues/12, and those for transfers with
+        // https://github.com/thomhurst/Route127/issues/33.
+        if (!EntityPath.TryParse(path, out var parts)
+            || parts.Kind is EntityKind.DeadLetterQueue or EntityKind.TransferDeadLetterQueue
+            || !_entities.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(parts.Name, out var main))
+        {
+            return false;
+        }
+
+        if (parts.Kind is not EntityKind.Subscription)
+        {
+            entity = main;
+        }
+        else if (main is TopicEntity topic && topic.TryGetSubscription(parts.SubscriptionName, out var subscription))
+        {
+            entity = subscription.Entity;
+        }
+
+        return entity is not null;
+    }
+
+    /// <summary>Whether a queue or topic has this name.</summary>
+    public bool Contains(string name) => _entities.ContainsKey(name);
+
+    /// <summary>Finds a queue or topic by its name alone.</summary>
+    /// <typeparam name="T"><see cref="MessageEntity"/> for a queue, or <see cref="TopicEntity"/>.</typeparam>
+    public bool TryGet<T>(string name, [NotNullWhen(true)] out T? entity)
+        where T : class, IMessageEntity
+    {
+        entity = _entities.TryGetValue(name, out var found) ? found as T : null;
+
+        return entity is not null;
+    }
+
+    /// <summary>Adds a queue or topic whose name is free. Called under the namespace lock.</summary>
+    public void Add(IMessageEntity entity) => _entities[entity.Path] = entity;
+
+    /// <summary>Removes a queue or topic. Called under the namespace lock.</summary>
+    public void Remove(IMessageEntity entity) => _entities.TryRemove(entity.Path, out _);
+}

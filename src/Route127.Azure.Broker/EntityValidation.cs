@@ -19,6 +19,9 @@ public readonly record struct EntityPropertyError(string Property, BrokerError E
 /// </remarks>
 public static class EntityValidation
 {
+    /// <summary>The largest size limit of one message that an entity can have.</summary>
+    internal const long MaxMessageSizeInKilobytes = 1024;
+
     private const int MaxEntityNameLength = 260;
     private const int MaxSubscriptionOrRuleNameLength = 50;
     private const int MaxAuthorizationRules = 12;
@@ -27,7 +30,6 @@ public static class EntityValidation
     private const int MaxKeyLength = 256;
     private const int MaxUserMetadataLength = 1024;
     private const int MaxExpressionLength = 1024;
-    private const long MaxMessageSizeInKilobytes = 1024;
     private const string DefaultRuleName = "$Default";
     private const string LearnMore = "To know more visit https://aka.ms/sbResourceMgrExceptions. ";
 

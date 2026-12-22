@@ -21,6 +21,12 @@ internal sealed class MessageStore
     // No ready message has a lower number.
     private long _readyCursor = 1;
 
+    /// <summary>The number of messages in any state.</summary>
+    public long Count { get; private set; }
+
+    /// <summary>The number of messages that wait for their scheduled time.</summary>
+    public long ScheduledCount { get; private set; }
+
     /// <summary>The number of ready messages.</summary>
     public long ReadyCount { get; private set; }
 
@@ -53,10 +59,8 @@ internal sealed class MessageStore
         var stored = new StoredMessage { Message = message, EnqueuedTicks = enqueuedTicks, DeliveryCount = 0 };
         _segments[_segments.Count - 1].Add(SlotOf(number), stored, state, ref _spareBlock);
         SizeInBytes += message.Bytes.Length;
-        if (state == StoredState.Ready)
-        {
-            AddReady(number);
-        }
+        Count++;
+        CountEntered(state, number);
 
         return number;
     }
@@ -70,10 +74,8 @@ internal sealed class MessageStore
         var state = GetState(segment, slot);
 
         SizeInBytes -= segment[slot].Message.Bytes.Length;
-        if (state == StoredState.Ready)
-        {
-            ReadyCount--;
-        }
+        Count--;
+        CountLeft(state);
 
         segment.Remove(slot, state, ref _spareBlock);
         if (segment.Count == 0)
@@ -96,14 +98,8 @@ internal sealed class MessageStore
         }
 
         segment.ChangeState(slot, previous, state);
-        if (previous == StoredState.Ready)
-        {
-            ReadyCount--;
-        }
-        else if (state == StoredState.Ready)
-        {
-            AddReady(sequenceNumber);
-        }
+        CountLeft(previous);
+        CountEntered(state, sequenceNumber);
     }
 
     /// <summary>Returns the state of a message, or false when there is no message with this number.</summary>
@@ -179,6 +175,30 @@ internal sealed class MessageStore
         segment.TryGetState(slot, out var state) ? state : throw CreateNotFoundException();
 
     private static InvalidOperationException CreateNotFoundException() => new("The store has no message with this number.");
+
+    private void CountEntered(StoredState state, long sequenceNumber)
+    {
+        if (state == StoredState.Ready)
+        {
+            AddReady(sequenceNumber);
+        }
+        else if (state == StoredState.Scheduled)
+        {
+            ScheduledCount++;
+        }
+    }
+
+    private void CountLeft(StoredState state)
+    {
+        if (state == StoredState.Ready)
+        {
+            ReadyCount--;
+        }
+        else if (state == StoredState.Scheduled)
+        {
+            ScheduledCount--;
+        }
+    }
 
     private void AddReady(long sequenceNumber)
     {

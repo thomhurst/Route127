@@ -1,0 +1,187 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
+
+namespace Route127.Azure.Broker;
+
+/// <summary>A topic with its subscriptions.</summary>
+/// <remarks>It does not accept messages yet: https://github.com/thomhurst/Route127/issues/21.</remarks>
+internal sealed class TopicEntity : IMessageEntity
+{
+    // Guards the times and the counts. The same rules apply as for the lock of a MessageEntity, and neither is taken while
+    // the other is held.
+    private readonly Lock _lock = new();
+
+    // Changes under the namespace lock, so one internal lock is enough. Lookups take none.
+    private readonly ConcurrentDictionary<string, Subscription> _subscriptions =
+        new(concurrencyLevel: 1, capacity: 1, StringComparer.OrdinalIgnoreCase);
+
+    private readonly TimeProvider _clock;
+    private volatile EntitySettings _settings;
+    private volatile bool _isDeleted;
+    private EntityTimes _times;
+    private int _subscriptionCount;
+    private int _sqlFilterCount;
+    private int _correlationFilterCount;
+
+    /// <summary>Creates a topic without subscriptions.</summary>
+    /// <param name="id">The internal id, which gives the order of locks.</param>
+    /// <param name="settings">The settings.</param>
+    /// <param name="clocks">The clocks of the broker.</param>
+    public TopicEntity(long id, EntitySettings settings, BrokerClocks clocks)
+    {
+        Id = id;
+        Path = settings.Description.Name;
+        _settings = settings;
+        _clock = clocks.Broker;
+        _times = new EntityTimes(EntityTimes.GetTicks(_clock));
+    }
+
+    /// <summary>The internal id. Entity locks are taken in ascending order of it.</summary>
+    public long Id { get; }
+
+    public string Path { get; }
+
+    public EntityKind Kind => EntityKind.Topic;
+
+    public ISessionManager? Sessions => null;
+
+    public TopicDescription Description => (TopicDescription)_settings.Description;
+
+    /// <summary>The subscriptions at this moment, in no order.</summary>
+    public ICollection<Subscription> Subscriptions => _subscriptions.Values;
+
+    public SendResult Enqueue(EncodedMessage message, in SendOptions options, IBrokerTransaction? transaction = null)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+
+        return new SendResult(RefuseSend(), 0);
+    }
+
+    public BrokerError EnqueueBatch(ReadOnlySpan<EnqueueItem> items, Span<long> sequenceNumbers, IBrokerTransaction? transaction = null)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(sequenceNumbers.Length, items.Length);
+
+        return RefuseSend();
+    }
+
+    public BrokerError CancelScheduled(ReadOnlySpan<long> sequenceNumbers, IBrokerTransaction? transaction = null) =>
+        Refuse(BrokerErrorCode.NotSupported, "Cancelling scheduled messages is not supported yet.");
+
+    public SendResult EnqueueTransfer(string destinationPath, EncodedMessage message, in SendOptions options, IBrokerTransaction transaction) =>
+        new(Refuse(BrokerErrorCode.NotSupported, "Sending via another entity is not supported yet."), 0);
+
+    public BrokerResult<IConsumer> AddConsumer(IDeliverySink sink, in ConsumerOptions options) => new(RefuseReceive(), null);
+
+    public BrokerError Settle(Guid lockToken, in Settlement settlement, IBrokerTransaction? transaction = null) => RefuseReceive();
+
+    public BrokerResult<DateTimeOffset> RenewLock(Guid lockToken) => new(RefuseReceive(), default);
+
+    public BrokerResult<int> Peek(long fromSequenceNumber, string? sessionId, Span<OutgoingDelivery> destination) =>
+        new(RefuseReceive(), 0);
+
+    public BrokerResult<int> ReceiveBySequenceNumber(
+        ReadOnlySpan<long> sequenceNumbers, ReceiveMode mode, string? sessionId, Span<OutgoingDelivery> destination) =>
+        new(RefuseReceive(), 0);
+
+    public BrokerResult<int> DeleteMessages(int maxCount, DateTimeOffset enqueuedBefore, string? sessionId) => new(RefuseReceive(), 0);
+
+    /// <summary>Finds a subscription. Takes no lock and does not allocate.</summary>
+    public bool TryGetSubscription(ReadOnlySpan<char> name, [NotNullWhen(true)] out Subscription? subscription) =>
+        _subscriptions.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(name, out subscription);
+
+    /// <summary>
+    /// Adds a complete subscription, which counts as an access. The name must be free. Called under the namespace lock.
+    /// </summary>
+    public void AddSubscription(Subscription subscription)
+    {
+        var now = EntityTimes.GetTicks(_clock);
+        lock (_lock)
+        {
+            _times.MarkAccessed(now);
+            _subscriptionCount++;
+            foreach (var rule in subscription.Rules)
+            {
+                CountFilter(rule, 1);
+            }
+        }
+
+        _subscriptions[subscription.Description.Name] = subscription;
+    }
+
+    /// <summary>Removes a subscription of this topic. Called under the namespace lock.</summary>
+    public void RemoveSubscription(Subscription subscription)
+    {
+        _subscriptions.TryRemove(subscription.Description.Name, out _);
+        lock (_lock)
+        {
+            _subscriptionCount--;
+            foreach (var rule in subscription.Rules)
+            {
+                CountFilter(rule, -1);
+            }
+        }
+    }
+
+    /// <summary>Counts the filter of a changed rule in one step. Called under the namespace lock.</summary>
+    /// <param name="removed">The rule that is gone, or null.</param>
+    /// <param name="added">The rule that is new, or null.</param>
+    public void OnRuleChanged(StoredRule? removed, StoredRule? added)
+    {
+        lock (_lock)
+        {
+            CountFilter(removed, -1);
+            CountFilter(added, 1);
+        }
+    }
+
+    /// <summary>Replaces the settings. Called under the namespace lock.</summary>
+    public void Update(EntitySettings settings)
+    {
+        var now = EntityTimes.GetTicks(_clock);
+        lock (_lock)
+        {
+            _settings = settings;
+            _times.MarkUpdated(now);
+        }
+    }
+
+    /// <summary>Makes every later operation fail. The subscriptions are deleted one by one. Called under the namespace lock.</summary>
+    public void Delete() => _isDeleted = true;
+
+    /// <summary>Returns the counts and times, or null when the topic was deleted.</summary>
+    public EntityRuntimeInfo? GetRuntimeInfo()
+    {
+        lock (_lock)
+        {
+            return _isDeleted
+                ? null
+                : new EntityRuntimeInfo(
+                    0, 0, 0, 0, 0, 0, _subscriptionCount, _times.CreatedAt, _times.UpdatedAt, _times.AccessedAt,
+                    _sqlFilterCount, _correlationFilterCount);
+        }
+    }
+
+    private void CountFilter(StoredRule? rule, int change)
+    {
+        // The service counts the filters that match everything or nothing as SQL filters.
+        if (rule?.Description.Filter is CorrelationFilter)
+        {
+            _correlationFilterCount += change;
+        }
+        else if (rule is not null)
+        {
+            _sqlFilterCount += change;
+        }
+    }
+
+    private BrokerError RefuseSend() =>
+        !_isDeleted && !_settings.CanSend
+            ? EntityErrors.Disabled(Path)
+            : Refuse(BrokerErrorCode.NotSupported, "Publishing to topics is not implemented yet.");
+
+    private BrokerError RefuseReceive() =>
+        Refuse(BrokerErrorCode.NotAllowed, "A topic has no messages to receive. Use one of its subscriptions.");
+
+    private BrokerError Refuse(BrokerErrorCode code, string detail) =>
+        _isDeleted ? EntityErrors.NotFound(Path) : new BrokerError(code, detail);
+}
