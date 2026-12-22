@@ -42,6 +42,9 @@ internal readonly ref struct ManagementRequest
     /// settle after they have lost it.
     /// </summary>
     public ReadOnlySpan<byte> AssociatedLinkName { get; init; }
+
+    /// <summary>Whether the request names a link. This tells an empty name from none.</summary>
+    public bool HasAssociatedLinkName { get; init; }
 }
 
 /// <summary>What an operation answers. The default value is a success without content.</summary>

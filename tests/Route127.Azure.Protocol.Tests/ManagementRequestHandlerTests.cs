@@ -68,6 +68,32 @@ public class ManagementRequestHandlerTests
     }
 
     [Test]
+    [Arguments(null, false)]
+    [Arguments("40", false)]
+    [Arguments("a1 00", true)]
+    [Arguments("a1 01 61", true)]
+    [Arguments("a3 01 61", true)]
+    public async Task Empty_link_name_differs_from_none(string? encoded, bool isPresent)
+    {
+        (string, string)[] name = encoded is null ? [] : [("associated-link-name", encoded)];
+
+        await Assert.That(_fixture.SendRaw([("operation", Text(Echo)), .. name], Map()).Properties).IsEqualTo(Ok);
+        await Assert.That(_echo.HasAssociatedLinkName).IsEqualTo(isPresent);
+    }
+
+    [Test]
+    [Arguments("41")]
+    [Arguments("54 01")]
+    [Arguments("a0 01 61")]
+    public async Task Link_name_of_another_type_is_refused(string encoded)
+    {
+        var response = _fixture.SendRaw([("operation", Text(Echo)), ("associated-link-name", encoded)], Map());
+
+        await AssertFailure(response, 400, "com.microsoft:argument-error", "The value of 'associated-link-name' is not a string.");
+        await Assert.That(_echo.Requests).IsEmpty();
+    }
+
+    [Test]
     public async Task Tracking_id_is_copied_to_a_success_and_a_failure()
     {
         foreach (var operation in (string[])[Echo, "unknown"])
@@ -189,6 +215,8 @@ public class ManagementRequestHandlerTests
 
         public object? Connection { get; private set; }
 
+        public bool HasAssociatedLinkName { get; private set; }
+
         public string Name => Echo;
 
         public ValueTask<ManagementResult> ExecuteAsync(scoped in ManagementRequest request, CancellationToken ct)
@@ -197,6 +225,7 @@ public class ManagementRequestHandlerTests
             var link = System.Text.Encoding.UTF8.GetString(request.AssociatedLinkName);
             Requests.Add($"{request.Entity.Path} {link} {request.Timeout?.TotalMilliseconds} {value}");
             Connection = request.Connection;
+            HasAssociatedLinkName = request.HasAssociatedLinkName;
             return Answer?.Invoke() ?? default;
         }
     }

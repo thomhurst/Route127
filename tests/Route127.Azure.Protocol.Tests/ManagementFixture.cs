@@ -1,6 +1,8 @@
+using System.Text;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Amqp;
+using Route127.Amqp.Server;
 using Route127.Amqp.Tests;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Management;
@@ -36,7 +38,7 @@ internal sealed class ManagementFixture
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
         var handler = new ManagementRequestHandler(
-            broker, clock, Logger, [.. ManagementOperations.CreateAll(broker.Namespace), .. furtherOperations]);
+            broker, clock, Logger, [.. ManagementOperations.CreateAll(broker.Namespace, SessionLinks), .. furtherOperations]);
         var node = new RequestResponseNode(handler, new RequestResponseOptions("statusCode", "statusDescription", 1 << 20), Logger);
         Client = new TestClient(context => node.Attach(context, path));
         var session = new object();
@@ -49,6 +51,9 @@ internal sealed class ManagementFixture
     public FakeMessageEntity Entity { get; } = new("unused");
 
     public RecordingLogger Logger { get; } = new();
+
+    /// <summary>The session links that requests can name. A test adds them.</summary>
+    public FakeSessionLinks SessionLinks { get; } = new();
 
     public TestClient Client { get; }
 
@@ -135,4 +140,16 @@ internal sealed class ManagementFixture
         response.Properties.Split(';').Select(pair => pair.Split('=')).ToDictionary(pair => pair[0], pair => pair[1]);
 
     private static string ReadText(string encoded) => new AmqpReader(Wire.Bytes(encoded)).ReadString();
+}
+
+/// <summary>Session links that exist only as a name and a lock.</summary>
+internal sealed class FakeSessionLinks : ISessionLinkFinder
+{
+    private readonly Dictionary<(ConnectionInfo Connection, string EntityPath, string Name), ISessionLock> _links = [];
+
+    public void Add(ConnectionInfo connection, string entityPath, string name, ISessionLock sessionLock) =>
+        _links.Add((connection, entityPath, name), sessionLock);
+
+    public ISessionLock? Find(ConnectionInfo connection, IMessageEntity entity, ReadOnlySpan<byte> linkName) =>
+        _links.GetValueOrDefault((connection, entity.Path, Encoding.UTF8.GetString(linkName)));
 }
