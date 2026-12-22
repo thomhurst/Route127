@@ -66,6 +66,42 @@ public class WriterTests
     }
 
     [Test]
+    [Arguments(4)]
+    [Arguments(5)]
+    [Arguments(6)]
+    public async Task Writes_an_empty_list_into_a_span_that_has_room_for_it(int size)
+    {
+        var buffer = new byte[size];
+        var written = WriteAccepted(buffer);
+
+        await Assert.That(written).IsEqualTo(AmqpAccepted.Encoded.Length);
+        await Assert.That(Wire.Hex(buffer.AsSpan(0, (int)written).ToArray())).IsEqualTo(Wire.Hex(AmqpAccepted.Encoded.ToArray()));
+
+        static long WriteAccepted(byte[] buffer)
+        {
+            var writer = new AmqpWriter(buffer);
+            default(AmqpAccepted).WriteTo(ref writer);
+            return writer.BytesWritten;
+        }
+    }
+
+    [Test]
+    [Arguments(0)]
+    [Arguments(1)]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task Refuses_a_list_that_does_not_fit_into_a_span(int size)
+    {
+        await Assert.That(() =>
+        {
+            var writer = new AmqpWriter(new byte[size]);
+            var list = writer.BeginList();
+            writer.WriteNull();
+            writer.EndList(list, 1);
+        }).Throws<InvalidOperationException>();
+    }
+
+    [Test]
     public async Task Refuses_to_flush_an_open_container()
     {
         await Assert.That(static () =>

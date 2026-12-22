@@ -114,6 +114,10 @@ public static class SectionScanner
     /// Receives the copy, which has the same length as the message. The copy must not overlap the message.
     /// </param>
     /// <returns>The layout of the copy.</returns>
+    /// <exception cref="ArgumentException">
+    /// The destination is too short or overlaps the message. A layout that belongs to a different message is not detected,
+    /// and can give this exception or a wrong copy.
+    /// </exception>
     public static AmqpMessageLayout CopyInOrder(
         ReadOnlySpan<byte> message,
         in AmqpMessageLayout layout,

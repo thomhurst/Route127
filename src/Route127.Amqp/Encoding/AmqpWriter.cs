@@ -295,7 +295,12 @@ public ref struct AmqpWriter
 
     /// <summary>Starts a list. Write its elements next, and then call <see cref="EndList"/>.</summary>
     /// <returns>A token for <see cref="EndList"/>.</returns>
-    public int BeginList() => BeginContainer();
+    public int BeginList()
+    {
+        // An empty list is one byte. A span with less room than the prefix can still hold it, but no element after it.
+        var prefix = _output is null ? Math.Clamp(_buffer.Length - _position, 1, ShortPrefix) : ShortPrefix;
+        return BeginContainer(prefix);
+    }
 
     /// <summary>Ends a list.</summary>
     /// <param name="token">The result of <see cref="BeginList"/>.</param>
@@ -590,13 +595,13 @@ public ref struct AmqpWriter
 
     private void EndArray(int token, int count) => EndContainer(token, count, FormatCode.Array8, FormatCode.Array32);
 
-    private int BeginContainer()
+    private int BeginContainer(int prefix = ShortPrefix)
     {
-        Reserve(ShortPrefix);
+        Reserve(prefix);
 
         // From here on, positions in the buffer stay valid until the container ends.
         _openContainers++;
-        return _position - ShortPrefix;
+        return _position - prefix;
     }
 
     private void EndContainer(int token, int count, byte code8, byte code32)
