@@ -31,6 +31,13 @@ internal static class DeadLettering
     /// <summary>The description for a message without a session id in a subscription that requires sessions.</summary>
     public const string SessionIdIsNullDescription = "Session enabled entity doesn't allow a message whose session identifier is null.";
 
+    /// <summary>The reason for a message that a rule could not be evaluated for, also when its action failed.</summary>
+    /// <remarks>
+    /// Provisional: https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-messaging-exceptions names the
+    /// exception, but not the value of the property.
+    /// </remarks>
+    public const string FilterException = "FilterException";
+
     /// <summary>The description for a message that failed too often.</summary>
     /// <remarks>https://learn.microsoft.com/en-us/archive/blogs/servicebus/cross-post-abandon-with-reason</remarks>
     public static string DescribeMaxDeliveryCount(int maxDeliveryCount) =>

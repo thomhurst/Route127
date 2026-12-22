@@ -83,7 +83,7 @@ public class MessageLimitsTests
             ManyPairs(AmqpDescriptor.ApplicationProperties, MessageLimits.MaxApplicationProperties)).Message;
         await CheckDelivery(sent);
 
-        // The most that the action of a rule adds.
+        // The most that a rule with an action adds, including the property with its name.
         var action = Enumerable.Range(0, MessageRewriter.MaxAddedApplicationProperties)
             .Select(i => Set($"action{i}", PropertyValue.FromInt64(i)))
             .Append(Set("PartitionKey", PropertyValue.FromString("pk"), isSystem: true))
