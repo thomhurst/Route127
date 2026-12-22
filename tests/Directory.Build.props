@@ -11,6 +11,11 @@
 
   <PropertyGroup Condition="'$(IsRoute127TestProject)' == 'true'">
     <OutputType>Exe</OutputType>
+    <!--
+      A pause of a background collection can add the unused part of a thread's allocation buffer, up to 8 KB, to
+      GC.GetAllocatedBytesForCurrentThread. Tests that expect no allocations then fail at random.
+    -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(IsRoute127TestProject)' == 'true'">
