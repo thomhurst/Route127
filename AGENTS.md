@@ -1,0 +1,94 @@
+# Route127: agent guide
+
+Route127 is a family of lightweight, in-memory service bus emulators. The first is **Route127.Azure**, which emulates Azure Service Bus.
+
+This file holds the project's requirements and working rules. Read it before starting an issue. If an issue conflicts with it, raise the conflict on the issue instead of picking one silently.
+
+**Status:** discovery. There is no code yet. Work is being scoped into GitHub issues, which will hold the detailed protocol and behaviour specifications.
+
+## Goal
+
+Route127.Azure behaves as if it were a real Azure Service Bus. An application using an official Azure Service Bus SDK should work against it with no code changes, only a different connection string.
+
+It is consumed as a Docker container.
+
+## Requirements
+
+### Compatibility
+
+- **.NET SDK:** full compatibility with `Azure.Messaging.ServiceBus`. This is the primary target.
+- **Other SDKs:** also test against the Java SDK, for confidence that we implement the protocol and not one client's habits. Python, JavaScript and Go are desirable.
+- **Microsoft's emulator:** Route127.Azure is a drop-in replacement. It accepts the same `Config.json`, ports and `UseDevelopmentEmulator=true` connection string, so users only swap the image name. Route127-only options are separate additions and must not break an existing `Config.json`.
+- **Source of truth:** where Microsoft's emulator and real Azure Service Bus behave differently, real Azure is the reference. Record the difference on the issue.
+
+### Performance
+
+Performance is a feature, not a later clean-up:
+
+- Route and deliver messages as quickly as possible.
+- Start quickly.
+- Keep memory use low.
+
+Numeric targets will be set from measurements and tracked in issues. Do not claim a performance improvement without a before-and-after measurement.
+
+### Scope of the first release
+
+- Queues, topics and subscriptions
+- Peek-lock and receive-and-delete, lock renewal, dead-lettering and message TTL
+- SQL and correlation filters
+- Sessions, including session locks and session state
+- Scheduled messages, deferral, duplicate detection and auto-forwarding
+- Transactions, including cross-entity transactions
+- The HTTP management API used by `ServiceBusAdministrationClient`
+- AMQP over WebSockets
+
+### Out of scope
+
+- Persistence. State is in memory and is lost when the container stops.
+- Production use as a message broker. This is a tool for development and testing.
+
+## Technical decisions
+
+| Area | Decision |
+|---|---|
+| Runtime | .NET 11, published with Native AOT |
+| Distribution | Docker image |
+| Project | `Route127.Azure` |
+| AMQP 1.0 | Our own purpose-built codec and connection, session and link engine, on `System.IO.Pipelines` |
+| Test framework | TUnit |
+| Authentication | Accept any SAS key by default |
+| Licence | MIT |
+
+Do not add an AMQP library such as `Microsoft.Azure.Amqp` or AMQPNetLite to the server. The official SDKs, and the AMQP libraries they bring with them, are fine in test projects.
+
+## Code guidance
+
+- **Native AOT:** server code must publish with no trimming or AOT warnings. Fix the cause instead of suppressing the warning. Avoid runtime code generation and unbounded reflection, and use source generators for work such as JSON serialization.
+- **Hot paths:** on the send, route, deliver and settle paths, avoid unnecessary allocations, copies, blocking and lock contention.
+- **Dependencies:** each server dependency costs startup time, memory and image size. Justify new ones in the pull request.
+- **Time:** use `TimeProvider` for locks, TTL, scheduling and similar behaviour, so tests can control the clock.
+- **Bounds:** anything that grows with client input needs a limit. Low memory use has to hold under load, not only when idle.
+- **Unsupported operations:** return a clear protocol error. Never accept an operation and silently ignore it.
+
+## Testing
+
+- Write .NET tests with TUnit. Do not add xUnit, NUnit or MSTest.
+- Every behaviour change needs a test. Test client-visible behaviour through a real SDK where practical, and the codec and broker logic with focused unit tests.
+- Conformance tests are written once and run against both Route127 and a real Azure Service Bus namespace. The real run shows that the test itself is right.
+- Look for existing tests to adapt before writing new ones, starting with the Azure SDK repositories. Check the source licence, keep the required notices, and note the original file in the adapted test.
+- Do not weaken, skip or delete a failing conformance test to get a passing build. If real Azure disagrees with the test, fix the test and explain why.
+- Wait on conditions or a controlled clock, not fixed sleeps.
+
+## Working on issues
+
+- Work on one issue per branch and pull request. Keep to the issue's scope, and open a new issue for anything else you find.
+- Check that the issues it depends on are finished before starting.
+- Do not guess protocol details. Confirm them from the AMQP 1.0 specification, SDK source, Microsoft's documentation or real Azure, and cite the source in the pull request.
+- Say what you tested and what you did not. Report failures plainly.
+- If a requirement is unclear, ask on the issue before building on an assumption.
+- Update this file when a decision here changes.
+
+## Security
+
+- This repository is public. Never commit credentials, connection strings for real namespaces, or personal information.
+- Real Azure credentials belong in CI secrets and must not be exposed to pull requests from forks.
