@@ -1,6 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <EmbeddedResource Include="Recordings/*.xml" LogicalName="%(Filename)" WithCulture="false" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../../src/Route127.Azure.Admin/Route127.Azure.Admin.csproj" />
   </ItemGroup>
 
