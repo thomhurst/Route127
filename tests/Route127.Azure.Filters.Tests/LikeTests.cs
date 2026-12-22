@@ -51,8 +51,12 @@ public class LikeTests
         await Assert.That(Evaluate("50%", "50!%", 1)).IsEqualTo(RuleOutcome.Error);
         await Assert.That(Evaluate("50%", "5!0%", "!")).IsEqualTo(RuleOutcome.Error);
         await Assert.That(Evaluate("50%", "50%!", "!")).IsEqualTo(RuleOutcome.Error);
+        await Assert.That(Evaluate("a%", "a%%", "%")).IsEqualTo(RuleOutcome.Match);
+        await Assert.That(Evaluate("a", "a%%", "%")).IsEqualTo(RuleOutcome.NoMatch);
+        await Assert.That(Evaluate(5, "5%", "!")).IsEqualTo(RuleOutcome.NoMatch);
+        await Assert.That(Evaluate(5, "5!0", "!")).IsEqualTo(RuleOutcome.Error);
 
-        RuleOutcome Evaluate(string code, string pattern, object escape) =>
+        RuleOutcome Evaluate(object code, string pattern, object escape) =>
             rule.Evaluate(Rules.Message(("Code", code), ("Pattern", pattern), ("Escape", escape))).Outcome;
     }
 
@@ -72,26 +76,38 @@ public class LikeTests
     }
 
     [Test]
-    public async Task Matching_agrees_with_a_simple_recursive_definition()
+    public void Matching_agrees_with_a_simple_recursive_definition()
     {
         var random = new Random(22);
-        for (var i = 0; i < 20_000; i++)
+        for (var i = 0; i < 40_000; i++)
         {
-            var pattern = CreateText("ab_%", 7);
-            var text = CreateText("ab", 9);
-
-            if (LikePattern.Create(pattern, null, out _)!.IsMatch(text) != IsMatch(pattern, text))
+            char? escape = random.Next(4) switch
             {
-                Assert.Fail($"'{text}' LIKE '{pattern}' should be {IsMatch(pattern, text)}.");
+                0 => '!',
+                1 => '%',
+                2 => '_',
+                _ => null,
+            };
+            var pattern = CreateText("ab_%!", 7);
+            var text = CreateText("ab%_!", 9);
+            var expected = IsMatch(pattern, escape, text);
+            var compiled = LikePattern.Create(pattern, escape, out var compileError)?.IsMatch(text);
+            var direct = LikePattern.IsMatch(pattern, escape, text, out var error);
+
+            if (error != compileError || compiled != (error == LikePatternError.None ? expected : null) || (compiled ?? false) != direct)
+            {
+                Assert.Fail($"'{text}' LIKE '{pattern}' ESCAPE '{escape}' should be {expected}, but is {compiled} compiled and {direct} direct.");
             }
         }
 
         string CreateText(string characters, int maximum) =>
             new([.. Enumerable.Range(0, random.Next(maximum + 1)).Select(_ => characters[random.Next(characters.Length)])]);
 
-        static bool IsMatch(ReadOnlySpan<char> pattern, ReadOnlySpan<char> text) =>
+        // Only for valid patterns.
+        static bool IsMatch(ReadOnlySpan<char> pattern, char? escape, ReadOnlySpan<char> text) =>
             pattern.IsEmpty ? text.IsEmpty
-            : pattern[0] == '%' ? IsMatch(pattern[1..], text) || (!text.IsEmpty && IsMatch(pattern, text[1..]))
-            : !text.IsEmpty && (pattern[0] == '_' || pattern[0] == text[0]) && IsMatch(pattern[1..], text[1..]);
+            : pattern[0] == escape ? pattern.Length > 1 && !text.IsEmpty && pattern[1] == text[0] && IsMatch(pattern[2..], escape, text[1..])
+            : pattern[0] == '%' ? IsMatch(pattern[1..], escape, text) || (!text.IsEmpty && IsMatch(pattern, escape, text[1..]))
+            : !text.IsEmpty && (pattern[0] == '_' || pattern[0] == text[0]) && IsMatch(pattern[1..], escape, text[1..]);
     }
 }

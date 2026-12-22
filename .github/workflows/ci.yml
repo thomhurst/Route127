@@ -59,6 +59,7 @@ jobs:
           kill -TERM "$server"
           wait "$server"
 
+      # TrimmerSingleWarn=false reports each trimming warning, instead of one for each assembly.
       - name: Publish the AMQP tests
         run: dotnet publish tests/Route127.Amqp.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true -p:TrimmerSingleWarn=false -o artifacts/amqp-tests
 

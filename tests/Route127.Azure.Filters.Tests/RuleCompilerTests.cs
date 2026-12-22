@@ -62,9 +62,12 @@ public class RuleCompilerTests
     [Arguments("Quantity * 2 + 1 >= 20.5")]
     [Arguments("Urgent = TRUE AND NOT Quantity IN (1, 2, 3)")]
     [Arguments("Color = 'red' AND Color LIKE 'r%' AND Color LIKE '_e%d'")]
+    [Arguments("Color LIKE Pattern AND Color LIKE Escaped ESCAPE [Escape]")]
     public async Task Evaluation_allocates_nothing(string expression)
     {
-        var allocated = Measure(Rules.Compile(expression), Rules.Message(("Quantity", 10), ("Urgent", true), ("Color", "red")));
+        var message = Rules.Message(
+            ("Quantity", 10), ("Urgent", true), ("Color", "red"), ("Pattern", "_e%"), ("Escaped", "%ed"), ("Escape", "!"));
+        var allocated = Measure(Rules.Compile(expression), message);
 
         await Assert.That(allocated).IsEqualTo(0);
     }

@@ -57,6 +57,7 @@ public class SqlTypeTests
     // Integer and Double
     [Arguments("5 / 2.0 = 2.5", "true")]
     [Arguments("@int = 10.0", "true")]
+    [Arguments("9007199254740993 = 9007199254740992.0", "true")]
     [Arguments("3 > 2.08", "true")]
     [Arguments("2 > 2.08", "false")]
     [Arguments("7.5 % 2 = 1.5", "true")]

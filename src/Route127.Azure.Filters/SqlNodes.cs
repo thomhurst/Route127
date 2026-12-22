@@ -392,9 +392,19 @@ internal sealed class LikeNode : ConditionNode
             return SqlOperators.CompareDifferentTypes();
         }
 
-        return LikePattern.Create((string)pattern.Reference!, escapeCharacter, out var error) is { } compiled
-            ? Match(value, compiled)
-            : Fail(error, ref context);
+        // An invalid pattern is an error whatever the type of the value is.
+        var patternText = (string)pattern.Reference!;
+        LikePatternError error;
+        if (value.Kind != PropertyValueKind.String)
+        {
+            error = LikePattern.Validate(patternText, escapeCharacter);
+
+            return error == LikePatternError.None ? SqlOperators.CompareDifferentTypes() : Fail(error, ref context);
+        }
+
+        var isMatch = LikePattern.IsMatch(patternText, escapeCharacter, (string)value.Reference!, out error);
+
+        return error == LikePatternError.None ? ToTruth(isMatch, _isNegated) : Fail(error, ref context);
     }
 
     private static SqlTruth Fail(LikePatternError error, ref SqlContext context)

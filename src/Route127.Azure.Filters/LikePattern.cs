@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace Route127.Azure.Filters;
 
 /// <summary>Why a pattern of LIKE is invalid.</summary>
@@ -24,19 +26,18 @@ internal sealed class LikePattern
     /// </summary>
     public const int MaxLength = 1024;
 
-    // In the elements of a pattern, a literal character is its own code.
-    private const int AnyCharacter = -1;
-    private const int AnyText = -2;
-
     private readonly Shape _shape;
-    private readonly string _literal;
-    private readonly int[] _elements;
 
-    private LikePattern(Shape shape, string literal, int[] elements)
+    /// <summary>The text to find, or the whole pattern for <see cref="Shape.General"/>.</summary>
+    private readonly string _text;
+
+    private readonly char? _escape;
+
+    private LikePattern(Shape shape, string text, char? escape)
     {
         _shape = shape;
-        _literal = literal;
-        _elements = elements;
+        _text = text;
+        _escape = escape;
     }
 
     private enum Shape : byte
@@ -48,45 +49,85 @@ internal sealed class LikePattern
         General,
     }
 
-    /// <summary>Compiles a pattern, or returns null and the error.</summary>
+    /// <summary>Compiles a pattern that is used for many messages, or returns null and the error.</summary>
     public static LikePattern? Create(string pattern, char? escape, out LikePatternError error)
     {
-        error = pattern.Length > MaxLength ? LikePatternError.Length : LikePatternError.None;
+        error = Validate(pattern, escape);
         if (error != LikePatternError.None)
         {
             return null;
         }
 
-        var elements = new List<int>(pattern.Length);
+        var literal = new StringBuilder(pattern.Length);
+        var startsWithAny = false;
+        var endsWithAny = false;
         for (var i = 0; i < pattern.Length; i++)
         {
-            var c = pattern[i];
-            if (c == escape)
+            var isEscaped = pattern[i] == escape;
+            if (isEscaped)
             {
                 i++;
-                if (i == pattern.Length || (pattern[i] is not ('%' or '_') && pattern[i] != escape))
-                {
-                    error = LikePatternError.EscapedCharacter;
-
-                    return null;
-                }
-
-                elements.Add(pattern[i]);
             }
-            else if (c == '%')
+            else if (pattern[i] == '%')
             {
-                if (elements.Count == 0 || elements[^1] != AnyText)
-                {
-                    elements.Add(AnyText);
-                }
+                startsWithAny |= literal.Length == 0;
+                endsWithAny |= literal.Length > 0;
+                continue;
             }
-            else
+
+            if (endsWithAny || (!isEscaped && pattern[i] == '_'))
             {
-                elements.Add(c == '_' ? AnyCharacter : c);
+                return new LikePattern(Shape.General, pattern, escape);
+            }
+
+            literal.Append(pattern[i]);
+        }
+
+        var shape = (startsWithAny, endsWithAny) switch
+        {
+            (false, false) => Shape.Exact,
+            (false, true) => Shape.Prefix,
+            (true, false) => Shape.Suffix,
+            _ => Shape.Contains,
+        };
+
+        return new LikePattern(shape, literal.ToString(), null);
+    }
+
+    /// <summary>
+    /// Matches a pattern that is used once, because it depends on the message. Allocates nothing. The result is meaningless when
+    /// there is an error.
+    /// </summary>
+    public static bool IsMatch(string pattern, char? escape, string text, out LikePatternError error)
+    {
+        error = Validate(pattern, escape);
+
+        return error == LikePatternError.None && IsGeneralMatch(pattern, escape, text);
+    }
+
+    /// <summary>Returns the error of a pattern, whatever the text is.</summary>
+    public static LikePatternError Validate(string pattern, char? escape)
+    {
+        if (pattern.Length > MaxLength)
+        {
+            return LikePatternError.Length;
+        }
+
+        for (var i = 0; i < pattern.Length; i++)
+        {
+            if (pattern[i] != escape)
+            {
+                continue;
+            }
+
+            i++;
+            if (i == pattern.Length || (pattern[i] is not ('%' or '_') && pattern[i] != escape))
+            {
+                return LikePatternError.EscapedCharacter;
             }
         }
 
-        return Create(elements);
+        return LikePatternError.None;
     }
 
     /// <summary>Returns the error as part of a sentence.</summary>
@@ -103,74 +144,59 @@ internal sealed class LikePattern
     /// </summary>
     public bool IsMatch(string text) => _shape switch
     {
-        Shape.Exact => string.Equals(text, _literal, StringComparison.Ordinal),
-        Shape.Prefix => text.StartsWith(_literal, StringComparison.Ordinal),
-        Shape.Suffix => text.EndsWith(_literal, StringComparison.Ordinal),
-        Shape.Contains => text.Contains(_literal, StringComparison.Ordinal),
-        _ => IsGeneralMatch(text),
+        Shape.Exact => string.Equals(text, _text, StringComparison.Ordinal),
+        Shape.Prefix => text.StartsWith(_text, StringComparison.Ordinal),
+        Shape.Suffix => text.EndsWith(_text, StringComparison.Ordinal),
+        Shape.Contains => text.Contains(_text, StringComparison.Ordinal),
+        _ => IsGeneralMatch(_text, _escape, text),
     };
 
-    private static LikePattern Create(List<int> elements)
-    {
-        var startsWithAny = elements.Count > 0 && elements[0] == AnyText;
-        var endsWithAny = elements.Count > 0 && elements[^1] == AnyText;
-        var first = startsWithAny ? 1 : 0;
-        var literal = elements[first..Math.Max(first, elements.Count - (endsWithAny ? 1 : 0))];
-        if (literal.Exists(static element => element < 0))
-        {
-            return new LikePattern(Shape.General, "", [.. elements]);
-        }
-
-        var shape = (startsWithAny, endsWithAny) switch
-        {
-            (false, false) => Shape.Exact,
-            (false, true) => Shape.Prefix,
-            (true, false) => Shape.Suffix,
-            _ => Shape.Contains,
-        };
-
-        return new LikePattern(shape, string.Concat(literal.Select(static element => (char)element)), []);
-    }
-
     /// <summary>
-    /// Matches with two positions. After a mismatch it returns only to the last <c>%</c>, which then takes one more character. An
-    /// earlier one never needs to change, because the last one can take whatever it would have taken.
+    /// Matches a valid pattern with two positions. After a mismatch it returns only to the last <c>%</c>, which then takes one more
+    /// character. An earlier one never needs to change, because the last one can take whatever it would have taken.
     /// </summary>
-    private bool IsGeneralMatch(string text)
+    private static bool IsGeneralMatch(string pattern, char? escape, string text)
     {
-        var elements = _elements;
-        var element = 0;
+        var next = 0;
         var position = 0;
-        var lastAny = -1;
+        var afterLastAny = -1;
         var lastAnyEnd = 0;
         while (position < text.Length)
         {
-            if (element < elements.Length && elements[element] == AnyText)
+            if (next < pattern.Length)
             {
-                lastAny = element++;
-                lastAnyEnd = position;
+                var isEscaped = pattern[next] == escape;
+                if (!isEscaped && pattern[next] == '%')
+                {
+                    afterLastAny = ++next;
+                    lastAnyEnd = position;
+                    continue;
+                }
+
+                var literal = isEscaped ? next + 1 : next;
+                if (pattern[literal] == text[position] || (!isEscaped && pattern[next] == '_'))
+                {
+                    next = literal + 1;
+                    position++;
+                    continue;
+                }
             }
-            else if (element < elements.Length && (elements[element] == AnyCharacter || elements[element] == text[position]))
-            {
-                element++;
-                position++;
-            }
-            else if (lastAny >= 0)
-            {
-                element = lastAny + 1;
-                position = ++lastAnyEnd;
-            }
-            else
+
+            if (afterLastAny < 0)
             {
                 return false;
             }
+
+            next = afterLastAny;
+            position = ++lastAnyEnd;
         }
 
-        while (element < elements.Length && elements[element] == AnyText)
+        // Only wildcards match the empty rest of the text. With '%' as the escape character there are none.
+        while (next < pattern.Length && pattern[next] == '%' && escape != '%')
         {
-            element++;
+            next++;
         }
 
-        return element == elements.Length;
+        return next == pattern.Length;
     }
 }
