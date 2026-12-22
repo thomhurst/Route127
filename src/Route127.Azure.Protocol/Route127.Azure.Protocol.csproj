@@ -1,6 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <!-- Part of the ASP.NET Core shared framework, so the server image and its memory use do not grow. -->
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../Route127.Amqp/Route127.Amqp.csproj" />
     <ProjectReference Include="../Route127.Amqp.Server/Route127.Amqp.Server.csproj" />
     <ProjectReference Include="../Route127.Azure.Broker/Route127.Azure.Broker.csproj" />

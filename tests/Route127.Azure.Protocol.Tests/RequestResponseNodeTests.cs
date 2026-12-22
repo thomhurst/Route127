@@ -1,0 +1,339 @@
+using Microsoft.Extensions.Logging;
+using Route127.Amqp;
+using Route127.Amqp.Server;
+using Route127.Amqp.Tests;
+using Route127.Azure.Protocol.RequestResponse;
+using static Route127.Azure.Protocol.Tests.TestMessage;
+
+namespace Route127.Azure.Protocol.Tests;
+
+/// <summary>Tests the helper with a node that has nothing to do with <c>$cbs</c>.</summary>
+public class RequestResponseNodeTests
+{
+    private const string Path = "orders/$management";
+    private const string Ok = "statusCode=71 00 00 00 c8;statusDescription=a1 02 4f 4b";
+
+    private readonly RecordingLogger _logger = new();
+    private readonly EchoHandler _handler = new();
+    private readonly object _session = new();
+    private readonly RequestResponseNode _node;
+    private readonly TestClient _client;
+
+    public RequestResponseNodeTests()
+    {
+        _node = new RequestResponseNode(_handler, new RequestResponseOptions("statusCode", "statusDescription", 1000), _logger);
+        _client = new TestClient(context => _node.Attach(context, context.Address!));
+    }
+
+    [Test]
+    public async Task Uses_the_names_properties_and_body_of_the_node()
+    {
+        _handler.Answer = _ => new(new NodeResponse(404, "None")
+        {
+            WriteProperties = static (ref AmqpWriter writer) =>
+            {
+                writer.WriteString("errorCondition"u8);
+                writer.WriteSymbol("amqp:not-found"u8);
+                return 1;
+            },
+            WriteBody = static (ref AmqpWriter writer) => writer.EndMap(writer.BeginMap(), 0),
+        });
+        var (sender, receiver) = OpenPair();
+
+        sender.Send(Request("53 07"));
+
+        var response = receiver.Responses.Single();
+        await Assert.That(response.CorrelationId).IsEqualTo("53 07");
+        await Assert.That(response.Properties).IsEqualTo(
+            "statusCode=71 00 00 01 94;statusDescription=a1 04 4e 6f 6e 65;errorCondition=a3 0e 61 6d 71 70 3a 6e 6f 74 2d 66 6f 75 6e 64");
+        await Assert.That(response.Body).IsEqualTo("00 53 77 c1 01 00");
+    }
+
+    [Test]
+    public async Task Handler_receives_the_context()
+    {
+        var (sender, _) = OpenPair();
+
+        sender.Send(Request("43", property: "peek"), transactionId: "0a 0b");
+
+        await Assert.That(_handler.Requests.Single()).IsEqualTo($"{Path} 0a 0b operation={Text("peek")} body=53 05");
+        await Assert.That(_handler.Connection).IsSameReferenceAs(_client.Connection);
+        await Assert.That(_handler.SessionKey).IsSameReferenceAs(_session);
+    }
+
+    [Test]
+    public async Task Pairs_by_target_address_before_name_before_the_newest()
+    {
+        var byName = _client.OpenReceiver(_session, "x", Path, "other");
+        var byAddress = _client.OpenReceiver(_session, "y", Path, "x");
+        var newest = _client.OpenReceiver(_session, "z", Path);
+        var sender = _client.OpenSender(_session, address: Path);
+
+        sender.Send(Request("53 01", "x"));
+        sender.Send(Request("53 02", "y"));
+        sender.Send(Request("53 03", "nothing"));
+        sender.Send(Request("53 04"));
+        byAddress.Endpoint.OnDetached();
+        sender.Send(Request("53 05", "x"));
+
+        await Assert.That(Ids(byAddress)).IsEquivalentTo(["53 01", "53 02"]);
+        await Assert.That(Ids(newest)).IsEquivalentTo(["53 03", "53 04"]);
+        await Assert.That(Ids(byName)).IsEquivalentTo(["53 05"]);
+    }
+
+    [Test]
+    public async Task Newest_of_several_equal_links_wins()
+    {
+        var old = _client.OpenReceiver(_session, "a", Path, "same");
+        var current = _client.OpenReceiver(_session, "b", Path, "same");
+        var sender = _client.OpenSender(_session, address: Path);
+
+        sender.Send(Request("53 01", "same"));
+
+        await Assert.That(Ids(old)).IsEmpty();
+        await Assert.That(Ids(current)).IsEquivalentTo(["53 01"]);
+    }
+
+    [Test]
+    public async Task Pairs_only_inside_the_session_and_the_node()
+    {
+        var otherSession = new object();
+        var receiver1 = _client.OpenReceiver(_session, "cbs", Path, "reply");
+        var receiver2 = _client.OpenReceiver(otherSession, "cbs", Path, "reply");
+        var otherNode = _client.OpenReceiver(_session, "cbs", "invoices/$management", "reply");
+        var sender1 = _client.OpenSender(_session, "cbs", "ORDERS/$management");
+        var sender2 = _client.OpenSender(otherSession, "cbs", Path);
+
+        sender1.Send(Request("53 01", "reply"));
+        sender2.Send(Request("53 02", "reply"));
+
+        await Assert.That(Ids(receiver1)).IsEquivalentTo(["53 01"]);
+        await Assert.That(Ids(receiver2)).IsEquivalentTo(["53 02"]);
+        await Assert.That(Ids(otherNode)).IsEmpty();
+        await Assert.That(_node.GroupCount).IsEqualTo(3);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Request_without_a_response_link_is_rejected(bool settled)
+    {
+        _client.OpenReceiver(new object(), address: Path);
+        var sender = _client.OpenSender(_session, address: Path);
+
+        sender.Send(Request("53 01"), settled);
+
+        await Assert.That(sender.Outcomes).IsEquivalentTo(settled ? [] : new[] { "Rejected amqp:not-allowed" });
+        await Assert.That(_logger.GetTexts(LogLevel.Warning).Single()).Contains("amqp:not-allowed");
+        await Assert.That(_handler.Requests).IsEmpty();
+        await Assert.That(sender.Link.IsDetached).IsFalse();
+    }
+
+    [Test]
+    [Arguments("ff")]
+    [Arguments("00 53 77")]
+    [Arguments("00 53 99 40")]
+    [Arguments("00 53 73 c0 02 01 41")]
+    [Arguments("00 53 74 c1 07 02 a1 01 61 a1 05 62")]
+    [Arguments("00 53 77 c0 03 01 a1 05")]
+    public async Task Request_that_cannot_be_decoded_is_rejected_and_the_link_stays_open(string message)
+    {
+        var (sender, receiver) = OpenPair();
+
+        sender.Send(Wire.Bytes(message));
+        sender.Send(Request("53 01"));
+
+        await Assert.That(sender.Outcomes).IsEquivalentTo(["Rejected amqp:decode-error", "Accepted"]);
+        await Assert.That(Ids(receiver)).IsEquivalentTo(["53 01"]);
+        await Assert.That(sender.Link.IsDetached).IsFalse();
+    }
+
+    [Test]
+    public async Task Other_message_format_is_rejected()
+    {
+        var (sender, _) = OpenPair();
+
+        sender.Send(Request("53 01"), format: 0x80013700);
+
+        await Assert.That(sender.Outcomes).IsEquivalentTo(["Rejected amqp:not-implemented"]);
+    }
+
+    [Test]
+    public async Task Request_is_accepted_before_a_slow_response()
+    {
+        var pending = new TaskCompletionSource<NodeResponse>();
+        _handler.Answer = _ => new(pending.Task);
+        var (sender, receiver) = OpenPair();
+
+        sender.Send(Request("53 01", "reply"));
+        _handler.Answer = null;
+        sender.Send(Request("53 02"));
+        await Assert.That(sender.Outcomes).IsEquivalentTo(["Accepted", "Accepted"]);
+        await Assert.That(Ids(receiver)).IsEquivalentTo(["53 02"]);
+
+        // Without RunContinuationsAsynchronously, the response is sent before this returns.
+        pending.SetResult(new NodeResponse(200, "OK"));
+        await Assert.That(receiver.Responses[1]).IsEqualTo(new TestResponse("reply", "53 01", Ok, "00 53 77 40"));
+    }
+
+    [Test]
+    public async Task Slow_operation_is_cancelled_when_the_response_link_ends()
+    {
+        var hasStarted = new TaskCompletionSource();
+        var isCancelled = new TaskCompletionSource();
+        _handler.Answer = async ct =>
+        {
+            hasStarted.SetResult();
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            finally
+            {
+                isCancelled.SetResult();
+            }
+
+            return default;
+        };
+        var (sender, receiver) = OpenPair();
+        sender.Send(Request("53 01"));
+        await hasStarted.Task;
+
+        sender.Endpoint.OnDetached();
+        await Assert.That(isCancelled.Task.IsCompleted).IsFalse();
+        receiver.Endpoint.OnDetached();
+
+        await isCancelled.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await Assert.That(receiver.Responses).IsEmpty();
+        await Assert.That(_logger.Entries).IsEmpty();
+        await Assert.That(_node.GroupCount).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("throws")]
+    [Arguments("fails")]
+    [Arguments("writes")]
+    public async Task Failure_of_the_handler_gives_500(string kind)
+    {
+        _handler.Answer = kind switch
+        {
+            "throws" => _ => throw new InvalidOperationException("broken"),
+            "fails" => _ => ValueTask.FromException<NodeResponse>(new InvalidOperationException("broken")),
+            _ => _ => new(new NodeResponse(200, "OK") { WriteBody = (ref AmqpWriter _) => throw new InvalidOperationException("broken") }),
+        };
+        var (sender, receiver) = OpenPair();
+
+        sender.Send(Request("53 01"));
+
+        await Assert.That(receiver.Responses.Single().Properties).StartsWith("statusCode=71 00 00 01 f4;");
+        await Assert.That(_logger.GetTexts(LogLevel.Error).Single()).Contains("broken");
+    }
+
+    [Test]
+    public async Task Responses_wait_for_credit_in_order()
+    {
+        var (sender, receiver) = OpenPair(credit: 0);
+        for (var i = 1; i <= 4; i++)
+        {
+            sender.Send(Request($"53 0{i}"));
+        }
+
+        await Assert.That(Ids(receiver)).IsEmpty();
+        receiver.Flow(1);
+        await Assert.That(Ids(receiver)).IsEquivalentTo(["53 01"]);
+
+        receiver.Link.IsWritable = false;
+        receiver.Flow(5);
+        sender.Send(Request("53 05"));
+        await Assert.That(Ids(receiver)).IsEquivalentTo(["53 01"]);
+
+        receiver.Link.IsWritable = true;
+        receiver.Endpoint.OnWritable();
+        await Assert.That(string.Join(',', Ids(receiver))).IsEqualTo("53 01,53 02,53 03,53 04,53 05");
+        await Assert.That(receiver.Link.Transfers.Select(transfer => Wire.Hex(transfer.DeliveryTag)).Distinct().Count()).IsEqualTo(5);
+    }
+
+    [Test]
+    public async Task Pending_responses_are_limited()
+    {
+        var pending = new TaskCompletionSource<NodeResponse>();
+        var (sender, receiver) = OpenPair(credit: 0);
+        _handler.Answer = _ => new(pending.Task);
+        sender.Send(Request("53 01"));
+        _handler.Answer = null;
+        for (var i = 0; i < 999; i++)
+        {
+            sender.Send(Request("53 01"));
+        }
+
+        sender.Send(Request("53 02"));
+        await Assert.That(sender.Outcomes.Count(outcome => outcome == "Accepted")).IsEqualTo(1000);
+        await Assert.That(sender.Outcomes[^1]).IsEqualTo("Rejected com.microsoft:server-busy");
+
+        receiver.Flow(1);
+        sender.Send(Request("53 03"));
+        await Assert.That(sender.Outcomes[^1]).IsEqualTo("Accepted");
+    }
+
+    [Test]
+    public async Task Drain_is_answered_after_the_waiting_responses()
+    {
+        var (sender, receiver) = OpenPair(credit: 0);
+        receiver.Flow(0, drain: true);
+        await Assert.That(receiver.Link.CompletedDrains).IsEqualTo(1);
+
+        sender.Send(Request("53 01"));
+        receiver.Flow(10, drain: true);
+
+        await Assert.That(Ids(receiver)).IsEquivalentTo(["53 01"]);
+        await Assert.That(receiver.Link.CompletedDrains).IsEqualTo(2);
+        await Assert.That(receiver.Link.Credit).IsEqualTo(0u);
+    }
+
+    [Test]
+    [Arguments(SenderSettleMode.Settled, true)]
+    [Arguments(SenderSettleMode.Unsettled, false)]
+    [Arguments(SenderSettleMode.Mixed, false)]
+    public async Task Response_is_settled_as_the_link_asks(SenderSettleMode mode, bool settled)
+    {
+        var sender = _client.OpenSender(_session, address: Path);
+        var receiver = _client.OpenReceiver(_session, address: Path, mode: mode);
+
+        sender.Send(Request("53 01"));
+        await Assert.That(receiver.Link.Transfers.Single().Settled).IsEqualTo(settled);
+
+        receiver.Endpoint.OnDisposition(7, receiver.Link.Transfers[0].DeliveryTag, new DeliveryOutcome { Kind = OutcomeKind.Released });
+        await Assert.That(receiver.Link.Settlements.Single().DeliveryId).IsEqualTo(7u);
+        await Assert.That(receiver.Link.Settlements.Single().Outcome.Kind).IsEqualTo(OutcomeKind.Released);
+    }
+
+    private static string[] Ids(TestReceiver receiver) => [.. receiver.Responses.Select(response => response.CorrelationId)];
+
+    private static byte[] Request(string messageId, string? replyTo = null, string property = "x") => Join(
+        Properties((0, messageId), (4, replyTo is null ? "40" : Text(replyTo))),
+        ApplicationProperties(("operation", Text(property))),
+        Wire.Bytes("00 53 77 53 05"));
+
+    private (TestSender Sender, TestReceiver Receiver) OpenPair(uint credit = 100) =>
+        (_client.OpenSender(_session, address: Path), _client.OpenReceiver(_session, address: Path, credit: credit));
+
+    private sealed class EchoHandler : IRequestHandler
+    {
+        public Func<CancellationToken, ValueTask<NodeResponse>>? Answer { get; set; }
+
+        public List<string> Requests { get; } = [];
+
+        public ConnectionInfo? Connection { get; private set; }
+
+        public object? SessionKey { get; private set; }
+
+        public ValueTask<NodeResponse> HandleAsync(scoped in NodeRequest request, CancellationToken ct)
+        {
+            Connection = request.Connection;
+            SessionKey = request.SessionKey;
+            Requests.Add(
+                $"{request.EntityPath} {Wire.Hex(request.TransactionId)} {Pairs(request.ApplicationProperties)} body={Wire.Hex(request.Body)}");
+            return Answer?.Invoke(ct) ?? new(new NodeResponse(200, "OK"));
+        }
+    }
+}

@@ -39,6 +39,8 @@ The main compatibility target is the .NET SDK, `Azure.Messaging.ServiceBus`. The
 
 Route127 is not a production message broker. All state is in memory and is lost when it stops.
 
+It also gives no protection. It accepts every shared access key and token, and checks no rights. Do not make its ports available to a network that you do not trust.
+
 ## Building from source
 
 You need the .NET SDK version in [`global.json`](global.json) and the .NET 10 runtimes. From the repository root:
