@@ -17,8 +17,15 @@ connection_string=$1
 shift
 
 # Without this flag the client uses TLS and could reach a real namespace. This project never does that.
-[[ ";$connection_string;" == *";UseDevelopmentEmulator=true;"* ]] ||
-  fail "the connection string must contain UseDevelopmentEmulator=true"
+# The client uses the last value of a repeated flag, so the flag must appear only once.
+delimited=";$connection_string;"
+other_settings=${delimited/";UseDevelopmentEmulator=true;"/;}
+[[ $other_settings != "$delimited" && ${other_settings,,} != *usedevelopmentemulator* ]] ||
+  fail "the connection string must contain UseDevelopmentEmulator=true, and only once"
+
+# LIVE mode signs in to a real namespace.
+test_mode=${AZURE_TEST_MODE:-RECORD}
+[[ $test_mode == RECORD || $test_mode == PLAYBACK ]] || fail "AZURE_TEST_MODE must be RECORD or PLAYBACK, got: $test_mode"
 
 if (($# > 0)); then
   for argument in "$@"; do
@@ -56,7 +63,7 @@ rm -rf "$module/target/surefire-reports"
 status=0
 env -i \
   PATH="$PATH" HOME="$HOME" JAVA_HOME="$JAVA_HOME" LANG=C.UTF-8 \
-  AZURE_TEST_MODE="${AZURE_TEST_MODE:-RECORD}" \
+  AZURE_TEST_MODE="$test_mode" \
   AZURE_SERVICEBUS_NAMESPACE_CONNECTION_STRING="$connection_string" \
   mvn -f "$module/pom.xml" -o -B -ntp surefire:test -Dtest="$maven_selection" -DparallelizeTests=same_thread || status=$?
 

@@ -50,12 +50,16 @@ check_patch() {
   grep -q 'patch does not apply' "$work/patch.out" || fail "the build failed for another reason"
 }
 
+# In PLAYBACK mode every case that can run is skipped with this message. Tests that upstream disabled give another reason.
 check_skipped() {
-  local status=0
-  run_suite -e AZURE_TEST_MODE=PLAYBACK "$image" 120 /suite/run-suite.sh "$connection_string" 2>&1 |
+  local status=0 runnable
+  mkdir "$work/skipped"
+  run_suite -v "$work/skipped:/results" -e AZURE_TEST_MODE=PLAYBACK "$image" 120 /suite/run-suite.sh "$connection_string" 2>&1 |
     tee "$work/skipped.out" || status=$?
   ((status == 1)) || fail "a run that skips every test exited with $status"
   grep -q '^Total: 0 tests ran' "$work/skipped.out" || fail "the run failed for another reason"
+  runnable=$(cat "$work"/skipped/TEST-*.xml | grep -c '^ *<skipped.*Skipping integration tests in playback mode')
+  [[ $runnable == "$(<minimum-tests.txt)" ]] || fail "$runnable cases can run, but minimum-tests.txt has another number"
 }
 
 check_closed_port() {
@@ -95,15 +99,27 @@ check_bad_selection() {
   grep -q 'expected a class or class#method' "$work/selection.out" || fail "the run failed for another reason"
 }
 
+# The client uses the last value of a repeated flag, and ignores the case of its name.
 check_real_namespace() {
-  local status=0
-  run_suite "$image" 60 /suite/run-suite.sh 'Endpoint=sb://example.invalid;SharedAccessKeyName=a;SharedAccessKey=b' 2>&1 |
-    tee "$work/namespace.out" || status=$?
-  ((status == 1)) || fail "a connection string without the emulator flag was accepted"
-  grep -q 'must contain UseDevelopmentEmulator=true' "$work/namespace.out" || fail "the run failed for another reason"
+  local status flags
+  for flags in '' ';UseDevelopmentEmulator=true;UseDevelopmentEmulator=false' ';UseDevelopmentEmulator=true; usedevelopmentemulator = false'; do
+    status=0
+    run_suite "$image" 60 /suite/run-suite.sh "Endpoint=sb://example.invalid;SharedAccessKeyName=a;SharedAccessKey=b$flags" 2>&1 |
+      tee "$work/namespace.out" || status=$?
+    ((status == 1)) || fail "a connection string that can turn the emulator flag off exited with $status: $flags"
+    grep -q 'must contain UseDevelopmentEmulator=true' "$work/namespace.out" || fail "the run failed for another reason: $flags"
+  done
 }
 
-checks=(config patch skipped closed_port methods bad_selection real_namespace)
+check_live_mode() {
+  local status=0
+  run_suite -e AZURE_TEST_MODE=LIVE "$image" 60 /suite/run-suite.sh "$connection_string" 2>&1 |
+    tee "$work/live.out" || status=$?
+  ((status == 1)) || fail "LIVE mode exited with $status"
+  grep -q 'AZURE_TEST_MODE must be RECORD or PLAYBACK' "$work/live.out" || fail "the run failed for another reason"
+}
+
+checks=(config patch skipped closed_port methods bad_selection real_namespace live_mode)
 pids=()
 for check in "${checks[@]}"; do
   "check_$check" >"$work/$check.log" 2>&1 &
