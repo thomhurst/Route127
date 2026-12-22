@@ -72,6 +72,6 @@ internal sealed partial class IncomingEntityLink(
     private AmqpErrorInfo Map(in BrokerError error) => ErrorMapper.Map(
         error, new ErrorContext { EntityPath = entity.Path, EntityKind = entity.Kind }, connectionClock.GetUtcNow()).Error;
 
-    [LoggerMessage(EventId = 5, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: refused a message for {Entity} with {Condition}: {Description}")]
+    [LoggerMessage(EventId = 7, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: refused a message for {Entity} with {Condition}: {Description}")]
     private static partial void LogRefused(ILogger logger, string connectionId, string entity, string condition, string? description);
 }

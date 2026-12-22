@@ -127,6 +127,19 @@ public class EntityLinkResolverTests
     }
 
     [Test]
+    public async Task A_sender_to_a_topic_gets_the_size_limit_of_the_topic()
+    {
+        _fixture.Broker.Namespace.CreateTopic(new TopicDescription("news") { MaxMessageSizeInKilobytes = 3 });
+        var topic = _fixture.Broker.Add(new FakeMessageEntity("news", EntityKind.Topic));
+
+        var sender = _fixture.OpenSender("news");
+        sender.Send(TestMessage.Join(Wire(TestMessage.Data)));
+
+        await Assert.That(sender.Result.MaxMessageSize).IsEqualTo(3_072ul);
+        await Assert.That(topic.Enqueued.Count).IsEqualTo(1);
+    }
+
+    [Test]
     [Arguments(SenderSettleMode.Settled, ReceiveMode.ReceiveAndDelete)]
     [Arguments(SenderSettleMode.Unsettled, ReceiveMode.PeekLock)]
     [Arguments(SenderSettleMode.Mixed, ReceiveMode.PeekLock)]

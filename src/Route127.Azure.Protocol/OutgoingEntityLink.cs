@@ -71,7 +71,9 @@ internal sealed partial class OutgoingEntityLink(
     {
         if (outcome.Kind == OutcomeKind.None && outcome.TransactionId.IsEmpty)
         {
-            // The client forgets the delivery without an outcome. The lock ends in its own time.
+            // The engine passes this on only when the client has settled the delivery, so no answer can reach the client.
+            // The lock ends in its own time.
+            LogNoOutcome(logger, connectionId, entity.Path);
             return;
         }
 
@@ -89,10 +91,24 @@ internal sealed partial class OutgoingEntityLink(
     public bool TryDeliver(in OutgoingDelivery delivery)
     {
         var length = MessageEncoder.GetMaxPrefixLength(delivery);
-        byte[]? rented = null;
-        var prefix = length <= StackPrefixLength
-            ? stackalloc byte[StackPrefixLength]
-            : rented = ArrayPool<byte>.Shared.Rent(length);
+        if (length <= StackPrefixLength)
+        {
+            return TryDeliver(delivery, stackalloc byte[StackPrefixLength]);
+        }
+
+        var rented = ArrayPool<byte>.Shared.Rent(length);
+        try
+        {
+            return TryDeliver(delivery, rented);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private bool TryDeliver(in OutgoingDelivery delivery, Span<byte> prefix)
+    {
         Span<byte> tag = stackalloc byte[MessageEncoder.DeliveryTagLength];
         MessageEncoder.WriteDeliveryTag(delivery, tag);
 
@@ -103,11 +119,6 @@ internal sealed partial class OutgoingEntityLink(
             Prefix = prefix[..MessageEncoder.WritePrefix(delivery, prefix)],
             Payload = MessageEncoder.GetPayload(delivery),
         });
-        if (rented is not null)
-        {
-            ArrayPool<byte>.Shared.Return(rented);
-        }
-
         if (!isSent)
         {
             Volatile.Write(ref _hasRefused, true);
@@ -156,6 +167,9 @@ internal sealed partial class OutgoingEntityLink(
     private AmqpErrorInfo Map(in BrokerError error) => ErrorMapper.Map(
         error, new ErrorContext { EntityPath = entity.Path, EntityKind = entity.Kind }, connectionClock.GetUtcNow()).Error;
 
-    [LoggerMessage(EventId = 6, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: did not settle a message of {Entity} with {Condition}: {Description}")]
+    [LoggerMessage(EventId = 8, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: did not settle a message of {Entity} with {Condition}: {Description}")]
     private static partial void LogNotSettled(ILogger logger, string connectionId, string entity, string condition, string? description);
+
+    [LoggerMessage(EventId = 9, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: the client settled a message of {Entity} without an outcome. It stays locked until its lock ends.")]
+    private static partial void LogNoOutcome(ILogger logger, string connectionId, string entity);
 }

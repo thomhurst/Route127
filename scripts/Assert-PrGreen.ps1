@@ -156,7 +156,8 @@ if ($bad.Count -gt 0) {
 # ci.yml skips its jobs on a draft, and those skipped checks stay on the head when the PR is
 # marked ready. Until the ready run registers they are all there is, so require real successes.
 # Test-PrMergeHead.ps1 fails when this list does not match the jobs in ci.yml.
-$requiredChecks = @('build-test', 'aot', 'image (ubuntu-24.04)', 'image (ubuntu-24.04-arm)', 'conformance')
+$requiredChecks = @('build-test', 'aot', 'image (ubuntu-24.04)', 'image (ubuntu-24.04-arm)',
+    'conformance (ubuntu-24.04)', 'conformance (ubuntu-24.04-arm)')
 $succeeded = @($checks | Where-Object { $_.conclusion -eq 'SUCCESS' } | ForEach-Object { [string]$_.name })
 $notRun = @($requiredChecks | Where-Object { $succeeded -notcontains $_ })
 if ($notRun.Count -gt 0) {

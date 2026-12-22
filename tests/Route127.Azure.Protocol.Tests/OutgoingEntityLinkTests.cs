@@ -210,6 +210,7 @@ public class OutgoingEntityLinkTests
 
         await Assert.That(_fixture.Queue.Settlements).IsEmpty();
         await Assert.That(receiver.Link.Settlements).IsEmpty();
+        await Assert.That(_fixture.Logger.GetTexts(LogLevel.Debug).Single()).Contains("settled a message of orders without an outcome");
     }
 
     [Test]
