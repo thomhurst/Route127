@@ -3,6 +3,8 @@ name: Interop
 # Tests the runner and the containers of the interop scenarios. It does not run them against Route127 yet.
 on:
   pull_request:
+    # Drafts skip every job. Marking a PR ready runs them, and converting it back to a draft cancels the run.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - .github/workflows/interop.yml
       - tests/interop/**
@@ -18,6 +20,7 @@ concurrency:
 
 jobs:
   runner:
+    if: github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -29,6 +32,7 @@ jobs:
         run: tests/interop/test.sh
 
   language:
+    if: github.event.pull_request.draft == false
     strategy:
       fail-fast: false
       matrix:
