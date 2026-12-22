@@ -1,7 +1,7 @@
 namespace Route127.Amqp;
 
 /// <summary>Attaches a link to a session (part 2, section 2.7.3). The spans point into the buffer that was read.</summary>
-public readonly ref struct AmqpAttach
+public readonly ref struct AmqpAttach : IAmqpPerformative
 {
     private const int FieldCount = 14;
 
@@ -99,7 +99,7 @@ public readonly ref struct AmqpAttach
 }
 
 /// <summary>Detaches a link (part 2, section 2.7.7).</summary>
-public readonly ref struct AmqpDetach
+public readonly ref struct AmqpDetach : IAmqpPerformative
 {
     private const int FieldCount = 3;
 

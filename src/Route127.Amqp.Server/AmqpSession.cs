@@ -1,0 +1,174 @@
+using System.Diagnostics.CodeAnalysis;
+
+namespace Route127.Amqp.Server;
+
+/// <summary>One AMQP session. Checks and routes the frames of its channel, and sends frames for its links.</summary>
+/// <remarks>
+/// The read loop of the connection calls the methods that handle frames, and <see cref="End"/>. Any thread may use the
+/// members that send.
+/// </remarks>
+internal sealed class AmqpSession
+{
+    /// <summary>The highest handle that we accept.</summary>
+    public const uint MaxHandle = 262_143;
+
+    private readonly AmqpConnection _connection;
+    private readonly ISessionHandler _handler;
+    private Dictionary<uint, ILinkHandler>? _links;
+
+    public AmqpSession(AmqpConnection connection, ushort channel, in AmqpBegin begin)
+    {
+        _connection = connection;
+        HandleMax = Math.Min(begin.HandleMax, MaxHandle);
+        Window = new SessionWindow(channel, begin.NextOutgoingId, begin.IncomingWindow);
+        _handler = connection.Host.CreateHandler(this);
+    }
+
+    public ConnectionInfo Connection => _connection.Info;
+
+    public ConnectionOutbox Outbox => _connection.Outbox;
+
+    public SessionWindow Window { get; }
+
+    /// <summary>The highest handle that both sides accept.</summary>
+    public uint HandleMax { get; }
+
+    /// <summary>Whether we have ended the session. Frames are then ignored until the client's end frame arrives.</summary>
+    public bool IsEnded { get; private set; }
+
+    /// <summary>
+    /// Sends a control frame. Does nothing after the session has ended. Returns false when the frame is larger than the client
+    /// accepts.
+    /// </summary>
+    public bool TrySend<T>(scoped in T performative)
+        where T : IAmqpPerformative, allows ref struct =>
+        Outbox.TrySend(Window, performative);
+
+    /// <summary>Runs an action on the read loop, unless the connection has ended by then.</summary>
+    public void RunOnReadLoop(Action action) => _connection.RunOnReadLoop(action);
+
+    /// <summary>Ends the session. The client gets the error, if there is one, and all links are told.</summary>
+    public void End(AmqpErrorInfo? error)
+    {
+        if (IsEnded)
+        {
+            return;
+        }
+
+        IsEnded = true;
+        Outbox.EndSession(Window, error);
+        _connection.OnSessionEnded(Window.Channel, error);
+
+        var links = _links;
+        _links = null;
+        if (links is null)
+        {
+            return;
+        }
+
+        foreach (var link in links.Values)
+        {
+            EndLink(link);
+        }
+    }
+
+    public void OnAttach(ReadOnlySpan<byte> body)
+    {
+        var attach = AmqpAttach.Decode(body);
+        if (attach.Handle > HandleMax)
+        {
+            _connection.CloseWithError(AmqpErrorConditions.FramingError, "The handle is above the agreed maximum.");
+            return;
+        }
+
+        if (_links?.ContainsKey(attach.Handle) == true)
+        {
+            End(new AmqpErrorInfo(AmqpErrorConditions.HandleInUse, "The handle is already in use."));
+            return;
+        }
+
+        var link = _handler.OnAttach(attach);
+        if (IsEnded)
+        {
+            // The handler has ended the session, before it knew about this link.
+            EndLink(link);
+            return;
+        }
+
+        (_links ??= []).Add(attach.Handle, link);
+    }
+
+    public void OnFlow(ReadOnlySpan<byte> body)
+    {
+        var flow = AmqpFlow.Decode(body);
+        Window.SetNextIncomingId(flow.NextOutgoingId);
+        Outbox.UpdateWindow(Window, flow.NextIncomingId, flow.IncomingWindow);
+
+        if (flow.Handle is { } handle)
+        {
+            if (TryFindLink(handle, out var link))
+            {
+                link.OnFlow(flow);
+            }
+        }
+        else if (flow.Echo)
+        {
+            Outbox.SendFlow(Window, link: null);
+        }
+    }
+
+    public void OnTransfer(ReadOnlySpan<byte> body)
+    {
+        var transfer = AmqpTransfer.Decode(body, out var payload);
+
+        // The client may count differently or send beyond our window. Neither is an error: see docs/compatibility.md.
+        Window.OnTransferReceived();
+        if (!TryFindLink(transfer.Handle, out var link))
+        {
+            return;
+        }
+
+        link.OnTransfer(transfer, payload);
+        if (Window.NeedsFlow)
+        {
+            Outbox.SendFlow(Window, link: null);
+        }
+    }
+
+    public void OnDisposition(ReadOnlySpan<byte> body) => _handler.OnDisposition(AmqpDisposition.Decode(body));
+
+    public void OnDetach(ReadOnlySpan<byte> body)
+    {
+        var detach = AmqpDetach.Decode(body);
+        if (TryFindLink(detach.Handle, out var link))
+        {
+            _links!.Remove(detach.Handle);
+            link.OnDetach(detach);
+        }
+    }
+
+    private bool TryFindLink(uint handle, [NotNullWhen(true)] out ILinkHandler? link)
+    {
+        link = null;
+        if (_links?.TryGetValue(handle, out link) == true)
+        {
+            return true;
+        }
+
+        End(new AmqpErrorInfo(AmqpErrorConditions.UnattachedHandle, "The handle is not attached."));
+        return false;
+    }
+
+    // Each link must be told, whatever happens to the others.
+    private void EndLink(ILinkHandler link)
+    {
+        try
+        {
+            link.OnSessionEnded();
+        }
+        catch (Exception exception)
+        {
+            _connection.OnHandlerFailed(exception);
+        }
+    }
+}

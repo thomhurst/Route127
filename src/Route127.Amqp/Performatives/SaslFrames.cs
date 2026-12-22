@@ -1,7 +1,7 @@
 namespace Route127.Amqp;
 
 /// <summary>Lists the mechanisms that the server supports (part 5, section 5.3.3.1).</summary>
-public readonly ref struct SaslMechanisms
+public readonly ref struct SaslMechanisms : IAmqpPerformative
 {
     private const int FieldCount = 1;
 
@@ -29,7 +29,7 @@ public readonly ref struct SaslMechanisms
 }
 
 /// <summary>Chooses a mechanism (part 5, section 5.3.3.2). The spans point into the buffer that was read.</summary>
-public readonly ref struct SaslInit
+public readonly ref struct SaslInit : IAmqpPerformative
 {
     private const int FieldCount = 3;
 
@@ -67,7 +67,7 @@ public readonly ref struct SaslInit
 }
 
 /// <summary>Asks the client for more data (part 5, section 5.3.3.3).</summary>
-public readonly ref struct SaslChallenge
+public readonly ref struct SaslChallenge : IAmqpPerformative
 {
     private const int FieldCount = 1;
 
@@ -95,7 +95,7 @@ public readonly ref struct SaslChallenge
 }
 
 /// <summary>Answers a challenge (part 5, section 5.3.3.4).</summary>
-public readonly ref struct SaslResponse
+public readonly ref struct SaslResponse : IAmqpPerformative
 {
     private const int FieldCount = 1;
 
@@ -123,7 +123,7 @@ public readonly ref struct SaslResponse
 }
 
 /// <summary>Ends the SASL exchange (part 5, section 5.3.3.5).</summary>
-public readonly ref struct SaslOutcome
+public readonly ref struct SaslOutcome : IAmqpPerformative
 {
     private const int FieldCount = 2;
 

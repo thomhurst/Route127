@@ -40,6 +40,15 @@ The contracts are in `Route127.Amqp.Server` and `Route127.Azure.Broker`, with on
 
 One lock per entity was chosen over a mailbox or channel per entity because it was faster in every case of a synthetic test: 81.5 against 36.8 and 30.5 million operations per second with 8 entities and 8 producers. That was one Native AOT run on arm64 with 8 CPUs and no real broker code. For one busy entity with several producers the gap was only about 5 to 11%. Long critical sections would remove the advantage.
 
+## Connection outbox
+
+`ConnectionOutbox` holds what one connection still has to write. One writer task takes frames from it, and only that task touches the `PipeWriter`.
+
+- **Order.** Control frames go first, in the order in which they were queued. Transfers wait in one queue for each link, and the links take turns, one frame at a time. A detach or a drain answer goes behind the transfers of its own link (`SendAfterTransfers`).
+- **Delivery ids.** The writer assigns a delivery id when it takes the first frame of the delivery, so the ids follow the order on the wire. The link learns the id through `TransferQueue.OnDeliveryStarted`, before the client can see it.
+- **Limits.** Deliveries are refused from 256 KB or 1,000 queued deliveries on, until half is left. When 256 KB of control frames wait, the connection stops reading, because the client is not reading the answers.
+- **Waking the read loop.** The writer, the timer and other threads never change the state of a connection or a session. They set a flag or call `RunOnReadLoop`, and the read loop does the work.
+
 ## Clocks
 
 Everything that reads the time takes a `TimeProvider`. The `Now`, `UtcNow` and `Today` properties of `DateTime` and `DateTimeOffset` are not allowed in `src/`. There are two clocks, held by `BrokerClocks`, and each use belongs to exactly one:

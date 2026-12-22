@@ -1,0 +1,841 @@
+using System.Buffers;
+using System.IO.Pipelines;
+
+namespace Route127.Amqp.Server;
+
+/// <summary>
+/// The frames that one connection still has to write, and the task that writes them. The task is the only code that touches
+/// the <see cref="PipeWriter"/>.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Control frames are encoded at once, into one buffer, and are written before all transfers. Transfers wait in one queue
+/// for each link. The links take turns, one frame at a time. A frame that must not pass the transfers of its own link goes
+/// through <see cref="SendAfterTransfers"/>.
+/// </para>
+/// <para>
+/// All members are thread-safe and never block, except that only one caller may run <see cref="RunWriterAsync"/>. The lock
+/// is the last one in the lock order: nothing is called while it is held, except
+/// <see cref="TransferQueue.OnDeliveryStarted"/>.
+/// </para>
+/// </remarks>
+internal sealed class ConnectionOutbox
+{
+    /// <summary>From this number of queued bytes on, deliveries are refused.</summary>
+    public const int HighWaterBytes = 256 * 1024;
+
+    /// <summary>From this number of queued deliveries on, more are refused.</summary>
+    public const int HighWaterDeliveries = 1000;
+
+    /// <summary>From this number of bytes of control frames on, the connection must stop reading.</summary>
+    public const int ControlLimit = 256 * 1024;
+
+    /// <summary>The longest delivery tag (part 2, section 2.8.7).</summary>
+    public const int MaxTagLength = 32;
+
+    /// <summary>The smallest maximum frame size, which also applies until the client has sent its own (part 2, section 2.7.1).</summary>
+    public const int MinMaxFrameSize = 512;
+
+    // The writer flushes when it has written about this much.
+    private const int FlushThreshold = 64 * 1024;
+
+    // Larger frames would delay the other links and the control frames.
+    private const int MaxTransferFrameSize = 64 * 1024;
+
+    // Room for the frame header and the performative of a transfer with the longest tag.
+    private const int MaxTransferOverhead = 80;
+
+    // The transfer frames that are taken in one go, to take the lock less often.
+    private const int MaxPicks = 16;
+
+    private readonly Lock _lock = new();
+    private readonly AsyncSignal _writerSignal = new();
+    private readonly TimeProvider _clock;
+    private readonly Action _wakeReadLoop;
+    private readonly FrameBuffer _control = new();
+    private readonly Queue<TransferQueue> _ready = new();
+    private readonly List<TransferQueue> _refused = [];
+    // Belongs to the writer. Created for the first transfer, so an idle connection does not have it.
+    private Pick[]? _picks;
+
+    private PipeWriter? _output;
+    private int _maxFrameSize = MinMaxFrameSize;
+    private int _queuedBytes;
+    private int _queuedDeliveries;
+    private long _lastSent;
+    private bool _isAboveMark;
+    private bool _isHeartbeatDue;
+    private bool _isSealed;
+    private bool _isCompleted;
+    private volatile bool _isControlFull;
+    private volatile bool _isAborted;
+    private volatile bool _isWriterEnded;
+
+    /// <summary>Creates the outbox of one connection.</summary>
+    /// <param name="clock">The connection clock.</param>
+    /// <param name="wakeReadLoop">
+    /// Called without a lock, on any thread, when <see cref="IsControlFull"/>, <see cref="IsWriterEnded"/> or the result of
+    /// <see cref="NotifyWritable"/> may have changed.
+    /// </param>
+    public ConnectionOutbox(TimeProvider clock, Action wakeReadLoop)
+    {
+        _clock = clock;
+        _wakeReadLoop = wakeReadLoop;
+        _lastSent = clock.GetTimestamp();
+    }
+
+    /// <summary>The time at which something was last written, as a timestamp of the connection clock.</summary>
+    public long LastSent => Volatile.Read(ref _lastSent);
+
+    /// <summary>
+    /// Whether the client reads our answers so slowly that the connection must not read more requests. Without this, a
+    /// client that only writes could fill the memory.
+    /// </summary>
+    public bool IsControlFull => _isControlFull;
+
+    /// <summary>Whether the writer has stopped. Unless the connection asked for it, the client is gone.</summary>
+    public bool IsWriterEnded => _isWriterEnded;
+
+    /// <summary>Whether the outbox refuses deliveries because too much is queued.</summary>
+    public bool IsAboveHighWaterMark
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _isAboveMark;
+            }
+        }
+    }
+
+    /// <summary>Sets the largest frame that the client accepts.</summary>
+    public void SetMaxFrameSize(uint maxFrameSize)
+    {
+        lock (_lock)
+        {
+            _maxFrameSize = (int)Math.Clamp(maxFrameSize, MinMaxFrameSize, int.MaxValue);
+        }
+    }
+
+    /// <summary>Queues bytes that are not a frame.</summary>
+    public void SendBytes(ReadOnlySpan<byte> bytes)
+    {
+        lock (_lock)
+        {
+            if (_isSealed)
+            {
+                return;
+            }
+
+            _control.AppendBytes(bytes);
+        }
+
+        _writerSignal.Set();
+    }
+
+    /// <summary>Queues a frame that belongs to the connection.</summary>
+    public void Send<T>(FrameType type, scoped in T performative)
+        where T : IAmqpPerformative, allows ref struct
+    {
+        lock (_lock)
+        {
+            if (_isSealed)
+            {
+                return;
+            }
+
+            if (!_control.TryAppend(type, channel: 0, performative, _maxFrameSize))
+            {
+                throw new InvalidOperationException("The frame is larger than the maximum frame size.");
+            }
+        }
+
+        _writerSignal.Set();
+    }
+
+    /// <summary>
+    /// Queues a control frame for a session. Does nothing when the session has ended. Returns false, without any effect,
+    /// when the frame is larger than the client accepts.
+    /// </summary>
+    public bool TrySend<T>(SessionWindow session, scoped in T performative)
+        where T : IAmqpPerformative, allows ref struct
+    {
+        lock (_lock)
+        {
+            if (_isSealed || session.IsEnded)
+            {
+                return true;
+            }
+
+            if (!_control.TryAppend(FrameType.Amqp, session.Channel, performative, _maxFrameSize))
+            {
+                return false;
+            }
+
+            UpdateControlFull();
+        }
+
+        _writerSignal.Set();
+        return true;
+    }
+
+    /// <summary>Queues a flow frame with the current state of the session, and of a link when there is one.</summary>
+    public void SendFlow(SessionWindow session, LinkFlow? link)
+    {
+        lock (_lock)
+        {
+            if (_isSealed || session.IsEnded)
+            {
+                return;
+            }
+
+            AppendFlow(session, link);
+            UpdateControlFull();
+        }
+
+        _writerSignal.Set();
+    }
+
+    /// <summary>
+    /// Queues a delivery. Returns false, without any effect, when the session window is closed, the outbox is full or the
+    /// link has ended. In the first two cases, <see cref="TransferQueue.OnWritable"/> follows.
+    /// </summary>
+    /// <remarks>Copies the tag and the prefix. The caller checks the link credit.</remarks>
+    public bool TryEnqueue(TransferQueue queue, in LinkTransfer transfer)
+    {
+        if (transfer.DeliveryTag.Length > MaxTagLength)
+        {
+            throw new ArgumentException("A delivery tag has at most 32 bytes.", nameof(transfer));
+        }
+
+        lock (_lock)
+        {
+            if (_isSealed || queue.IsClosed || queue.Session.IsEnded)
+            {
+                return false;
+            }
+
+            if (!CanAccept(queue.Session))
+            {
+                if (!queue.IsRefused)
+                {
+                    queue.IsRefused = true;
+                    _refused.Add(queue);
+                }
+
+                return false;
+            }
+
+            var item = CreateItem(transfer);
+            queue.Items.Enqueue(item);
+            queue.Session.QueuedDeliveries++;
+            _queuedDeliveries++;
+            _queuedBytes += item.Length;
+            _isAboveMark = _queuedBytes >= HighWaterBytes || _queuedDeliveries >= HighWaterDeliveries;
+            Schedule(queue);
+        }
+
+        _writerSignal.Set();
+        return true;
+    }
+
+    /// <summary>Queues a frame about a link behind the deliveries that the link already has. A detach closes the queue.</summary>
+    public void SendAfterTransfers(TransferQueue queue, TrailingFrame frame)
+    {
+        lock (_lock)
+        {
+            if (_isSealed || queue.IsClosed || queue.Session.IsEnded)
+            {
+                return;
+            }
+
+            queue.IsClosed = frame is TrailingFrame.Detach;
+            if (queue.Items.Count == 0)
+            {
+                AppendTrailing(queue, frame);
+                UpdateControlFull();
+            }
+            else
+            {
+                queue.Items.Enqueue(new TransferQueue.Item { Trailing = frame });
+            }
+        }
+
+        _writerSignal.Set();
+    }
+
+    /// <summary>Drops what a link still has to send and closes its queue, because the client has ended the link.</summary>
+    public void Discard(TransferQueue queue)
+    {
+        bool wake;
+        lock (_lock)
+        {
+            queue.IsClosed = true;
+            queue.Session.Parked.Remove(queue);
+            _refused.Remove(queue);
+            DropItems(queue);
+            wake = LeaveHighWaterMark();
+        }
+
+        if (wake)
+        {
+            _wakeReadLoop();
+        }
+    }
+
+    /// <summary>Applies the window that the client announced, and continues with the transfers that waited for it.</summary>
+    public void UpdateWindow(SessionWindow session, uint? clientNextIncomingId, uint clientIncomingWindow)
+    {
+        lock (_lock)
+        {
+            session.UpdateRemoteWindow(clientNextIncomingId, clientIncomingWindow);
+            if (session.RemoteWindow == 0 || session.Parked.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var queue in session.Parked)
+            {
+                _ready.Enqueue(queue);
+            }
+
+            session.Parked.Clear();
+        }
+
+        _writerSignal.Set();
+    }
+
+    /// <summary>Drops the transfers of a session and queues its end frame. Nothing is sent for the session after that.</summary>
+    public void EndSession(SessionWindow session, AmqpErrorInfo? error)
+    {
+        bool wake;
+        lock (_lock)
+        {
+            if (session.IsEnded)
+            {
+                return;
+            }
+
+            session.IsEnded = true;
+            DropSession(session);
+            wake = LeaveHighWaterMark();
+            if (!_isSealed)
+            {
+                AppendError(session.Channel, new ErrorFrame(AmqpDescriptor.End, error));
+                UpdateControlFull();
+            }
+        }
+
+        _writerSignal.Set();
+        if (wake)
+        {
+            _wakeReadLoop();
+        }
+    }
+
+    /// <summary>Drops all transfers and queues the close frame, which is the last frame of the connection.</summary>
+    public void Close(AmqpErrorInfo? error)
+    {
+        lock (_lock)
+        {
+            if (_isSealed)
+            {
+                return;
+            }
+
+            DropAll();
+            AppendError(channel: 0, new ErrorFrame(AmqpDescriptor.Close, error));
+            _isSealed = true;
+        }
+
+        _writerSignal.Set();
+    }
+
+    /// <summary>Asks for an empty frame, unless something else is written first.</summary>
+    public void SendHeartbeat()
+    {
+        lock (_lock)
+        {
+            _isHeartbeatDue = !_isSealed;
+        }
+
+        _writerSignal.Set();
+    }
+
+    /// <summary>
+    /// Calls <see cref="TransferQueue.OnWritable"/> for every link that had a delivery refused and can now have one accepted.
+    /// Called by the read loop.
+    /// </summary>
+    public void NotifyWritable()
+    {
+        List<TransferQueue>? writable = null;
+        lock (_lock)
+        {
+            for (var i = _refused.Count - 1; i >= 0; i--)
+            {
+                var queue = _refused[i];
+                if (CanAccept(queue.Session))
+                {
+                    queue.IsRefused = false;
+                    _refused.RemoveAt(i);
+                    (writable ??= []).Add(queue);
+                }
+            }
+        }
+
+        // The one that was refused first gets the first chance.
+        for (var i = (writable?.Count ?? 0) - 1; i >= 0; i--)
+        {
+            writable![i].OnWritable();
+        }
+    }
+
+    /// <summary>Makes the writer stop after it has written the control frames that are queued.</summary>
+    public void Complete()
+    {
+        lock (_lock)
+        {
+            DropAll();
+            _isSealed = true;
+            _isCompleted = true;
+        }
+
+        _writerSignal.Set();
+    }
+
+    /// <summary>Makes the writer stop at once, also when it waits for the client to read.</summary>
+    public void Abort()
+    {
+        _isAborted = true;
+        Volatile.Read(ref _output)?.CancelPendingFlush();
+        _writerSignal.Set();
+    }
+
+    /// <summary>Writes until <see cref="Complete"/>, <see cref="Abort"/> or the client is gone. Then completes the output.</summary>
+    /// <returns>The error of the transport, or null.</returns>
+    public async Task<Exception?> RunWriterAsync(PipeWriter output)
+    {
+        Exception? failure = null;
+        Volatile.Write(ref _output, output);
+        try
+        {
+            while (!_isAborted)
+            {
+                if (WriteQueued(output))
+                {
+                    Volatile.Write(ref _lastSent, _clock.GetTimestamp());
+                    var flush = await output.FlushAsync().ConfigureAwait(false);
+                    if (flush.IsCompleted)
+                    {
+                        break;
+                    }
+                }
+                else if (IsFinished())
+                {
+                    break;
+                }
+                else
+                {
+                    await _writerSignal.WaitAsync().ConfigureAwait(false);
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            failure = exception;
+        }
+
+        Complete();
+        try
+        {
+            await output.CompleteAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            failure ??= exception;
+        }
+
+        _isWriterEnded = true;
+        _wakeReadLoop();
+        return failure;
+    }
+
+    private static TransferQueue.Item CreateItem(in LinkTransfer transfer)
+    {
+        byte[]? head = null;
+        var headLength = transfer.DeliveryTag.Length + transfer.Prefix.Length;
+        if (headLength > 0)
+        {
+            head = ArrayPool<byte>.Shared.Rent(headLength);
+            transfer.DeliveryTag.CopyTo(head);
+            transfer.Prefix.CopyTo(head.AsSpan(transfer.DeliveryTag.Length));
+        }
+
+        return new TransferQueue.Item
+        {
+            Head = head,
+            TagLength = transfer.DeliveryTag.Length,
+            PrefixLength = transfer.Prefix.Length,
+            Payload = transfer.Payload,
+            MessageFormat = transfer.MessageFormat,
+            Settled = transfer.Settled,
+        };
+    }
+
+    private static void WriteTransfer(PipeWriter output, in Pick pick)
+    {
+        var item = pick.Item;
+        var span = output.GetSpan(MaxTransferOverhead);
+        var writer = new AmqpWriter(span[FrameReader.HeaderSize..MaxTransferOverhead]);
+        var tag = item.Head.AsSpan(0, item.TagLength);
+
+        // The later frames have neither an id nor a tag: the Python SDK starts a new delivery when it sees an id.
+        new AmqpTransfer
+        {
+            Handle = pick.Handle,
+            DeliveryId = pick.DeliveryId,
+            DeliveryTag = pick.IsFirst ? tag : default(AmqpOptionalBytes),
+            MessageFormat = pick.IsFirst ? item.MessageFormat : null,
+            Settled = item.Settled,
+            More = !pick.IsLast,
+        }.WriteTo(ref writer);
+
+        var headerLength = FrameReader.HeaderSize + (int)writer.BytesWritten;
+        FrameBuffer.WriteHeader(span, headerLength + pick.Count, FrameType.Amqp, pick.Channel);
+        output.Advance(headerLength);
+
+        var fromPrefix = Math.Clamp(item.PrefixLength - pick.Offset, 0, pick.Count);
+        if (fromPrefix > 0)
+        {
+            output.Write(item.Head.AsSpan(item.TagLength + pick.Offset, fromPrefix));
+        }
+
+        if (pick.Count > fromPrefix)
+        {
+            output.Write(item.Payload.Span.Slice(pick.Offset + fromPrefix - item.PrefixLength, pick.Count - fromPrefix));
+        }
+
+        if (pick.IsLast && item.Head is { } head)
+        {
+            ArrayPool<byte>.Shared.Return(head);
+        }
+    }
+
+    /// <summary>Writes about as much as one flush should have. Returns false when there was nothing to write.</summary>
+    private bool WriteQueued(PipeWriter output)
+    {
+        var written = 0;
+        while (written < FlushThreshold)
+        {
+            ArraySegment<byte> control;
+            int count;
+            bool hasMoreControl;
+            bool wake;
+            var writeHeartbeat = false;
+            lock (_lock)
+            {
+                // The control frames come first, and in the same step as the transfers. A flow frame therefore reports
+                // exactly the transfers that are written before it.
+                control = _control.Take();
+                wake = _isControlFull;
+                _isControlFull = false;
+                count = PickTransfers(FlushThreshold - written - control.Count);
+                wake |= LeaveHighWaterMark();
+                hasMoreControl = _control.Length > 0;
+                if (_isHeartbeatDue)
+                {
+                    _isHeartbeatDue = false;
+                    writeHeartbeat = written == 0 && control.Count == 0 && count == 0 && !hasMoreControl;
+                }
+            }
+
+            if (wake)
+            {
+                _wakeReadLoop();
+            }
+
+            if (writeHeartbeat)
+            {
+                FrameBuffer.WriteHeader(output.GetSpan(FrameReader.HeaderSize), FrameReader.HeaderSize, FrameType.Amqp, channel: 0);
+                output.Advance(FrameReader.HeaderSize);
+                written += FrameReader.HeaderSize;
+            }
+
+            if (control.Count > 0)
+            {
+                output.Write(control.AsSpan());
+                written += control.Count;
+            }
+
+            if (control.Array!.Length > 0)
+            {
+                ArrayPool<byte>.Shared.Return(control.Array);
+            }
+
+            for (var i = 0; i < count; i++)
+            {
+                ref var pick = ref _picks![i];
+                WriteTransfer(output, pick);
+                written += pick.Count + MaxTransferOverhead;
+
+                // Release the payload.
+                pick = default;
+            }
+
+            if (control.Count == 0 && count == 0 && !hasMoreControl)
+            {
+                break;
+            }
+        }
+
+        return written > 0;
+    }
+
+    /// <summary>Takes the next transfer frames, one for each link in turn.</summary>
+    private int PickTransfers(int budget)
+    {
+        var count = 0;
+        while (count < MaxPicks && budget > 0 && _ready.TryDequeue(out var queue))
+        {
+            if (!queue.Items.TryPeek(out var item))
+            {
+                // The items were dropped.
+                queue.IsScheduled = false;
+                continue;
+            }
+
+            if (item.Trailing is { } trailing)
+            {
+                queue.Items.Dequeue();
+                Reschedule(queue);
+                AppendTrailing(queue, trailing);
+
+                // It has to be written before the transfers that would be picked next.
+                break;
+            }
+
+            var session = queue.Session;
+            if (session.RemoteWindow == 0)
+            {
+                session.Parked.Add(queue);
+                continue;
+            }
+
+            var pick = CreatePick(queue, item);
+            _picks ??= new Pick[MaxPicks];
+            _picks[count++] = pick;
+            budget -= pick.Count + MaxTransferOverhead;
+            session.OnTransferSent();
+            _queuedBytes -= pick.Count;
+            if (pick.IsLast)
+            {
+                queue.Items.Dequeue();
+                queue.Offset = 0;
+                session.QueuedDeliveries--;
+                _queuedDeliveries--;
+            }
+            else
+            {
+                queue.Offset += pick.Count;
+            }
+
+            Reschedule(queue);
+        }
+
+        return count;
+    }
+
+    private Pick CreatePick(TransferQueue queue, in TransferQueue.Item item)
+    {
+        var session = queue.Session;
+        var room = Math.Min(_maxFrameSize, MaxTransferFrameSize) - MaxTransferOverhead;
+        var isFirst = !queue.IsStarted;
+        uint? deliveryId = null;
+        if (isFirst)
+        {
+            deliveryId = session.NextDeliveryId;
+            session.NextDeliveryId = unchecked(session.NextDeliveryId + 1);
+            queue.OnDeliveryStarted(deliveryId.Value, item.Head.AsSpan(0, item.TagLength), item.Settled);
+        }
+
+        var remaining = item.Length - queue.Offset;
+        queue.IsStarted = remaining > room;
+        return new Pick
+        {
+            Item = item,
+            Channel = session.Channel,
+            Handle = queue.Handle,
+            DeliveryId = deliveryId,
+            IsFirst = isFirst,
+            IsLast = remaining <= room,
+            Offset = queue.Offset,
+            Count = Math.Min(remaining, room),
+        };
+    }
+
+    // Counting whole deliveries is enough to keep them out of the outbox while the window is closed. The writer checks the
+    // window again for every frame.
+    private bool CanAccept(SessionWindow session) =>
+        !_isAboveMark && session.RemoteWindow > (uint)session.QueuedDeliveries;
+
+    private void Schedule(TransferQueue queue)
+    {
+        if (!queue.IsScheduled)
+        {
+            queue.IsScheduled = true;
+            _ready.Enqueue(queue);
+        }
+    }
+
+    private void Reschedule(TransferQueue queue)
+    {
+        queue.IsScheduled = queue.Items.Count > 0;
+        if (queue.IsScheduled)
+        {
+            _ready.Enqueue(queue);
+        }
+    }
+
+    private void AppendFlow(SessionWindow session, LinkFlow? link)
+    {
+        var flow = new AmqpFlow
+        {
+            NextIncomingId = session.NextIncomingId,
+            IncomingWindow = SessionWindow.Size,
+            NextOutgoingId = session.NextOutgoingId,
+            OutgoingWindow = SessionWindow.Size,
+            Handle = link?.Handle,
+            DeliveryCount = link?.DeliveryCount,
+            LinkCredit = link?.LinkCredit,
+            Drain = link?.Drain ?? false,
+        };
+        session.OnFlowSent();
+        _control.TryAppend(FrameType.Amqp, session.Channel, flow, _maxFrameSize);
+    }
+
+    private void AppendTrailing(TransferQueue queue, TrailingFrame frame)
+    {
+        switch (frame)
+        {
+            case TrailingFrame.Flow flow:
+                AppendFlow(queue.Session, flow.Link);
+                break;
+            case TrailingFrame.Detach detach:
+                AppendError(queue.Session.Channel, new ErrorFrame(AmqpDescriptor.Detach, detach.Error, queue.Handle));
+                break;
+        }
+    }
+
+    private void AppendError(ushort channel, ErrorFrame frame)
+    {
+        if (!_control.TryAppend(FrameType.Amqp, channel, frame, _maxFrameSize))
+        {
+            _control.TryAppend(FrameType.Amqp, channel, frame.WithoutDescription(), _maxFrameSize);
+        }
+    }
+
+    private void UpdateControlFull()
+    {
+        if (_control.Length >= ControlLimit)
+        {
+            _isControlFull = true;
+        }
+    }
+
+    /// <summary>Accepts deliveries again when half of the mark is left. Returns whether a link waits for that.</summary>
+    private bool LeaveHighWaterMark()
+    {
+        if (!_isAboveMark || _queuedBytes > HighWaterBytes / 2 || _queuedDeliveries > HighWaterDeliveries / 2)
+        {
+            return false;
+        }
+
+        _isAboveMark = false;
+        return _refused.Count > 0;
+    }
+
+    /// <summary>Forgets the items of a queue. It stays in the turn list until its next turn.</summary>
+    /// <remarks>
+    /// The pooled arrays are left to the garbage collector, because the writer may still be reading the first one.
+    /// </remarks>
+    private void DropItems(TransferQueue queue)
+    {
+        foreach (var item in queue.Items)
+        {
+            if (item.Trailing is null)
+            {
+                _queuedBytes -= item.Length;
+                _queuedDeliveries--;
+                queue.Session.QueuedDeliveries--;
+            }
+        }
+
+        _queuedBytes += queue.Offset;
+        queue.Offset = 0;
+        queue.IsStarted = false;
+        queue.Items.Clear();
+    }
+
+    private void DropSession(SessionWindow session)
+    {
+        foreach (var queue in session.Parked)
+        {
+            DropItems(queue);
+        }
+
+        session.Parked.Clear();
+        for (var i = _ready.Count; i > 0; i--)
+        {
+            var queue = _ready.Dequeue();
+            if (queue.Session == session)
+            {
+                DropItems(queue);
+            }
+            else
+            {
+                _ready.Enqueue(queue);
+            }
+        }
+
+        _refused.RemoveAll(queue => queue.Session == session);
+    }
+
+    private void DropAll()
+    {
+        // The sessions end together with the connection, so their own counts no longer matter.
+        _ready.Clear();
+        _refused.Clear();
+        _queuedBytes = 0;
+        _queuedDeliveries = 0;
+        _isHeartbeatDue = false;
+    }
+
+    private bool IsFinished()
+    {
+        lock (_lock)
+        {
+            return _isCompleted && _control.Length == 0;
+        }
+    }
+
+    /// <summary>One transfer frame that the writer has taken from a queue.</summary>
+    private readonly struct Pick
+    {
+        public TransferQueue.Item Item { get; init; }
+
+        public ushort Channel { get; init; }
+
+        public uint Handle { get; init; }
+
+        public uint? DeliveryId { get; init; }
+
+        public bool IsFirst { get; init; }
+
+        public bool IsLast { get; init; }
+
+        /// <summary>The position in the prefix and the payload together.</summary>
+        public int Offset { get; init; }
+
+        public int Count { get; init; }
+    }
+}

@@ -1,7 +1,7 @@
 namespace Route127.Amqp;
 
 /// <summary>Opens a connection (part 2, section 2.7.1). The spans point into the buffer that was read.</summary>
-public readonly ref struct AmqpOpen
+public readonly ref struct AmqpOpen : IAmqpPerformative
 {
     private const int FieldCount = 10;
 
@@ -79,7 +79,7 @@ public readonly ref struct AmqpOpen
 }
 
 /// <summary>Closes a connection (part 2, section 2.7.9).</summary>
-public readonly ref struct AmqpClose
+public readonly ref struct AmqpClose : IAmqpPerformative
 {
     private const int FieldCount = 1;
 

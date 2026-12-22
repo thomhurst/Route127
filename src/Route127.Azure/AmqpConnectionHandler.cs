@@ -3,7 +3,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Route127.Azure;
 
-/// <summary>Receives AMQP connections. It closes each one, because the server has no AMQP engine yet.</summary>
+/// <summary>Receives AMQP connections. It closes each one, because it does not run the AMQP engine yet.</summary>
 internal sealed partial class AmqpConnectionHandler(ILogger<AmqpConnectionHandler> logger) : ConnectionHandler
 {
     // Kestrel closes the connection when this method returns.

@@ -2,6 +2,11 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Route127.Amqp.Server/Route127.Amqp.Server.csproj" />
+    <ProjectReference Include="../Route127.Testing/Route127.Testing.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AMQPNetLite.Core" />
   </ItemGroup>
 
 </Project>

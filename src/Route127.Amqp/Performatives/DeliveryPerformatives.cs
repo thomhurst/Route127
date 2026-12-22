@@ -1,7 +1,7 @@
 namespace Route127.Amqp;
 
 /// <summary>Transfers a message or a part of it (part 2, section 2.7.5). The spans point into the buffer that was read.</summary>
-public readonly ref struct AmqpTransfer
+public readonly ref struct AmqpTransfer : IAmqpPerformative
 {
     private const int FieldCount = 11;
 
@@ -91,7 +91,7 @@ public readonly ref struct AmqpTransfer
 }
 
 /// <summary>Tells the state of a range of deliveries (part 2, section 2.7.6).</summary>
-public readonly ref struct AmqpDisposition
+public readonly ref struct AmqpDisposition : IAmqpPerformative
 {
     private const int FieldCount = 6;
 

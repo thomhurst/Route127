@@ -1,0 +1,99 @@
+using System.IO.Pipelines;
+using Microsoft.Extensions.Logging;
+
+namespace Route127.Amqp.Server;
+
+/// <summary>What the server tells clients about itself in its open frame.</summary>
+/// <param name="Product">The name of the product.</param>
+/// <param name="Version">The version of the product.</param>
+public sealed record AmqpServerIdentity(string Product, string Version);
+
+/// <summary>The AMQP engine. One instance runs all connections of one server.</summary>
+/// <remarks>
+/// It accepts every client, whatever its credentials. It has no links yet: it refuses every attach with
+/// <c>amqp:not-implemented</c>.
+/// </remarks>
+public sealed class AmqpConnectionHost : IAmqpConnectionHost
+{
+    // The open frame must fit into 512 bytes, because the client has not announced its maximum frame size yet.
+    private const int MaxPropertiesLength = 256;
+
+    private readonly TimeProvider _connectionClock;
+    private readonly ILogger _logger;
+    private readonly Func<AmqpSession, ISessionHandler> _createHandler;
+    private readonly byte[] _containerId;
+    private readonly byte[] _openProperties;
+
+    /// <summary>Creates the engine.</summary>
+    /// <param name="identity">The name and version that clients see.</param>
+    /// <param name="connectionClock">The clock for idle timeouts, heartbeats and time limits. Never the broker clock.</param>
+    /// <param name="logger">Receives state changes at debug level and frames at trace level, without their content.</param>
+    public AmqpConnectionHost(AmqpServerIdentity identity, TimeProvider connectionClock, ILogger<AmqpConnectionHost> logger)
+        : this(identity, connectionClock, logger, static session => new RefusingSessionHandler(session))
+    {
+    }
+
+    internal AmqpConnectionHost(
+        AmqpServerIdentity identity,
+        TimeProvider connectionClock,
+        ILogger logger,
+        Func<AmqpSession, ISessionHandler> createHandler)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        ArgumentNullException.ThrowIfNull(connectionClock);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        _connectionClock = connectionClock;
+        _logger = logger;
+        _createHandler = createHandler;
+
+        Span<byte> containerId = stackalloc byte[32];
+        Guid.NewGuid().TryFormat(containerId, out _, "N");
+        _containerId = containerId.ToArray();
+        _openProperties = EncodeProperties(identity);
+    }
+
+    /// <inheritdoc/>
+    public Task RunAsync(IDuplexPipe transport, ConnectionInfo info, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+        ArgumentNullException.ThrowIfNull(info);
+
+        return new AmqpConnection(this, transport, info).RunAsync(ct);
+    }
+
+    internal TimeProvider ConnectionClock => _connectionClock;
+
+    internal ILogger Logger => _logger;
+
+    internal ReadOnlySpan<byte> ContainerId => _containerId;
+
+    /// <summary>The encoded map of properties for the open frame.</summary>
+    internal ReadOnlySpan<byte> OpenProperties => _openProperties;
+
+    internal ISessionHandler CreateHandler(AmqpSession session) => _createHandler(session);
+
+    private static byte[] EncodeProperties(AmqpServerIdentity identity)
+    {
+        var buffer = new FrameBuffer();
+        var writer = new AmqpWriter(buffer);
+        try
+        {
+            var map = writer.BeginMap();
+            writer.WriteSymbol("product"u8);
+            writer.WriteString(identity.Product);
+            writer.WriteSymbol("version"u8);
+            writer.WriteString(identity.Version);
+            writer.EndMap(map, 2);
+            writer.Flush();
+        }
+        finally
+        {
+            writer.Dispose();
+        }
+
+        return buffer.Length <= MaxPropertiesLength
+            ? buffer.Take().ToArray()
+            : throw new ArgumentException("The product and version are too long.", nameof(identity));
+    }
+}
