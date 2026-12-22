@@ -9,7 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="AMQPNetLite" />
+    <PackageReference Include="AMQPNetLite.Core" />
   </ItemGroup>
 
   <ItemGroup>

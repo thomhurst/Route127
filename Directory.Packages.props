@@ -7,8 +7,6 @@
   <ItemGroup>
     <!-- For tests only. The server has its own AMQP code. -->
     <PackageVersion Include="AMQPNetLite.Core" Version="2.5.5" />
-    <!-- For the fake Service Bus in tests/Route127.Bench.SampleServer only. The server must never use it. -->
-    <PackageVersion Include="AMQPNetLite" Version="2.5.5" />
     <PackageVersion Include="Azure.Messaging.ServiceBus" Version="7.21.0" />
     <!-- 0.15.8, the latest stable version, cannot run benchmarks with Native AOT for .NET 11. -->
     <PackageVersion Include="BenchmarkDotNet" Version="[0.16.0-preview.2]" />
