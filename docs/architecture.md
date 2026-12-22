@@ -28,6 +28,17 @@ The contracts are in `Route127.Amqp.Server` and `Route127.Azure.Broker`, with on
 | `IRuleCompiler`, `IRuleEvaluator` | The filter library | The broker |
 | `IMessagePropertyReader`, `IMessagePropertyReaderFactory`, `IMessageRewriter` | The protocol layer | The broker and the filter library |
 
+## Start-up
+
+`EmulatorServer.StartAsync` works in this order, so that a client that can connect always finds every entity:
+
+1. Read `Config.json` once, and check every value. All errors are reported together, in one `ConfigFileException`, before anything is created.
+2. Create the entities, forwarding targets first.
+3. Start both listeners.
+4. Set `ReadinessState` to ready, so that `/health` returns 200.
+
+The executable then writes the readiness line that container tools wait for to standard output.
+
 ## Threads and locks
 
 1. **Lock order.** Namespace manager, then transaction, then entity, then connection outbox. The outbox is the queue of frames that one connection still has to write. It is always the last lock taken, and no code calls the broker while holding it.

@@ -7,6 +7,13 @@ namespace Route127.Azure.Server;
 /// <summary>Runs the emulator until the process receives SIGTERM or SIGINT.</summary>
 internal static class ServerCommand
 {
+    /// <summary>Where Microsoft's emulator reads its configuration. The image has a default file there.</summary>
+    public const string ConfigPath = "/ServiceBus_Emulator/ConfigFiles/Config.json";
+
+    // Container tools wait for this exact text. The Testcontainers module for Java waits for nothing else:
+    // https://github.com/testcontainers/testcontainers-java/blob/eed2ad757be0aff4192ac843c9acdc62fba16f81/modules/azure/src/main/java/org/testcontainers/azure/ServiceBusEmulatorContainer.java#L45
+    private const string ReadinessLine = "Emulator Service is Successfully Up!";
+
     private static readonly TimeSpan ShutdownLimit = TimeSpan.FromSeconds(2);
 
     public static async Task<int> RunAsync(int httpPort)
@@ -31,9 +38,13 @@ internal static class ServerCommand
                     ListenAddress = IPAddress.IPv6Any,
                     AmqpPort = EmulatorPorts.Amqp,
                     HttpPort = httpPort,
+                    ConfigPath = ConfigPath,
                     LoggerFactory = loggerFactory,
                 },
                 shutdown.Token);
+
+            // Not through the logger, so that no log setting can hide or change it. The console flushes every write.
+            Console.Out.WriteLine(ReadinessLine);
 
             await Task.Delay(Timeout.Infinite, shutdown.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             await server.StopAsync(ShutdownLimit);

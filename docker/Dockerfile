@@ -28,10 +28,15 @@ ARG SERVER_DOTNET_VERSION
 RUN test -z "$SERVER_DOTNET_VERSION" || test "$SERVER_DOTNET_VERSION" = "$DOTNET_VERSION" \
   || { echo "SERVER_DOTNET_VERSION is $SERVER_DOTNET_VERSION, but the SDK image has .NET $DOTNET_VERSION." >&2; exit 1; }
 
+# The default file of Microsoft's emulator, unchanged. User 1654 must be able to read it, whatever the modes in the checkout are.
+COPY docker/Config.json /config/ServiceBus_Emulator/ConfigFiles/
+RUN chmod -R u=rwX,go=rX /config
+
 # The base image runs as the non-root user 1654.
 FROM mcr.microsoft.com/dotnet/runtime-deps:11.0-resolute-chiseled
 WORKDIR /app
 COPY --from=build /publish/route127-azure ./
+COPY --from=build /config /
 
 # Limits glibc to one memory pool. bench/Footprint shows the effect on idle memory.
 ENV GLIBC_TUNABLES=glibc.malloc.arena_max=1

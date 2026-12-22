@@ -1,5 +1,6 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using Route127.Azure.Broker;
 
 namespace Route127.Azure.Admin;
 
@@ -22,6 +23,19 @@ internal static class ConfigText
         JsonValueKind.Array => "An array",
         _ => Shorten(value.GetRawText()),
     };
+
+    /// <summary>
+    /// Returns the reason of an error of the broker. Leaves out the lines that it adds for the management API, with the name of
+    /// the parameter and its value.
+    /// </summary>
+    public static string Explain(BrokerError error)
+    {
+        var detail = error.Detail ?? error.Code.ToString();
+        var end = detail.IndexOf("\r\nParameter name: ", StringComparison.Ordinal);
+
+        // A name with a control character is repeated in the reason.
+        return string.Concat((end < 0 ? detail : detail[..end]).Trim().Select(c => char.IsControl(c) ? ' ' : c));
+    }
 
     private static string Escape(string value) => JavaScriptEncoder.UnsafeRelaxedJsonEscaping.Encode(value);
 

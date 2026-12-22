@@ -10,7 +10,14 @@ namespace Route127.Azure.Broker;
 /// the position of the rule, for example <c>AuthorizationRules[0].Rights</c>.
 /// </param>
 /// <param name="Error">The reason. Its detail is the text of Azure Service Bus where that is known.</param>
-public readonly record struct EntityPropertyError(string Property, BrokerError Error);
+/// <param name="Range">The allowed range, when the value is a number or duration outside it. Otherwise null.</param>
+public readonly record struct EntityPropertyError(string Property, BrokerError Error, EntityValueRange? Range = null);
+
+/// <summary>A refused value and the range that it is outside of. All three have the type of the property.</summary>
+/// <param name="Value">The refused value.</param>
+/// <param name="Minimum">The lowest allowed value.</param>
+/// <param name="Maximum">The highest allowed value.</param>
+public sealed record EntityValueRange(object Value, object Minimum, object Maximum);
 
 /// <summary>Checks the values of descriptions. Called by the namespace manager and the configuration loader.</summary>
 /// <remarks>
@@ -181,16 +188,18 @@ public static class EntityValidation
     {
         CheckCommon(ref errors, entity);
 
+        var minLockDuration = TimeSpan.FromSeconds(5);
         var maxLockDuration = TimeSpan.FromMinutes(5);
         if (entity.LockDuration > maxLockDuration)
         {
             errors.Add(nameof(entity.LockDuration), BrokerErrorCode.ArgumentOutOfRange, WithValue(
                 "The supplied lock time exceeds the allowed maximum of '5' minutes. " + LearnMore,
-                nameof(entity.LockDuration), entity.LockDuration.Value));
+                nameof(entity.LockDuration), entity.LockDuration.Value),
+                new EntityValueRange(entity.LockDuration.Value, minLockDuration, maxLockDuration));
         }
         else
         {
-            CheckRange(ref errors, nameof(entity.LockDuration), entity.LockDuration, TimeSpan.FromSeconds(5), maxLockDuration);
+            CheckRange(ref errors, nameof(entity.LockDuration), entity.LockDuration, minLockDuration, maxLockDuration);
         }
 
         CheckRange(ref errors, nameof(entity.MaxDeliveryCount), entity.MaxDeliveryCount, 1, int.MaxValue);
@@ -446,7 +455,8 @@ public static class EntityValidation
         if (value is { } actual && (actual.CompareTo(minimum) < 0 || actual.CompareTo(maximum) > 0))
         {
             errors.Add(property, BrokerErrorCode.ArgumentOutOfRange, WithValue(
-                Invariant($"The value supplied must be between {minimum} and {maximum}."), property, actual));
+                Invariant($"The value supplied must be between {minimum} and {maximum}."), property, actual),
+                new EntityValueRange(actual, minimum, maximum));
         }
     }
 
@@ -488,8 +498,8 @@ public static class EntityValidation
     {
         private List<EntityPropertyError>? _items;
 
-        public void Add(string property, BrokerErrorCode code, string detail) =>
-            (_items ??= []).Add(new EntityPropertyError(property, new BrokerError(code, detail)));
+        public void Add(string property, BrokerErrorCode code, string detail, EntityValueRange? range = null) =>
+            (_items ??= []).Add(new EntityPropertyError(property, new BrokerError(code, detail), range));
 
         public readonly IReadOnlyList<EntityPropertyError> ToResult() => _items ?? (IReadOnlyList<EntityPropertyError>)[];
     }

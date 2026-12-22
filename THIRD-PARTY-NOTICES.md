@@ -1,6 +1,6 @@
 # Third-party notices
 
-Route127 is licensed under the [MIT License](LICENSE). Some of its tests are adapted from other open source projects. This file lists those projects and the notices that their licences require.
+Route127 is licensed under the [MIT License](LICENSE). Some of its tests, and the default configuration in its Docker image, come from other open source projects. This file lists those projects and the notices that their licences require.
 
 ## Attribution in adapted files
 
@@ -191,7 +191,7 @@ SOFTWARE.
 
 ### Azure Service Bus emulator installer (`Azure/azure-service-bus-emulator-installer`)
 
-The default `Config.json` of Microsoft's emulator, unchanged and therefore without a header, in `tests/Route127.Azure.Admin.Tests/Microsoft`. Original: `ServiceBus-Emulator/Config/Config.json` at `c2791685c540ac74a06416fa1280db2872f6ba17`.
+The default `Config.json` of Microsoft's emulator, unchanged and therefore without a header, in `docker/Config.json`. The Docker image contains it. Original: `ServiceBus-Emulator/Config/Config.json` at `c2791685c540ac74a06416fa1280db2872f6ba17`.
 
 ```text
 MIT License

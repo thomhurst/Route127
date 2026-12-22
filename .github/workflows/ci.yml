@@ -53,6 +53,7 @@ jobs:
 
       - name: Start, check and stop the server
         run: |
+          sudo install -D -m 644 docker/Config.json /ServiceBus_Emulator/ConfigFiles/Config.json
           ./artifacts/server/route127-azure &
           server=$!
           timeout 30 sh -c 'until ./artifacts/server/route127-azure healthcheck; do sleep 0.1; done'
