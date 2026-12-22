@@ -1,0 +1,83 @@
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+
+namespace Route127.Tests.Shared;
+
+/// <summary>Finds breaches of the clock, process and static state rules of docs/architecture.md in an assembly file.</summary>
+internal static class ArchitectureRules
+{
+    private static readonly string[] ClockMembers = ["get_UtcNow", "get_Now", "get_Today"];
+
+    private static readonly string[] EnvironmentMembers = ["GetEnvironmentVariable", "GetEnvironmentVariables", "Exit"];
+
+    /// <summary>Returns the static members through which the assembly reads the system time.</summary>
+    public static string[] FindClockReads(Stream assembly)
+    {
+        using var file = new PEReader(assembly);
+
+        return [.. GetReferencedMembers(file.GetMetadataReader())
+            .Where(member => member.Type is "System.DateTime" or "System.DateTimeOffset" && ClockMembers.Contains(member.Name))
+            .Select(member => $"{member.Type}.{member.Name}")];
+    }
+
+    /// <summary>
+    /// Returns the uses of the console, environment variables, process exit and signals, and the static fields that can
+    /// change. Returns nothing for an executable, because those belong there.
+    /// </summary>
+    public static string[] FindProcessAccessAndStaticState(Stream assembly)
+    {
+        using var file = new PEReader(assembly);
+        if (file.PEHeaders.CorHeader!.EntryPointTokenOrRelativeVirtualAddress != 0)
+        {
+            return [];
+        }
+
+        var metadata = file.GetMetadataReader();
+        var types = metadata.TypeReferences
+            .Select(handle => GetFullName(metadata, handle))
+            .Where(name => name is "System.Console" or "System.Runtime.InteropServices.PosixSignalRegistration");
+        var members = GetReferencedMembers(metadata)
+            .Where(member => member.Type == "System.Environment" && EnvironmentMembers.Contains(member.Name))
+            .Select(member => $"{member.Type}.{member.Name}");
+
+        return [.. types, .. members, .. FindMutableStaticFields(metadata)];
+    }
+
+    private static IEnumerable<string> FindMutableStaticFields(MetadataReader metadata)
+    {
+        foreach (var handle in metadata.FieldDefinitions)
+        {
+            var field = metadata.GetFieldDefinition(handle);
+            if (!field.Attributes.HasFlag(FieldAttributes.Static)
+                || field.Attributes.HasFlag(FieldAttributes.InitOnly)
+                || field.Attributes.HasFlag(FieldAttributes.Literal))
+            {
+                continue;
+            }
+
+            var name = metadata.GetString(field.Name);
+            var type = metadata.GetString(metadata.GetTypeDefinition(field.GetDeclaringType()).Name);
+
+            // The compiler puts cached delegates in types with names such as "<>c" and "<>O". The field behind a static
+            // property is also generated, but it is state that the source code declares.
+            if (!type.StartsWith('<') && (!name.StartsWith('<') || name.EndsWith("k__BackingField", StringComparison.Ordinal)))
+            {
+                yield return $"static field {type}.{name}";
+            }
+        }
+    }
+
+    private static IEnumerable<(string Type, string Name)> GetReferencedMembers(MetadataReader metadata) =>
+        from handle in metadata.MemberReferences
+        let member = metadata.GetMemberReference(handle)
+        where member.Parent.Kind == HandleKind.TypeReference
+        select (GetFullName(metadata, (TypeReferenceHandle)member.Parent), metadata.GetString(member.Name));
+
+    private static string GetFullName(MetadataReader metadata, TypeReferenceHandle handle)
+    {
+        var type = metadata.GetTypeReference(handle);
+
+        return $"{metadata.GetString(type.Namespace)}.{metadata.GetString(type.Name)}";
+    }
+}

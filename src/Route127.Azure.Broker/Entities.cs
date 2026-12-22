@@ -1,0 +1,126 @@
+using System.Diagnostics.CodeAnalysis;
+
+namespace Route127.Azure.Broker;
+
+/// <summary>One namespace with its entities. Called by the protocol layer, the management API and the host.</summary>
+/// <remarks>Thread-safe. No member blocks. Several brokers can exist in one process and share nothing.</remarks>
+public interface IBroker
+{
+    /// <summary>Creates, changes and describes entities. The same object for the life of the broker.</summary>
+    INamespaceManager Namespace { get; }
+
+    /// <summary>Starts and ends transactions. The same object for the life of the broker.</summary>
+    ITransactionManager Transactions { get; }
+
+    /// <summary>Finds an entity.</summary>
+    /// <remarks>
+    /// Called on any thread. An entity that is deleted later stays safe to use: its operations return
+    /// <see cref="BrokerErrorCode.EntityNotFound"/>.
+    /// </remarks>
+    /// <param name="path">The path of a queue, topic, subscription or subqueue, without regard to case.</param>
+    /// <param name="entity">The entity, when there is one.</param>
+    bool TryGetEntity(string path, [NotNullWhen(true)] out IMessageEntity? entity);
+}
+
+/// <summary>The kinds of entity that a path can name.</summary>
+public enum EntityKind : byte
+{
+    /// <summary>A queue.</summary>
+    Queue,
+
+    /// <summary>A topic.</summary>
+    Topic,
+
+    /// <summary>A subscription of a topic.</summary>
+    Subscription,
+
+    /// <summary>The dead-letter subqueue of a queue or subscription.</summary>
+    DeadLetterQueue,
+
+    /// <summary>The subqueue for messages that could not be forwarded.</summary>
+    TransferDeadLetterQueue,
+}
+
+/// <summary>An entity that stores or distributes messages. Called by the protocol layer.</summary>
+/// <remarks>
+/// Every member is thread-safe, synchronous and short, and takes the entity lock itself. Do not call a member while
+/// holding an entity lock or a connection outbox lock, or from <see cref="IDeliverySink.TryDeliver"/> or
+/// <see cref="IDeliverySink.OnDrained"/>. A member can deliver messages to any consumer of the entity before it returns.
+/// An operation that this kind of entity does not have returns <see cref="BrokerErrorCode.NotAllowed"/> or
+/// <see cref="BrokerErrorCode.NotSupported"/>. With a transaction, an operation takes effect when the transaction commits.
+/// </remarks>
+public interface IMessageEntity
+{
+    /// <summary>The path of the entity. Constant, so any thread can read it.</summary>
+    string Path { get; }
+
+    /// <summary>The kind of the entity. Constant, so any thread can read it.</summary>
+    EntityKind Kind { get; }
+
+    /// <summary>The sessions of the entity. Null when it does not require sessions. Constant, so any thread can read it.</summary>
+    ISessionManager? Sessions { get; }
+
+    /// <summary>Stores a message. A topic gives it to each subscription whose rules match.</summary>
+    /// <remarks>Called on any thread, normally the read loop of a connection. Rules are evaluated before a lock is taken.</remarks>
+    SendResult Enqueue(EncodedMessage message, in SendOptions options, IBrokerTransaction? transaction = null);
+
+    /// <summary>Stores all messages, or none when it returns an error.</summary>
+    /// <remarks>Called on any thread, normally the read loop of a connection. Keeps neither span.</remarks>
+    /// <param name="items">The messages, in order.</param>
+    /// <param name="sequenceNumbers">Receives one number per item. Must be at least as long as <paramref name="items"/>.</param>
+    /// <param name="transaction">The transaction, or null.</param>
+    BrokerError EnqueueBatch(ReadOnlySpan<EnqueueItem> items, Span<long> sequenceNumbers, IBrokerTransaction? transaction = null);
+
+    /// <summary>Removes scheduled messages before they become active.</summary>
+    /// <remarks>Called on any thread. Does not keep the span.</remarks>
+    BrokerError CancelScheduled(ReadOnlySpan<long> sequenceNumbers, IBrokerTransaction? transaction = null);
+
+    /// <summary>
+    /// Stores a message that goes to another entity after the transaction commits. Called on the entity that a client
+    /// sends "via".
+    /// </summary>
+    /// <remarks>Called on any thread.</remarks>
+    SendResult EnqueueTransfer(string destinationPath, EncodedMessage message, in SendOptions options, IBrokerTransaction transaction);
+
+    /// <summary>Adds a consumer, without credit. It receives messages after <see cref="IConsumer.UpdateCredit"/>.</summary>
+    /// <remarks>Called on any thread.</remarks>
+    /// <param name="sink">Receives the messages.</param>
+    /// <param name="options">The receive mode, and the session lock when the entity requires sessions.</param>
+    BrokerResult<IConsumer> AddConsumer(IDeliverySink sink, in ConsumerOptions options);
+
+    /// <summary>Settles a locked message. Needs only the lock token, so it also works after the link has ended.</summary>
+    /// <remarks>
+    /// Called on any thread. Changed properties are applied outside the entity lock, and the lock token is checked again
+    /// afterwards.
+    /// </remarks>
+    BrokerError Settle(Guid lockToken, in Settlement settlement, IBrokerTransaction? transaction = null);
+
+    /// <summary>Extends the lock of a message and returns its new end.</summary>
+    /// <remarks>Called on any thread.</remarks>
+    BrokerResult<DateTimeOffset> RenewLock(Guid lockToken);
+
+    /// <summary>Reads messages without locking or changing them, in ascending sequence number.</summary>
+    /// <remarks>Called on any thread. Does not keep the span.</remarks>
+    /// <param name="fromSequenceNumber">The first number to include.</param>
+    /// <param name="sessionId">Only messages of this session, or null for all.</param>
+    /// <param name="destination">Receives the messages. Its length is the largest number to return.</param>
+    /// <returns>The number of messages written.</returns>
+    int Peek(long fromSequenceNumber, string? sessionId, Span<OutgoingDelivery> destination);
+
+    /// <summary>Receives deferred messages by number.</summary>
+    /// <remarks>Called on any thread. Keeps neither span.</remarks>
+    /// <param name="sequenceNumbers">The numbers to receive.</param>
+    /// <param name="mode">Whether to lock or remove the messages.</param>
+    /// <param name="sessionId">The session of the messages, or null.</param>
+    /// <param name="destination">Receives the messages. Must be at least as long as <paramref name="sequenceNumbers"/>.</param>
+    /// <returns>The number of messages written.</returns>
+    BrokerResult<int> ReceiveBySequenceNumber(ReadOnlySpan<long> sequenceNumbers, ReceiveMode mode, string? sessionId, Span<OutgoingDelivery> destination);
+
+    /// <summary>Removes messages without delivering them.</summary>
+    /// <remarks>Called on any thread.</remarks>
+    /// <param name="maxCount">The largest number to remove.</param>
+    /// <param name="enqueuedBefore">Only messages stored before this time.</param>
+    /// <param name="sessionId">Only messages of this session, or null for all.</param>
+    /// <returns>The number of messages removed.</returns>
+    BrokerResult<int> DeleteMessages(int maxCount, DateTimeOffset enqueuedBefore, string? sessionId);
+}

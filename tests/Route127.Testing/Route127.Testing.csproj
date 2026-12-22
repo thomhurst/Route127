@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <!-- Test projects that refer to this library also get FakeTimeProvider. -->
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Route127.Amqp.Server/Route127.Amqp.Server.csproj" />
+    <ProjectReference Include="../../src/Route127.Azure.Broker/Route127.Azure.Broker.csproj" />
+  </ItemGroup>
+
+</Project>

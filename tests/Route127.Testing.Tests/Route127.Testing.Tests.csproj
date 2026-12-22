@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="../Route127.Testing/Route127.Testing.csproj" />
+  </ItemGroup>
+
+</Project>

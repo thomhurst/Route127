@@ -1,0 +1,83 @@
+# Architecture
+
+How the parts of Route127.Azure work together, and the rules that every part must follow. The contracts themselves are documented in the source: each member states which thread calls it and what it may do.
+
+## Parts
+
+| Project | Role | May refer to |
+|---|---|---|
+| `Route127.Amqp` | AMQP 1.0 types and encoding | Nothing |
+| `Route127.Amqp.Server` | The engine: connections, AMQP sessions and links. Knows nothing about Service Bus | `Route127.Amqp` |
+| `Route127.Azure.Broker` | Entities, messages, sessions, transactions and rules. Knows nothing about AMQP | Nothing |
+| `Route127.Azure.Filters` | Compiles and evaluates rules | The broker |
+| `Route127.Azure.Admin` | The HTTP management API | The broker |
+| `Route127.Azure.Protocol` | Connects the engine to the broker | AMQP, the engine and the broker |
+| `Route127.Azure` | Puts the parts together. The library that can be embedded | All of the above |
+| `Route127.Azure.Server` | The executable in the container | `Route127.Azure` |
+
+The contracts are in `Route127.Amqp.Server` and `Route127.Azure.Broker`, with one file for each group. `tests/Route127.Testing` has a fake for each contract. To change a contract, open a small pull request of its own that names the issues it affects.
+
+| Contract | Implemented by | Called by |
+|---|---|---|
+| `IAmqpConnectionHost` | The engine | The host |
+| `IAmqpLink` | The engine | The protocol layer |
+| `ILinkEndpointResolver`, `IIncomingLink`, `IOutgoingLink` | The protocol layer | The engine |
+| `IDeliverySink` | The protocol layer | The broker |
+| `IBroker`, `IMessageEntity`, `IConsumer`, `ISessionManager`, `ISessionLock`, `ITransactionManager`, `IBrokerTransaction` | The broker | The protocol layer |
+| `INamespaceManager` | The broker | The management API, the configuration loader and the protocol layer |
+| `IRuleCompiler`, `IRuleEvaluator` | The filter library | The broker |
+| `IMessagePropertyReader`, `IMessagePropertyReaderFactory`, `IMessageRewriter` | The protocol layer | The broker and the filter library |
+
+## Threads and locks
+
+1. **Lock order.** Namespace manager, then transaction, then entity, then connection outbox. The outbox is the queue of frames that one connection still has to write. It is always the last lock taken, and no code calls the broker while holding it.
+2. **One short lock per entity.** Each entity has one `System.Threading.Lock`. While it is held there is no `await`, I/O, logging, filter evaluation, message rewriting or timer creation. To settle with changed properties: read the message under the lock, rewrite it outside, take the lock again, check that the lock token is still valid, and commit.
+3. **Several entity locks.** Hold more than one only to commit a transaction, or to move a message from an entity to its own dead-letter subqueue. Take them in ascending internal entity id. A subqueue always has a higher id than its parent. Auto-forwarding claims, delivers and removes in separate steps, so it needs one lock at a time.
+4. **Delivery.** The broker calls `IDeliverySink.TryDeliver` while it holds the entity lock, so the order of delivery is the order of assignment. The sink may only append to its outbox. The connection writer is signalled afterwards.
+5. **Publishing.** A topic evaluates all rules first, without locks, and then takes each subscription lock in turn.
+6. **Slow clients.** A consumer receives a message only when it has link credit, session window and outbox space. If `TryDeliver` returns `false`, the message stays available and no lock starts. The consumer is skipped until `NotifyWritable`.
+7. **Read loop.** One read loop makes all calls to `IIncomingLink` and `IOutgoingLink` for a connection, so they never overlap for that connection. They must not block.
+
+One lock per entity was chosen over a mailbox or channel per entity because it was faster in every case of a synthetic test: 81.5 against 36.8 and 30.5 million operations per second with 8 entities and 8 producers. That was one Native AOT run on arm64 with 8 CPUs and no real broker code. For one busy entity with several producers the gap was only about 5 to 11%. Long critical sections would remove the advantage.
+
+## Clocks
+
+Everything that reads the time takes a `TimeProvider`. The `Now`, `UtcNow` and `Today` properties of `DateTime` and `DateTimeOffset` are not allowed in `src/`. There are two clocks, held by `BrokerClocks`, and each use belongs to exactly one:
+
+| Clock | Used for |
+|---|---|
+| Broker | Message and session locks, time-to-live, scheduled messages, duplicate detection, auto-delete on idle, transaction time-outs, and every timestamp that a client sees on a message or an entity |
+| Connection | AMQP idle time-outs and heartbeats, time limits on sockets, waiting for a session, token expiry, retries and trimming under memory pressure, and timestamps in logs and error texts |
+
+A test can inject and advance the broker clock. If both were one clock, moving it by an hour would also pass the idle time-out and drop every connection. `Route127.Amqp.Server` only ever gets the connection clock. In the container, both are the system clock.
+
+## State and process access
+
+Libraries keep no mutable static state, so several brokers can run in one process. Counters, caches, ids and meters belong to a broker instance. Libraries do not use `Console`, read environment variables, handle process signals, exit the process or configure logging. Those belong in `Route127.Azure.Server`.
+
+`ArchitectureTests` in `tests/Shared` checks the clock, process access and static field rules. It runs in every test project, against the assembly that the project tests, so a new project under `src/` needs a test project.
+
+## Buffer ownership
+
+| Memory | Owner | Rule |
+|---|---|---|
+| Spans in `IncomingDelivery` and `DeliveryOutcome` | The caller | Invalid after the call returns. The receiver copies the payload once, into an array of the exact size |
+| `EncodedMessage.Bytes` | The message, for life | Nothing modifies or pools it, so many subscriptions can hold the same instance |
+| `LinkTransfer.DeliveryTag` and `LinkTransfer.Prefix` | The caller | The engine copies them during `TrySend` |
+| `LinkTransfer.Payload` | The message | The engine refers to it until it has been written |
+
+`SectionRange` values describe the canonical order of the sections. Python can encode delivery annotations last, so the scanner normalises the order.
+
+## Pairing response links
+
+A request on `$cbs` or `$management` is answered on a response link in the same AMQP session. Find it in this order:
+
+1. The link whose target address (`AttachContext.PeerAddress`) equals the request's `reply-to`.
+2. The link whose name equals `reply-to`.
+3. The most recently opened response link to the same node. This is also the rule for a request without `reply-to`.
+
+.NET, Java and Go repeat the address in `reply-to`. JavaScript sends the link name instead, and Python sends no `reply-to` on `$cbs`.
+
+## Errors
+
+Expected refusals are values: `BrokerError`, `BrokerResult<T>` or `LinkAttachResult.Refusal`. Exceptions are only for programming errors. `BrokerErrorCode` is the complete list of reasons for which the broker can refuse something. The broker never names an AMQP condition; the protocol layer translates the codes.
