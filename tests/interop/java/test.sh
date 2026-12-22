@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Tests the generator, the overlay and the runner without a server. Usage: test.sh [image]
+# The checks run at the same time. The closed port check is the slowest and takes about three minutes.
+set -euo pipefail
+
+cd "$(dirname "$0")"
+image=${1:-route127-java-suite}
+connection_string='Endpoint=sb://127.0.0.1:1;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;'
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+fail() {
+  echo "FAILED: $*" >&2
+  exit 1
+}
+
+# Without a network, a run that needs a download or starts the recording proxy cannot pass these checks.
+# The limit inside the container stops a run that hangs, with exit code 124.
+run_suite() {
+  docker run --rm --network none --entrypoint timeout "$@"
+}
+
+check_config() {
+  ./generate-config.sh | jq -e '
+    def common: {DeadLetteringOnMessageExpiration: false, DefaultMessageTimeToLive: "PT1H", ForwardDeadLetteredMessagesTo: "",
+      ForwardTo: "", LockDuration: "PT15S", MaxDeliveryCount: 5};
+    def duplicates: {DuplicateDetectionHistoryTimeWindow: "PT20S", RequiresDuplicateDetection: false};
+    def queue($name; $session): {Name: $name, Properties: (common + duplicates + {RequiresSession: $session})};
+    def subscription($name; $session): {Name: $name, Properties: (common + {RequiresSession: $session}), Rules: []};
+    .UserConfig.Namespaces as [$namespace]
+    | ($namespace.Queues | length) == 70
+    and ($namespace.Topics | length) == 35
+    and ([$namespace.Topics[].Subscriptions[]] | length) == 70
+    and ($namespace.Queues | sort_by(.Name))
+      == ([range(35) | queue("queue-\(.)"; false), queue("queue-session-\(.)"; true)] | sort_by(.Name))
+    and $namespace.Topics == [range(35) | {
+      Name: "topic-\(.)",
+      Properties: (duplicates + {DefaultMessageTimeToLive: "PT1H"}),
+      Subscriptions: [subscription("subscription"; false), subscription("subscription-session"; true)]}]
+  ' || fail "the generated Config.json is wrong"
+}
+
+check_patch() {
+  mkdir "$work/context"
+  cp Dockerfile "$work/context/"
+  sed 's/extends TestProxyTestBase/extends AnotherTestBase/' no-recording-proxy.patch >"$work/context/no-recording-proxy.patch"
+  local status=0
+  docker build --progress=plain --target source "$work/context" 2>&1 | tee "$work/patch.out" || status=$?
+  ((status != 0)) || fail "the build passed with a patch that does not apply"
+  grep -q 'patch does not apply' "$work/patch.out" || fail "the build failed for another reason"
+}
+
+check_skipped() {
+  local status=0
+  run_suite -e AZURE_TEST_MODE=PLAYBACK "$image" 120 /suite/run-suite.sh "$connection_string" 2>&1 |
+    tee "$work/skipped.out" || status=$?
+  ((status == 1)) || fail "a run that skips every test exited with $status"
+  grep -q '^Total: 0 tests ran' "$work/skipped.out" || fail "the run failed for another reason"
+}
+
+check_closed_port() {
+  local status=0 log
+  mkdir "$work/results"
+  run_suite -v "$work/results:/results" "$image" 480 \
+    /suite/run-suite.sh "$connection_string" ServiceBusSenderClientIntegrationTest 2>&1 |
+    tee "$work/closed.out" || status=$?
+  ((status != 124)) || fail "the run did not end within 480 seconds"
+  ((status != 0)) || fail "the run passed without a server"
+  grep -q '^ServiceBusSenderClientIntegrationTest: [1-9]' "$work/closed.out" || fail "no test ran"
+  [[ -s $work/results/TEST-com.azure.messaging.servicebus.ServiceBusSenderClientIntegrationTest.xml ]] || fail "no JUnit XML"
+  log=$work/results/azure-messaging-servicebus-test.log
+  grep -q 'Connection refused' "$log" || fail "the tests did not try to connect"
+  ! grep -qi 'test-proxy\|TestProxy' "$log" "$work/closed.out" || fail "the recording proxy was started"
+}
+
+check_real_namespace() {
+  local status=0
+  run_suite "$image" 60 /suite/run-suite.sh 'Endpoint=sb://example.invalid;SharedAccessKeyName=a;SharedAccessKey=b' 2>&1 |
+    tee "$work/namespace.out" || status=$?
+  ((status == 1)) || fail "a connection string without the emulator flag was accepted"
+  grep -q 'must contain UseDevelopmentEmulator=true' "$work/namespace.out" || fail "the run failed for another reason"
+}
+
+checks=(config patch skipped closed_port real_namespace)
+pids=()
+for check in "${checks[@]}"; do
+  "check_$check" >"$work/$check.log" 2>&1 &
+  pids+=($!)
+done
+
+failed=0
+for i in "${!checks[@]}"; do
+  if wait "${pids[$i]}"; then
+    echo "passed: ${checks[$i]}"
+  else
+    echo "FAILED: ${checks[$i]}"
+    tail -n 100 "$work/${checks[$i]}.log"
+    failed=1
+  fi
+done
+exit "$failed"
