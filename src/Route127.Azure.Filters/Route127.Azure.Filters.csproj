@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="../Route127.Azure.Broker/Route127.Azure.Broker.csproj" />
+  </ItemGroup>
+
+</Project>

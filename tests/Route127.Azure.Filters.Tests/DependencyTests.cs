@@ -1,0 +1,18 @@
+using Route127.Tests.Shared;
+
+namespace Route127.Azure.Filters.Tests;
+
+public class DependencyTests
+{
+    [Test]
+    public async Task References_only_the_allowed_Route127_projects()
+    {
+        string[] allowed = ["Route127.Azure.Broker"];
+
+        var unexpected = LibraryUnderTest.GetReferencedAssemblyNames()
+            .Where(name => name.StartsWith("Route127.", StringComparison.Ordinal))
+            .Except(allowed);
+
+        await Assert.That(unexpected).IsEmpty();
+    }
+}

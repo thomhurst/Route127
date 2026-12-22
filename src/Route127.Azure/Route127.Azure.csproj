@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Route127.Amqp/Route127.Amqp.csproj" />
+    <ProjectReference Include="../Route127.Amqp.Server/Route127.Amqp.Server.csproj" />
+    <ProjectReference Include="../Route127.Azure.Broker/Route127.Azure.Broker.csproj" />
+    <ProjectReference Include="../Route127.Azure.Filters/Route127.Azure.Filters.csproj" />
+    <ProjectReference Include="../Route127.Azure.Protocol/Route127.Azure.Protocol.csproj" />
+    <ProjectReference Include="../Route127.Azure.Admin/Route127.Azure.Admin.csproj" />
+  </ItemGroup>
+
+</Project>
