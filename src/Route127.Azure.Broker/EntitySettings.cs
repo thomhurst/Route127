@@ -15,6 +15,11 @@ internal sealed class EntitySettings
         CanSend = description.Status is "Active" or "ReceiveDisabled"
             || (description is SubscriptionDescription && description.Status is "Disabled");
         CanReceive = description.Status is "Active" or "SendDisabled";
+        if (description is ReceivableDescription { LockDuration: { } lockDuration, MaxDeliveryCount: { } maxDeliveryCount })
+        {
+            LockDuration = lockDuration;
+            MaxDeliveryCount = maxDeliveryCount;
+        }
     }
 
     /// <summary>The description, with every value set.</summary>
@@ -25,6 +30,12 @@ internal sealed class EntitySettings
 
     /// <summary>Whether the status lets messages out.</summary>
     public bool CanReceive { get; }
+
+    /// <summary>How long a message stays locked. Zero for a topic.</summary>
+    public TimeSpan LockDuration { get; }
+
+    /// <summary>The number of failed deliveries after which a message is dead-lettered. Zero for a topic.</summary>
+    public int MaxDeliveryCount { get; }
 
     /// <summary>Whether consumers need the lock of a session.</summary>
     public bool RequiresSession => Description is ReceivableDescription { RequiresSession: true };

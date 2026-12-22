@@ -306,7 +306,7 @@ public class NamespaceManagerTests
     public async Task Clock_is_never_read_under_the_namespace_lock()
     {
         var clock = new CallbackClock();
-        var broker = new Broker(new BrokerClocks(clock, TimeProvider.System));
+        var broker = new Broker(new BrokerClocks(clock, TimeProvider.System), BrokerFixture.CreateRewriter());
         var manager = broker.Namespace;
         BrokerFixture.Require(manager.CreateQueue(new QueueDescription("probe")));
         var reads = 0;
@@ -432,8 +432,8 @@ public class NamespaceManagerTests
     {
         var clocks = new BrokerClocks(TimeProvider.System, TimeProvider.System);
 
-        await Assert.That(() => new Broker(clocks, maxMessageSizeInKilobytes: size)).Throws<ArgumentOutOfRangeException>();
-        await Assert.That(new Broker(clocks, maxMessageSizeInKilobytes: 1024).Namespace.CreateQueue(new QueueDescription("queue"))
+        await Assert.That(() => new Broker(clocks, BrokerFixture.CreateRewriter(), maxMessageSizeInKilobytes: size)).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(new Broker(clocks, BrokerFixture.CreateRewriter(), maxMessageSizeInKilobytes: 1024).Namespace.CreateQueue(new QueueDescription("queue"))
             .Value!.MaxMessageSizeInKilobytes).IsEqualTo(1024);
     }
 

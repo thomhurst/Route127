@@ -9,7 +9,8 @@ namespace Route127.Azure.Broker;
 /// because the clock of a test can run timer callbacks when it is read, and those could change the namespace.
 /// </remarks>
 internal sealed class NamespaceManager(
-    EntityRegistry registry, BrokerClocks clocks, IRuleCompiler? ruleCompiler, long maxMessageSizeInKilobytes) : INamespaceManager
+    EntityRegistry registry, BrokerClocks clocks, IMessageRewriter rewriter, IRuleCompiler? ruleCompiler,
+    long maxMessageSizeInKilobytes) : INamespaceManager
 {
     private const string DefaultRuleName = "$Default";
 
@@ -42,7 +43,7 @@ internal sealed class NamespaceManager(
                 return new BrokerResult<QueueDescription>(error, null);
             }
 
-            registry.Add(new MessageEntity(++_lastId, created.Name, EntityKind.Queue, new EntitySettings(created), clocks, now));
+            registry.Add(CreateEntity(created.Name, EntityKind.Queue, created, now));
         }
 
         return new BrokerResult<QueueDescription>(default, created);
@@ -192,7 +193,7 @@ internal sealed class NamespaceManager(
                 return new BrokerResult<SubscriptionDescription>(error, null);
             }
 
-            var entity = new MessageEntity(++_lastId, path, EntityKind.Subscription, new EntitySettings(created), clocks, now);
+            var entity = CreateEntity(path, EntityKind.Subscription, created, now);
             topic.AddSubscription(new Subscription(entity, rule.Value), now);
         }
 
@@ -302,7 +303,7 @@ internal sealed class NamespaceManager(
 
     public BrokerError DeleteQueue(string name)
     {
-        ClosedConsumers closed;
+        DeletedEntity deleted;
         lock (_lock)
         {
             if (!registry.TryGet<MessageEntity>(name, out var queue))
@@ -311,17 +312,17 @@ internal sealed class NamespaceManager(
             }
 
             registry.Remove(queue);
-            closed = queue.Delete();
+            deleted = queue.Delete();
         }
 
-        closed.Notify();
+        deleted.Finish();
 
         return default;
     }
 
     public BrokerError DeleteTopic(string name)
     {
-        List<ClosedConsumers> closed = [];
+        List<DeletedEntity> deleted = [];
         lock (_lock)
         {
             if (!registry.TryGet<TopicEntity>(name, out var topic))
@@ -333,13 +334,13 @@ internal sealed class NamespaceManager(
             topic.Delete();
             foreach (var subscription in topic.Subscriptions)
             {
-                closed.Add(subscription.Entity.Delete());
+                deleted.Add(subscription.Entity.Delete());
             }
         }
 
-        foreach (var consumers in closed)
+        foreach (var entity in deleted)
         {
-            consumers.Notify();
+            entity.Finish();
         }
 
         return default;
@@ -347,7 +348,7 @@ internal sealed class NamespaceManager(
 
     public BrokerError DeleteSubscription(string topic, string subscription)
     {
-        ClosedConsumers closed;
+        DeletedEntity deleted;
         lock (_lock)
         {
             if (!TryGetSubscription(topic, subscription, out var parent, out var existing))
@@ -356,10 +357,10 @@ internal sealed class NamespaceManager(
             }
 
             parent.RemoveSubscription(existing);
-            closed = existing.Entity.Delete();
+            deleted = existing.Entity.Delete();
         }
 
-        closed.Notify();
+        deleted.Finish();
 
         return default;
     }
@@ -460,6 +461,16 @@ internal sealed class NamespaceManager(
 
     /// <summary>The time of the broker clock in UTC ticks. Never called under a lock.</summary>
     private long GetNow() => EntityTimes.GetTicks(clocks.Broker);
+
+    /// <summary>Creates a queue or subscription with its dead-letter subqueue. Called under the lock.</summary>
+    private MessageEntity CreateEntity(string path, EntityKind kind, ReceivableDescription description, long nowTicks)
+    {
+        // The subqueue gets the id after that of its parent.
+        var id = _lastId + 1;
+        _lastId += 2;
+
+        return new MessageEntity(id, path, kind, new EntitySettings(description), clocks, rewriter, nowTicks);
+    }
 
     /// <summary>Checks and compiles a rule. Called without a lock, because compiling can take long.</summary>
     private BrokerResult<StoredRule> Prepare(RuleDescription rule)

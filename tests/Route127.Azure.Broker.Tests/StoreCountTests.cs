@@ -64,7 +64,7 @@ public class StoreCountTests
                     removingConsumer.UpdateCredit((uint)random.Next(4), drain: true);
                     break;
                 case 2:
-                    entity.TryUnlock(random.Next(1, step + 2));
+                    Settle(random);
                     break;
                 default:
                     BrokerFixture.Send(entity, new string('x', random.Next(20)));
@@ -79,11 +79,35 @@ public class StoreCountTests
             stored.AddRange(page[..count]);
         }
 
+        var dead = new List<OutgoingDelivery>();
+        for (var from = 0L; BrokerFixture.Require(entity.DeadLetterQueue!.Peek(from, null, page)) is > 0 and var count; from = page[count - 1].SequenceNumber + 1)
+        {
+            dead.AddRange(page[..count]);
+        }
+
         var info = fixture.Namespace.GetRuntimeInfo("queue")!.Value;
         await Assert.That(stored.Count).IsGreaterThan(0);
+        await Assert.That(dead.Count).IsGreaterThan(0);
         await Assert.That(info.ActiveMessageCount).IsEqualTo(stored.Count);
+        await Assert.That(info.DeadLetterMessageCount).IsEqualTo(dead.Count);
         await Assert.That(info.ScheduledMessageCount).IsEqualTo(0);
-        await Assert.That(info.SizeInBytes).IsEqualTo(stored.Sum(delivery => (long)delivery.Message.Bytes.Length));
+        await Assert.That(info.SizeInBytes).IsEqualTo(stored.Concat(dead).Sum(delivery => (long)delivery.Message.Bytes.Length));
+
+        void Settle(Random random)
+        {
+            // Also tokens that were used before, which have to change nothing.
+            if (locking.Deliveries is { Count: > 0 } deliveries)
+            {
+                var kind = random.Next(4) switch
+                {
+                    0 => SettlementKind.Complete,
+                    1 => SettlementKind.Abandon,
+                    2 => SettlementKind.Release,
+                    _ => SettlementKind.DeadLetter,
+                };
+                entity.Settle(deliveries[random.Next(deliveries.Count)].LockToken, new Settlement(kind));
+            }
+        }
     }
 
     private static (long Count, long Ready, long Scheduled, long Size) Scan(MessageStore store)

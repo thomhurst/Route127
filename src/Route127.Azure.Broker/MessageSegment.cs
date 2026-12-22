@@ -8,7 +8,7 @@ namespace Route127.Azure.Broker;
 /// <remarks>
 /// One old message can keep a segment alive for a long time. The slots are therefore in blocks of <see cref="BlockSize"/>,
 /// each allocated when it gets its first message and freed after its last. A segment with one message then costs about
-/// 2.3 KB instead of 25 KB.
+/// 2.8 KB instead of 33 KB.
 /// </remarks>
 internal sealed class MessageSegment
 {

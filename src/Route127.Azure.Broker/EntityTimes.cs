@@ -21,11 +21,10 @@ internal struct EntityTimes(long createdTicks)
     public readonly DateTimeOffset AccessedAt => new(_accessed, TimeSpan.Zero);
 
     /// <summary>The time of a clock in UTC ticks, in whole milliseconds.</summary>
-    public static long GetTicks(TimeProvider clock)
-    {
-        var ticks = clock.GetUtcNow().UtcTicks;
-        return ticks - (ticks % TimeSpan.TicksPerMillisecond);
-    }
+    public static long GetTicks(TimeProvider clock) => ToMilliseconds(clock.GetUtcNow().UtcTicks);
+
+    /// <summary>Drops the part of a time in ticks that is less than a millisecond.</summary>
+    public static long ToMilliseconds(long ticks) => ticks - (ticks % TimeSpan.TicksPerMillisecond);
 
     /// <summary>Counts the creation as the first access, as a subscription does.</summary>
     public void StartAccessedAtCreation() => _accessed = _created;

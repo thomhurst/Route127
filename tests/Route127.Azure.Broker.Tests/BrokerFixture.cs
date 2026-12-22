@@ -6,10 +6,16 @@ namespace Route127.Azure.Broker.Tests;
 /// <summary>An empty broker on a clock that the test controls, with short forms of the calls that most tests make.</summary>
 internal sealed class BrokerFixture
 {
-    public BrokerFixture(IRuleCompiler? ruleCompiler = null) =>
-        Broker = new Broker(new BrokerClocks(Clock, new FakeTimeProvider()), ruleCompiler);
+    public BrokerFixture(IRuleCompiler? ruleCompiler = null, IMessageRewriter? rewriter = null)
+    {
+        Timers = new RecordingTimers(Clock);
+        Broker = new Broker(new BrokerClocks(Timers, new FakeTimeProvider()), rewriter ?? CreateRewriter(), ruleCompiler);
+    }
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
+
+    /// <summary>The timers of all entities. Each is created when its entity first locks a message.</summary>
+    public RecordingTimers Timers { get; }
 
     public Broker Broker { get; }
 
@@ -24,6 +30,8 @@ internal sealed class BrokerFixture
 
     public IMessageEntity GetEntity(string path = "queue") =>
         Broker.TryGetEntity(path, out var entity) ? entity : throw new InvalidOperationException($"There is no entity {path}.");
+
+    public static IMessageRewriter CreateRewriter() => new FakeMessageRewriter(new FakeMessagePropertyReaderFactory());
 
     public static T Require<T>(BrokerResult<T> result)
         where T : notnull =>

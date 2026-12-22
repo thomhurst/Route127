@@ -190,8 +190,8 @@ public class MessageEntityTests
             entity.EnqueueBatch([new(message, default)], new long[1], transaction).Code,
             entity.EnqueueTransfer("other", message, default, transaction).Error.Code,
             entity.CancelScheduled([1]).Code,
-            entity.Settle(Guid.NewGuid(), new Settlement(SettlementKind.Complete)).Code,
-            entity.RenewLock(Guid.NewGuid()).Error.Code,
+            entity.Settle(Guid.NewGuid(), new Settlement(SettlementKind.Defer)).Code,
+            entity.Settle(Guid.NewGuid(), new Settlement(SettlementKind.Complete), transaction).Code,
             entity.Peek(0, "session", new OutgoingDelivery[1]).Error.Code,
             entity.ReceiveBySequenceNumber([1], ReceiveMode.PeekLock, null, new OutgoingDelivery[1]).Error.Code,
             entity.DeleteMessages(1, DateTimeOffset.MaxValue, null).Error.Code,
@@ -202,11 +202,16 @@ public class MessageEntityTests
     }
 
     [Test]
-    public async Task Topic_cannot_store_messages()
+    [Arguments(EntityKind.Topic)]
+    [Arguments(EntityKind.DeadLetterQueue)]
+    [Arguments(EntityKind.TransferDeadLetterQueue)]
+    public async Task Only_a_queue_or_subscription_can_be_created(EntityKind kind)
     {
-        var settings = new EntitySettings(EntityDefaults.Fill(new TopicDescription("topic"), maxMessageSizeInKilobytes: 256));
+        var fixture = new EntityFixture();
+        var settings = new EntitySettings(fixture.Entity.Description);
+        var clocks = new BrokerClocks(TimeProvider.System, TimeProvider.System);
 
-        await Assert.That(() => new MessageEntity(1, "topic", EntityKind.Topic, settings, new BrokerClocks(TimeProvider.System, TimeProvider.System), createdTicks: 0))
+        await Assert.That(() => new MessageEntity(1, "name", kind, settings, clocks, fixture.Rewriter, createdTicks: 0))
             .Throws<ArgumentOutOfRangeException>();
     }
 
@@ -214,17 +219,9 @@ public class MessageEntityTests
     private static void LeaveOnly(EntityFixture fixture, int count, params long[] remaining)
     {
         fixture.SendMany(count);
-        var holder = fixture.AddConsumer(new RecordingDeliverySink(), credit: (uint)count, ReceiveMode.PeekLock);
-        holder.Close();
-        foreach (var number in DeliveryExtensions.Range(1, count).Except(remaining))
+        foreach (var delivery in fixture.Lock(count))
         {
-            fixture.Entity.TryUnlock(number);
-        }
-
-        fixture.AddConsumer(new RecordingDeliverySink(), credit: (uint)(count - remaining.Length)).Close();
-        foreach (var number in remaining)
-        {
-            fixture.Entity.TryUnlock(number);
+            fixture.Settle(delivery, remaining.Contains(delivery.SequenceNumber) ? SettlementKind.Release : SettlementKind.Complete);
         }
     }
 }

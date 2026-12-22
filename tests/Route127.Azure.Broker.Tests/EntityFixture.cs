@@ -6,13 +6,41 @@ namespace Route127.Azure.Broker.Tests;
 /// <summary>An empty queue on a clock that the test controls, with short forms of the calls that most tests make.</summary>
 internal sealed class EntityFixture
 {
-    public EntityFixture() => Entity = new MessageEntity(
-        id: 1, "queue", EntityKind.Queue, new EntitySettings(EntityDefaults.Fill(new QueueDescription("queue"), maxMessageSizeInKilobytes: 256)),
-        new BrokerClocks(Clock, new FakeTimeProvider()), EntityTimes.GetTicks(Clock));
+    public static readonly TimeSpan LockDuration = TimeSpan.FromMinutes(1);
+
+    public EntityFixture(int maxDeliveryCount = 10, IMessageRewriter? rewriter = null)
+    {
+        Rewriter = new FakeMessageRewriter(Properties);
+        Timers = new RecordingTimers(Clock);
+        Entity = CreateQueue(Timers, rewriter ?? Rewriter, maxDeliveryCount);
+    }
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
 
+    /// <summary>The timers of the queue and of its dead-letter subqueue. Each is created when its entity first locks a message.</summary>
+    public RecordingTimers Timers { get; }
+
+    public FakeMessagePropertyReaderFactory Properties { get; } = new();
+
+    public FakeMessageRewriter Rewriter { get; }
+
     public MessageEntity Entity { get; }
+
+    public MessageEntity DeadLetterQueue => Entity.DeadLetterQueue!;
+
+    /// <summary>Creates a queue with its dead-letter subqueue, without a broker.</summary>
+    public static MessageEntity CreateQueue(TimeProvider clock, IMessageRewriter rewriter, int maxDeliveryCount = 10)
+    {
+        var description = new QueueDescription("queue") { LockDuration = LockDuration, MaxDeliveryCount = maxDeliveryCount };
+
+        return new MessageEntity(
+            id: 1, "queue", EntityKind.Queue, new EntitySettings(EntityDefaults.Fill(description, maxMessageSizeInKilobytes: 256)),
+            new BrokerClocks(clock, new FakeTimeProvider()), rewriter, EntityTimes.GetTicks(clock));
+    }
+
+    /// <summary>Changes the settings of the queue.</summary>
+    public void Update(Func<QueueDescription, QueueDescription> change) =>
+        Entity.Update(new EntitySettings(change((QueueDescription)Entity.Description)), EntityTimes.GetTicks(Clock));
 
     public long Send(string body = "body") => Send(TestMessages.CreateText(body));
 
@@ -42,6 +70,25 @@ internal sealed class EntityFixture
         return consumer;
     }
 
+    /// <summary>Receives messages in peek-lock with a consumer that is closed afterwards. The messages stay locked.</summary>
+    public OutgoingDelivery[] Lock(int max = 1, MessageEntity? entity = null)
+    {
+        var sink = new RecordingDeliverySink();
+        var consumer = (entity ?? Entity).AddConsumer(sink, new ConsumerOptions(ReceiveMode.PeekLock)).Value!;
+        consumer.UpdateCredit((uint)max, drain: false);
+        consumer.Close();
+
+        return [.. sink.Deliveries];
+    }
+
+    public BrokerErrorCode Settle(in OutgoingDelivery delivery, SettlementKind kind) => Settle(delivery, new Settlement(kind));
+
+    public BrokerErrorCode Settle(in OutgoingDelivery delivery, in Settlement settlement) => Entity.Settle(delivery.LockToken, settlement).Code;
+
+    /// <summary>Returns an application property of a message, or null when it has none with this name.</summary>
+    public PropertyValue? GetProperty(EncodedMessage message, string name) =>
+        Properties.Create(message).TryGetUser(name, out var value) ? value : null;
+
     public OutgoingDelivery[] Peek(long from = 0, int max = 100)
     {
         var destination = new OutgoingDelivery[max];
@@ -55,6 +102,13 @@ internal static class DeliveryExtensions
     public static long[] Numbers(this IEnumerable<OutgoingDelivery> deliveries) => [.. deliveries.Select(delivery => delivery.SequenceNumber)];
 
     public static long[] Numbers(this RecordingDeliverySink sink) => sink.Deliveries.Numbers();
+
+    /// <summary>Returns the first message of an entity, whatever its state.</summary>
+    public static OutgoingDelivery PeekOne(this MessageEntity entity)
+    {
+        var destination = new OutgoingDelivery[1];
+        return entity.Peek(0, sessionId: null, destination).Value == 1 ? destination[0] : throw new InvalidOperationException("The entity is empty.");
+    }
 
     /// <summary>The whole numbers from one to another, both included.</summary>
     public static long[] Range(long first, long last)

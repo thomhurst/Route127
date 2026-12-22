@@ -8,6 +8,10 @@ public class EntityLookupTests
     [Arguments("topic", EntityKind.Topic)]
     [Arguments("topic/Subscriptions/sub", EntityKind.Subscription)]
     [Arguments("/TOPIC/subscriptions/SUB", EntityKind.Subscription)]
+    [Arguments("queue/one/$DeadLetterQueue", EntityKind.DeadLetterQueue)]
+    [Arguments("/Queue/ONE/$deadletterqueue", EntityKind.DeadLetterQueue)]
+    [Arguments("topic/Subscriptions/sub/$DeadLetterQueue", EntityKind.DeadLetterQueue)]
+    [Arguments("TOPIC/subscriptions/SUB/$DEADLETTERQUEUE", EntityKind.DeadLetterQueue)]
     public async Task Path_finds_its_entity(string path, EntityKind kind)
     {
         var fixture = CreateEntities();
@@ -15,8 +19,23 @@ public class EntityLookupTests
         await Assert.That(fixture.GetEntity(path).Kind).IsEqualTo(kind);
     }
 
-    // The dead-letter paths change with https://github.com/thomhurst/Route127/issues/12 and
-    // https://github.com/thomhurst/Route127/issues/33.
+    [Test]
+    [Arguments("queue/one")]
+    [Arguments("topic/Subscriptions/sub")]
+    public async Task Dead_letter_path_finds_the_subqueue_of_its_entity(string path)
+    {
+        var fixture = CreateEntities();
+
+        var subqueue = fixture.GetEntity(path.ToUpperInvariant() + "/$deadletterqueue");
+
+        await Assert.That(subqueue).IsSameReferenceAs(((MessageEntity)fixture.GetEntity(path)).DeadLetterQueue);
+        await Assert.That(subqueue.Path).IsEqualTo(path + "/$DeadLetterQueue");
+
+        // Its counts belong to those of its parent.
+        await Assert.That(fixture.Namespace.GetRuntimeInfo(subqueue.Path)).IsNull();
+    }
+
+    // The path for transfers changes with https://github.com/thomhurst/Route127/issues/33.
     [Test]
     [Arguments("")]
     [Arguments("queue")]
@@ -25,8 +44,11 @@ public class EntityLookupTests
     [Arguments("queue/one/Subscriptions/sub")]
     [Arguments("topic/Subscriptions/other")]
     [Arguments("topic/Subscriptions")]
-    [Arguments("queue/one/$DeadLetterQueue")]
-    [Arguments("topic/Subscriptions/sub/$DeadLetterQueue")]
+    [Arguments("topic/$DeadLetterQueue")]
+    [Arguments("queue/$DeadLetterQueue")]
+    [Arguments("queue/one/Subscriptions/sub/$DeadLetterQueue")]
+    [Arguments("topic/Subscriptions/other/$DeadLetterQueue")]
+    [Arguments("queue/one/$DeadLetterQueue/$DeadLetterQueue")]
     [Arguments("queue/one/$Transfer/$DeadLetterQueue")]
     public async Task Path_without_an_entity_is_not_found(string path)
     {
@@ -56,7 +78,7 @@ public class EntityLookupTests
         var perLookup = (double)(GC.GetAllocatedBytesForCurrentThread() - before) / Lookups;
 
         // An average, for the reason given in StoreMemoryTests.
-        await Assert.That(found).IsEqualTo((Lookups + 1) * 3);
+        await Assert.That(found).IsEqualTo((Lookups + 1) * 4);
         await Assert.That(perLookup).IsLessThan(1);
 
         static int Lookup(Broker broker, int count)
@@ -67,6 +89,7 @@ public class EntityLookupTests
                 found += broker.TryGetEntity("queue/one", out _) ? 1 : 0;
                 found += broker.TryGetEntity("topic", out _) ? 1 : 0;
                 found += broker.TryGetEntity("Topic/Subscriptions/SUB", out _) ? 1 : 0;
+                found += broker.TryGetEntity("Topic/Subscriptions/SUB/$DeadLetterQueue", out _) ? 1 : 0;
             }
 
             return found;

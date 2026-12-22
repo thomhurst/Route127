@@ -74,8 +74,7 @@ public class SdkRetrievalTests
     {
         var fixture = new EntityFixture();
         fixture.SendMany(3);
-        fixture.AddConsumer(new RecordingDeliverySink(), credit: 1, ReceiveMode.PeekLock);
-        fixture.Entity.TryUnlock(1);
+        fixture.Settle(fixture.Lock().Single(), SettlementKind.Abandon);
 
         var first = fixture.Peek(max: 2);
         var second = fixture.Peek(from: 3, max: 2);
@@ -92,12 +91,10 @@ public class SdkRetrievalTests
     {
         var fixture = new EntityFixture();
         fixture.SendMany(10);
-        var sink = new RecordingDeliverySink();
-        fixture.AddConsumer(sink, credit: 10, ReceiveMode.PeekLock);
 
-        foreach (var number in sink.Numbers())
+        foreach (var delivery in fixture.Lock(max: 10))
         {
-            fixture.Entity.TryUnlock(number);
+            fixture.Settle(delivery, SettlementKind.Abandon);
         }
 
         await Assert.That(fixture.Peek(max: 10).Numbers()).IsEquivalentTo(DeliveryExtensions.Range(1, 10), CollectionOrdering.Matching);
