@@ -12,7 +12,8 @@ Request and response bodies of the management API of Azure Service Bus, copied f
 | `net-queue-*` | `BasicQueueCrudOperations(False)Async.json` |
 | `net-topic-*` | `BasicTopicCrudOperations(False,False)Async.json` |
 | `net-*-create-conflict` | `ThrowsIfEntityAlreadyExistsAsync.json` |
-| `net-delete-missing` | `ThrowsIfEntityDoesNotExistAsync.json` |
+| `net-delete-missing`, `net-*-update-missing*` | `ThrowsIfEntityDoesNotExistAsync.json` |
+| `net-queue-get-dead-letter` | `ThrowsWhenAttemptingToUseDeadLetterPathOnQueueMethodsAsync.json` |
 | `net-namespace` | `GetNamespacePropertiesAsync.json` |
 | `python-queue-2017-*`, `python-queue-list-empty` | `test_mgmt_queue_basic_v2017_04.json` |
 | `python-topic-2017-*` | `test_mgmt_topic_basic_v2017_04.json` |
