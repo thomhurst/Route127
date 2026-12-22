@@ -8,6 +8,7 @@ internal static class AmqpErrorConditions
     public const string InvalidField = "amqp:invalid-field";
     public const string IllegalState = "amqp:illegal-state";
     public const string NotImplemented = "amqp:not-implemented";
+    public const string ResourceLimitExceeded = "amqp:resource-limit-exceeded";
     public const string FrameSizeTooSmall = "amqp:frame-size-too-small";
     public const string ConnectionForced = "amqp:connection:forced";
     public const string FramingError = "amqp:connection:framing-error";

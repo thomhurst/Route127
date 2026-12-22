@@ -9,9 +9,9 @@ public class SessionTests
 {
     // Same scenario as successfulBegin in Qpid/session/BeginTest.java#L80.
     [Test]
-    [Arguments((ushort)0, uint.MaxValue, 262_143u)]
+    [Arguments((ushort)0, uint.MaxValue, 4999u)]
     [Arguments((ushort)37, 7u, 7u)]
-    [Arguments((ushort)8191, 262_143u, 262_143u)]
+    [Arguments((ushort)4999, 262_143u, 4999u)]
     public async Task Answers_begin_and_end(ushort channel, uint handleMax, uint expectedHandleMax)
     {
         var connection = await TestConnection.OpenAsync();
@@ -27,7 +27,7 @@ public class SessionTests
 
     // Same scenario as channelMax in Qpid/session/BeginTest.java#L106.
     [Test]
-    [Arguments((ushort)65_535, (ushort)8192)]
+    [Arguments((ushort)65_535, (ushort)5000)]
     [Arguments((ushort)5, (ushort)6)]
     public async Task Closes_the_connection_for_a_channel_above_the_agreed_maximum(ushort clientMax, ushort channel)
     {
@@ -195,13 +195,48 @@ public class SessionTests
     }
 
     [Test]
-    public async Task Closes_the_connection_for_a_handle_above_the_agreed_maximum()
+    [Arguments(3u, 4u)]
+    [Arguments(uint.MaxValue, 5000u)]
+    public async Task Closes_the_connection_for_a_handle_above_the_agreed_maximum(uint clientMax, uint handle)
     {
-        var connection = await TestConnection.BeginAsync(begin: Frames.Begin(handleMax: 3));
+        var connection = await TestConnection.BeginAsync(begin: Frames.Begin(handleMax: clientMax));
 
-        await connection.SendAsync(Frames.Attach(4));
+        await connection.SendAsync(Frames.Attach(handle));
 
         await connection.ExpectCloseAsync("amqp:connection:framing-error");
+    }
+
+    [Test]
+    public async Task Ends_only_the_session_that_attaches_more_links_than_the_connection_can_have()
+    {
+        // The limit is 10,000 links. Two sessions with every handle in use reach it.
+        var handlers = new List<RecordingHandler>();
+        var connection = await TestConnection.BeginAsync(session =>
+        {
+            handlers.Add(new RecordingHandler(session));
+            return handlers[^1];
+        });
+        await connection.SendAsync(Frames.Begin(1), Frames.Begin(2));
+        await connection.Received.ReadAsync(AmqpDescriptor.Begin);
+        await connection.Received.ReadAsync(AmqpDescriptor.Begin);
+        await connection.SendAsync([.. Enumerable.Range(0, 10_000).Select(i => Frames.Attach((uint)(i % 5000), channel: (ushort)(i / 5000)))]);
+
+        // A detach makes room for one link, but not for two.
+        await connection.SendAsync(Frames.Detach(0), Frames.Attach(0, channel: 2), Frames.Attach(1, channel: 2));
+        var end = await connection.Received.ReadAsync(AmqpDescriptor.End);
+        await Assert.That(end.Channel).IsEqualTo((ushort)2);
+        await Assert.That(end.Condition).IsEqualTo("amqp:resource-limit-exceeded");
+        await Assert.That(handlers[2].Links.Single().EndCalls).IsEqualTo(1);
+
+        // The link of the ended session no longer counts, and neither do those of a session that the client ends.
+        await connection.SendAsync(Frames.Attach(0), Frames.End(1), Frames.End(2), Frames.Begin(1));
+        await connection.Received.ReadAsync(AmqpDescriptor.End);
+        await connection.Received.ReadAsync(AmqpDescriptor.Begin);
+        await connection.SendAsync([.. Enumerable.Range(0, 5000).Select(i => Frames.Attach((uint)i, channel: 1))]);
+        await connection.SynchronizeAsync();
+        await Assert.That(handlers[3].Links.Count).IsEqualTo(5000);
+        await Assert.That(handlers[3].Session.IsEnded).IsFalse();
+        await Assert.That(handlers[0].Session.IsEnded).IsFalse();
     }
 
     // Same scenario as CloseSessionWithDetachTest in AMQPNetLite/ProtocolTests.cs#L674 and CloseConnectionWithEndTest in L639, where

@@ -15,8 +15,14 @@ internal sealed partial class AmqpConnection
     /// <summary>The largest frame that we accept.</summary>
     public const int MaxFrameSize = 262_144;
 
-    /// <summary>The highest channel that we accept.</summary>
-    public const ushort ChannelMax = 8191;
+    /// <summary>The highest channel that we accept. It also limits the number of sessions.</summary>
+    public const ushort ChannelMax = 4999;
+
+    /// <summary>
+    /// The most links that all sessions of a connection can have together. Enough for a request and a response link in every
+    /// session, because the .NET SDK opens a session for each sender, receiver or pair.
+    /// </summary>
+    public const int MaxLinks = 2 * (ChannelMax + 1);
 
     /// <summary>The idle timeout that we announce.</summary>
     public static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(120);
@@ -102,6 +108,9 @@ internal sealed partial class AmqpConnection
     public ConnectionInfo Info { get; }
 
     public ConnectionOutbox Outbox { get; }
+
+    /// <summary>The links of all sessions, with those that wait for the client's detach. Used only by the read loop.</summary>
+    public int LinkCount { get; set; }
 
     public async Task RunAsync(CancellationToken ct)
     {

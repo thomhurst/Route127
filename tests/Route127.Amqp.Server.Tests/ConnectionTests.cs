@@ -19,7 +19,7 @@ public class ConnectionTests
         var frame = await connection.Received.ReadAsync(AmqpDescriptor.Open);
         await Assert.That(frame.Channel).IsEqualTo((ushort)0);
         await Assert.That(frame.Size).IsLessThanOrEqualTo(512);
-        await Assert.That(DescribeOpen(frame)).IsEqualTo("32 False 262144 8191 120000 product=Test version=1.2.3");
+        await Assert.That(DescribeOpen(frame)).IsEqualTo("32 False 262144 4999 120000 product=Test version=1.2.3");
     }
 
     [Test]

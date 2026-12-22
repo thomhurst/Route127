@@ -10,7 +10,7 @@ namespace Route127.Amqp.Server;
 internal sealed class AmqpSession
 {
     /// <summary>The highest handle that we accept.</summary>
-    public const uint MaxHandle = 262_143;
+    public const uint MaxHandle = 4999;
 
     private readonly AmqpConnection _connection;
     private readonly ISessionHandler _handler;
@@ -66,6 +66,7 @@ internal sealed class AmqpSession
             return;
         }
 
+        _connection.LinkCount -= links.Count;
         foreach (var link in links.Values)
         {
             EndLink(link);
@@ -87,6 +88,13 @@ internal sealed class AmqpSession
             return;
         }
 
+        if (_connection.LinkCount >= AmqpConnection.MaxLinks)
+        {
+            // Refusing only the link would not help: its handle stays in use until the client detaches.
+            End(new AmqpErrorInfo(AmqpErrorConditions.ResourceLimitExceeded, "The connection has too many links."));
+            return;
+        }
+
         var link = _handler.OnAttach(attach);
         if (IsEnded)
         {
@@ -96,6 +104,7 @@ internal sealed class AmqpSession
         }
 
         (_links ??= []).Add(attach.Handle, link);
+        _connection.LinkCount++;
     }
 
     public void OnFlow(ReadOnlySpan<byte> body)
@@ -143,6 +152,7 @@ internal sealed class AmqpSession
         if (TryFindLink(detach.Handle, out var link))
         {
             _links!.Remove(detach.Handle);
+            _connection.LinkCount--;
             link.OnDetach(detach);
         }
     }
