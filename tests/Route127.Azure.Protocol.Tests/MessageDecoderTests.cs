@@ -1,0 +1,179 @@
+using Route127.Amqp.Tests;
+using static Route127.Azure.Protocol.Tests.TestMessage;
+
+namespace Route127.Azure.Protocol.Tests;
+
+public class MessageDecoderTests
+{
+    private const string Header = "00 53 70 c0 04 02 41 50 07";
+    private const string DeliveryAnnotations = "00 53 71 c1 05 02 a3 01 64 41";
+
+    private static readonly string[] BrokerOwned =
+    [
+        "x-opt-sequence-number", "x-opt-enqueue-sequence-number", "x-opt-enqueued-time", "x-opt-locked-until",
+        "x-opt-message-state", "x-opt-deadletter-source",
+    ];
+
+    [Test]
+    public async Task Copies_every_section_except_the_delivery_annotations()
+    {
+        var annotations = Annotations(("x-custom", "41"));
+        var properties = Properties((0, Text("id")));
+        var applicationProperties = ApplicationProperties(("color", Text("red")));
+
+        var message = Decode(
+            Wire.Bytes(Header), Wire.Bytes(DeliveryAnnotations), annotations, properties, applicationProperties,
+            Wire.Bytes(Data), Wire.Bytes(Data), Wire.Bytes(Footer)).Message;
+
+        await Assert.That(Hex(message, message.Sections.Header)).IsEqualTo(Header);
+        await Assert.That(Hex(message, message.Sections.MessageAnnotations)).IsEqualTo(Wire.Hex(annotations));
+        await Assert.That(Hex(message, message.Sections.Properties)).IsEqualTo(Wire.Hex(properties));
+        await Assert.That(Hex(message, message.Sections.ApplicationProperties)).IsEqualTo(Wire.Hex(applicationProperties));
+        await Assert.That(Hex(message, message.Sections.Body)).IsEqualTo($"{Data} {Data}");
+        await Assert.That(Hex(message, message.Sections.Footer)).IsEqualTo(Footer);
+        await Assert.That(HasNoGaps(message)).IsTrue();
+    }
+
+    [Test]
+    public async Task Puts_the_sections_in_order()
+    {
+        var properties = Properties((0, Text("id")));
+
+        // The Python SDK can put the delivery annotations last.
+        var message = Decode(Wire.Bytes(Footer), Wire.Bytes(Data), properties, Wire.Bytes(Header), Wire.Bytes(DeliveryAnnotations)).Message;
+
+        await Assert.That(Wire.Hex(message.Bytes.Span)).IsEqualTo($"{Header} {Wire.Hex(properties)} {Data} {Footer}");
+        await Assert.That(HasNoGaps(message)).IsTrue();
+    }
+
+    [Test]
+    public async Task Does_not_refer_to_the_input()
+    {
+        var payload = Join(Properties((0, Text("id"))), Wire.Bytes(Data));
+        var expected = Wire.Hex(payload);
+        MessageDecoder.TryDecode(payload, out var item, out _);
+        payload.AsSpan().Fill(0xff);
+
+        await Assert.That(Wire.Hex(item.Message.Bytes.Span)).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task Accepts_a_message_without_sections()
+    {
+        var item = Decode();
+
+        await Assert.That(item.Message.Bytes.Length).IsEqualTo(0);
+        await Assert.That(item.Options).IsEqualTo(default);
+    }
+
+    [Test]
+    public async Task Fills_the_send_options()
+    {
+        var item = Decode(
+            Wire.Bytes("00 53 70 c0 05 03 40 40 52 05"),
+            Annotations(("x-opt-partition-key", Text("pk")), ("x-opt-scheduled-enqueue-time", "83 00 00 00 00 00 00 00 01")),
+            Properties((0, Text("id")), (10, Text("session"))));
+
+        await Assert.That(item.Options.MessageId).IsEqualTo("id");
+        await Assert.That(item.Options.SessionId).IsEqualTo("session");
+        await Assert.That(item.Options.PartitionKey).IsEqualTo("pk");
+
+        // The issues for time-to-live and scheduling fill these.
+        await Assert.That(item.Options.TimeToLive).IsNull();
+        await Assert.That(item.Options.ScheduledEnqueueTime).IsNull();
+    }
+
+    [Test]
+    public async Task Keeps_an_empty_id_apart_from_a_missing_one()
+    {
+        var item = Decode(Annotations(("x-opt-partition-key", "40")), Properties((0, Text("")), (10, Text(""))));
+
+        await Assert.That(item.Options.MessageId).IsEqualTo("");
+        await Assert.That(item.Options.SessionId).IsEqualTo("");
+        await Assert.That(item.Options.PartitionKey).IsNull();
+    }
+
+    // The text forms are those of MessageId.ToString in Azure/azure-amqp.
+    [Test]
+    [Arguments("a1 02 69 64", "id")]
+    [Arguments("a3 02 69 64", "id")]
+    [Arguments("44", "0")]
+    [Arguments("53 07", "7")]
+    [Arguments("80 ff ff ff ff ff ff ff ff", "18446744073709551615")]
+    [Arguments("98 00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff", "00112233-4455-6677-8899-aabbccddeeff")]
+    [Arguments("a0 03 01 ab ff", "01ABFF")]
+    [Arguments("40", null)]
+    public async Task Gives_the_text_of_each_type_of_message_id(string encoded, string? expected)
+    {
+        var item = Decode(Properties((0, encoded)));
+
+        await Assert.That(item.Options.MessageId).IsEqualTo(expected);
+
+        // The stored id keeps its type.
+        await Assert.That(Hex(item.Message, item.Message.Sections.Properties)).Contains(encoded);
+    }
+
+    [Test]
+    public async Task Drops_the_annotations_that_the_broker_owns()
+    {
+        var kept = new[] { ("x-first", "41"), ("x-opt-partition-key", Text("pk")), ("x-opt-other", "54 05"), ("X-OPT-LOCKED-UNTIL", "42") };
+        var sent = kept.Take(2).Concat(BrokerOwned.Select(name => (name, Number(1)))).Concat(kept.Skip(2)).ToArray();
+
+        var item = Decode(Annotations(sent), Properties(), Wire.Bytes(Data));
+
+        await Assert.That(Hex(item.Message, item.Message.Sections.MessageAnnotations)).IsEqualTo(Wire.Hex(Annotations(kept)));
+        await Assert.That(item.Options.PartitionKey).IsEqualTo("pk");
+        await Assert.That(HasNoGaps(item.Message)).IsTrue();
+    }
+
+    [Test]
+    public async Task Drops_a_broker_owned_annotation_whose_key_is_a_string()
+    {
+        // "x-opt-locked-until" as a string instead of a symbol.
+        var section = Wire.Bytes(Wire.Hex(Annotations(("x-opt-locked-until", "41"))).Replace("a3 12", "a1 12", StringComparison.Ordinal));
+
+        await Assert.That(Decode(section).Message.Bytes.Length).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Keeps_large_annotations_when_others_are_dropped()
+    {
+        var large = ("x-large", Text(new string('a', 1000)));
+
+        var message = Decode(Annotations(("x-opt-sequence-number", Number(1)), large)).Message;
+
+        await Assert.That(Wire.Hex(message.Bytes.Span)).IsEqualTo(Wire.Hex(Annotations(large)));
+    }
+
+    [Test]
+    public async Task Removes_the_section_when_no_annotation_is_left()
+    {
+        var message = Decode(Annotations([.. BrokerOwned.Select(name => (name, "41"))]), Wire.Bytes(Data)).Message;
+
+        await Assert.That(message.Sections.MessageAnnotations.Length).IsEqualTo(0);
+        await Assert.That(Wire.Hex(message.Bytes.Span)).IsEqualTo(Data);
+    }
+
+    [Test]
+    [Arguments("ff", DisplayName = "No section")]
+    [Arguments("00 53 79 45", DisplayName = "An unknown section")]
+    [Arguments("00 53 75 a0 05 01", DisplayName = "A truncated body")]
+    [Arguments("00 53 70 c0 03 01 a1 00", DisplayName = "A header field of the wrong type")]
+    [Arguments("00 53 72 c1 04 02 a3 05 61", DisplayName = "Annotations with a key that is too long")]
+    [Arguments("00 53 72 c1 04 01 a3 01 61", DisplayName = "Annotations with a key but no value")]
+    [Arguments("00 53 73 c0 03 01 54 01", DisplayName = "A signed message id")]
+    [Arguments("00 53 73 c0 07 06 40 40 40 40 40 41", DisplayName = "A boolean correlation id")]
+    [Arguments("00 53 73 c0 04 01 a1 01 ff", DisplayName = "A message id that is not UTF-8")]
+    [Arguments("00 53 74 c1 06 02 a1 01 61 a1 05", DisplayName = "A truncated application property")]
+    [Arguments("00 53 74 c1 09 02 a1 01 61 73 00 00 d8 00", DisplayName = "An application property with an invalid char")]
+    public async Task Returns_an_error_for_a_message_that_cannot_be_parsed(string hex)
+    {
+        await Assert.That(GetError(Wire.Bytes(hex))).IsNotNull();
+    }
+
+    [Test]
+    public async Task Refuses_a_partition_key_that_is_not_text()
+    {
+        await Assert.That(GetError(Annotations(("x-opt-partition-key", "54 01")))).IsNotNull();
+    }
+}

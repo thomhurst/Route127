@@ -58,6 +58,12 @@ public ref struct AmqpReader
     public readonly int Consumed => _position;
 
     /// <summary>
+    /// The bytes that have not been read. For the pairs of a map, these are the encoded pairs that are left, without the
+    /// map around them.
+    /// </summary>
+    public readonly ReadOnlySpan<byte> Remaining => _buffer[_position..];
+
+    /// <summary>
     /// Returns the type of the next value. The elements of an array of described values have the type of the value inside.
     /// </summary>
     public readonly AmqpType PeekType() => FormatCode.GetAmqpType(PeekCode());

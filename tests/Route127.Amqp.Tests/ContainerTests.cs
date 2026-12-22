@@ -269,4 +269,23 @@ public class ContainerTests
         elements.EnsureEnd();
         return values;
     }
+
+    [Test]
+    public async Task The_remaining_bytes_of_a_map_are_the_pairs_that_are_left()
+    {
+        await Assert.That(GetRemaining(pairsToSkip: 0)).IsEqualTo("54 01 54 02 54 03 54 04");
+        await Assert.That(GetRemaining(pairsToSkip: 1)).IsEqualTo("54 03 54 04");
+        await Assert.That(GetRemaining(pairsToSkip: 2)).IsEqualTo("");
+
+        static string GetRemaining(int pairsToSkip)
+        {
+            var map = new AmqpReader(Wire.Bytes("c1 09 04 54 01 54 02 54 03 54 04")).ReadMap(out _);
+            for (var i = 0; i < pairsToSkip * 2; i++)
+            {
+                map.Skip();
+            }
+
+            return Wire.Hex(map.Remaining);
+        }
+    }
 }
