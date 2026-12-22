@@ -53,6 +53,23 @@ public class MessageEntityTests
         await Assert.That(fixture.Send()).IsEqualTo(1);
     }
 
+    // A message whose time has come is active at once, so it does not need a schedule.
+    [Test]
+    public async Task A_scheduled_time_that_is_not_in_the_future_changes_nothing()
+    {
+        var fixture = new EntityFixture();
+        var message = TestMessages.CreateText();
+        var now = new SendOptions { ScheduledEnqueueTime = fixture.Clock.GetUtcNow() };
+        var past = new SendOptions { ScheduledEnqueueTime = fixture.Clock.GetUtcNow().AddHours(-1) };
+
+        var single = fixture.Entity.Enqueue(message, now);
+        var batch = fixture.Entity.EnqueueBatch([new(message, past)], new long[1]);
+
+        await Assert.That(single.Error.IsSuccess).IsTrue();
+        await Assert.That(batch.IsSuccess).IsTrue();
+        await Assert.That(fixture.Peek().Numbers()).IsEquivalentTo([1L, 2L]);
+    }
+
     [Test]
     public async Task Sequence_numbers_go_on_after_the_entity_becomes_empty()
     {

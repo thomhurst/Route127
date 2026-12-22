@@ -18,12 +18,17 @@ namespace Route127.Azure;
 internal sealed partial class EmulatorServer : IAsyncDisposable
 {
     private readonly WebApplication _app;
+    private readonly ILogger _logger;
     private readonly Lock _stopLock = new();
     private Task? _stopTask;
 
-    private EmulatorServer(WebApplication app, ConfiguredBroker configured, ReadinessState readiness, int amqpPort, int httpPort)
+    private EmulatorServer(
+        WebApplication app, AmqpConnectionHandler amqp, ConfiguredBroker configured, ReadinessState readiness, ILogger logger,
+        int amqpPort, int httpPort)
     {
         _app = app;
+        Amqp = amqp;
+        _logger = logger;
         Broker = configured.Broker;
         NamespaceName = configured.NamespaceName;
         Logging = configured.Logging;
@@ -54,6 +59,9 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
     /// <summary>The services of the host, for tests.</summary>
     internal IServiceProvider Services => _app.Services;
 
+    /// <summary>Runs the AMQP connections. Visible for tests.</summary>
+    internal AmqpConnectionHandler Amqp { get; }
+
     /// <summary>
     /// Creates the entities of the configuration, starts a server and returns it when it is ready. Throws, and releases both
     /// ports, when it cannot start.
@@ -72,6 +80,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         var loggerFactory = options.LoggerFactory ?? NullLoggerFactory.Instance;
         // First, so that no client can connect before all entities exist.
         var configured = await ConfigLoader.LoadAsync(options, loggerFactory, cancellationToken).ConfigureAwait(false);
+        var amqp = new AmqpConnectionHandler(configured.Broker, TimeProvider.System, loggerFactory);
         var readiness = new ReadinessState();
         ListenOptions? amqpListener = null;
         ListenOptions? httpListener = null;
@@ -88,7 +97,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
             Listen(kestrel, options.ListenAddress, options.AmqpPort, listener =>
             {
                 amqpListener = listener;
-                listener.UseConnectionHandler<AmqpConnectionHandler>();
+                listener.Run(amqp.RunAsync);
             });
 
             Listen(kestrel, options.ListenAddress, options.HttpPort, listener =>
@@ -117,8 +126,9 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
             var amqpPort = amqpListener!.IPEndPoint!.Port;
             var httpPort = httpListener!.IPEndPoint!.Port;
 
-            LogListening(loggerFactory.CreateLogger<EmulatorServer>(), amqpPort, httpPort);
-            return new EmulatorServer(app, configured, readiness, amqpPort, httpPort);
+            var logger = loggerFactory.CreateLogger<EmulatorServer>();
+            LogListening(logger, amqpPort, httpPort);
+            return new EmulatorServer(app, amqp, configured, readiness, logger, amqpPort, httpPort);
         }
         catch
         {
@@ -129,8 +139,8 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
 
     /// <summary>
     /// Reports 503, stops the listeners and closes all connections. Connections get half of <paramref name="limit"/> to
-    /// finish and are then aborted, so that aborting them also fits in the limit. Later calls return the first call's
-    /// task and ignore their own limit.
+    /// finish and are then aborted, so that aborting them also fits in the limit. That logs a warning, unless
+    /// <paramref name="limit"/> is zero. Later calls return the first call's task and ignore their own limit.
     /// </summary>
     public Task StopAsync(TimeSpan limit)
     {
@@ -150,7 +160,19 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         try
         {
             using var graceful = new CancellationTokenSource(limit / 2);
-            await _app.StopAsync(graceful.Token).ConfigureAwait(false);
+            try
+            {
+                await _app.StopAsync(graceful.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (graceful.IsCancellationRequested)
+            {
+                // Reported below. The host does not always throw when the time is over.
+            }
+
+            if (graceful.IsCancellationRequested && limit > TimeSpan.Zero)
+            {
+                LogAborted(_logger, (limit / 2).TotalMilliseconds);
+            }
         }
         finally
         {
@@ -173,4 +195,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
 
     [LoggerMessage(EventId = 2, Level = LogLevel.Information, Message = "Listening for AMQP on port {AmqpPort} and HTTP on port {HttpPort}.")]
     private static partial void LogListening(ILogger logger, int amqpPort, int httpPort);
+
+    [LoggerMessage(EventId = 7, Level = LogLevel.Warning, Message = "Some connections did not close within {Milliseconds} ms after the server was asked to stop, so they were aborted.")]
+    private static partial void LogAborted(ILogger logger, double milliseconds);
 }

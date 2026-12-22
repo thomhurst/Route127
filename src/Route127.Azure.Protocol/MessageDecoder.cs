@@ -53,7 +53,7 @@ internal static class MessageDecoder
             headerTimeToLive = AmqpMessageHeader.Decode(layout.Header.Slice(payload)).TimeToLive;
         }
 
-        var annotations = FilterAnnotations(layout.MessageAnnotations.Slice(payload), out var annotationCount, out var partitionKey);
+        var annotations = FilterAnnotations(layout.MessageAnnotations.Slice(payload), out var annotationCount, out var partitionKey, out var scheduledTime);
 
         string? messageId = null;
         var messageIdLength = 0;
@@ -94,6 +94,7 @@ internal static class MessageDecoder
                 SessionId = sessionId,
                 PartitionKey = partitionKey,
                 TimeToLive = GetTimeToLive(headerTimeToLive, creationTime, absoluteExpiryTime),
+                ScheduledEnqueueTime = scheduledTime,
             });
         return default;
     }
@@ -131,10 +132,12 @@ internal static class MessageDecoder
     /// Returns the message annotations without those of the broker. This is the original section when there is nothing to
     /// drop, and empty when nothing is left.
     /// </summary>
-    private static ReadOnlySpan<byte> FilterAnnotations(ReadOnlySpan<byte> section, out int kept, out string? partitionKey)
+    private static ReadOnlySpan<byte> FilterAnnotations(
+        ReadOnlySpan<byte> section, out int kept, out string? partitionKey, out DateTimeOffset? scheduledTime)
     {
         kept = 0;
         partitionKey = null;
+        scheduledTime = null;
         if (section.IsEmpty)
         {
             return section;
@@ -155,6 +158,11 @@ internal static class MessageDecoder
             {
                 var value = new AmqpReader(annotations.Value);
                 partitionKey = value.TryReadNull() ? null : value.ReadString();
+            }
+            else if (scheduledTime is null && annotations.KeyEquals(MessageAnnotationNames.ScheduledEnqueueTime))
+            {
+                var value = new AmqpReader(annotations.Value);
+                scheduledTime = value.TryReadNull() ? null : AmqpTimestamp.ToDateTime(value.ReadTimestamp());
             }
         }
 

@@ -102,7 +102,7 @@ dotnet run --project bench/Footprint -c Release -- measure --image route127-azur
 
 `-rss` is `VmRSS` of the process. `-cgroup` is `memory.current` of its cgroup. A value that needs a feature the server lacks is `null`, and its note names the reason. Any other error ends the run.
 
-Start time is measured to `/health` because the server does not speak AMQP yet. The parameter `ready` in the result says which was used.
+Start time is measured to `/health`. The parameter `ready` in the result says which was used.
 
 ## Results
 

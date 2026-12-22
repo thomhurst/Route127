@@ -79,7 +79,7 @@ SOFTWARE.
 
 ### Azure SDK for .NET (`Azure/azure-sdk-for-net`)
 
-Test cases in `tests/Route127.Azure.Broker.Tests` and `tests/Route127.Azure.Filters.Tests`.
+Test cases in `tests/Route127.Azure.Broker.Tests`, `tests/Route127.Azure.Conformance` and `tests/Route127.Azure.Filters.Tests`.
 
 ```text
 The MIT License (MIT)
@@ -163,7 +163,7 @@ SOFTWARE.
 
 ### Azure SDK for Go (`Azure/azure-sdk-for-go`)
 
-Test cases in `tests/Route127.Azure.Broker.Tests`.
+Test cases in `tests/Route127.Azure.Broker.Tests` and `tests/Route127.Azure.Conformance`.
 
 ```text
 The MIT License (MIT)

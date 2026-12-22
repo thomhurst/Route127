@@ -121,7 +121,7 @@ public class CbsNodeTests
     [Arguments("amqps://localhost/$cbs")]
     public async Task Resolver_finds_the_node_by_the_last_part_of_the_address(string address)
     {
-        var client = TestClient.For(new ServiceBusLinkResolver(_clock, _logger));
+        var client = TestClient.For(new ServiceBusLinkResolver(new FakeBroker(), _clock, _logger));
         var sender = client.OpenSender(_session, address: address);
         var receiver = client.OpenReceiver(_session, address: "$cbs");
 
@@ -132,13 +132,12 @@ public class CbsNodeTests
 
     [Test]
     [Arguments("queue.1")]
-    [Arguments("queue.1/$management")]
     [Arguments("$cbs/queue.1")]
     [Arguments("$cbsx")]
     [Arguments(null)]
     public async Task Resolver_refuses_other_addresses(string? address)
     {
-        var client = TestClient.For(new ServiceBusLinkResolver(_clock, _logger));
+        var client = TestClient.For(new ServiceBusLinkResolver(new FakeBroker(), _clock, _logger));
 
         var result = client.Attach(_session, new FakeAmqpLink(), "link", LinkDirection.Incoming, address);
 
@@ -149,7 +148,7 @@ public class CbsNodeTests
     public async Task Resolver_can_get_further_nodes()
     {
         var expected = new LinkAttachResult { Incoming = new RecordingIncomingLink() };
-        var client = TestClient.For(new ServiceBusLinkResolver(_clock, _logger, [new OtherNode("a", new()), new OtherNode("b", expected)]));
+        var client = TestClient.For(new ServiceBusLinkResolver(new FakeBroker(), _clock, _logger, [new OtherNode("a", new()), new OtherNode("b", expected)]));
 
         var result = client.Attach(_session, new FakeAmqpLink(), "link", LinkDirection.Incoming, "b");
 
@@ -399,15 +398,16 @@ public class CbsNodeTests
     }
 
     [Test]
-    public async Task Tokens_disappear_with_their_connection_although_a_timer_waits_for_their_expiry()
+    public async Task Tokens_and_their_timer_end_with_the_connection()
     {
-        var tokens = SendOnNewConnection();
+        Send(Request());
+        var tokens = Tokens;
+        await Assert.That(_node.ConnectionCount).IsEqualTo(1);
 
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
+        _node.OnConnectionEnded(_client.Connection);
 
-        await Assert.That(tokens.IsAlive).IsFalse();
+        await Assert.That(_node.ConnectionCount).IsEqualTo(0);
+        await Assert.That(tokens.Count).IsEqualTo(0);
         _clock.Advance(TimeSpan.FromDays(1));
         await Assert.That(_logger.Entries).IsEmpty();
     }
@@ -415,7 +415,7 @@ public class CbsNodeTests
     [Test]
     public async Task Token_is_never_logged()
     {
-        var client = TestClient.For(new ServiceBusLinkResolver(_clock, _logger));
+        var client = TestClient.For(new ServiceBusLinkResolver(new FakeBroker(), _clock, _logger));
         var sender = client.OpenSender(_session);
         sender.Send(Request());
         client.OpenReceiver(_session, credit: 2000);
@@ -496,19 +496,6 @@ public class CbsNodeTests
         sender.Endpoint.OnDetached();
         receiver.Endpoint.OnDetached();
         return new WeakReference(receiver.Endpoint);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private WeakReference SendOnNewConnection()
-    {
-        var client = new TestClient(context => _node.TryAttach(context, CancellationToken.None, out var result) ? result.Result : null!);
-        var session = new object();
-        var sender = client.OpenSender(session);
-        var receiver = client.OpenReceiver(session);
-        sender.Send(Request());
-        sender.Endpoint.OnDetached();
-        receiver.Endpoint.OnDetached();
-        return new WeakReference(_node.GetTokens(client.Connection));
     }
 
     private sealed class OtherNode(string address, LinkAttachResult answer) : ILinkNode

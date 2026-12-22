@@ -163,7 +163,7 @@ expect_clean_stop "docker stop without a connection"
 start -p 127.0.0.1::5300
 wait_healthy
 exec 3<>"/dev/tcp/127.0.0.1/$(host_port 5672)"
-# The server closes an AMQP connection at once for now, so an idle HTTP connection covers one that it keeps open.
+# An AMQP client that has only connected, and an idle HTTP connection.
 exec 4<>"/dev/tcp/127.0.0.1/$(host_port 5300)"
 printf 'GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n' >&4
 IFS= read -r -t 5 status_line <&4 || fail "no reply on the idle HTTP connection"

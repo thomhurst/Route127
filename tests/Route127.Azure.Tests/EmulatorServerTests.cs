@@ -79,8 +79,7 @@ public class EmulatorServerTests
     [Test]
     public async Task Connection_over_the_limit_of_a_listener_is_closed()
     {
-        using var loggerFactory = new RecordingLoggerFactory();
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { MaxConnectionsPerListener = 1, LoggerFactory = loggerFactory });
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { MaxConnectionsPerListener = 1 });
         using var first = await ConnectAsync(server.HttpPort);
 
         // A finished request shows that the server has accepted the connection. HTTP/1.1 then keeps it open.
@@ -94,9 +93,7 @@ public class EmulatorServerTests
         await first.GetStream().WriteAsync("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"u8.ToArray());
         await ReadUntilAsync(first.GetStream(), HealthyBody);
         using var amqp = await ConnectAsync(server.AmqpPort);
-        await AssertClosedAsync(amqp);
-        await Assert.That(loggerFactory.Entries.Any(entry =>
-            entry.StartsWith("Debug Route127.Azure.AmqpConnectionHandler Closed connection", StringComparison.Ordinal))).IsTrue();
+        await ExchangeAmqpHeadersAsync(amqp);
     }
 
     [Test]
@@ -186,17 +183,44 @@ public class EmulatorServerTests
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
     }
 
+    // A connection that only exchanged headers has nothing to finish, so the stop does not wait for the limit.
     [Test]
-    public async Task Amqp_connection_is_closed_without_a_reply_and_logged()
+    public async Task Stop_closes_an_idle_AMQP_connection_without_a_warning()
     {
         using var loggerFactory = new RecordingLoggerFactory();
         await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
-
         using var client = await ConnectAsync(server.AmqpPort);
-        await AssertClosedAsync(client);
+        await ExchangeAmqpHeadersAsync(client);
 
-        await Assert.That(loggerFactory.Entries.Any(entry =>
-            entry.StartsWith("Debug Route127.Azure.AmqpConnectionHandler Closed connection", StringComparison.Ordinal))).IsTrue();
+        await server.StopAsync(HangLimit);
+
+        // The server had offered its SASL mechanisms.
+        using var hang = new CancellationTokenSource(HangLimit);
+        await client.GetStream().CopyToAsync(Stream.Null, hang.Token);
+        await Assert.That(loggerFactory.Entries.Where(entry => entry.StartsWith("Warning", StringComparison.Ordinal))).IsEmpty();
+    }
+
+    [Test]
+    public async Task Stop_that_reaches_its_limit_logs_a_warning()
+    {
+        using var loggerFactory = new RecordingLoggerFactory();
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+        using var client = await ConnectAsync(server.AmqpPort);
+
+        // Opens a connection and then never answers the close of the server.
+        await client.GetStream().WriteAsync((byte[])
+        [
+            .. "AMQP"u8, 3, 1, 0, 0,
+            0, 0, 0, 25, 2, 1, 0, 0, 0x00, 0x53, 0x41, 0xc0, 12, 1, 0xa3, 9, .. "ANONYMOUS"u8,
+            .. "AMQP"u8, 0, 1, 0, 0,
+            0, 0, 0, 17, 2, 0, 0, 0, 0x00, 0x53, 0x10, 0xc0, 4, 1, 0xa1, 1, (byte)'c',
+        ]);
+        await ReadUntilAsync(client.GetStream(), "Route127.Azure");
+
+        await server.StopAsync(TimeSpan.FromMilliseconds(200)).WaitAsync(HangLimit);
+
+        await Assert.That(loggerFactory.Entries).Contains(
+            "Warning Route127.Azure.EmulatorServer Some connections did not close within 100 ms after the server was asked to stop, so they were aborted.");
     }
 
     [Test]
@@ -236,7 +260,7 @@ public class EmulatorServerTests
         {
             await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
             using var client = await ConnectAsync(server.AmqpPort);
-            await AssertClosedAsync(client);
+            await ExchangeAmqpHeadersAsync(client);
             await server.StopAsync(StopLimit);
         }
         finally
@@ -283,6 +307,19 @@ public class EmulatorServerTests
         }
 
         await Assert.That(received).IsEqualTo(0);
+    }
+
+    /// <summary>Checks that the AMQP engine runs the connection: it answers a SASL header with its own.</summary>
+    private static async Task ExchangeAmqpHeadersAsync(TcpClient client)
+    {
+        using var hang = new CancellationTokenSource(HangLimit);
+        byte[] header = [.. "AMQP"u8, 3, 1, 0, 0];
+        var answer = new byte[header.Length];
+
+        await client.GetStream().WriteAsync(header, hang.Token);
+        await client.GetStream().ReadExactlyAsync(answer, hang.Token);
+
+        await Assert.That(answer).IsEquivalentTo(header);
     }
 
     private static async Task ReadUntilAsync(NetworkStream stream, string expected)

@@ -2,7 +2,7 @@
 
 Small test programs that use the official Azure Service Bus SDKs of other languages against an emulator. All languages run the scenarios in [scenarios.md](scenarios.md). You need only Docker and Bash.
 
-The Java SDK is different: [java](java/README.md) builds and runs Microsoft's own tests.
+The Java SDK is different: [java](java/README.md) builds and runs Microsoft's own tests, and has a smoke test that CI runs on every pull request.
 
 ## Run
 

@@ -1,31 +1,54 @@
 using Microsoft.Extensions.Logging;
 using Route127.Amqp.Server;
+using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Cbs;
-using Route127.Azure.Protocol.Errors;
 
 namespace Route127.Azure.Protocol;
 
 /// <summary>Connects each link to the node that its address names.</summary>
 public sealed class ServiceBusLinkResolver : ILinkEndpointResolver
 {
+    private const string ManagementSuffix = "/$management";
+
+    private readonly CbsNode _cbs;
     private readonly ILinkNode[] _nodes;
 
     /// <summary>Creates a resolver for the links of one server.</summary>
-    /// <param name="connectionClock">The clock for the expiry of tokens. Never the broker clock.</param>
-    /// <param name="loggerFactory">Creates the loggers. They never receive a token.</param>
-    public ServiceBusLinkResolver(TimeProvider connectionClock, ILoggerFactory loggerFactory)
-        : this(connectionClock, loggerFactory, [])
+    /// <param name="broker">Holds the entities.</param>
+    /// <param name="connectionClock">The clock for the expiry of tokens and the times in errors. Never the broker clock.</param>
+    /// <param name="loggerFactory">Creates the loggers. They never receive a token or the content of a message.</param>
+    public ServiceBusLinkResolver(IBroker broker, TimeProvider connectionClock, ILoggerFactory loggerFactory)
+        : this(broker, connectionClock, loggerFactory, [])
     {
     }
 
-    /// <summary>Creates a resolver with further nodes, which are asked in their order.</summary>
-    internal ServiceBusLinkResolver(TimeProvider connectionClock, ILoggerFactory loggerFactory, ReadOnlySpan<ILinkNode> furtherNodes)
+    /// <summary>Creates a resolver with further nodes, which are asked in their order and before the entities.</summary>
+    internal ServiceBusLinkResolver(
+        IBroker broker, TimeProvider connectionClock, ILoggerFactory loggerFactory, ReadOnlySpan<ILinkNode> furtherNodes)
     {
+        ArgumentNullException.ThrowIfNull(broker);
         ArgumentNullException.ThrowIfNull(connectionClock);
         ArgumentNullException.ThrowIfNull(loggerFactory);
 
-        _nodes = [new CbsNode(connectionClock, loggerFactory.CreateLogger<CbsNode>()), .. furtherNodes];
+        _cbs = new CbsNode(connectionClock, loggerFactory.CreateLogger<CbsNode>());
+        _nodes =
+        [
+            _cbs,
+            .. furtherNodes,
+
+            // https://github.com/thomhurst/Route127/issues/18
+            new UnsupportedNode(IsManagement, "Links to $management are not supported yet.", connectionClock),
+
+            // https://github.com/thomhurst/Route127/issues/35
+            new UnsupportedNode(static context => context.IsCoordinator, "Transactions are not supported yet.", connectionClock),
+
+            // The last one, because it answers every address.
+            new EntityLinkResolver(broker, connectionClock, loggerFactory.CreateLogger<EntityLinkResolver>()),
+        ];
     }
+
+    /// <summary>The number of connections that have sent a token and not ended, for tests.</summary>
+    internal int ConnectionCount => _cbs.ConnectionCount;
 
     /// <inheritdoc/>
     public ValueTask<LinkAttachResult> AttachAsync(AttachContext context, CancellationToken ct)
@@ -40,9 +63,21 @@ public sealed class ServiceBusLinkResolver : ILinkEndpointResolver
             }
         }
 
-        return new(new LinkAttachResult
-        {
-            Refusal = new AmqpErrorInfo(ErrorConditions.NotFound, "No node has the address of the link."),
-        });
+        throw new InvalidOperationException("The last node answers every address.");
     }
+
+    /// <summary>
+    /// Releases what belongs to a connection and not to one of its links. The host calls it once, after
+    /// <see cref="IAmqpConnectionHost.RunAsync"/> has completed.
+    /// </summary>
+    /// <param name="connection">The object that the host passed to the engine.</param>
+    public void OnConnectionEnded(ConnectionInfo connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        _cbs.OnConnectionEnded(connection);
+    }
+
+    private static bool IsManagement(AttachContext context) =>
+        context.Address is { } address && LinkAddress.GetPath(address).EndsWith(ManagementSuffix, StringComparison.OrdinalIgnoreCase);
 }

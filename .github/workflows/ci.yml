@@ -143,7 +143,11 @@ jobs:
 
   conformance:
     if: github.event.pull_request.draft == false
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -159,6 +163,9 @@ jobs:
 
       - name: Run the conformance tests
         run: dotnet run --project tests/Route127.Azure.Conformance -c Release
+
+      - name: Run the Java smoke test
+        run: tests/interop/java/smoke/run.sh route127-azure:local
 
   ci-passed:
     # The only check that the ruleset on main requires, so auto-merge merges as soon as it passes.

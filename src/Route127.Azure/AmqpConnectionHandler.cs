@@ -1,18 +1,45 @@
 using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.Extensions.Logging;
+using Route127.Amqp.Server;
+using Route127.Azure.Broker;
+using Route127.Azure.Protocol;
 
 namespace Route127.Azure;
 
-/// <summary>Receives AMQP connections. It closes each one, because it does not run the AMQP engine yet.</summary>
-internal sealed partial class AmqpConnectionHandler(ILogger<AmqpConnectionHandler> logger) : ConnectionHandler
+/// <summary>Runs the AMQP connections of one server.</summary>
+internal sealed class AmqpConnectionHandler
 {
-    // Kestrel closes the connection when this method returns.
-    public override Task OnConnectedAsync(ConnectionContext connection)
+    private readonly AmqpConnectionHost _engine;
+
+    /// <summary>Creates the AMQP engine and connects it to a broker.</summary>
+    /// <param name="broker">Holds the entities that clients can use.</param>
+    /// <param name="connectionClock">The connection clock. Never the broker clock.</param>
+    /// <param name="loggerFactory">Creates the loggers.</param>
+    public AmqpConnectionHandler(IBroker broker, TimeProvider connectionClock, ILoggerFactory loggerFactory)
     {
-        LogConnectionClosed(connection.ConnectionId);
-        return Task.CompletedTask;
+        Resolver = new ServiceBusLinkResolver(broker, connectionClock, loggerFactory);
+        var version = typeof(AmqpConnectionHandler).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+        _engine = new AmqpConnectionHost(
+            new AmqpServerIdentity("Route127.Azure", version), Resolver, connectionClock, loggerFactory.CreateLogger<AmqpConnectionHost>());
     }
 
-    [LoggerMessage(EventId = 1, Level = LogLevel.Debug, Message = "Closed connection {ConnectionId}: AMQP is not implemented yet.")]
-    private partial void LogConnectionClosed(string connectionId);
+    /// <summary>Connects the links to the broker.</summary>
+    internal ServiceBusLinkResolver Resolver { get; }
+
+    /// <summary>Runs one connection. Kestrel closes it when the task ends.</summary>
+    public async Task RunAsync(ConnectionContext connection)
+    {
+        // Kestrel requests this when the server stops. The engine then tells the client why the connection closes.
+        var closeRequested = connection.Features.Get<IConnectionLifetimeNotificationFeature>()?.ConnectionClosedRequested ?? CancellationToken.None;
+        var info = new ConnectionInfo(connection.ConnectionId, connection.RemoteEndPoint?.ToString(), IsTls: false, IsWebSocket: false);
+        try
+        {
+            await _engine.RunAsync(connection.Transport, info, closeRequested).ConfigureAwait(false);
+        }
+        finally
+        {
+            Resolver.OnConnectionEnded(info);
+        }
+    }
 }

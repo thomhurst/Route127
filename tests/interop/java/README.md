@@ -39,6 +39,14 @@ The JUnit XML and the Java log are written to `/results`. The exit code is the s
 
 Skipped tests do not count as run. The minimum is 256, which is every case that can run. The eight classes report 261 cases, and upstream has disabled 5 of them. `test.sh` checks that the minimum matches the suite.
 
+## Smoke test
+
+[`smoke`](smoke) is a small program of our own, apart from the suite. It sends, receives, completes, abandons and dead-letters messages with the published Java SDK, and checks what arrives. CI runs it against each image:
+
+```bash
+tests/interop/java/smoke/run.sh route127-azure:local
+```
+
 ## Overlay
 
 `no-recording-proxy.patch` is the only change to the upstream source. `IntegrationTestBase` extends `TestProxyTestBase`, which starts an HTTP recording proxy in `RECORD` mode. The data-plane tests never use it. The patch changes the superclass to `TestBase` and changes the matching import. The image build fails when the patch does not apply.

@@ -21,6 +21,18 @@ public static class Topologies
         Queues = [new("queue") { LockDuration = TimeSpan.FromSeconds(10) }],
     };
 
+    /// <summary>One queue for a test that must see a lock expire and whose messages are settled at once.</summary>
+    public static Topology MinimalLockQueue { get; } = new()
+    {
+        Queues = [new("queue") { LockDuration = TimeSpan.FromSeconds(5) }],
+    };
+
+    /// <summary>One queue that requires sessions.</summary>
+    public static Topology SessionQueue { get; } = new()
+    {
+        Queues = [new("queue") { RequiresSession = true }],
+    };
+
     internal static IReadOnlyList<Topology> All { get; } =
     [
         .. typeof(Topologies)

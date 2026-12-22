@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Runs the Java smoke test against a Route127 image, with the default Config.json. Usage: run.sh [image]
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+image=${1:-route127-azure:local}
+name=route127-java-smoke-$$
+
+cleanup() {
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  docker network rm "$name" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+docker build -f smoke/Dockerfile -t route127-java-smoke .
+docker network create "$name" >/dev/null
+docker run -d --name "$name" --network "$name" "$image" >/dev/null
+
+for ((i = 0; i < 300; i++)); do
+  [[ $(docker inspect -f '{{.State.Health.Status}}' "$name") != healthy ]] || break
+  sleep 0.1
+done
+
+# SAS_KEY_VALUE is literal text, not a secret.
+if ! docker run --rm --network "$name" route127-java-smoke \
+  "Endpoint=sb://$name:5672;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;" queue.1; then
+  echo "FAILED. The log of the server:" >&2
+  docker logs "$name" >&2
+  exit 1
+fi
