@@ -4,7 +4,6 @@
 
 # Route127
 
-[![CI](https://github.com/thomhurst/Route127/actions/workflows/ci.yml/badge.svg)](https://github.com/thomhurst/Route127/actions/workflows/ci.yml)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 
 Lightweight, in-memory service bus emulators for development and testing.
