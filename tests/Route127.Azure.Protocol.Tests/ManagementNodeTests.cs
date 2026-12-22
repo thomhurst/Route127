@@ -115,7 +115,8 @@ public class ManagementNodeTests
         await AssertFailure(receiver.Responses.Single(), 410, "com.microsoft:session-lock-lost", "The session lock has expired.");
     }
 
-    // OutgoingEntityLink gives the same error, because the result must not depend on the way to settle.
+    // OutgoingEntityLink gives the same error, because the result must not depend on the way to settle. A message with so many
+    // properties also has a header that is too large, so clients can receive it only from the dead-letter subqueue.
     [Test]
     public async Task Too_many_changed_properties_are_refused_and_the_message_keeps_its_lock()
     {
@@ -123,11 +124,12 @@ public class ManagementNodeTests
         var broker = new Broker.Broker(new BrokerClocks(clock, clock), new MessageRewriter());
         broker.Namespace.CreateQueue(new QueueDescription("orders"));
         broker.TryGetEntity("orders", out var queue);
+        broker.TryGetEntity(DeadLetterPath, out var deadLetterQueue);
         var full = ManyPairs(AmqpDescriptor.ApplicationProperties, MessageLimits.MaxApplicationProperties);
         queue!.Enqueue(Decode(full, Wire.Bytes(Data)).Message, default);
         var sink = new RecordingDeliverySink();
-        queue.AddConsumer(sink, new ConsumerOptions(ReceiveMode.PeekLock)).Value!.UpdateCredit(10, drain: false);
-        var fixture = new ManagementFixture(broker, "orders");
+        deadLetterQueue!.AddConsumer(sink, new ConsumerOptions(ReceiveMode.PeekLock)).Value!.UpdateCredit(10, drain: false);
+        var fixture = new ManagementFixture(broker, DeadLetterPath);
         var lockTokens = ("lock-tokens", Guids(sink.Deliveries.Single().LockToken));
         var changes = Map([.. Enumerable.Range(0, 1000).Select(i => ($"new-{i}", "41"))]);
 
