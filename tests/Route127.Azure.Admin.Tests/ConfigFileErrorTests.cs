@@ -265,6 +265,21 @@ public class ConfigFileErrorTests
     }
 
     [Test]
+    public async Task Long_property_names_that_differ_only_at_the_end_have_their_own_errors()
+    {
+        var start = $"a {new string('b', 200)}";
+        var result = ConfigFileReader.Read(Config.FileWithRule(
+            $$$"""
+            "FilterType": "Correlation", "CorrelationFilter": {"Properties": {"{{{start}}}1": null, "{{{start}}}2": null}}
+            """));
+
+        await Assert.That(result.Errors.Select(error => error.Path)).IsEquivalentTo([
+            $"{Rule}.Properties.CorrelationFilter.Properties['{start}1']",
+            $"{Rule}.Properties.CorrelationFilter.Properties['{start}2']",
+        ]);
+    }
+
+    [Test]
     public async Task Half_of_a_surrogate_pair_in_the_text_is_not_an_exception()
     {
         var file = await Config.ReadValid(Config.File(Config.Queue("\ud800")));

@@ -8,12 +8,12 @@ internal static class ConfigText
 {
     private const int MaxLength = 100;
 
-    /// <summary>Returns the path of a property.</summary>
+    /// <summary>Returns the path of a property. The name is never shortened, so that two properties never have the same path.</summary>
     public static string Append(string path, string name) =>
         IsSimple(name) ? $"{path}.{name}" : $"{path}['{Escape(name).Replace("'", "\\'", StringComparison.Ordinal)}']";
 
     /// <summary>Returns a string as JSON, shortened when it is long.</summary>
-    public static string Quote(string value) => $"\"{Escape(value)}\"";
+    public static string Quote(string value) => $"\"{Escape(Shorten(value))}\"";
 
     /// <summary>Returns a value as JSON, shortened when it is long. Only names the type of an object or array.</summary>
     public static string Describe(JsonElement value) => value.ValueKind switch
@@ -23,7 +23,7 @@ internal static class ConfigText
         _ => Shorten(value.GetRawText()),
     };
 
-    private static string Escape(string value) => JavaScriptEncoder.UnsafeRelaxedJsonEscaping.Encode(Shorten(value));
+    private static string Escape(string value) => JavaScriptEncoder.UnsafeRelaxedJsonEscaping.Encode(value);
 
     private static string Shorten(string value)
     {
