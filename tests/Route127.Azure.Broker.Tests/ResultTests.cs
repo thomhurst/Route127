@@ -37,6 +37,27 @@ public class ResultTests
     }
 
     [Test]
+    public async Task Result_without_error_and_value_is_an_internal_error()
+    {
+        BrokerResult<string>[] results = [default, new(default, null)];
+
+        foreach (var result in results)
+        {
+            await Assert.That(result.IsSuccess).IsFalse();
+            await Assert.That(result.Error.Code).IsEqualTo(BrokerErrorCode.InternalError);
+        }
+    }
+
+    [Test]
+    public async Task Default_of_a_value_type_is_a_successful_value()
+    {
+        var result = default(BrokerResult<int>);
+
+        await Assert.That(result.IsSuccess).IsTrue();
+        await Assert.That(result.Error.Code).IsEqualTo(BrokerErrorCode.None);
+    }
+
+    [Test]
     public async Task Successful_session_state_tells_null_from_empty()
     {
         var none = new SessionStateResult(default, null);

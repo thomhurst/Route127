@@ -84,6 +84,10 @@ public readonly record struct BrokerError(BrokerErrorCode Code, string? Detail =
 }
 
 /// <summary>The result of an operation that returns a value.</summary>
+/// <remarks>
+/// A result with neither an error nor a value, such as the default value for a reference type, was never set. It is a
+/// failure with <see cref="BrokerErrorCode.InternalError"/>. For a value type, the default value is a successful zero.
+/// </remarks>
 /// <typeparam name="T">
 /// The type of the value. It cannot be nullable, because a successful result always has a value. An operation for which
 /// null is a successful answer has its own result type, such as <see cref="SessionStateResult"/>.
@@ -93,6 +97,15 @@ public readonly record struct BrokerError(BrokerErrorCode Code, string? Detail =
 public readonly record struct BrokerResult<T>(BrokerError Error, T? Value)
     where T : notnull
 {
+    /// <summary>The reason of a failure, or the default value for success.</summary>
+    public BrokerError Error
+    {
+        get => field.IsSuccess && Value is null
+            ? new BrokerError(BrokerErrorCode.InternalError, "The operation returned neither a value nor an error.")
+            : field;
+        init;
+    } = Error;
+
     /// <summary>Whether the operation succeeded, so that <see cref="Value"/> can be used.</summary>
     [MemberNotNullWhen(true, nameof(Value))]
     public bool IsSuccess => Error.IsSuccess;

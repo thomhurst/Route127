@@ -45,7 +45,8 @@ public enum EntityKind : byte
 /// <remarks>
 /// Every member is thread-safe, synchronous and short, and takes the entity lock itself. Do not call a member while
 /// holding an entity lock or a connection outbox lock, or from <see cref="IDeliverySink.TryDeliver"/> or
-/// <see cref="IDeliverySink.OnDrained"/>. A member can deliver messages to any consumer of the entity before it returns.
+/// <see cref="IDeliverySink.OnDrained"/>. Before it returns, a member can call those two methods on the sink of any
+/// consumer of the entity, while it holds the entity lock. A sink therefore only appends to its outbox.
 /// An operation that this kind of entity does not have returns <see cref="BrokerErrorCode.NotAllowed"/> or
 /// <see cref="BrokerErrorCode.NotSupported"/>. With a transaction, an operation takes effect when the transaction commits.
 /// </remarks>

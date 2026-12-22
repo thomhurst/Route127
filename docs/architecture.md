@@ -57,6 +57,8 @@ Libraries keep no mutable static state, so several brokers can run in one proces
 
 `ArchitectureTests` in `tests/Shared` checks the clock, process access and static field rules. It runs in every test project, against the assembly that the project tests, so a new project under `src/` needs a test project.
 
+A pass does not prove that a library has no shared state. The test finds static fields that are not `readonly`, and `static readonly` fields declared as a collection that can change. It cannot see other objects that can change, such as a `StringBuilder`, an array or a collection in a field declared as `object`. Check those in review.
+
 ## Buffer ownership
 
 | Memory | Owner | Rule |
