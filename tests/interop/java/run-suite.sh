@@ -63,7 +63,7 @@ env -i \
 cp "$module"/target/surefire-reports/TEST-*.xml "$module"/target/*-test.log "$results"/ || true
 
 # Prints the number of tests in a report that were not skipped. With a method name, counts only that method.
-# Fails when the report is not complete.
+# Fails when the report is not complete. Relies on Surefire starting each <testcase> and <skipped> on its own line.
 count_run() {
   awk -v method="${2:-}" '
     /^ *<testcase / {
@@ -92,7 +92,8 @@ for selection in "${selected[@]}"; do
     # Methods of the same class share a report, so the total takes each report once.
     if [[ -z ${counted_classes[$class]:-} ]]; then
       counted_classes[$class]=1
-      total=$((total + $(count_run "$report")))
+      class_ran=$(count_run "$report") || fail "cannot read the test counts in $report"
+      total=$((total + class_ran))
     fi
   fi
   echo "$selection: $ran tests ran"
