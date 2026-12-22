@@ -19,6 +19,9 @@ internal static class ServerCommand
     private static readonly TimeSpan ShutdownLimit = TimeSpan.FromSeconds(1.75);
     private static readonly TimeSpan LogFlushLimit = TimeSpan.FromSeconds(0.25);
 
+    // Only a blocked output needs this long.
+    private static readonly TimeSpan ReadyFlushLimit = TimeSpan.FromSeconds(1);
+
     public static async Task<int> RunAsync(int httpPort, LogLevel logLevel)
     {
         // Not disposed, because a second signal can still arrive while the process ends.
@@ -27,8 +30,9 @@ internal static class ServerCommand
         using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, RequestShutdown);
         using var sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, RequestShutdown);
 
-        // Disposed last, to write what the server logs while it stops. Console.Out writes one call at a time, so the
-        // readiness line cannot end up inside a log line.
+        // Disposed last, to write what the server logs while it stops. Console.Out is a
+        // synchronized writer, which holds its lock for a whole call to Write, and the queue passes whole lines in each
+        // call. So the readiness line cannot end up inside a log line. Another writer would need the same guarantee.
         using var logQueue = new LogQueue(Console.Out, TimeProvider.System, LogFlushLimit);
         using var loggerFactory = ConsoleLog.CreateFactory(logQueue, TimeProvider.System, logLevel);
 
@@ -44,6 +48,9 @@ internal static class ServerCommand
                     LoggerFactory = loggerFactory,
                 },
                 shutdown.Token);
+
+            // Tools read the log as soon as they see the readiness line, so what the server logged before it comes first.
+            logQueue.Flush(ReadyFlushLimit);
 
             // Not through the logger, so that no log setting can hide or change it. The console flushes every write.
             Console.Out.WriteLine(ReadinessLine);

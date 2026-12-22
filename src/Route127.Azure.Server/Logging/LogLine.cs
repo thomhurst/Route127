@@ -10,7 +10,11 @@ namespace Route127.Azure.Server.Logging;
 /// </summary>
 internal static class LogLine
 {
-    /// <summary>The most characters in a line, without its line break. It bounds the memory for one event.</summary>
+    /// <summary>
+    /// The most characters in a line, without its line break. It bounds what the queue holds for one event. The message,
+    /// each value and the exception are still formatted in full first, because <see cref="ILogger"/> only offers whole
+    /// strings. Those strings are temporary.
+    /// </summary>
     public const int MaxLength = 16 * 1024;
 
     private const string CutMarker = "...(cut)";

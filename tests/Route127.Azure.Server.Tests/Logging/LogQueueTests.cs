@@ -66,10 +66,29 @@ public class LogQueueTests
     }
 
     [Test]
+    public async Task The_report_has_the_time_of_the_first_dropped_line()
+    {
+        var output = new BlockingWriter();
+        var clock = new FixedClock();
+        var queue = new LogQueue(output, clock, LongLimit, Capacity);
+
+        queue.Enqueue(Line("first"));
+        output.WaitForWrite();
+        queue.Enqueue(Line(new string('x', Capacity - 1)));
+        queue.Enqueue(Line("dropped"));
+        clock.Advance(TimeSpan.FromHours(1));
+        queue.Enqueue(Line("dropped later"));
+        output.Continue();
+        queue.Dispose();
+
+        await Assert.That(output.Text).Contains($"\n{FixedClock.Text} Warning ").And.EndsWith("Count=2\n");
+    }
+
+    [Test]
     public async Task A_failed_write_counts_as_dropped_lines_and_does_not_stop_the_queue()
     {
-        var output = new BlockingWriter { Failures = 2 };
-        var queue = new LogQueue(output, new FixedClock(), LongLimit);
+        var output = new BlockingWriter { Failures = 1 };
+        var queue = new LogQueue(output, new FixedClock(), LongLimit) { RetryDelay = TimeSpan.Zero };
 
         queue.Enqueue(Line("lost"));
         output.WaitForWrite();
@@ -77,7 +96,82 @@ public class LogQueueTests
         output.Continue();
         queue.Dispose();
 
-        await Assert.That(output.Text).StartsWith("second\n").And.EndsWith("Count=1\n");
+        // The report starts with a line break, because the failed write can have ended inside a line.
+        await Assert.That(output.Text).StartsWith($"\n{FixedClock.Text} Warning ").And.EndsWith("Count=1\nsecond\n");
+    }
+
+    [Test]
+    public async Task An_output_that_always_fails_is_not_tried_for_each_line()
+    {
+        var output = new BlockingWriter { Failures = int.MaxValue };
+        var queue = new LogQueue(output, new FixedClock(), LongLimit) { RetryDelay = LongLimit };
+
+        output.Continue();
+        queue.Enqueue(Line("first"));
+        await Assert.That(queue.Flush(LongLimit)).IsTrue();
+
+        for (var i = 0; i < 1000; i++)
+        {
+            queue.Enqueue(Line("next"));
+        }
+
+        await Assert.That(output.Writes).IsEqualTo(1);
+
+        // Does not wait for the retry delay, and tries once more.
+        queue.Dispose();
+
+        await Assert.That(output.Writes).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task Flush_waits_for_the_lines_before_it()
+    {
+        var output = new BlockingWriter();
+        using var queue = new LogQueue(output, new FixedClock(), LongLimit);
+
+        await Assert.That(queue.Flush(TimeSpan.Zero)).IsTrue();
+
+        queue.Enqueue(Line("first"));
+        output.WaitForWrite();
+        queue.Enqueue(Line("second"));
+        await Assert.That(queue.Flush(TimeSpan.FromMilliseconds(20))).IsFalse();
+
+        output.Continue();
+        await Assert.That(queue.Flush(LongLimit)).IsTrue();
+        await Assert.That(output.Text).IsEqualTo("first\nsecond\n");
+    }
+
+    [Test]
+    public async Task Buffers_are_kept_between_writes_and_never_exceed_the_limit()
+    {
+        using var queue = new LogQueue(TextWriter.Null, new FixedClock(), LongLimit, Capacity) { IdleLimit = LongLimit };
+        var line = Line(new string('x', Capacity - 1));
+
+        for (var i = 0; i < 4; i++)
+        {
+            queue.Enqueue(line);
+            await Assert.That(queue.Flush(LongLimit)).IsTrue();
+        }
+
+        await Assert.That(queue.BufferSize).IsEqualTo(2 * Capacity);
+    }
+
+    [Test]
+    public async Task An_idle_queue_gives_back_its_buffers()
+    {
+        var output = new BlockingWriter();
+        using var queue = new LogQueue(output, new FixedClock(), LongLimit) { IdleLimit = TimeSpan.FromMilliseconds(1) };
+
+        queue.Enqueue(Line("first"));
+        output.WaitForWrite();
+        await Assert.That(queue.BufferSize).IsGreaterThan(0);
+        output.Continue();
+
+        await Assert.That(SpinWait.SpinUntil(() => queue.BufferSize == 0, LongLimit)).IsTrue();
+
+        queue.Enqueue(Line("second"));
+        await Assert.That(queue.Flush(LongLimit)).IsTrue();
+        await Assert.That(output.Text).IsEqualTo("first\nsecond\n");
     }
 
     [Test]
@@ -119,9 +213,13 @@ public class LogQueueTests
         private readonly ManualResetEventSlim _entered = new();
         private readonly ManualResetEventSlim _continue = new();
         private readonly StringBuilder _text = new();
+        private int _writes;
 
         /// <summary>The number of writes that throw before one succeeds.</summary>
         public int Failures { get; set; }
+
+        /// <summary>The number of writes, with those that failed.</summary>
+        public int Writes => Volatile.Read(ref _writes);
 
         public override Encoding Encoding => Encoding.UTF8;
 
@@ -154,8 +252,9 @@ public class LogQueueTests
 
         public void Continue() => _continue.Set();
 
-        public override void Write(StringBuilder? value)
+        public override void Write(char[] buffer, int index, int count)
         {
+            Interlocked.Increment(ref _writes);
             _entered.Set();
             _continue.Wait();
 
@@ -167,7 +266,7 @@ public class LogQueueTests
 
             lock (_text)
             {
-                _text.Append(value);
+                _text.Append(buffer, index, count);
             }
         }
     }

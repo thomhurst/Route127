@@ -49,6 +49,7 @@ internal sealed class ConsoleLog(LogQueue queue, TimeProvider timeProvider) : IL
         // The factory applies the filters before it calls this.
         public bool IsEnabled(LogLevel logLevel) => logLevel != LogLevel.None;
 
+        // Scopes are not in the output, as the README says. The values of an event are.
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)

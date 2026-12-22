@@ -59,6 +59,20 @@ public partial class ConsoleLogTests
     }
 
     [Test]
+    public async Task Scopes_are_not_in_the_output()
+    {
+        var output = Write(LogLevel.Information, logger =>
+        {
+            using (logger.BeginScope("RequestId:{RequestId}", "abc"))
+            {
+                LogValue(logger, "x");
+            }
+        });
+
+        await Assert.That(output).IsEqualTo($"{FixedClock.Text} Information {Category}: Got x. Value=x\n");
+    }
+
+    [Test]
     public async Task A_long_line_is_cut()
     {
         var output = Write(LogLevel.Information, logger => LogValue(logger, new string('\n', 1_000_000)));
