@@ -1,0 +1,124 @@
+using System.Diagnostics;
+using Route127.Bench.Common;
+
+namespace Route127.Bench.Tests;
+
+/// <summary>Runs the tools as a user does, against an image of the sample server.</summary>
+[NotInParallel]
+public class ContainerTests
+{
+    private static readonly string Image = $"route127-bench-sample:{Guid.NewGuid():N}";
+    private static bool _built;
+
+    [Before(Class)]
+    public static async Task BuildImageAsync()
+    {
+        if (await Docker.TryRunAsync(["version"], CancellationToken.None) is null)
+        {
+            // CI must never pass without these tests.
+            if (Environment.GetEnvironmentVariable("CI") is not null)
+            {
+                throw new InvalidOperationException("Docker is not available.");
+            }
+
+            return;
+        }
+
+        await Docker.RunAsync(["build", "--quiet", "--tag", Image, AppContext.BaseDirectory], CancellationToken.None);
+        _built = true;
+    }
+
+    [After(Class)]
+    public static async Task RemoveImageAsync()
+    {
+        if (_built)
+        {
+            await Docker.RunAsync(["image", "rm", Image], CancellationToken.None);
+        }
+    }
+
+    [Before(Test)]
+    public void RequireDocker() => Skip.Unless(_built, "Docker is not available.");
+
+    [Test]
+    public async Task Footprint_measures_every_row()
+    {
+        var result = await RunToolAsync(
+            "Footprint", "measure", "--image", Image, "--process-runs", "2", "--container-runs", "2",
+            "--connections", "20", "--messages", "500", "--settle", "0", "--drain-settle", "0");
+
+        await Assert.That(result.Metrics.Select(metric => metric.Name)).IsEquivalentTo(
+        [
+            "binary-size", "image-size-compressed", "image-size-uncompressed",
+            "process-start-p50", "process-start-p95", "container-start-p50", "container-start-p95",
+            "memory-idle-rss", "memory-idle-cgroup", "memory-connections-rss", "memory-connections-cgroup",
+            "memory-messages-rss", "memory-messages-cgroup", "memory-drained-rss", "memory-drained-cgroup",
+        ]);
+        await Assert.That(result.Metrics.Where(metric => metric.Value is null or <= 0)).IsEmpty();
+        await AssertCompleteAsync(result.Environment);
+    }
+
+    [Test]
+    public async Task Footprint_reports_null_for_what_the_server_cannot_do()
+    {
+        var result = await RunToolAsync(
+            "Footprint", "measure", "--image", Image, "--process-runs", "1", "--container-runs", "1",
+            "--settle", "0", "--drain-settle", "0", "--server-env", "SAMPLE_AMQP=false");
+
+        var missing = result.Metrics.Where(metric => metric.Value is null).ToArray();
+        await Assert.That(missing.Select(metric => metric.Name)).IsEquivalentTo(
+        [
+            "memory-connections-rss", "memory-connections-cgroup", "memory-messages-rss",
+            "memory-messages-cgroup", "memory-drained-rss", "memory-drained-cgroup",
+        ]);
+        await Assert.That(missing.All(metric => metric.Note!.StartsWith("Needs AMQP", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
+    public async Task Load_runs_the_client_in_a_second_container()
+    {
+        var result = await RunToolAsync(
+            "Load", "soak", "--image", Image, "--preset", "peek-lock-complete", "--duration", "1", "--warm-up", "0");
+
+        await Assert.That(result.Failure).IsNull();
+        await Assert.That(result.ServerMode).IsEqualTo(ServerModes.ContainerJit);
+        await Assert.That(result.MemorySamples![0].ServerRssBytes!.Value).IsGreaterThan(0);
+        await Assert.That(result.MemorySamples![0].ServerCgroupBytes!.Value).IsGreaterThan(0);
+        await AssertCompleteAsync(result.Environment);
+    }
+
+    private static async Task AssertCompleteAsync(EnvironmentFacts facts)
+    {
+        // ServerEnvironment is null because the run adds no variables.
+        var missing = typeof(EnvironmentFacts).GetProperties()
+            .Where(property => property.GetMethod!.IsPublic && !property.GetMethod.IsStatic && property.GetValue(facts) is null)
+            .Select(property => property.Name);
+        await Assert.That(missing).IsEquivalentTo([nameof(EnvironmentFacts.ServerEnvironment)]);
+    }
+
+    private static async Task<BenchResult> RunToolAsync(string tool, params string[] arguments)
+    {
+        var output = Path.GetTempFileName();
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(
+                "dotnet",
+                [Path.Combine(AppContext.BaseDirectory, $"Route127.Bench.{tool}.dll"), .. arguments, "--output", output])
+            {
+                RedirectStandardError = true,
+                RedirectStandardOutput = true,
+            })!;
+            var standardOutput = process.StandardOutput.ReadToEndAsync();
+            var error = await process.StandardError.ReadToEndAsync();
+            await standardOutput;
+            await process.WaitForExitAsync();
+            return process.ExitCode == 0
+                ? BenchResult.Read(output)
+                : throw new InvalidOperationException($"The tool failed with exit code {process.ExitCode}: {error}");
+        }
+        finally
+        {
+            File.Delete(output);
+        }
+    }
+}

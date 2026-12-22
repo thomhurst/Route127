@@ -1,0 +1,104 @@
+namespace Route127.Bench.Load;
+
+/// <summary>
+/// Starts operations at a fixed rate. Every operation has an intended time from the clock, and latency is measured from
+/// that time. When the server stalls, the operations that had to wait therefore show the wait. Measuring from the time
+/// of the real send would hide it, which is known as coordinated omission.
+/// </summary>
+/// <param name="slots">The most operations in flight. An operation that waits for a slot counts as late.</param>
+/// <param name="admit">Waits until the server may be given another operation. That wait counts as late too.</param>
+/// <param name="wait">Waits until a timestamp of <paramref name="time"/>.</param>
+internal sealed class OpenLoop(TimeProvider time, int slots, Func<CancellationToken, Task> admit, Func<long, CancellationToken, ValueTask> wait)
+{
+    /// <summary>An operation that starts later than this after its intended time is reported.</summary>
+    public static readonly TimeSpan LateAfter = TimeSpan.FromMilliseconds(1);
+
+    private long _late;
+
+    /// <summary>How many operations started late.</summary>
+    public long Late => Interlocked.Read(ref _late);
+
+    /// <summary>
+    /// Calls <paramref name="send"/> with the intended timestamp of each operation until the next one would be at or
+    /// after <paramref name="end"/>, or <paramref name="isDone"/> returns true.
+    /// </summary>
+    /// <param name="countLateFrom">Operations intended before this timestamp are warm-up, and do not count as late.</param>
+    public async Task RunAsync(
+        long start,
+        long countLateFrom,
+        long end,
+        double operationsPerSecond,
+        Func<bool> isDone,
+        Func<long, Task> send,
+        CancellationToken cancellationToken)
+    {
+        using var free = new SemaphoreSlim(slots);
+        var running = new List<Task>();
+        for (long index = 0; !isDone(); index++)
+        {
+            // Calculated from the index each time, so that rounding errors do not add up.
+            var intended = start + (long)(index * (time.TimestampFrequency / operationsPerSecond));
+            if (intended >= end)
+            {
+                break;
+            }
+
+            await wait(intended, cancellationToken);
+            await free.WaitAsync(cancellationToken);
+            await admit(cancellationToken);
+            running.Add(SendOneAsync(intended));
+            if (running.Count >= slots * 2)
+            {
+                running.RemoveAll(task => task.IsCompletedSuccessfully);
+            }
+        }
+
+        await Task.WhenAll(running);
+
+        async Task SendOneAsync(long intended)
+        {
+            // Leaves the scheduling loop, so that the work of one send does not delay the next one.
+            await Task.Yield();
+            try
+            {
+                if (intended >= countLateFrom && time.GetElapsedTime(intended) > LateAfter)
+                {
+                    Interlocked.Increment(ref _late);
+                }
+
+                await send(intended);
+            }
+            finally
+            {
+                free.Release();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Waits on the real clock. Timers are only accurate to a millisecond or more, so the last part is a busy wait. It
+    /// costs up to one CPU of the client.
+    /// </summary>
+    public static async ValueTask WaitPreciselyAsync(long timestamp, CancellationToken cancellationToken)
+    {
+        var time = TimeProvider.System;
+        var busyWait = TimeSpan.FromMilliseconds(2);
+        while (true)
+        {
+            var remaining = time.GetElapsedTime(time.GetTimestamp(), timestamp);
+            if (remaining <= TimeSpan.Zero)
+            {
+                return;
+            }
+
+            if (remaining > busyWait)
+            {
+                await Task.Delay(remaining - busyWait, cancellationToken);
+            }
+            else
+            {
+                Thread.SpinWait(20);
+            }
+        }
+    }
+}
