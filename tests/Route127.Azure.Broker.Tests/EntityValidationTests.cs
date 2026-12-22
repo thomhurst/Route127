@@ -170,6 +170,7 @@ public class EntityValidationTests
     [Arguments("other/$DeadLetterQueue", false)]
     [Arguments("sb://any.host", false)]
     [Arguments("sb://any.host/other?a", false)]
+    [Arguments("sb://any.host//other", false)]
     [Arguments("a//b", false)]
     [Arguments("sb://any.host/a//b", false)]
     [Arguments("a\nb", false)]
@@ -205,6 +206,47 @@ public class EntityValidationTests
 
         await AssertAll(true, "AuthorizationRules[0].Rights", default,
             Queue with { AuthorizationRules = rules }, Topic with { AuthorizationRules = rules }, null);
+    }
+
+    /// <summary>The limit is on https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas.</summary>
+    [Test]
+    [Arguments(12, true)]
+    [Arguments(13, false)]
+    public async Task Authorization_rules_have_a_maximum_count(int count, bool isValid)
+    {
+        // The rules are invalid when there are too many, to show that these are not checked one by one.
+        var rules = Enumerable.Repeat(new AuthorizationRule(isValid ? "key" : "", "1", "2", ["Send"]), count).ToArray();
+
+        await AssertAll(isValid, "AuthorizationRules", BrokerErrorCode.ArgumentOutOfRange,
+            Queue with { AuthorizationRules = rules }, Topic with { AuthorizationRules = rules }, null);
+    }
+
+    [Test]
+    [Arguments(3, true)]
+    [Arguments(4, false)]
+    public async Task Rights_have_a_maximum_count(int count, bool isValid)
+    {
+        string[] rights = ["Manage", "Send", "Listen", "Other"];
+        AuthorizationRule[] rules = [new("key", "1", "2", rights[..count])];
+
+        await AssertAll(isValid, "AuthorizationRules[0].Rights", BrokerErrorCode.ArgumentOutOfRange,
+            Queue with { AuthorizationRules = rules }, Topic with { AuthorizationRules = rules }, null);
+    }
+
+    [Test]
+    [Arguments(0, true)]
+    [Arguments(256, true)]
+    [Arguments(257, false)]
+    public async Task Keys_have_a_maximum_length(int length, bool isValid)
+    {
+        var key = new string('k', length);
+        AuthorizationRule[] primary = [new("key", key, "2", ["Send"])];
+        AuthorizationRule[] secondary = [new("key", "1", key, ["Send"])];
+
+        await AssertAll(isValid, "AuthorizationRules[0].PrimaryKey", BrokerErrorCode.ArgumentOutOfRange,
+            Queue with { AuthorizationRules = primary }, Topic with { AuthorizationRules = primary }, null);
+        await AssertAll(isValid, "AuthorizationRules[0].SecondaryKey", BrokerErrorCode.ArgumentOutOfRange,
+            Queue with { AuthorizationRules = secondary }, Topic with { AuthorizationRules = secondary }, null);
     }
 
     [Test]

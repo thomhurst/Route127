@@ -21,7 +21,10 @@ public static class EntityValidation
 {
     private const int MaxEntityNameLength = 260;
     private const int MaxSubscriptionOrRuleNameLength = 50;
+    private const int MaxAuthorizationRules = 12;
+    private const int MaxRights = 3;
     private const int MaxKeyNameLength = 256;
+    private const int MaxKeyLength = 256;
     private const int MaxUserMetadataLength = 1024;
     private const int MaxExpressionLength = 1024;
     private const long MaxMessageSizeInKilobytes = 1024;
@@ -35,7 +38,7 @@ public static class EntityValidation
         CheckName(ref errors, nameof(queue.Name), queue.Name, MaxEntityNameLength, isPath: true);
         CheckValues(ref errors, queue);
 
-        return errors.ToList();
+        return errors.ToResult();
     }
 
     /// <summary>Checks a new topic.</summary>
@@ -45,7 +48,7 @@ public static class EntityValidation
         CheckName(ref errors, nameof(topic.Name), topic.Name, MaxEntityNameLength, isPath: true);
         CheckValues(ref errors, topic);
 
-        return errors.ToList();
+        return errors.ToResult();
     }
 
     /// <summary>Checks a new subscription. Does not check the name of its topic, which has to exist already.</summary>
@@ -55,7 +58,7 @@ public static class EntityValidation
         CheckName(ref errors, nameof(subscription.Name), subscription.Name, MaxSubscriptionOrRuleNameLength, isPath: false);
         CheckReceivable(ref errors, subscription);
 
-        return errors.ToList();
+        return errors.ToResult();
     }
 
     /// <summary>
@@ -72,7 +75,7 @@ public static class EntityValidation
         CheckLength(ref errors, nameof(rule.Filter), (rule.Filter as SqlFilter)?.Expression, MaxExpressionLength);
         CheckLength(ref errors, nameof(rule.Action), rule.Action?.SqlExpression, MaxExpressionLength);
 
-        return errors.ToList();
+        return errors.ToResult();
     }
 
     /// <summary>Checks a change of a queue. The names are not compared.</summary>
@@ -86,7 +89,7 @@ public static class EntityValidation
         CheckDuplicateDetectionUnchanged(ref errors, update.RequiresDuplicateDetection, current.RequiresDuplicateDetection);
         CheckPartitioningUnchanged(ref errors, update.EnablePartitioning, current.EnablePartitioning);
 
-        return errors.ToList();
+        return errors.ToResult();
     }
 
     /// <summary>Checks a change of a topic. The names are not compared.</summary>
@@ -99,7 +102,7 @@ public static class EntityValidation
         CheckDuplicateDetectionUnchanged(ref errors, update.RequiresDuplicateDetection, current.RequiresDuplicateDetection);
         CheckPartitioningUnchanged(ref errors, update.EnablePartitioning, current.EnablePartitioning);
 
-        return errors.ToList();
+        return errors.ToResult();
     }
 
     /// <summary>Checks a change of a subscription. The names are not compared.</summary>
@@ -111,7 +114,7 @@ public static class EntityValidation
         CheckReceivable(ref errors, update);
         CheckSessionUnchanged(ref errors, update, current, "Subscription");
 
-        return errors.ToList();
+        return errors.ToResult();
     }
 
     private static void CheckValues(ref Errors errors, QueueDescription queue)
@@ -217,7 +220,13 @@ public static class EntityValidation
 
     private static void CheckAuthorizationRules(ref Errors errors, IReadOnlyList<AuthorizationRule>? rules)
     {
-        for (var i = 0; i < rules?.Count; i++)
+        // Too many are not checked one by one, so that the number of errors does not grow with the request.
+        if (rules is null || IsTooMany(ref errors, nameof(EntityDescription.AuthorizationRules), rules.Count, MaxAuthorizationRules))
+        {
+            return;
+        }
+
+        for (var i = 0; i < rules.Count; i++)
         {
             var rule = rules[i];
             var prefix = Invariant($"{nameof(EntityDescription.AuthorizationRules)}[{i}].");
@@ -231,15 +240,26 @@ public static class EntityValidation
                 CheckLength(ref errors, keyName, rule.KeyName, MaxKeyNameLength);
             }
 
-            foreach (var right in rule.Rights)
+            CheckLength(ref errors, prefix + nameof(rule.PrimaryKey), rule.PrimaryKey, MaxKeyLength);
+            CheckLength(ref errors, prefix + nameof(rule.SecondaryKey), rule.SecondaryKey, MaxKeyLength);
+            CheckRights(ref errors, prefix + nameof(rule.Rights), rule.Rights);
+        }
+    }
+
+    private static void CheckRights(ref Errors errors, string property, IReadOnlyList<string> rights)
+    {
+        if (IsTooMany(ref errors, property, rights.Count, MaxRights))
+        {
+            return;
+        }
+
+        foreach (var right in rights)
+        {
+            if (right is not ("Manage" or "Send" or "Listen"))
             {
-                if (right is not ("Manage" or "Send" or "Listen"))
-                {
-                    var property = prefix + nameof(rule.Rights);
-                    errors.Add(property, BrokerErrorCode.InvalidArgument, WithValue(
-                        "The value supplied must be one of the following values: Manage;Send;Listen.", property, right));
-                    break;
-                }
+                errors.Add(property, BrokerErrorCode.InvalidArgument, WithValue(
+                    "The value supplied must be one of the following values: Manage;Send;Listen.", property, right));
+                return;
             }
         }
     }
@@ -358,6 +378,20 @@ public static class EntityValidation
         }
     }
 
+    /// <summary>Checks the number of items. Returns true, and adds an error, when there are too many.</summary>
+    private static bool IsTooMany(ref Errors errors, string property, int count, int maximum)
+    {
+        if (count <= maximum)
+        {
+            return false;
+        }
+
+        errors.Add(property, BrokerErrorCode.ArgumentOutOfRange, Invariant(
+            $"The value supplied must have at most {maximum} items.\r\nParameter name: {property}\r\nActual count was {count}."));
+
+        return true;
+    }
+
     private static void AddEmpty(ref Errors errors, string property) =>
         errors.Add(
             property, BrokerErrorCode.InvalidArgument, $"The value supplied must not be empty.\r\nParameter name: {property}");
@@ -375,6 +409,6 @@ public static class EntityValidation
         public void Add(string property, BrokerErrorCode code, string detail) =>
             (_items ??= []).Add(new EntityPropertyError(property, new BrokerError(code, detail)));
 
-        public readonly IReadOnlyList<EntityPropertyError> ToList() => _items ?? (IReadOnlyList<EntityPropertyError>)[];
+        public readonly IReadOnlyList<EntityPropertyError> ToResult() => _items ?? (IReadOnlyList<EntityPropertyError>)[];
     }
 }

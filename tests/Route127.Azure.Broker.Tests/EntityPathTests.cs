@@ -92,6 +92,9 @@ public class EntityPathTests
     [Arguments("sb://any.host/a%20b", "a b")]
     [Arguments("sb://any.host/queue?a#b", "queue?a#b")]
     [Arguments("sb://any.host", "")]
+    [Arguments("sb://any.host/", "")]
+    [Arguments("sb://any.host//other", "/other")]
+    [Arguments("sb://any.host/%2Fother", "/other")]
     [Arguments("://queue", null)]
     public async Task Forwarding_target_is_a_name_or_a_URI(string value, string? expected)
     {

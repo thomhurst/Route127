@@ -116,10 +116,20 @@ internal readonly ref struct EntityPath
             return true;
         }
 
-        name = Uri.TryCreate(value, UriKind.Absolute, out var uri)
-            ? Uri.UnescapeDataString(uri.PathAndQuery + uri.Fragment).TrimStart('/')
-            : null;
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri))
+        {
+            name = null;
 
-        return name is not null;
+            return false;
+        }
+
+        // Only the first '/' belongs to the URI. Another one is an empty segment, which has to be refused.
+        name = Uri.UnescapeDataString(uri.PathAndQuery + uri.Fragment);
+        if (name is ['/', ..])
+        {
+            name = name[1..];
+        }
+
+        return true;
     }
 }
