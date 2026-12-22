@@ -1,0 +1,236 @@
+namespace Route127.Azure.Broker;
+
+/// <summary>
+/// The messages of one entity in sequence number order. Not thread-safe: every member is called under the entity lock.
+/// </summary>
+/// <remarks>
+/// Only segments that hold a message are kept, in ascending order. Numbers are never reused, so a fixed table from number to
+/// segment would grow for as long as one old message stays. Instead, a segment is found by its distance from the first one,
+/// which is exact unless a segment between them is gone. Then a binary search over the segments, not the messages, finds it.
+/// </remarks>
+internal sealed class MessageStore
+{
+    private readonly SegmentList _segments = new();
+
+    // An entity whose messages come and go would otherwise allocate a segment and a block again and again.
+    private MessageSegment? _spareSegment;
+    private StoredMessage[]? _spareBlock;
+
+    private long _nextNumber = 1;
+
+    // No ready message has a lower number.
+    private long _readyCursor = 1;
+
+    /// <summary>The number of ready messages.</summary>
+    public long ReadyCount { get; private set; }
+
+    /// <summary>The encoded size of all messages, without the overhead of storing them.</summary>
+    public long SizeInBytes { get; private set; }
+
+    /// <summary>The number of segments in memory, with the spare one.</summary>
+    public int SegmentCount => _segments.Count + (_spareSegment is null ? 0 : 1);
+
+    /// <summary>The number of segments that fit without a new array, for tests.</summary>
+    internal int SegmentCapacity => _segments.Capacity;
+
+    /// <summary>The slot of a stored message. Do not keep the reference after the message is removed.</summary>
+    /// <exception cref="InvalidOperationException">There is no message with this number.</exception>
+    public ref StoredMessage this[long sequenceNumber] => ref GetSegment(sequenceNumber)[SlotOf(sequenceNumber)];
+
+    /// <summary>Stores a message under the next sequence number and returns that number.</summary>
+    public long Add(EncodedMessage message, long enqueuedTicks, StoredState state)
+    {
+        var number = _nextNumber++;
+        var firstNumber = FirstNumberOf(number);
+        if (_segments.Count == 0 || _segments[_segments.Count - 1].FirstNumber != firstNumber)
+        {
+            var added = _spareSegment ?? new MessageSegment();
+            _spareSegment = null;
+            added.FirstNumber = firstNumber;
+            _segments.Add(added);
+        }
+
+        var stored = new StoredMessage { Message = message, EnqueuedTicks = enqueuedTicks, DeliveryCount = 0 };
+        _segments[_segments.Count - 1].Add(SlotOf(number), stored, state, ref _spareBlock);
+        SizeInBytes += message.Bytes.Length;
+        if (state == StoredState.Ready)
+        {
+            AddReady(number);
+        }
+
+        return number;
+    }
+
+    /// <summary>Removes a message in any state.</summary>
+    /// <exception cref="InvalidOperationException">There is no message with this number.</exception>
+    public void Remove(long sequenceNumber)
+    {
+        var segment = GetSegment(sequenceNumber);
+        var slot = SlotOf(sequenceNumber);
+        var state = GetState(segment, slot);
+
+        SizeInBytes -= segment[slot].Message.Bytes.Length;
+        if (state == StoredState.Ready)
+        {
+            ReadyCount--;
+        }
+
+        segment.Remove(slot, state, ref _spareBlock);
+        if (segment.Count == 0)
+        {
+            _segments.RemoveAt(FindSegment(segment.FirstNumber));
+            _spareSegment ??= segment;
+        }
+    }
+
+    /// <summary>Changes the state of a message. A message that becomes ready again is back at its original position.</summary>
+    /// <exception cref="InvalidOperationException">There is no message with this number.</exception>
+    public void SetState(long sequenceNumber, StoredState state)
+    {
+        var segment = GetSegment(sequenceNumber);
+        var slot = SlotOf(sequenceNumber);
+        var previous = GetState(segment, slot);
+        if (previous == state)
+        {
+            return;
+        }
+
+        segment.ChangeState(slot, previous, state);
+        if (previous == StoredState.Ready)
+        {
+            ReadyCount--;
+        }
+        else if (state == StoredState.Ready)
+        {
+            AddReady(sequenceNumber);
+        }
+    }
+
+    /// <summary>Returns the state of a message, or false when there is no message with this number.</summary>
+    public bool TryGetState(long sequenceNumber, out StoredState state)
+    {
+        state = default;
+        if (sequenceNumber < 1)
+        {
+            return false;
+        }
+
+        var position = FindSegment(FirstNumberOf(sequenceNumber));
+        return position >= 0 && _segments[position].TryGetState(SlotOf(sequenceNumber), out state);
+    }
+
+    /// <summary>Finds the ready message with the lowest number. Does not scan when there is none.</summary>
+    public bool TryFindReady(out long sequenceNumber)
+    {
+        sequenceNumber = 0;
+        if (ReadyCount == 0)
+        {
+            return false;
+        }
+
+        var position = FindSegment(FirstNumberOf(_readyCursor));
+        var slot = position < 0 ? 0 : SlotOf(_readyCursor);
+        for (position = position < 0 ? ~position : position; position < _segments.Count; position++, slot = 0)
+        {
+            var segment = _segments[position];
+            var found = segment.ReadyCount == 0 ? -1 : segment.FindReady(slot);
+            if (found >= 0)
+            {
+                sequenceNumber = _readyCursor = segment.FirstNumber + found;
+                return true;
+            }
+        }
+
+        throw new InvalidOperationException("The store counts a ready message that is not there.");
+    }
+
+    /// <summary>Finds the message with the lowest number that is not below a given one, in any state.</summary>
+    public bool TryFindNext(long fromSequenceNumber, out long sequenceNumber)
+    {
+        sequenceNumber = 0;
+        var from = Math.Max(fromSequenceNumber, 1);
+        if (from >= _nextNumber)
+        {
+            return false;
+        }
+
+        var position = FindSegment(FirstNumberOf(from));
+        var slot = position < 0 ? 0 : SlotOf(from);
+
+        // Every segment holds a message, so this looks at two of them at most.
+        for (position = position < 0 ? ~position : position; position < _segments.Count; position++, slot = 0)
+        {
+            var found = _segments[position].FindOccupied(slot);
+            if (found >= 0)
+            {
+                sequenceNumber = _segments[position].FirstNumber + found;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static int SlotOf(long sequenceNumber) => (int)((sequenceNumber - 1) % MessageSegment.SlotCount);
+
+    private static long FirstNumberOf(long sequenceNumber) => sequenceNumber - SlotOf(sequenceNumber);
+
+    private static StoredState GetState(MessageSegment segment, int slot) =>
+        segment.TryGetState(slot, out var state) ? state : throw CreateNotFoundException();
+
+    private static InvalidOperationException CreateNotFoundException() => new("The store has no message with this number.");
+
+    private void AddReady(long sequenceNumber)
+    {
+        // Without another ready message, skip everything below this one.
+        if (ReadyCount++ == 0 || sequenceNumber < _readyCursor)
+        {
+            _readyCursor = sequenceNumber;
+        }
+    }
+
+    private MessageSegment GetSegment(long sequenceNumber)
+    {
+        var position = FindSegment(FirstNumberOf(sequenceNumber));
+        return position >= 0 ? _segments[position] : throw CreateNotFoundException();
+    }
+
+    /// <summary>
+    /// Returns the position of the segment that starts at a number. When there is none, returns the complement of the position
+    /// of the next segment.
+    /// </summary>
+    private int FindSegment(long firstNumber)
+    {
+        if (_segments.Count == 0 || firstNumber < _segments[0].FirstNumber)
+        {
+            return ~0;
+        }
+
+        // A missing segment only moves later ones towards the start, so the position is never higher than the distance.
+        var distance = (firstNumber - _segments[0].FirstNumber) / MessageSegment.SlotCount;
+        var low = 0;
+        var high = (int)Math.Min(distance, _segments.Count - 1);
+        var position = high;
+        while (low <= high)
+        {
+            var candidate = _segments[position].FirstNumber;
+            if (candidate == firstNumber)
+            {
+                return position;
+            }
+
+            if (candidate < firstNumber)
+            {
+                low = position + 1;
+            }
+            else
+            {
+                high = position - 1;
+            }
+
+            position = low + ((high - low) / 2);
+        }
+
+        return ~low;
+    }
+}

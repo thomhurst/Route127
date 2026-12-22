@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Route127.Azure.Broker/Route127.Azure.Broker.csproj" />
+    <ProjectReference Include="../Route127.Testing/Route127.Testing.csproj" />
   </ItemGroup>
 
 </Project>
