@@ -66,20 +66,22 @@ internal sealed class LockTracker
     }
 
     /// <summary>Removes a lock. Does not scan, except once in a while to drop the stale heap entries.</summary>
+    /// <remarks>
+    /// Leaves the timer as it is, also when this was the last lock. With one message at a time, the timer would otherwise be set
+    /// and stopped for each message. It rings once more at most, and then stays off until the next lock.
+    /// </remarks>
     public void Remove(Guid token)
     {
         _locks.Remove(token);
         if (_locks.Count == 0)
         {
-            Clear();
+            _ends.Clear();
         }
-        else
-        {
-            LimitMemory();
-        }
+
+        LimitMemory();
     }
 
-    /// <summary>Removes every lock, so that the timer no longer has to ring.</summary>
+    /// <summary>Removes every lock and stops the timer, because the entity is deleted.</summary>
     public void Clear()
     {
         _locks.Clear();
@@ -107,8 +109,8 @@ internal sealed class LockTracker
     }
 
     /// <summary>
-    /// Sets the timer again after it rang. It may ring too early, because it is not changed when the lock that ends first is
-    /// settled.
+    /// Sets the timer again after it rang, or leaves it off when nothing is locked. It may ring too early, because settling a
+    /// lock does not change it.
     /// </summary>
     public void RestartTimer() => _timer.Request(TryGetFirstEnd(out _, out var end) ? end.Ticks : LockTimer.Never);
 

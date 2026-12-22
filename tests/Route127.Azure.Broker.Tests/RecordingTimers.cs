@@ -49,9 +49,13 @@ internal sealed class RecordingTimers(TimeProvider clock) : TimeProvider
 
         public int Rings { get; private set; }
 
+        /// <summary>How often the timer was set or stopped.</summary>
+        public int Changes { get; private set; }
+
         public bool Change(TimeSpan dueTime, TimeSpan period)
         {
             Wait = dueTime;
+            Changes++;
             return _timer.Change(dueTime, period);
         }
 

@@ -376,6 +376,9 @@ public class DeadLetterTests
 
         await Assert.That(dead.Order()).IsEquivalentTo(DeliveryExtensions.Range(1, Messages), CollectionOrdering.Matching);
         await Assert.That(fixture.Entity.SizeInBytes + fixture.DeadLetterQueue.SizeInBytes).IsEqualTo(0);
+
+        // Nothing is locked, so each timer rings once more at most.
+        fixture.Clock.Advance(EntityFixture.LockDuration);
         await Assert.That(fixture.Timers.Created.Any(timer => timer.IsSet)).IsFalse();
     }
 

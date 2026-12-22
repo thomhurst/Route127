@@ -231,7 +231,7 @@ public class PeekLockTests
     }
 
     [Test]
-    public async Task Entity_has_one_timer_that_is_set_only_while_a_message_is_locked()
+    public async Task Entity_has_one_timer_that_stops_when_it_rings_and_nothing_is_locked()
     {
         var fixture = new EntityFixture();
         fixture.SendMany(3);
@@ -245,17 +245,65 @@ public class PeekLockTests
         fixture.Settle(deliveries[1], SettlementKind.Complete);
         await Assert.That(timer.IsSet).IsTrue();
         fixture.Settle(deliveries[2], SettlementKind.Complete);
+        fixture.Clock.Advance(LockDuration);
+        await Assert.That(timer.Rings).IsEqualTo(1);
         await Assert.That(timer.IsSet).IsFalse();
 
         // The last lock can also end in the callback.
         fixture.Send();
         fixture.Lock();
+        await Assert.That(timer.IsSet).IsTrue();
         fixture.Clock.Advance(LockDuration);
-        await Assert.That(timer.Rings).IsEqualTo(1);
+        await Assert.That(timer.Rings).IsEqualTo(2);
         await Assert.That(timer.IsSet).IsFalse();
+
+        // Without a lock it never rings again.
+        fixture.Clock.Advance(10 * LockDuration);
+        await Assert.That(timer.Rings).IsEqualTo(2);
 
         // The dead-letter subqueue has never locked a message, so it has no timer.
         await Assert.That(fixture.Timers.Created.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Receiving_and_completing_one_message_at_a_time_does_not_change_the_timer_each_time()
+    {
+        var fixture = new EntityFixture();
+        ReceiveAndComplete(TimeSpan.Zero);
+        var timer = fixture.Timers.Created.Single();
+        await Assert.That(timer.Changes).IsEqualTo(1);
+
+        // When time passes, it is set again only after it rang, which is about once for each lock duration.
+        ReceiveAndComplete(TimeSpan.FromSeconds(1));
+        await Assert.That(timer.Rings).IsBetween(9, 11);
+        await Assert.That(timer.Changes).IsEqualTo(timer.Rings + 1);
+
+        void ReceiveAndComplete(TimeSpan processing)
+        {
+            for (var i = 0; i < 600; i++)
+            {
+                fixture.Send();
+                var delivery = fixture.Lock().Single();
+                fixture.Clock.Advance(processing);
+                fixture.Settle(delivery, SettlementKind.Complete);
+            }
+        }
+    }
+
+    [Test]
+    public async Task Lock_after_the_last_one_was_settled_ends_on_time()
+    {
+        var fixture = new EntityFixture();
+        fixture.SendMany(2);
+        fixture.Settle(fixture.Lock().Single(), SettlementKind.Complete);
+
+        // The timer is still set for the first lock, and has to be set again when it rings.
+        fixture.Clock.Advance(TimeSpan.FromSeconds(10));
+        fixture.Lock();
+        fixture.Clock.Advance(LockDuration - TimeSpan.FromTicks(1));
+        await Assert.That(fixture.Lock()).IsEmpty();
+        fixture.Clock.Advance(TimeSpan.FromMilliseconds(1));
+        await Assert.That(fixture.Lock().Numbers()).IsEquivalentTo([2L]);
     }
 
     [Test]
@@ -398,6 +446,7 @@ public class PeekLockTests
                 fixture.Settle(delivery, SettlementKind.Complete);
             }
 
+            fixture.Clock.Advance(LockDuration);
             await Assert.That(fixture.Timers.Created[0].IsSet).IsFalse();
 
             void Complete(int first)
