@@ -3,8 +3,10 @@ namespace Route127.Azure.Server.Tests;
 public class ProgramTests
 {
     [Test]
-    public async Task Main_returns_success()
+    [Arguments("unknown")]
+    [Arguments("healthcheck", "extra")]
+    public async Task Unknown_arguments_return_a_failure(params string[] args)
     {
-        await Assert.That(Program.Main()).IsEqualTo(0);
+        await Assert.That(await Program.Main(args)).IsNotEqualTo(0);
     }
 }

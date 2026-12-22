@@ -2,5 +2,36 @@ namespace Route127.Azure.Server;
 
 internal static class Program
 {
-    internal static int Main() => 0;
+    internal static async Task<int> Main(string[] args)
+    {
+        if (args is not ([] or ["healthcheck"]))
+        {
+            return Fail("Usage: route127-azure [healthcheck]");
+        }
+
+        if (!EmulatorPorts.TryParseHttpPort(Environment.GetEnvironmentVariable(EmulatorPorts.HttpPortVariable), out var httpPort, out var error))
+        {
+            return Fail(error);
+        }
+
+        if (args is ["healthcheck"])
+        {
+            return await HealthCheckCommand.RunAsync(httpPort, HealthCheckCommand.Timeout);
+        }
+
+        try
+        {
+            return await ServerCommand.RunAsync(httpPort);
+        }
+        catch (Exception exception)
+        {
+            return Fail($"Route127 failed: {exception.Message}");
+        }
+    }
+
+    private static int Fail(string message)
+    {
+        Console.Error.WriteLine(message.ReplaceLineEndings(" "));
+        return 1;
+    }
 }

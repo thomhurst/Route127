@@ -4,7 +4,7 @@ Route127 is a family of lightweight, in-memory service bus emulators. The first 
 
 This file holds the project's requirements and working rules. Read it before starting an issue. If an issue conflicts with it, raise the conflict on the issue instead of picking one silently.
 
-**Status:** early development. The solution, build settings and CI exist, but there is no protocol or broker behaviour yet. The work is scoped into GitHub issues, which hold the detailed protocol and behaviour specifications. Start with the tracking issue, #1.
+**Status:** early development. The solution, build settings, CI, server host and Docker image exist, but there is no protocol or broker behaviour yet. The work is scoped into GitHub issues, which hold the detailed protocol and behaviour specifications. Start with the tracking issue, #1.
 
 ## Goal
 
@@ -77,6 +77,9 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Run one test project | `dotnet test --project tests/Route127.Amqp.Tests -c Release` |
 | Publish the server with Native AOT | `dotnet publish src/Route127.Azure.Server -c Release -r linux-x64` |
 | Publish the AMQP tests with Native AOT | `dotnet publish tests/Route127.Amqp.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true` |
+| Build the Docker image | `docker build -f docker/Dockerfile -t route127-azure:local .` |
+| Test the Docker image | `docker/test.sh` |
+| Measure the Docker image, on Linux | `docker/measure.sh` |
 
 - Native AOT cannot cross-compile between operating systems. Replace `linux-x64` with the identifier of your own system, for example `osx-arm64`.
 - Warnings are errors, including trimming and AOT warnings.

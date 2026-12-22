@@ -5,6 +5,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The assembly name of Route127.Azure.Server. -->
+    <InternalsVisibleTo Include="route127-azure" />
+    <InternalsVisibleTo Include="Route127.Azure.Server.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../Route127.Amqp/Route127.Amqp.csproj" />
     <ProjectReference Include="../Route127.Amqp.Server/Route127.Amqp.Server.csproj" />
     <ProjectReference Include="../Route127.Azure.Broker/Route127.Azure.Broker.csproj" />

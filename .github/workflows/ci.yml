@@ -51,11 +51,52 @@ jobs:
       - name: Publish the server
         run: dotnet publish src/Route127.Azure.Server -c Release -r linux-x64 -o artifacts/server
 
-      - name: Run the server
-        run: ./artifacts/server/route127-azure
+      - name: Start, check and stop the server
+        run: |
+          ./artifacts/server/route127-azure &
+          server=$!
+          timeout 30 sh -c 'until ./artifacts/server/route127-azure healthcheck; do sleep 0.1; done'
+          kill -TERM "$server"
+          wait "$server"
 
       - name: Publish the AMQP tests
         run: dotnet publish tests/Route127.Amqp.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true -p:TrimmerSingleWarn=false -o artifacts/amqp-tests
 
       - name: Run the AMQP tests
         run: ./artifacts/amqp-tests/Route127.Amqp.Tests
+
+  image:
+    # Native AOT does not cross-compile between architectures here, so each one builds on its own runner.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: docker build -f docker/Dockerfile -t route127-azure:local .
+
+      - name: Test the image
+        run: docker/test.sh route127-azure:local
+
+      # Shared runners are noisy, so the results are reported and never fail the build.
+      - name: Measure the image
+        run: |
+          {
+            echo "## Image on ${{ matrix.runner }}"
+            echo
+            echo "Transparent huge pages: $(cat /sys/kernel/mm/transparent_hugepage/enabled)"
+            echo
+            echo "### With GLIBC_TUNABLES (the default)"
+            echo
+            docker/measure.sh route127-azure:local
+            echo
+            echo "### Without GLIBC_TUNABLES"
+            echo
+            docker/measure.sh route127-azure:local -e GLIBC_TUNABLES=
+          } | tee -a "$GITHUB_STEP_SUMMARY"

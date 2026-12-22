@@ -11,7 +11,7 @@ Lightweight, in-memory service bus emulators for development and testing.
 The first is **Route127.Azure**, which emulates Azure Service Bus. The aim is for an application using an official Azure Service Bus SDK to work against it by changing only the connection string.
 
 > [!IMPORTANT]
-> **Route127 is not usable yet.** The solution, build and CI are in place, but the emulator does not send or receive messages, and no Docker image or NuGet package has been published. Follow [the tracking issue](https://github.com/thomhurst/Route127/issues/1) for progress.
+> **Route127 is not usable yet.** The server and its Docker image start and report their health, but the emulator does not send or receive messages, and no Docker image or NuGet package has been published. Follow [the tracking issue](https://github.com/thomhurst/Route127/issues/1) for progress.
 
 ## What it will do
 
@@ -47,6 +47,26 @@ You need the .NET SDK version in [`global.json`](global.json) and the .NET 10 ru
 dotnet build Route127.slnx -c Release
 dotnet test --solution Route127.slnx -c Release
 ```
+
+### Docker image
+
+```shell
+docker build -f docker/Dockerfile -t route127-azure:local .
+docker run --rm --name route127 -p 5672:5672 -p 5300:5300 route127-azure:local
+```
+
+`curl http://localhost:5300/health` then reports whether the server is ready. The AMQP port, 5672, closes every connection for now.
+
+| Port | Use |
+|---|---|
+| 5672 | AMQP without TLS |
+| 5300 | HTTP. Set `EMULATOR_HTTP_PORT` to change it |
+
+The container runs as a non-root user and needs no writable file system or capabilities, so it also works with `--read-only --cap-drop ALL`.
+
+On x64 the image needs a CPU that supports x86-64-v2, which .NET 11 requires. A very old CPU, or a virtual machine that hides newer instructions from its guest, cannot run it.
+
+`docker/test.sh` tests the image, and `docker/measure.sh` measures its size, start-up time and idle memory on Linux.
 
 ## Contributing
 

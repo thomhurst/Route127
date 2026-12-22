@@ -1,0 +1,353 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace Route127.Azure.Tests;
+
+// Not parallel, because another server could take a port that a test expects to be free.
+[NotInParallel]
+public class EmulatorServerTests
+{
+    private const string HealthyBody = """{"status":"healthy","message":"Service is healthy."}""";
+    private const string UnhealthyBody = """{"status":"unhealthy","message":"Service not available. Please try after some time."}""";
+
+    // Only stops a broken test from hanging. No assertion depends on its length.
+    private static readonly TimeSpan HangLimit = TimeSpan.FromSeconds(30);
+
+    private static readonly TimeSpan StopLimit = TimeSpan.FromSeconds(10);
+
+    [Test]
+    public async Task Port_0_gives_two_different_ports_that_accept_connections()
+    {
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+
+        await Assert.That(server.AmqpPort).IsNotEqualTo(0);
+        await Assert.That(server.HttpPort).IsNotEqualTo(0);
+        await Assert.That(server.AmqpPort).IsNotEqualTo(server.HttpPort);
+
+        using var amqp = await ConnectAsync(server.AmqpPort);
+        using var http = await ConnectAsync(server.HttpPort);
+    }
+
+    [Test]
+    public async Task Listening_on_all_interfaces_accepts_IPv4()
+    {
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ListenAddress = IPAddress.IPv6Any });
+
+        using var amqp = await ConnectAsync(server.AmqpPort);
+        await AssertHealthAsync(server, HttpStatusCode.OK, HealthyBody);
+    }
+
+    [Test]
+    public async Task Stopping_one_server_does_not_affect_another()
+    {
+        await using var first = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var second = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+
+        await first.StopAsync(StopLimit);
+
+        await AssertHealthAsync(second, HttpStatusCode.OK, HealthyBody);
+        using var amqp = await ConnectAsync(second.AmqpPort);
+        await AssertRefusedAsync(first.AmqpPort);
+        await AssertRefusedAsync(first.HttpPort);
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Start_throws_and_releases_the_other_listener_when_a_port_is_in_use(bool amqpPortInUse)
+    {
+        using var occupied = new TcpListener(IPAddress.Loopback, 0);
+        occupied.Start();
+        var occupiedPort = ((IPEndPoint)occupied.LocalEndpoint).Port;
+        var otherPort = GetFreePort();
+
+        var options = new EmulatorServerOptions
+        {
+            AmqpPort = amqpPortInUse ? occupiedPort : otherPort,
+            HttpPort = amqpPortInUse ? otherPort : occupiedPort,
+        };
+
+        await Assert.That(async () => await EmulatorServer.StartAsync(options)).Throws<IOException>();
+        await AssertRefusedAsync(otherPort);
+    }
+
+    [Test]
+    public async Task Connection_over_the_limit_of_a_listener_is_closed()
+    {
+        using var loggerFactory = new RecordingLoggerFactory();
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { MaxConnectionsPerListener = 1, LoggerFactory = loggerFactory });
+        using var first = await ConnectAsync(server.HttpPort);
+
+        // A finished request shows that the server has accepted the connection. HTTP/1.1 then keeps it open.
+        await first.GetStream().WriteAsync("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"u8.ToArray());
+        await ReadUntilAsync(first.GetStream(), HealthyBody);
+
+        using var second = await ConnectAsync(server.HttpPort);
+        await AssertClosedAsync(second);
+
+        // The first connection still works, and the AMQP listener has its own limit.
+        await first.GetStream().WriteAsync("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"u8.ToArray());
+        await ReadUntilAsync(first.GetStream(), HealthyBody);
+        using var amqp = await ConnectAsync(server.AmqpPort);
+        await AssertClosedAsync(amqp);
+        await Assert.That(loggerFactory.Entries.Any(entry =>
+            entry.StartsWith("Debug Route127.Azure.AmqpConnectionHandler Closed connection", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
+    public async Task Stop_can_be_called_twice()
+    {
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+
+        await Task.WhenAll(server.StopAsync(StopLimit), server.StopAsync(StopLimit));
+        await server.StopAsync(StopLimit);
+
+        await AssertRefusedAsync(server.HttpPort);
+    }
+
+    [Test]
+    public async Task Stop_closes_an_idle_connection()
+    {
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        using var client = await ConnectAsync(server.HttpPort);
+
+        // A finished request shows that the server has accepted the connection. HTTP/1.1 then keeps it open.
+        await client.GetStream().WriteAsync("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"u8.ToArray());
+        await ReadUntilAsync(client.GetStream(), HealthyBody);
+
+        await server.StopAsync(StopLimit);
+
+        await AssertClosedAsync(client);
+    }
+
+    [Test]
+    public async Task Stop_aborts_a_connection_that_does_not_finish_in_time()
+    {
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        using var client = await ConnectAsync(server.HttpPort);
+
+        await client.GetStream().WriteAsync("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"u8.ToArray());
+        await ReadUntilAsync(client.GetStream(), HealthyBody);
+        await client.GetStream().WriteAsync("GET /health HTTP/1.1\r\n"u8.ToArray());
+
+        await server.StopAsync(TimeSpan.FromMilliseconds(200)).WaitAsync(HangLimit);
+
+        await AssertClosedAsync(client);
+    }
+
+    [Test]
+    public async Task Dispose_stops_the_server()
+    {
+        var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+
+        await server.DisposeAsync();
+
+        await AssertRefusedAsync(server.AmqpPort);
+        await AssertRefusedAsync(server.HttpPort);
+    }
+
+    [Test]
+    public async Task Health_is_503_before_ready_200_when_ready_and_503_while_stopping()
+    {
+        await using var server = await EmulatorServer.StartListenersAsync(new EmulatorServerOptions());
+        await AssertHealthAsync(server, HttpStatusCode.ServiceUnavailable, UnhealthyBody);
+
+        server.Readiness.SetReady();
+        await AssertHealthAsync(server, HttpStatusCode.OK, HealthyBody);
+
+        server.Readiness.SetStopping();
+        await AssertHealthAsync(server, HttpStatusCode.ServiceUnavailable, UnhealthyBody);
+    }
+
+    [Test]
+    public async Task Stop_makes_the_server_unready_at_once()
+    {
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+
+        var stop = server.StopAsync(StopLimit);
+
+        await Assert.That(server.Readiness.IsReady).IsFalse();
+        await stop;
+    }
+
+    [Test]
+    public async Task Other_paths_return_404()
+    {
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        using var client = new HttpClient();
+
+        using var response = await client.GetAsync($"http://127.0.0.1:{server.HttpPort}/other");
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+    }
+
+    [Test]
+    public async Task Amqp_connection_is_closed_without_a_reply_and_logged()
+    {
+        using var loggerFactory = new RecordingLoggerFactory();
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+
+        using var client = await ConnectAsync(server.AmqpPort);
+        await AssertClosedAsync(client);
+
+        await Assert.That(loggerFactory.Entries.Any(entry =>
+            entry.StartsWith("Debug Route127.Azure.AmqpConnectionHandler Closed connection", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
+    public async Task Stop_does_not_dispose_the_logger_factory_of_the_caller()
+    {
+        using var loggerFactory = new RecordingLoggerFactory();
+        var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+
+        await server.StopAsync(StopLimit);
+
+        await Assert.That(loggerFactory.IsDisposed).IsFalse();
+    }
+
+    // The host registers signal handlers only through its lifetime service. Sending a real signal is not possible here,
+    // because the test platform also handles it and ends the test run.
+    [Test]
+    public async Task Start_replaces_the_console_lifetime_that_handles_process_signals()
+    {
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+
+        await Assert.That(server.Services.GetServices<IHostLifetime>().Single()).IsTypeOf<EmbeddedHostLifetime>();
+    }
+
+    [Test]
+    public async Task Server_writes_nothing_to_the_console()
+    {
+        var originalOut = Console.Out;
+        var originalError = Console.Error;
+        using var output = new StringWriter();
+        using var synchronized = TextWriter.Synchronized(output);
+
+#pragma warning disable TUnit0055 // The test runs alone and restores the writers.
+        Console.SetOut(synchronized);
+        Console.SetError(synchronized);
+
+        try
+        {
+            await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+            using var client = await ConnectAsync(server.AmqpPort);
+            await AssertClosedAsync(client);
+            await server.StopAsync(StopLimit);
+        }
+        finally
+        {
+            Console.SetOut(originalOut);
+            Console.SetError(originalError);
+        }
+#pragma warning restore TUnit0055
+
+        await Assert.That(output.ToString()).IsEmpty();
+    }
+
+    private static async Task AssertHealthAsync(EmulatorServer server, HttpStatusCode status, string body)
+    {
+        using var client = new HttpClient();
+        using var response = await client.GetAsync($"http://127.0.0.1:{server.HttpPort}/health");
+
+        await Assert.That(response.StatusCode).IsEqualTo(status);
+        await Assert.That(await response.Content.ReadAsStringAsync()).IsEqualTo(body);
+        await Assert.That(response.Content.Headers.ContentType?.ToString()).IsEqualTo("application/json; charset=utf-8");
+    }
+
+    private static async Task AssertRefusedAsync(int port)
+    {
+        await Assert.That(async () =>
+        {
+            using var client = await ConnectAsync(port);
+        }).Throws<SocketException>();
+    }
+
+    private static async Task AssertClosedAsync(TcpClient client)
+    {
+        using var hang = new CancellationTokenSource(HangLimit);
+        int received;
+
+        try
+        {
+            received = await client.GetStream().ReadAsync(new byte[64], hang.Token);
+        }
+        catch (IOException)
+        {
+            // An aborted connection is reset instead of closed.
+            received = 0;
+        }
+
+        await Assert.That(received).IsEqualTo(0);
+    }
+
+    private static async Task ReadUntilAsync(NetworkStream stream, string expected)
+    {
+        using var hang = new CancellationTokenSource(HangLimit);
+        var text = new StringBuilder();
+        var buffer = new byte[1024];
+
+        while (!text.ToString().Contains(expected, StringComparison.Ordinal))
+        {
+            var count = await stream.ReadAsync(buffer, hang.Token);
+            if (count == 0)
+            {
+                throw new EndOfStreamException($"The connection closed after: {text}");
+            }
+
+            text.Append(Encoding.ASCII.GetString(buffer, 0, count));
+        }
+    }
+
+    private static async Task<TcpClient> ConnectAsync(int port)
+    {
+        var client = new TcpClient(AddressFamily.InterNetwork);
+
+        try
+        {
+            await client.ConnectAsync(IPAddress.Loopback, port);
+            return client;
+        }
+        catch
+        {
+            client.Dispose();
+            throw;
+        }
+    }
+
+    private static int GetFreePort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    private sealed class RecordingLoggerFactory : ILoggerFactory
+    {
+        public ConcurrentQueue<string> Entries { get; } = new();
+
+        public bool IsDisposed { get; private set; }
+
+        public ILogger CreateLogger(string categoryName) => new Logger(categoryName, Entries);
+
+        public void AddProvider(ILoggerProvider provider)
+        {
+        }
+
+        public void Dispose() => IsDisposed = true;
+
+        private sealed class Logger(string category, ConcurrentQueue<string> entries) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+                entries.Enqueue($"{logLevel} {category} {formatter(state, exception)}");
+        }
+    }
+}
