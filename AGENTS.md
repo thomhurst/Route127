@@ -121,7 +121,6 @@ Changes that only edit documentation (including this file and the agent skills),
 - Compile the project after editing XML documentation comments, because warnings are errors.
 - Rebase on the latest `origin/main`, then push. Never force-push `main`.
 - An open pull request that qualifies does not need to wait for a missing review. Under its lock, address any findings, merge its head into an up-to-date `main` with `git merge --no-ff`, and push. GitHub then marks it as merged. This is the only exception to merging with `scripts/Merge-Pr.ps1`.
-- Put `[skip ci]` in the commit message. Without it, a push that touches the loop skill or `scripts/` starts `agent-tooling.yml`.
 
 ## Continuous self-improvement
 
