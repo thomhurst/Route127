@@ -222,7 +222,7 @@ public class ConfigFileErrorTests
         await Assert.That(result.Errors.Select(error => error.Path)).IsEquivalentTo([
             $"{Config.Namespace}.Queues[0].Properties.ForwardTo",
             $"{Config.Namespace}.Queues[2].Properties.ForwardTo",
-        ]);
+        ], StringComparer.Ordinal);
     }
 
     [Test]
@@ -236,7 +236,7 @@ public class ConfigFileErrorTests
             $"{Config.Namespace}.Queues[0].Name",
             $"{Config.Namespace}.Queues[1].Properties.MaxDeliveryCount",
             $"{Config.Namespace}.Queues[1].Properties.ForwardTo",
-        ]);
+        ], StringComparer.Ordinal);
 
         // The caller checks the ranges of the rest, so the entities have to be there.
         await Assert.That(result.File!.Queues.Count).IsEqualTo(2);
@@ -276,7 +276,7 @@ public class ConfigFileErrorTests
         await Assert.That(result.Errors.Select(error => error.Path)).IsEquivalentTo([
             $"{Rule}.Properties.CorrelationFilter.Properties['{start}1']",
             $"{Rule}.Properties.CorrelationFilter.Properties['{start}2']",
-        ]);
+        ], StringComparer.Ordinal);
     }
 
     [Test]

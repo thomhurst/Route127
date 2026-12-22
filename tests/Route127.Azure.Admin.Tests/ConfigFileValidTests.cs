@@ -49,8 +49,10 @@ public class ConfigFileValidTests
 
         await Assert.That(file.NamespaceName).IsEqualTo("sbemulatorns");
         await Assert.That(file.Logging).IsEqualTo(ConfigFileLogging.File);
-        await Assert.That(file.Queues.Select(queue => queue.Description)).IsEquivalentTo([DefaultQueue with { Name = "queue.1" }]);
-        await Assert.That(file.Topics.Select(topic => topic.Description)).IsEquivalentTo([DefaultTopic with { Name = "topic.1" }]);
+        await Assert.That(file.Queues.Select(queue => queue.Description))
+            .IsEquivalentTo([DefaultQueue with { Name = "queue.1" }], EqualityComparer<QueueDescription>.Default);
+        await Assert.That(file.Topics.Select(topic => topic.Description))
+            .IsEquivalentTo([DefaultTopic with { Name = "topic.1" }], EqualityComparer<TopicDescription>.Default);
         for (var i = 0; i < 4; i++)
         {
             await Assert.That(file.Subscriptions[i].Description)
@@ -71,7 +73,9 @@ public class ConfigFileValidTests
             new RuleDescription("app-prop-filter-1", new CorrelationFilter { ContentType = "application/json" }));
         await Assert.That(rules[1].Name).IsEqualTo("user-prop-filter-1");
         await Assert.That(((CorrelationFilter)rules[1].Filter).Properties!)
-            .IsEquivalentTo([KeyValuePair.Create("prop1", PropertyValue.FromString("value1"))]);
+            .IsEquivalentTo(
+                [KeyValuePair.Create("prop1", PropertyValue.FromString("value1"))],
+                EqualityComparer<KeyValuePair<string, PropertyValue>>.Default);
         await Assert.That(rules[2]).IsEqualTo(new RuleDescription("$Default", new TrueFilter()));
         await Assert.That(rules[3]).IsEqualTo(new RuleDescription(
             "sql-filter-1",
@@ -209,7 +213,7 @@ public class ConfigFileValidTests
 
         await Assert.That(file.Queues.Single().Description.LockDuration).IsEqualTo(TimeSpan.FromSeconds(5));
         await Assert.That(file.Subscriptions.Single().Rules.Select(rule => rule.Description.Filter))
-            .IsEquivalentTo(new RuleFilter[] { new SqlFilter("1=1"), new CorrelationFilter { Label = "x" } });
+            .IsEquivalentTo(new RuleFilter[] { new SqlFilter("1=1"), new CorrelationFilter { Label = "x" } }, EqualityComparer<RuleFilter>.Default);
         await Assert.That(file.Logging).IsEqualTo(ConfigFileLogging.File | ConfigFileLogging.Console);
     }
 
@@ -280,7 +284,7 @@ public class ConfigFileValidTests
             ["double"] = PropertyValue.FromDouble(1.5),
             ["exponent"] = PropertyValue.FromDouble(1000),
             ["Text"] = PropertyValue.FromString(""),
-        });
+        }, EqualityComparer<KeyValuePair<string, PropertyValue>>.Default);
     }
 
     // Aspire writes its resource name as the namespace, a correlation filter for every rule, and durations from XmlConvert:
@@ -303,7 +307,7 @@ public class ConfigFileValidTests
             """);
 
         await Assert.That(result.Errors).IsEmpty();
-        await Assert.That(result.Warnings.Select(warning => warning.Path)).IsEquivalentTo(["$.Custom"]);
+        await Assert.That(result.Warnings.Select(warning => warning.Path)).IsEquivalentTo(["$.Custom"], StringComparer.Ordinal);
         await Assert.That(result.File!.NamespaceName).IsEqualTo("messaging");
         await Assert.That(result.File.Queues.Single().Description.DefaultMessageTimeToLive).IsEqualTo(TimeSpan.MaxValue);
         await Assert.That(result.File.Queues.Single().Description.LockDuration).IsEqualTo(lockDuration);
@@ -339,7 +343,7 @@ public class ConfigFileValidTests
             $"{Config.Namespace}.Topics[0].Subscriptions[0].Rules[0].Properties.SqlFilter.Z",
             $"{Config.Namespace}.Topics[0].Subscriptions[0].Rules[0].Properties.Action.W",
             $"{Config.Namespace}.Topics[0].Subscriptions[0].Rules[1].Properties.CorrelationFilter.Subject",
-        ]);
+        ], StringComparer.Ordinal);
     }
 
     [Test]
@@ -363,7 +367,7 @@ public class ConfigFileValidTests
 
         await Assert.That(result.Errors).IsEmpty();
         await Assert.That(result.Warnings.Select(warning => warning.Path))
-            .IsEquivalentTo([$"{Config.Namespace}.Topics[0].Subscriptions[0].Rules[0].Properties{path}"]);
+            .IsEquivalentTo([$"{Config.Namespace}.Topics[0].Subscriptions[0].Rules[0].Properties{path}"], StringComparer.Ordinal);
         await Assert.That(result.File!.Subscriptions.Single().Rules.Single().Description)
             .IsEqualTo(new RuleDescription("r", new CorrelationFilter { Label = "a" }));
     }
