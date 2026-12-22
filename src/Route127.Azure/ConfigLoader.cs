@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Route127.Azure.Admin;
 using Route127.Azure.Broker;
 using Route127.Azure.Filters;
+using Route127.Azure.Protocol;
 
 namespace Route127.Azure;
 
@@ -29,7 +30,8 @@ internal static partial class ConfigLoader
         }
 
         var ruleCompiler = new RuleCompiler();
-        var broker = new Broker.Broker(new BrokerClocks(TimeProvider.System, TimeProvider.System), ruleCompiler);
+        var broker = new Broker.Broker(
+            new BrokerClocks(TimeProvider.System, TimeProvider.System), new MessageRewriter(), ruleCompiler);
         var json = options.ConfigPath is { } path
             ? await ReadFileAsync(path, cancellationToken).ConfigureAwait(false)
             : options.ConfigJson;
