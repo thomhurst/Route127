@@ -1,5 +1,6 @@
 using System.IO.Pipelines;
 using Microsoft.Extensions.Logging;
+using Route127.Amqp.Server.Links;
 
 namespace Route127.Amqp.Server;
 
@@ -10,8 +11,7 @@ public sealed record AmqpServerIdentity(string Product, string Version);
 
 /// <summary>The AMQP engine. One instance runs all connections of one server.</summary>
 /// <remarks>
-/// It accepts every client, whatever its credentials. It has no links yet: it refuses every attach with
-/// <c>amqp:not-implemented</c>.
+/// It accepts every client, whatever its credentials. The resolver decides which links it can open.
 /// </remarks>
 public sealed class AmqpConnectionHost : IAmqpConnectionHost
 {
@@ -26,11 +26,17 @@ public sealed class AmqpConnectionHost : IAmqpConnectionHost
 
     /// <summary>Creates the engine.</summary>
     /// <param name="identity">The name and version that clients see.</param>
+    /// <param name="resolver">Finds the endpoint of each link.</param>
     /// <param name="connectionClock">The clock for idle timeouts, heartbeats and time limits. Never the broker clock.</param>
     /// <param name="logger">Receives state changes at debug level and frames at trace level, without their content.</param>
-    public AmqpConnectionHost(AmqpServerIdentity identity, TimeProvider connectionClock, ILogger<AmqpConnectionHost> logger)
-        : this(identity, connectionClock, logger, static session => new RefusingSessionHandler(session))
+    public AmqpConnectionHost(
+        AmqpServerIdentity identity,
+        ILinkEndpointResolver resolver,
+        TimeProvider connectionClock,
+        ILogger<AmqpConnectionHost> logger)
+        : this(identity, connectionClock, logger, session => new LinkRegistry(session, resolver))
     {
+        ArgumentNullException.ThrowIfNull(resolver);
     }
 
     internal AmqpConnectionHost(

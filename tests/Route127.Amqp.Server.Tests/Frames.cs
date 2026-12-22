@@ -86,6 +86,42 @@ internal static class Frames
     public static byte[] Transfer(uint handle, uint deliveryId = 0, ushort channel = 0, bool more = false) =>
         Encode(new AmqpTransfer { Handle = handle, DeliveryId = deliveryId, DeliveryTag = "t"u8, More = more }, channel);
 
+    /// <summary>A transfer frame with content.</summary>
+    public static byte[] Transfer(
+        uint handle, uint? deliveryId, string? tag, byte[] payload, bool more = false, bool? settled = null, bool aborted = false, uint? format = null, byte[]? state = null)
+    {
+        var frame = Encode(new AmqpTransfer
+        {
+            Handle = handle,
+            DeliveryId = deliveryId,
+            DeliveryTag = tag is null ? default(AmqpOptionalBytes) : Encoding.ASCII.GetBytes(tag).AsSpan(),
+            MessageFormat = format,
+            Settled = settled,
+            More = more,
+            Aborted = aborted,
+            State = state,
+        });
+        return Raw([.. frame.AsSpan(8), .. payload]);
+    }
+
+    /// <summary>A flow frame of a client that receives.</summary>
+    public static byte[] Credit(
+        uint handle, uint? credit, uint? deliveryCount = 0, bool drain = false, bool echo = false, uint nextIncomingId = 1, uint incomingWindow = 5000) =>
+        Encode(new AmqpFlow
+        {
+            NextIncomingId = nextIncomingId,
+            IncomingWindow = incomingWindow,
+            OutgoingWindow = 5000,
+            Handle = handle,
+            DeliveryCount = deliveryCount,
+            LinkCredit = credit,
+            Drain = drain,
+            Echo = echo,
+        });
+
+    public static byte[] Disposition(uint first, uint? last, byte[]? state, bool settled = false, bool isReceiver = true) =>
+        Encode(new AmqpDisposition { IsReceiver = isReceiver, First = first, Last = last, Settled = settled, State = state });
+
     public static byte[] Flow(
         uint? handle = null, bool echo = false, uint? nextIncomingId = 1, uint incomingWindow = 5000, uint nextOutgoingId = 0, ushort channel = 0) =>
         Encode(

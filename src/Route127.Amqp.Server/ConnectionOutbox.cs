@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.IO.Pipelines;
+using Route127.Amqp.Server.Links;
 
 namespace Route127.Amqp.Server;
 
@@ -16,7 +17,7 @@ namespace Route127.Amqp.Server;
 /// <para>
 /// All members are thread-safe and never block, except that only one caller may run <see cref="RunWriterAsync"/>. The lock
 /// is the last one in the lock order: nothing is called while it is held, except
-/// <see cref="TransferQueue.OnDeliveryStarted"/>.
+/// <see cref="TransferQueue.OnDeliveryStarted"/>. The links guard their own state with it too.
 /// </para>
 /// </remarks>
 internal sealed class ConnectionOutbox
@@ -53,6 +54,7 @@ internal sealed class ConnectionOutbox
     private readonly TimeProvider _clock;
     private readonly Action _wakeReadLoop;
     private readonly FrameBuffer _control = new();
+    private readonly DispositionBatcher _dispositions = new();
     private readonly Queue<TransferQueue> _ready = new();
     private readonly List<TransferQueue> _refused = [];
     // Belongs to the writer. Created for the first transfer, so an idle connection does not have it.
@@ -83,6 +85,12 @@ internal sealed class ConnectionOutbox
         _wakeReadLoop = wakeReadLoop;
         _lastSent = clock.GetTimestamp();
     }
+
+    /// <summary>
+    /// The lock of the outbox. A link takes it to check its own state and send in one step, which works because the same
+    /// thread can take it again. Do not call <see cref="Discard"/> or <see cref="EndSession"/> with it: they wake the read loop.
+    /// </summary>
+    public Lock Lock => _lock;
 
     /// <summary>The time at which something was last written, as a timestamp of the connection clock.</summary>
     public long LastSent => Volatile.Read(ref _lastSent);
@@ -197,6 +205,30 @@ internal sealed class ConnectionOutbox
     }
 
     /// <summary>
+    /// Queues a disposition that settles a delivery. Texts and maps are left out when the client's maximum frame size is too
+    /// small for them.
+    /// </summary>
+    /// <param name="session">The session of the delivery.</param>
+    /// <param name="isReceiver">True for a delivery from the client, false for one to the client.</param>
+    /// <param name="deliveryId">The id of the delivery.</param>
+    /// <param name="outcome">The outcome. It is copied.</param>
+    public void SendDisposition(SessionWindow session, bool isReceiver, uint deliveryId, in DeliveryOutcome outcome)
+    {
+        lock (_lock)
+        {
+            if (_isSealed || session.IsEnded)
+            {
+                return;
+            }
+
+            _dispositions.Append(_control, session, isReceiver, deliveryId, outcome, _maxFrameSize);
+            UpdateControlFull();
+        }
+
+        _writerSignal.Set();
+    }
+
+    /// <summary>
     /// Queues a delivery. Returns false, without any effect, when the session window is closed, the outbox is full or the
     /// link has ended. In the first two cases, <see cref="TransferQueue.OnWritable"/> follows.
     /// </summary>
@@ -269,6 +301,24 @@ internal sealed class ConnectionOutbox
                 queue.Items.Enqueue(new TransferQueue.Item { Trailing = frame });
                 queue.LastFlow = frame as TrailingFrame.Flow;
             }
+        }
+
+        _writerSignal.Set();
+    }
+
+    /// <summary>Closes the queue of a link and sends its detach, before anything that waits. Does nothing when it was sent already.</summary>
+    public void SendDetach(TransferQueue queue, AmqpErrorInfo? error)
+    {
+        lock (_lock)
+        {
+            queue.IsClosed = true;
+            if (_isSealed || queue.Session.IsEnded || queue.IsDetachSent)
+            {
+                return;
+            }
+
+            AppendTrailing(queue, new TrailingFrame.Detach(error));
+            UpdateControlFull();
         }
 
         _writerSignal.Set();
@@ -547,6 +597,7 @@ internal sealed class ConnectionOutbox
                 // The control frames come first, and in the same step as the transfers. A flow frame therefore reports
                 // exactly the transfers that are written before it.
                 control = _control.Take();
+                _dispositions.Reset();
                 wake = _isControlFull;
                 _isControlFull = false;
                 count = PickTransfers(FlushThreshold - written - control.Count);
@@ -670,6 +721,7 @@ internal sealed class ConnectionOutbox
         {
             deliveryId = session.NextDeliveryId;
             session.NextDeliveryId = unchecked(session.NextDeliveryId + 1);
+            queue.DeliveryCount = unchecked(queue.DeliveryCount + 1);
             queue.OnDeliveryStarted(deliveryId.Value, item.Head.AsSpan(0, item.TagLength), item.Settled);
         }
 
@@ -733,9 +785,11 @@ internal sealed class ConnectionOutbox
         switch (frame)
         {
             case TrailingFrame.Flow flow:
+                queue.DeliveryCount = flow.Link.DeliveryCount;
                 AppendFlow(queue.Session, flow.Link);
                 break;
             case TrailingFrame.Detach detach:
+                queue.IsDetachSent = true;
                 AppendError(queue.Session.Channel, new ErrorFrame(AmqpDescriptor.Detach, detach.Error, queue.Handle));
                 break;
         }

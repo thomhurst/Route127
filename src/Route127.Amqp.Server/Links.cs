@@ -48,8 +48,8 @@ public sealed class AttachContext
     public required object SessionKey { get; init; }
 
     /// <summary>
-    /// The engine's side of the link. The endpoint may already grant credit before it returns its result. Nothing is sent
-    /// for the link before the reply to the attach.
+    /// The engine's side of the link. The endpoint may already grant credit before it returns its result. The reply to
+    /// the attach is sent first. Only messages that the client sends before that reply are answered at once, as released.
     /// </summary>
     public required IAmqpLink Link { get; init; }
 

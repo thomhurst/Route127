@@ -9,6 +9,22 @@ internal sealed record FlowFields(
 
 internal sealed record TransferFields(uint Handle, uint? DeliveryId, string? Tag, uint? MessageFormat, bool? Settled, bool More, byte[] Payload);
 
+internal sealed record DispositionFields(bool IsReceiver, uint First, uint? Last, bool Settled, string State);
+
+internal sealed record AttachFields(
+    string Name,
+    uint Handle,
+    bool IsReceiver,
+    byte SenderSettleMode,
+    byte ReceiverSettleMode,
+    string Source,
+    string Target,
+    string Unsettled,
+    bool IncompleteUnsettled,
+    uint? InitialDeliveryCount,
+    ulong? MaxMessageSize,
+    string Properties);
+
 /// <summary>A frame that the server sent.</summary>
 internal sealed record ReceivedFrame(FrameType Type, ushort Channel, byte[] Body)
 {
@@ -48,6 +64,33 @@ internal sealed record ReceivedFrame(FrameType Type, ushort Channel, byte[] Body
             transfer.Settled,
             transfer.More,
             payload.ToArray());
+    }
+
+    /// <summary>The fields of a disposition. The state is in hexadecimal.</summary>
+    public DispositionFields Disposition()
+    {
+        var disposition = AmqpDisposition.Decode(Body);
+        return new DispositionFields(
+            disposition.IsReceiver, disposition.First, disposition.Last, disposition.Settled, Convert.ToHexString(disposition.State));
+    }
+
+    /// <summary>The fields of an attach. The encoded values are in hexadecimal.</summary>
+    public AttachFields Attach()
+    {
+        var attach = AmqpAttach.Decode(Body);
+        return new AttachFields(
+            Encoding.UTF8.GetString(attach.Name),
+            attach.Handle,
+            attach.IsReceiver,
+            (byte)attach.SenderSettleMode,
+            (byte)attach.ReceiverSettleMode,
+            Convert.ToHexString(attach.Source),
+            Convert.ToHexString(attach.Target),
+            Convert.ToHexString(attach.Unsettled),
+            attach.IncompleteUnsettled,
+            attach.InitialDeliveryCount,
+            attach.MaxMessageSize,
+            Convert.ToHexString(attach.Properties));
     }
 
     private delegate string? ReadError(ReadOnlySpan<byte> error);
