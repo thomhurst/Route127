@@ -35,6 +35,20 @@ The arguments are those of BenchmarkDotNet, for example `--list flat` or `--filt
 
 The Native AOT code is compiled for the default instruction set, as the server is, and not for the processor of your machine.
 
+### Allocations
+
+CI fails when a benchmark allocates more than its value in [`Micro/allocations.json`](Micro/allocations.json), on the normal runtime or on Native AOT. It also fails when a benchmark has no value there, and when a value has no benchmark. Run the same check with:
+
+```shell
+dotnet run --project bench/Micro -c Release -- allocations
+```
+
+It takes one to two minutes, most of it to compile with Native AOT. Each value is the bytes for one operation, rounded to whole bytes. The check calls each benchmark a fixed number of times, so its times mean nothing.
+
+When you add, rename or remove a benchmark, or allocate less, write the new values with `allocations --update` and commit the file. To raise a value, do the same and explain in the pull request why the memory is needed.
+
+### Adding a benchmark
+
 To add a benchmark, create a class in the folder of its component, for example `Micro/Codec/FrameDecodeBenchmarks.cs`. Benchmark only code that exists.
 
 ## Load

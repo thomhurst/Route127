@@ -14,6 +14,7 @@
   <ItemGroup>
     <!-- Its tests check that nothing is left of a connection that has ended. -->
     <InternalsVisibleTo Include="Route127.Azure.Tests" />
+    <InternalsVisibleTo Include="Route127.Bench.Micro" />
   </ItemGroup>
 
 </Project>

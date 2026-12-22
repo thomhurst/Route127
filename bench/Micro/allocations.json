@@ -1,0 +1,30 @@
+{
+  "in-process-jit": {
+    "LatencyHistogramBenchmarks.Record": 0,
+    "MessageBenchmarks.Decode": 1336,
+    "MessageBenchmarks.EncodePrefix": 0,
+    "MessageStoreBenchmarks.AddLockAndRemove": 0,
+    "PerformativeBenchmarks.DecodeDisposition": 0,
+    "PerformativeBenchmarks.DecodeTransfer": 0,
+    "PerformativeBenchmarks.EncodeDisposition": 0,
+    "PerformativeBenchmarks.EncodeTransfer": 0,
+    "QueueBenchmarks.SendAndDelete": 0,
+    "QueueBenchmarks.SendLockAndComplete": 0,
+    "QueueBenchmarks.SendLockAndRelease": 0,
+    "SectionScanBenchmarks.Scan": 0
+  },
+  "in-process-native-aot": {
+    "LatencyHistogramBenchmarks.Record": 0,
+    "MessageBenchmarks.Decode": 1336,
+    "MessageBenchmarks.EncodePrefix": 0,
+    "MessageStoreBenchmarks.AddLockAndRemove": 0,
+    "PerformativeBenchmarks.DecodeDisposition": 0,
+    "PerformativeBenchmarks.DecodeTransfer": 0,
+    "PerformativeBenchmarks.EncodeDisposition": 0,
+    "PerformativeBenchmarks.EncodeTransfer": 0,
+    "QueueBenchmarks.SendAndDelete": 0,
+    "QueueBenchmarks.SendLockAndComplete": 0,
+    "QueueBenchmarks.SendLockAndRelease": 0,
+    "SectionScanBenchmarks.Scan": 0
+  }
+}

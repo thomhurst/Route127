@@ -10,6 +10,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../Common/Route127.Bench.Common.csproj" />
+    <ProjectReference Include="../../src/Route127.Azure.Protocol/Route127.Azure.Protocol.csproj" />
   </ItemGroup>
 
 </Project>

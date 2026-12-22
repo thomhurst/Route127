@@ -12,9 +12,17 @@ namespace Route127.Bench.Micro;
 
 internal static class Program
 {
-    /// <summary>Takes the arguments of BenchmarkDotNet, for example <c>--filter '*Histogram*'</c>.</summary>
+    /// <summary>
+    /// Takes the arguments of BenchmarkDotNet, for example <c>--filter '*Histogram*'</c>, or <c>allocations</c> to check the
+    /// allocations of every benchmark.
+    /// </summary>
     internal static async Task<int> Main(string[] arguments)
     {
+        if (arguments is ["allocations", .. var rest])
+        {
+            return AllocationCheck.Run(rest);
+        }
+
         var startedAt = TimeProvider.System.GetUtcNow();
         var environment = (await EnvironmentFacts.ReadHostAsync(CancellationToken.None)).Or(EnvironmentFacts.ReadLocal());
 
@@ -31,10 +39,16 @@ internal static class Program
     /// </summary>
     internal static IConfig CreateConfig() => ManualConfig.Create(DefaultConfig.Instance)
         .AddDiagnoser(MemoryDiagnoser.Default)
-        .AddJob(Job.Default.WithRuntime(CoreRuntime.Core11_0).WithId(ServerModes.InProcessJit))
-        .AddJob(Job.Default
-            .WithToolchain(CsProjNativeAotToolchain.From(NativeAotRuntime.Net11_0, new NativeAotSettings { InstructionSet = DefaultInstructionSet }))
-            .WithId(ServerModes.InProcessNativeAot));
+        .AddJob(OnNormalRuntime(Job.Default))
+        .AddJob(OnNativeAot(Job.Default));
+
+    /// <summary>Runs a job on the normal runtime, under the server mode of its result file.</summary>
+    internal static Job OnNormalRuntime(Job job) => job.WithRuntime(CoreRuntime.Core11_0).WithId(ServerModes.InProcessJit);
+
+    /// <summary>Runs a job with Native AOT, under the server mode of its result file.</summary>
+    internal static Job OnNativeAot(Job job) => job
+        .WithToolchain(CsProjNativeAotToolchain.From(NativeAotRuntime.Net11_0, new NativeAotSettings { InstructionSet = DefaultInstructionSet }))
+        .WithId(ServerModes.InProcessNativeAot);
 
     /// <summary>
     /// The instruction set that Native AOT compiles for when a project sets none, as the server does. Without it,
