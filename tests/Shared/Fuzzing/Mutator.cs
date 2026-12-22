@@ -103,7 +103,7 @@ internal static class Mutator
 
         // Usually a few copies, but sometimes enough to reach the limits for nesting and elements.
         var copies = 1 + random.Next(1 << random.Next(17));
-        copies = Math.Min(copies, (MaxLength - bytes.Length) / length);
+        copies = Math.Min(copies, Math.Max(0, MaxLength - bytes.Length) / length);
 
         var inserted = new byte[copies * length];
         for (var i = 0; i < copies; i++)

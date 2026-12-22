@@ -22,7 +22,13 @@ internal static class StartProbe
     /// </summary>
     public static readonly TimeSpan MaximumUncertainty = TimeSpan.FromMilliseconds(1);
 
-    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
+    /// <summary>
+    /// How long Docker may take to start the server. That time is not part of the measurement, and a busy machine can
+    /// hold up a single <c>docker run</c> for more than 30 seconds.
+    /// </summary>
+    internal static readonly TimeSpan StartLimit = TimeSpan.FromMinutes(2);
+
+    private static readonly TimeSpan ReadyLimit = TimeSpan.FromSeconds(30);
 
     /// <summary>How many servers the probe asks for, at most, to get the given number of usable times.</summary>
     public static int MaximumAttempts(int runs) => (runs * 2) + 10;
@@ -47,7 +53,7 @@ internal static class StartProbe
             output.Flush();
 
             var (processId, start, uncertainty) = WaitForStart(() => FindProcess(command), before, TimeProvider.System, cancellationToken);
-            var ready = HealthProbe.WaitUntilReady("127.0.0.1", HealthProbe.DefaultPort, Limit, cancellationToken);
+            var ready = HealthProbe.WaitUntilReady("127.0.0.1", HealthProbe.DefaultPort, ReadyLimit, cancellationToken);
             if (uncertainty > MaximumUncertainty)
             {
                 output.WriteLine(Discarded);
@@ -82,7 +88,7 @@ internal static class StartProbe
         CancellationToken cancellationToken)
     {
         var lastMiss = before;
-        while (time.GetElapsedTime(before) < Limit)
+        while (time.GetElapsedTime(before) < StartLimit)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var look = time.GetTimestamp();
@@ -94,7 +100,7 @@ internal static class StartProbe
             lastMiss = look;
         }
 
-        throw new TimeoutException($"The server process did not start within {Limit.TotalSeconds:0} seconds.");
+        throw new TimeoutException($"The server process did not start within {StartLimit.TotalSeconds:0} seconds.");
     }
 
     /// <summary>
