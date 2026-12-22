@@ -219,6 +219,13 @@ public ref struct AmqpWriter
     public void WriteBinary(scoped ReadOnlySpan<byte> value) =>
         value.CopyTo(ReserveVariable(FormatCode.Binary8, FormatCode.Binary32, value.Length));
 
+    /// <summary>
+    /// Writes the start of a binary and returns the space for its content, for content that is not in one piece. Fill all of
+    /// it before the next call to the writer.
+    /// </summary>
+    /// <param name="length">The exact number of bytes in the binary.</param>
+    public Span<byte> ReserveBinary(int length) => ReserveVariable(FormatCode.Binary8, FormatCode.Binary32, length);
+
     /// <summary>Writes a string from valid UTF-8.</summary>
     public void WriteString(scoped ReadOnlySpan<byte> utf8) =>
         utf8.CopyTo(ReserveVariable(FormatCode.String8, FormatCode.String32, utf8.Length));

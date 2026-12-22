@@ -57,6 +57,28 @@ internal static class PropertyValueCodec
         }
     }
 
+    /// <summary>
+    /// Reads a value like <see cref="Read"/>, but so that <see cref="Write"/> gives back the same type and value. What would
+    /// change is <see cref="PropertyValueKind.Encoded"/>, for example a short, a float or a date-time offset.
+    /// </summary>
+    /// <param name="encoded">One valid encoded value.</param>
+    public static PropertyValue ReadExact(ReadOnlySpan<byte> encoded)
+    {
+        var reader = new AmqpReader(encoded);
+        switch (reader.PeekType())
+        {
+            case AmqpType.Int:
+                return PropertyValue.FromInt32(reader.ReadInt32());
+            case AmqpType.Null or AmqpType.Boolean or AmqpType.Long or AmqpType.Double or AmqpType.Uuid or AmqpType.Binary or AmqpType.String:
+                return Read(encoded);
+            case AmqpType.Described:
+                var value = ReadDescribed(encoded);
+                return value.Kind is PropertyValueKind.TimeSpan or PropertyValueKind.Uri ? value : ToEncoded(encoded);
+            default:
+                return ToEncoded(encoded);
+        }
+    }
+
     /// <summary>Writes a value with the type that the SDKs use for it.</summary>
     public static void Write(ref AmqpWriter writer, PropertyValue value)
     {

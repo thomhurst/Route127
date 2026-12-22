@@ -167,6 +167,22 @@ public class BrokerFakeTests
         await Assert.That(entity.Peeks.Single()).IsEqualTo(new RecordedPeek(1, "session", 2));
         await Assert.That(entity.ReceiveBySequenceNumber([1], ReceiveMode.PeekLock, null, destination).Value).IsEqualTo(1);
         await Assert.That(entity.DeleteMessages(2, default, null).Value).IsEqualTo(2);
+        await Assert.That(entity.Peek(3, null, destination).Value).IsEqualTo(1);
+        await Assert.That(destination[0].SequenceNumber).IsEqualTo(3);
+    }
+
+    [Test]
+    public async Task Entity_reports_only_the_scripted_locks_as_lost()
+    {
+        var (lost, held) = (Guid.NewGuid(), Guid.NewGuid());
+        var entity = new FakeMessageEntity("queue") { LostLocks = [lost] };
+
+        await Assert.That(entity.RenewLock(lost).Error.Code).IsEqualTo(BrokerErrorCode.MessageLockLost);
+        await Assert.That(entity.Settle(lost, new Settlement(SettlementKind.Complete)).Code).IsEqualTo(BrokerErrorCode.MessageLockLost);
+        await Assert.That(entity.RenewLock(held).IsSuccess).IsTrue();
+        await Assert.That(entity.Settle(held, new Settlement(SettlementKind.Complete)).IsSuccess).IsTrue();
+        await Assert.That(entity.Renewals).IsEquivalentTo([held]);
+        await Assert.That(entity.Settlements.Single().LockToken).IsEqualTo(held);
     }
 
     [Test]

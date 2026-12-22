@@ -1,0 +1,67 @@
+using Route127.Amqp.Server;
+using Route127.Azure.Broker;
+using Route127.Azure.Protocol.RequestResponse;
+
+namespace Route127.Azure.Protocol.Management;
+
+/// <summary>One operation of the <c>$management</c> nodes. <see cref="ManagementOperations"/> lists them.</summary>
+/// <remarks>Thread-safe. Requests of different links overlap.</remarks>
+internal interface IManagementOperation
+{
+    /// <summary>The value of <c>operation</c> in a request, for example <c>com.microsoft:renew-lock</c>. Constant.</summary>
+    string Name { get; }
+
+    /// <summary>Runs the operation.</summary>
+    /// <remarks>
+    /// Called by the read loop of the connection, so it must not block. The bytes of the request are valid only until the
+    /// method returns. The compiler enforces that: an <c>async</c> method cannot have this parameter. An operation that waits
+    /// reads its values first, and passes them to an <c>async</c> method of its own.
+    /// </remarks>
+    /// <param name="request">The request.</param>
+    /// <param name="ct">Cancelled when the link for the reply ends.</param>
+    ValueTask<ManagementResult> ExecuteAsync(scoped in ManagementRequest request, CancellationToken ct);
+}
+
+/// <summary>A request for an entity that exists.</summary>
+internal readonly ref struct ManagementRequest
+{
+    /// <summary>The connection that sent the request.</summary>
+    public required ConnectionInfo Connection { get; init; }
+
+    /// <summary>The entity that the request is for.</summary>
+    public required IMessageEntity Entity { get; init; }
+
+    /// <summary>The values in the body.</summary>
+    public ManagementBody Body { get; init; }
+
+    /// <summary>How long the client waits for the reply, or null when it did not say.</summary>
+    public TimeSpan? Timeout { get; init; }
+
+    /// <summary>
+    /// The UTF-8 name of the client's link that the request is about, or empty. The link need not exist, because clients also
+    /// settle after they have lost it.
+    /// </summary>
+    public ReadOnlySpan<byte> AssociatedLinkName { get; init; }
+}
+
+/// <summary>What an operation answers. The default value is a success without content.</summary>
+internal readonly record struct ManagementResult
+{
+    /// <summary>A success that found nothing, which is status 204.</summary>
+    public static ManagementResult NothingFound => new() { IsNothingFound = true };
+
+    /// <summary>The reason of a failure. The other properties are then ignored.</summary>
+    public BrokerError Error { get; private init; }
+
+    /// <summary>Whether the operation succeeded but found nothing.</summary>
+    public bool IsNothingFound { get; private init; }
+
+    /// <summary>Writes the map in the body, or null for an empty one.</summary>
+    public ResponseBodyWriter? WriteBody { get; private init; }
+
+    /// <summary>Creates a success with content. The writer must write a map.</summary>
+    public static ManagementResult Ok(ResponseBodyWriter writeBody) => new() { WriteBody = writeBody };
+
+    /// <summary>Uses the result of the broker. Without an error, it is a success without content.</summary>
+    public static implicit operator ManagementResult(BrokerError error) => new() { Error = error };
+}
