@@ -7,6 +7,7 @@ internal static class Allocations
     /// <remarks>
     /// This is the smallest of up to five measurements. While other tests run, a single one sometimes counts a few
     /// kilobytes that the code did not allocate. What the code does allocate is in every measurement.
+    /// The cause is not known yet: https://github.com/thomhurst/Route127/issues/89
     /// </remarks>
     public static long Measure(Action action)
     {

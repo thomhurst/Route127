@@ -110,30 +110,41 @@ internal sealed partial class RequestResponseNode(IRequestHandler handler, Reque
             return;
         }
 
-        if (!delivery.Settled)
-        {
-            link.Context.Link.Settle(delivery.DeliveryId, new DeliveryOutcome { Kind = OutcomeKind.Accepted });
-        }
-
-        ValueTask<NodeResponse> response;
+        ReadOnlyMemory<byte> message;
         try
         {
-            response = handler.HandleAsync(in request, responseLink.Ended);
+            if (!delivery.Settled)
+            {
+                link.Context.Link.Settle(delivery.DeliveryId, new DeliveryOutcome { Kind = OutcomeKind.Accepted });
+            }
+
+            ValueTask<NodeResponse> response;
+            try
+            {
+                response = handler.HandleAsync(in request, responseLink.Ended);
+            }
+            catch (Exception exception)
+            {
+                response = ValueTask.FromException<NodeResponse>(exception);
+            }
+
+            if (!response.IsCompletedSuccessfully)
+            {
+                // From here on, the reservation belongs to that method.
+                var replyTo = properties.ReplyTo.HasValue ? properties.ReplyTo.Value.ToArray() : null;
+                _ = ReplyLaterAsync(link, responseLink, response, properties.MessageId.ToArray(), replyTo);
+                return;
+            }
+
+            message = CreateMessage(link, response.Result, properties.MessageId, properties.ReplyTo);
         }
-        catch (Exception exception)
+        catch
         {
-            response = ValueTask.FromException<NodeResponse>(exception);
+            responseLink.Release();
+            throw;
         }
 
-        if (response.IsCompletedSuccessfully)
-        {
-            Reply(link, responseLink, response.Result, properties.MessageId, properties.ReplyTo);
-        }
-        else
-        {
-            var replyTo = properties.ReplyTo.HasValue ? properties.ReplyTo.Value.ToArray() : null;
-            _ = ReplyLaterAsync(link, responseLink, response, properties.MessageId.ToArray(), replyTo);
-        }
+        responseLink.Send(message);
     }
 
     private static NodeRequest Decode(
@@ -171,44 +182,55 @@ internal sealed partial class RequestResponseNode(IRequestHandler handler, Reque
         };
     }
 
+    /// <summary>Uses the reservation of the request. Never fails, because nothing observes the task.</summary>
     private async Task ReplyLaterAsync(
         RequestLink link, ResponseLink responseLink, ValueTask<NodeResponse> pending, byte[] messageId, byte[]? replyTo)
     {
-        NodeResponse response;
+        var isReserved = true;
         try
         {
-            response = await pending.ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (responseLink.Ended.IsCancellationRequested)
-        {
-            return;
+            NodeResponse response;
+            try
+            {
+                response = await pending.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (responseLink.Ended.IsCancellationRequested)
+            {
+                responseLink.Release();
+                return;
+            }
+            catch (Exception exception)
+            {
+                response = Fail(link, exception);
+            }
+
+            var message = CreateMessage(link, in response, messageId, replyTo is null ? default : new AmqpOptionalBytes(replyTo));
+            isReserved = false;
+            responseLink.Send(message);
         }
         catch (Exception exception)
         {
-            response = Fail(link, exception);
-        }
+            if (isReserved)
+            {
+                responseLink.Release();
+            }
 
-        Reply(link, responseLink, response, messageId, replyTo is null ? default : new AmqpOptionalBytes(replyTo));
+            TryLogFailed(link, exception);
+        }
     }
 
-    private void Reply(
-        RequestLink link,
-        ResponseLink responseLink,
-        in NodeResponse response,
-        ReadOnlySpan<byte> messageId,
-        AmqpOptionalBytes replyTo)
+    /// <summary>Encodes a response, or status 500 when the handler's writers fail.</summary>
+    private ReadOnlyMemory<byte> CreateMessage(
+        RequestLink link, in NodeResponse response, ReadOnlySpan<byte> messageId, AmqpOptionalBytes replyTo)
     {
-        ReadOnlyMemory<byte> message;
         try
         {
-            message = Encode(in response, messageId, replyTo);
+            return Encode(in response, messageId, replyTo);
         }
         catch (Exception exception)
         {
-            message = Encode(Fail(link, exception), messageId, replyTo);
+            return Encode(Fail(link, exception), messageId, replyTo);
         }
-
-        responseLink.Send(message);
     }
 
     private ReadOnlyMemory<byte> Encode(in NodeResponse response, ReadOnlySpan<byte> messageId, AmqpOptionalBytes replyTo)
@@ -266,8 +288,20 @@ internal sealed partial class RequestResponseNode(IRequestHandler handler, Reque
 
     private NodeResponse Fail(RequestLink link, Exception exception)
     {
-        LogFailed(logger, exception, link.Context.Connection.ConnectionId, link.EntityPath);
+        TryLogFailed(link, exception);
         return new NodeResponse(500, "The server could not process the request.");
+    }
+
+    private void TryLogFailed(RequestLink link, Exception exception)
+    {
+        try
+        {
+            LogFailed(logger, exception, link.Context.Connection.ConnectionId, link.EntityPath);
+        }
+        catch (Exception)
+        {
+            // The logger belongs to the host application. If it is broken, the client must still get its response.
+        }
     }
 
     private void Reject(RequestLink link, in IncomingDelivery delivery, string condition, string description)

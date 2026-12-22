@@ -8,6 +8,9 @@ internal sealed class RecordingLogger : ILogger, ILoggerFactory
 {
     private readonly ConcurrentQueue<(LogLevel Level, string Text)> _entries = new();
 
+    /// <summary>Thrown by every call to <see cref="Log"/>, like a broken logger of a host application.</summary>
+    public Exception? Failure { get; set; }
+
     public IReadOnlyList<(LogLevel Level, string Text)> Entries => [.. _entries];
 
     public string[] GetTexts(LogLevel level) => [.. _entries.Where(entry => entry.Level == level).Select(entry => entry.Text)];
@@ -15,6 +18,11 @@ internal sealed class RecordingLogger : ILogger, ILoggerFactory
     public void Log<TState>(
         LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
     {
+        if (Failure is not null)
+        {
+            throw Failure;
+        }
+
         var values = state is IEnumerable<KeyValuePair<string, object?>> pairs ? string.Join(' ', pairs.Select(pair => pair.Value)) : "";
         _entries.Enqueue((logLevel, $"{formatter(state, exception)} [{values}] {exception}"));
     }

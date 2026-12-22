@@ -230,6 +230,48 @@ public class RequestResponseNodeTests
     }
 
     [Test]
+    [Arguments("throws")]
+    [Arguments("fails")]
+    [Arguments("fails later")]
+    [Arguments("writes")]
+    public async Task Failure_gives_500_even_if_the_logger_throws(string kind)
+    {
+        var pending = new TaskCompletionSource<NodeResponse>();
+        _handler.Answer = kind switch
+        {
+            "throws" => _ => throw new InvalidOperationException("broken"),
+            "fails" => _ => ValueTask.FromException<NodeResponse>(new InvalidOperationException("broken")),
+            "fails later" => _ => new(pending.Task),
+            _ => _ => new(new NodeResponse(200, "OK") { WriteBody = (ref AmqpWriter _) => throw new InvalidOperationException("broken") }),
+        };
+        _logger.Failure = new InvalidOperationException("The logger is broken.");
+        var (sender, receiver) = OpenPair();
+
+        sender.Send(Request("53 01"));
+        pending.TrySetException(new InvalidOperationException("broken"));
+
+        await Assert.That(receiver.Responses.Single().Properties).StartsWith("statusCode=71 00 00 01 f4;");
+    }
+
+    [Test]
+    public async Task Request_that_fails_before_its_response_does_not_count_as_pending()
+    {
+        var receiver = _client.OpenReceiver(_session, address: Path);
+        var broken = _client.Attach(_session, new BrokenLink(), "broken", LinkDirection.Incoming, Path).Incoming!;
+        for (var i = 0; i < ResponseLink.MaxPending; i++)
+        {
+            await Assert.That(() => broken.OnMessage(new IncomingDelivery { Payload = Request("53 01") }))
+                .Throws<InvalidOperationException>();
+        }
+
+        var sender = _client.OpenSender(_session, address: Path);
+        sender.Send(Request("53 02"));
+
+        await Assert.That(sender.Outcomes).IsEquivalentTo(["Accepted"]);
+        await Assert.That(Ids(receiver)).IsEquivalentTo(["53 02"]);
+    }
+
+    [Test]
     public async Task Responses_wait_for_credit_in_order()
     {
         var (sender, receiver) = OpenPair(credit: 0);
@@ -316,6 +358,26 @@ public class RequestResponseNodeTests
 
     private (TestSender Sender, TestReceiver Receiver) OpenPair(uint credit = 100) =>
         (_client.OpenSender(_session, address: Path), _client.OpenReceiver(_session, address: Path, credit: credit));
+
+    /// <summary>A link that fails when a request is settled.</summary>
+    private sealed class BrokenLink : IAmqpLink
+    {
+        public bool TrySend(in LinkTransfer transfer) => false;
+
+        public void Settle(uint deliveryId, in DeliveryOutcome outcome) => throw new InvalidOperationException("broken");
+
+        public void GrantCredit(uint credit)
+        {
+        }
+
+        public void CompleteDrain()
+        {
+        }
+
+        public void Detach(AmqpErrorInfo? error)
+        {
+        }
+    }
 
     private sealed class EchoHandler : IRequestHandler
     {

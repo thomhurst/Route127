@@ -43,7 +43,7 @@ internal sealed class ResponseLink : IOutgoingLink
     public CancellationToken Ended => _ended.Token;
 
     /// <summary>
-    /// Makes room for one response. Follow it with one call to <see cref="Send"/>, unless the link has ended.
+    /// Makes room for one response. Follow it with exactly one call to <see cref="Send"/> or <see cref="Release"/>.
     /// </summary>
     /// <returns>False when too many responses are pending.</returns>
     public bool TryReserve()
@@ -60,7 +60,19 @@ internal sealed class ResponseLink : IOutgoingLink
         }
     }
 
-    /// <summary>Sends an encoded message now, or when the client gives credit. Can be called on any thread.</summary>
+    /// <summary>Gives back the room of a response that will not be sent.</summary>
+    public void Release()
+    {
+        lock (_lock)
+        {
+            _pending--;
+        }
+    }
+
+    /// <summary>
+    /// Sends an encoded message now, or when the client gives credit. Can be called on any thread. Uses the reservation, also
+    /// when it throws.
+    /// </summary>
     public void Send(ReadOnlyMemory<byte> response)
     {
         lock (_lock)
