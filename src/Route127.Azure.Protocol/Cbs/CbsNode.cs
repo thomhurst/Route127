@@ -105,7 +105,7 @@ internal sealed partial class CbsNode : ILinkNode, IRequestHandler
         {
             return new NodeResponse(400, operation.IsEmpty
                 ? "The request does not name an operation."
-                : $"The operation '{ClientText.Clean(Encoding.UTF8.GetString(operation))}' is not supported.");
+                : $"The operation '{ClientText.CleanName(Encoding.UTF8.GetString(operation))}' is not supported.");
         }
 
         if (!request.TransactionId.IsEmpty)

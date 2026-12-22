@@ -192,7 +192,7 @@ public class CbsNodeTests
 
     [Test]
     [Arguments("a1 06 64 65 6c 65 74 65", "The operation 'delete' is not supported.")]
-    [Arguments("a1 03 61 0a 62", "The operation 'a?b' is not supported.")]
+    [Arguments("a1 03 61 0a 62", "The operation 'ab' is not supported.")]
     [Arguments("54 01", "The request does not name an operation.")]
     [Arguments(null, "The request does not name an operation.")]
     public async Task Other_operation_gives_400(string? operation, string description)
