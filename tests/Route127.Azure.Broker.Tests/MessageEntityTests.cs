@@ -206,7 +206,7 @@ public class MessageEntityTests
     {
         var settings = new EntitySettings(EntityDefaults.Fill(new TopicDescription("topic"), maxMessageSizeInKilobytes: 256));
 
-        await Assert.That(() => new MessageEntity(1, "topic", EntityKind.Topic, settings, new BrokerClocks(TimeProvider.System, TimeProvider.System)))
+        await Assert.That(() => new MessageEntity(1, "topic", EntityKind.Topic, settings, new BrokerClocks(TimeProvider.System, TimeProvider.System), createdTicks: 0))
             .Throws<ArgumentOutOfRangeException>();
     }
 

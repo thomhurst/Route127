@@ -369,6 +369,72 @@ public class EntityValidationTests
         await Assert.That(errors.All(error => error.Error.Code == BrokerErrorCode.ArgumentOutOfRange)).IsTrue();
     }
 
+    // The documented limits for the properties of a message: 32 KB for each and 64 KB together.
+    // https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas
+    [Test]
+    public async Task Values_of_a_rule_have_a_maximum_size()
+    {
+        const int Largest = 32 * 1024;
+        var text = PropertyValue.FromString(new string('x', Largest));
+        var bytes = PropertyValue.FromBinary(new byte[Largest]);
+
+        // Names of one character count too, so two of the largest values with names are over the total.
+        await AssertValues(null, Values(text));
+        await AssertValues(null, Values(bytes));
+        await AssertValues(null, Values(text, PropertyValue.FromBinary(new byte[Largest - 2])));
+        await AssertValues(BrokerErrorCode.ArgumentOutOfRange, Values(text, bytes));
+        await AssertValues(BrokerErrorCode.ArgumentOutOfRange, Values(PropertyValue.FromString(new string('x', Largest + 1))));
+        await AssertValues(BrokerErrorCode.ArgumentOutOfRange, Values(PropertyValue.FromString(new string('é', (Largest / 2) + 1))));
+        await AssertValues(BrokerErrorCode.ArgumentOutOfRange, Values(PropertyValue.FromBinary(new byte[Largest + 1])));
+        await AssertValues(BrokerErrorCode.ArgumentOutOfRange, new() { [new string('n', (2 * Largest) + 1)] = default });
+        await AssertValues(
+            BrokerErrorCode.ArgumentOutOfRange, Enumerable.Range(0, 8_000).ToDictionary(i => $"{i}", _ => PropertyValue.FromBoolean(true)));
+
+        static Dictionary<string, PropertyValue> Values(params PropertyValue[] values) =>
+            values.Select((value, i) => (Name: $"{i}", value)).ToDictionary(item => item.Name, item => item.value);
+
+        static async Task AssertValues(BrokerErrorCode? expected, Dictionary<string, PropertyValue> values)
+        {
+            RuleDescription[] filters =
+            [
+                new("r", new SqlFilter("1 = 1", values)),
+                new("r", new CorrelationFilter { Properties = values }),
+            ];
+            foreach (var rule in filters)
+            {
+                await AssertRule(rule, nameof(rule.Filter), expected);
+            }
+
+            await AssertRule(new RuleDescription("r", new TrueFilter(), new RuleAction("SET a = @a", values)), "Action", expected);
+        }
+    }
+
+    [Test]
+    public async Task System_values_of_a_correlation_filter_have_a_maximum_size()
+    {
+        var largest = new string('x', 32 * 1024);
+        Func<string, CorrelationFilter>[] filters =
+        [
+            value => new() { CorrelationId = value },
+            value => new() { MessageId = value },
+            value => new() { To = value },
+            value => new() { ReplyTo = value },
+            value => new() { Label = value },
+            value => new() { SessionId = value },
+            value => new() { ReplyToSessionId = value },
+            value => new() { ContentType = value },
+        ];
+        foreach (var create in filters)
+        {
+            await AssertRule(new RuleDescription("r", create(largest)), "Filter", null);
+            await AssertRule(new RuleDescription("r", create(largest + "x")), "Filter", BrokerErrorCode.ArgumentOutOfRange);
+        }
+
+        var full = new CorrelationFilter { To = largest, Label = largest };
+        await AssertRule(new RuleDescription("r", full), "Filter", null);
+        await AssertRule(new RuleDescription("r", full with { SessionId = "x" }), "Filter", BrokerErrorCode.ArgumentOutOfRange);
+    }
+
     [Test]
     public async Task Fixed_queue_properties_cannot_change()
     {
@@ -543,6 +609,13 @@ public class EntityValidationTests
                 await AssertError(errors, property, code);
             }
         }
+    }
+
+    private static async Task AssertRule(RuleDescription rule, string property, BrokerErrorCode? expected)
+    {
+        var errors = EntityValidation.Validate(rule).Select(error => (error.Property, error.Error.Code));
+        (string, BrokerErrorCode)[] all = expected is { } code ? [(property, code)] : [];
+        await Assert.That(errors).IsEquivalentTo(all);
     }
 
     private static async Task AssertName(IReadOnlyList<EntityPropertyError> errors, BrokerErrorCode? code)

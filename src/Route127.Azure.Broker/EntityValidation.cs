@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
 
@@ -30,6 +31,12 @@ public static class EntityValidation
     private const int MaxKeyLength = 256;
     private const int MaxUserMetadataLength = 1024;
     private const int MaxExpressionLength = 1024;
+
+    // The documented limits for the properties of a message, in bytes. The service documents none for the values in a rule, but a
+    // filter that compares more than a message can have would never match.
+    // https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas
+    private const int MaxRuleValueSize = 32 * 1024;
+    private const int MaxRuleValuesSize = 64 * 1024;
     private const string DefaultRuleName = "$Default";
     private const string LearnMore = "To know more visit https://aka.ms/sbResourceMgrExceptions. ";
 
@@ -74,8 +81,24 @@ public static class EntityValidation
             CheckName(ref errors, nameof(rule.Name), rule.Name, MaxSubscriptionOrRuleNameLength, isPath: false);
         }
 
-        CheckLength(ref errors, nameof(rule.Filter), (rule.Filter as SqlFilter)?.Expression, MaxExpressionLength);
-        CheckLength(ref errors, nameof(rule.Action), rule.Action?.SqlExpression, MaxExpressionLength);
+        if (rule.Filter is SqlFilter filter)
+        {
+            CheckStatement(ref errors, nameof(rule.Filter), filter.Expression, filter.Parameters);
+        }
+        else if (rule.Filter is CorrelationFilter correlation)
+        {
+            CheckRuleValues(
+                ref errors, nameof(rule.Filter), correlation.Properties,
+                [
+                    correlation.CorrelationId, correlation.MessageId, correlation.To, correlation.ReplyTo, correlation.Label,
+                    correlation.SessionId, correlation.ReplyToSessionId, correlation.ContentType,
+                ]);
+        }
+
+        if (rule.Action is { } action)
+        {
+            CheckStatement(ref errors, nameof(rule.Action), action.SqlExpression, action.Parameters);
+        }
 
         return errors.ToResult();
     }
@@ -323,6 +346,63 @@ public static class EntityValidation
         if (problem is not null)
         {
             errors.Add(property, BrokerErrorCode.InvalidArgument, WithValue(problem, property, name));
+        }
+    }
+
+    private static void CheckStatement(
+        ref Errors errors, string property, string expression, IReadOnlyDictionary<string, PropertyValue>? parameters)
+    {
+        // One error for each property, so the parameters of an expression that is refused anyway do not matter.
+        if (expression?.Length > MaxExpressionLength)
+        {
+            CheckLength(ref errors, property, expression, MaxExpressionLength);
+        }
+        else
+        {
+            CheckRuleValues(ref errors, property, parameters, []);
+        }
+    }
+
+    /// <summary>Checks the size of the values that a rule compares or sets, because the broker keeps them.</summary>
+    /// <param name="errors">Receives the error.</param>
+    /// <param name="property">The property of the rule that holds the values.</param>
+    /// <param name="named">The values that have a name. The name counts in the total, as it does in a message.</param>
+    /// <param name="system">The values of system properties, or null for those that are not used.</param>
+    private static void CheckRuleValues(
+        ref Errors errors, string property, IReadOnlyDictionary<string, PropertyValue>? named, ReadOnlySpan<string?> system)
+    {
+        var largest = 0;
+        var total = 0L;
+        foreach (var value in system)
+        {
+            var size = value is null ? 0 : Encoding.UTF8.GetByteCount(value);
+            largest = Math.Max(largest, size);
+            total += size;
+        }
+
+        foreach (var (name, value) in named ?? ReadOnlyDictionary<string, PropertyValue>.Empty)
+        {
+            // Every value that is not text or bytes counts as 8 bytes, so that many small ones reach the limit too.
+            var size = value.Reference switch
+            {
+                string text => Encoding.UTF8.GetByteCount(text),
+                byte[] bytes => bytes.Length,
+                _ => sizeof(long),
+            };
+            largest = Math.Max(largest, size);
+            total += Encoding.UTF8.GetByteCount(name) + size;
+        }
+
+        // The error does not repeat the values, because they can be very long.
+        if (largest > MaxRuleValueSize)
+        {
+            errors.Add(property, BrokerErrorCode.ArgumentOutOfRange, Invariant(
+                $"Each value in a rule must have at most {MaxRuleValueSize} bytes.\r\nParameter name: {property}\r\nActual size was {largest}."));
+        }
+        else if (total > MaxRuleValuesSize)
+        {
+            errors.Add(property, BrokerErrorCode.ArgumentOutOfRange, Invariant(
+                $"The names and values in a rule must have at most {MaxRuleValuesSize} bytes together.\r\nParameter name: {property}\r\nActual size was {total}."));
         }
     }
 

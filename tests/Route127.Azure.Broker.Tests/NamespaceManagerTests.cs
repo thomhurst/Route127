@@ -236,6 +236,108 @@ public class NamespaceManagerTests
         await Assert.That(compiler.Compiled.Count).IsEqualTo(4);
     }
 
+    // Until https://github.com/thomhurst/Route127/issues/21 makes the compiler mandatory. No rule is ignored in the meantime, because the topic accepts no message.
+    [Test]
+    public async Task Without_a_compiler_a_rule_is_stored_unchecked_and_its_topic_accepts_no_message()
+    {
+        var fixture = new BrokerFixture();
+        var rule = new RuleDescription("rule", new SqlFilter("("));
+        fixture.CreateTopic();
+        fixture.CreateSubscription(rule: rule);
+
+        await Assert.That(fixture.Namespace.GetRule("topic", "sub", "rule")!.Filter).IsEqualTo(rule.Filter);
+        await Assert.That(BrokerFixture.Send(fixture.GetEntity("topic")).Code).IsEqualTo(BrokerErrorCode.NotSupported);
+    }
+
+    [Test]
+    public async Task Rule_with_values_that_are_too_large_is_refused_before_it_is_compiled()
+    {
+        var compiler = FakeRuleCompiler.Returning(FakeRuleEvaluator.MatchAll());
+        var fixture = new BrokerFixture(compiler);
+        fixture.CreateTopic();
+        fixture.CreateSubscription();
+        var tooLarge = new RuleDescription("$Default", new CorrelationFilter { Label = new string('x', 64 * 1024) });
+
+        var created = fixture.Namespace.CreateRule("topic", "sub", tooLarge with { Name = "new" });
+        var updated = fixture.Namespace.UpdateRule("topic", "sub", tooLarge);
+        var subscription = fixture.Namespace.CreateSubscription(new SubscriptionDescription("topic", "other"), tooLarge);
+
+        await Assert.That(new[] { created.Code, updated.Code, subscription.Error.Code }.Distinct())
+            .IsEquivalentTo([BrokerErrorCode.ArgumentOutOfRange]);
+        await Assert.That(compiler.Compiled.Count).IsEqualTo(1);
+        await Assert.That(fixture.Namespace.ListRules("topic", "sub", 0, 10).Single().Filter).IsEqualTo(new TrueFilter());
+        await Assert.That(fixture.Namespace.GetSubscription("topic", "other")).IsNull();
+    }
+
+    [Test]
+    public async Task Lists_follow_every_creation_update_and_deletion()
+    {
+        var fixture = new BrokerFixture();
+        fixture.CreateTopic();
+        await AssertLists([], []);
+
+        fixture.CreateQueue("b");
+        fixture.CreateSubscription(name: "b");
+        await AssertLists(["b"], ["b"]);
+
+        fixture.CreateQueue("a");
+        fixture.CreateSubscription(name: "a");
+        await AssertLists(["a", "b"], ["a", "b"]);
+
+        BrokerFixture.Require(fixture.Namespace.UpdateQueue(new QueueDescription("a") { UserMetadata = "changed" }));
+        await Assert.That(fixture.Namespace.ListQueues(0, 1).Single().UserMetadata).IsEqualTo("changed");
+
+        BrokerFixture.Require(fixture.Namespace.DeleteQueue("a"));
+        BrokerFixture.Require(fixture.Namespace.DeleteSubscription("topic", "b"));
+        await AssertLists(["b"], ["a"]);
+
+        async Task AssertLists(string[] queues, string[] subscriptions)
+        {
+            await Assert.That(fixture.Namespace.ListQueues(0, 10).Select(queue => queue.Name))
+                .IsEquivalentTo(queues, CollectionOrdering.Matching);
+            await Assert.That(fixture.Namespace.ListSubscriptions("topic", 0, 10).Select(subscription => subscription.Name))
+                .IsEquivalentTo(subscriptions, CollectionOrdering.Matching);
+        }
+    }
+
+    // A controlled clock can run timer callbacks when it is read. The lock of the namespace is reentrant, so a callback inside
+    // it could change the namespace in the middle of another change.
+    [Test]
+    public async Task Clock_is_never_read_under_the_namespace_lock()
+    {
+        var clock = new CallbackClock();
+        var broker = new Broker(new BrokerClocks(clock, TimeProvider.System));
+        var manager = broker.Namespace;
+        BrokerFixture.Require(manager.CreateQueue(new QueueDescription("probe")));
+        var reads = 0;
+        var blocked = 0;
+
+        // Another thread can only change the namespace when the thread that reads the clock does not hold the lock.
+        clock.OnRead = () =>
+        {
+            reads++;
+            var other = new Thread(() => manager.DeleteQueue("missing")) { IsBackground = true };
+            other.Start();
+            blocked += other.Join(TimeSpan.FromSeconds(10)) ? 0 : 1;
+        };
+
+        BrokerFixture.Require(manager.CreateQueue(new QueueDescription("queue")));
+        BrokerFixture.Require(manager.UpdateQueue(new QueueDescription("queue")));
+        BrokerFixture.Require(manager.CreateTopic(new TopicDescription("topic")));
+        BrokerFixture.Require(manager.UpdateTopic(new TopicDescription("topic")));
+        BrokerFixture.Require(manager.CreateSubscription(new SubscriptionDescription("topic", "sub"), null));
+        BrokerFixture.Require(manager.UpdateSubscription(new SubscriptionDescription("topic", "sub")));
+        BrokerFixture.Require(manager.CreateRule("topic", "sub", new RuleDescription("rule", new TrueFilter())));
+        BrokerFixture.Require(manager.UpdateRule("topic", "sub", new RuleDescription("rule", new FalseFilter())));
+        BrokerFixture.Require(manager.DeleteRule("topic", "sub", "rule"));
+        BrokerFixture.Require(manager.DeleteSubscription("topic", "sub"));
+        BrokerFixture.Require(manager.DeleteTopic("topic"));
+        BrokerFixture.Require(manager.DeleteQueue("queue"));
+
+        await Assert.That(reads).IsGreaterThanOrEqualTo(8);
+        await Assert.That(blocked).IsEqualTo(0);
+    }
+
     [Test]
     public async Task Filter_counts_follow_every_change()
     {
@@ -348,5 +450,16 @@ public class NamespaceManagerTests
         await Assert.That(fixture.Broker.Transactions.TryGet(owner, transaction.Id.Span, out _)).IsFalse();
         await Assert.That(fixture.Broker.Transactions.Discharge(transaction, fail: false).Code).IsEqualTo(BrokerErrorCode.NotSupported);
         await Assert.That(sent.Error.Code).IsEqualTo(BrokerErrorCode.NotSupported);
+    }
+
+    private sealed class CallbackClock : TimeProvider
+    {
+        public Action? OnRead { get; set; }
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            OnRead?.Invoke();
+            return base.GetUtcNow();
+        }
     }
 }

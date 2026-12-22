@@ -12,8 +12,12 @@ internal sealed class EntityRegistry
     private readonly ConcurrentDictionary<string, IMessageEntity> _entities =
         new(concurrencyLevel: 1, capacity: 16, StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>The queues and topics at this moment, in no order.</summary>
-    public ICollection<IMessageEntity> Entities => _entities.Values;
+    private readonly SortedSnapshot<IMessageEntity> _sorted;
+
+    public EntityRegistry() => _sorted = new SortedSnapshot<IMessageEntity>(_entities);
+
+    /// <summary>The queues and topics at this moment, sorted by name.</summary>
+    public IReadOnlyList<IMessageEntity> Entities => _sorted.Get();
 
     /// <summary>Finds the entity that a path names. Takes no lock and does not allocate.</summary>
     public bool TryGetEntity(ReadOnlySpan<char> path, [NotNullWhen(true)] out IMessageEntity? entity)
@@ -68,8 +72,16 @@ internal sealed class EntityRegistry
     }
 
     /// <summary>Adds a queue or topic whose name is free. Called under the namespace lock.</summary>
-    public void Add(IMessageEntity entity) => _entities[entity.Path] = entity;
+    public void Add(IMessageEntity entity)
+    {
+        _entities[entity.Path] = entity;
+        _sorted.Invalidate();
+    }
 
     /// <summary>Removes a queue or topic. Called under the namespace lock.</summary>
-    public void Remove(IMessageEntity entity) => _entities.TryRemove(entity.Path, out _);
+    public void Remove(IMessageEntity entity)
+    {
+        _entities.TryRemove(entity.Path, out _);
+        _sorted.Invalidate();
+    }
 }

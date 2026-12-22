@@ -8,7 +8,7 @@ internal sealed class EntityFixture
 {
     public EntityFixture() => Entity = new MessageEntity(
         id: 1, "queue", EntityKind.Queue, new EntitySettings(EntityDefaults.Fill(new QueueDescription("queue"), maxMessageSizeInKilobytes: 256)),
-        new BrokerClocks(Clock, new FakeTimeProvider()));
+        new BrokerClocks(Clock, new FakeTimeProvider()), EntityTimes.GetTicks(Clock));
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
 

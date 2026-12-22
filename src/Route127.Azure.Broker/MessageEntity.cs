@@ -37,7 +37,8 @@ internal sealed class MessageEntity : IMessageEntity
     /// <param name="kind">The kind. Not a topic.</param>
     /// <param name="settings">The settings.</param>
     /// <param name="clocks">The clocks of the broker.</param>
-    public MessageEntity(long id, string path, EntityKind kind, EntitySettings settings, BrokerClocks clocks)
+    /// <param name="createdTicks">The time of creation, from <see cref="EntityTimes.GetTicks"/>. Passed in, because the caller holds a lock.</param>
+    public MessageEntity(long id, string path, EntityKind kind, EntitySettings settings, BrokerClocks clocks, long createdTicks)
     {
         if (kind == EntityKind.Topic)
         {
@@ -49,7 +50,7 @@ internal sealed class MessageEntity : IMessageEntity
         Kind = kind;
         _settings = settings;
         _clock = clocks.Broker;
-        _times = new EntityTimes(EntityTimes.GetTicks(_clock));
+        _times = new EntityTimes(createdTicks);
         if (kind == EntityKind.Subscription)
         {
             _times.StartAccessedAtCreation();
@@ -205,15 +206,14 @@ internal sealed class MessageEntity : IMessageEntity
 
     /// <summary>
     /// Replaces the settings. Messages and consumers stay, except that the consumers are removed when the new status does not
-    /// let them receive. Called under the namespace lock.
+    /// let them receive. Called under the namespace lock, so the caller reads the clock before it.
     /// </summary>
-    internal ClosedConsumers Update(EntitySettings settings)
+    internal ClosedConsumers Update(EntitySettings settings, long nowTicks)
     {
-        var now = EntityTimes.GetTicks(_clock);
         lock (_lock)
         {
             _settings = settings;
-            _times.MarkUpdated(now);
+            _times.MarkUpdated(nowTicks);
 
             return settings.CanReceive ? new ClosedConsumers([], default) : RemoveConsumers(EntityErrors.Disabled(Path));
         }

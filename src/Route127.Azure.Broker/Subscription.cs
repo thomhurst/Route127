@@ -3,8 +3,8 @@ namespace Route127.Azure.Broker;
 /// <summary>A rule of a subscription.</summary>
 /// <param name="Description">The rule as clients see it.</param>
 /// <param name="Evaluator">
-/// The compiled rule. Null when the broker has no compiler, until https://github.com/thomhurst/Route127/issues/21 and
-/// https://github.com/thomhurst/Route127/issues/22 make it mandatory.
+/// The compiled rule. Null when the broker has no compiler, until
+/// https://github.com/thomhurst/Route127/issues/21 makes it mandatory.
 /// </param>
 internal sealed record StoredRule(RuleDescription Description, IRuleEvaluator? Evaluator);
 

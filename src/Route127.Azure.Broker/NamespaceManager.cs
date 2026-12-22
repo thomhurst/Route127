@@ -5,7 +5,8 @@ namespace Route127.Azure.Broker;
 /// <summary>Creates, changes and describes the entities of one broker.</summary>
 /// <remarks>
 /// A change is prepared without a lock: its values are checked and its rule is compiled. Whatever depends on other entities is
-/// checked under the lock, in the same step as the change. Reads take no namespace lock.
+/// checked under the lock, in the same step as the change. Reads take no namespace lock. The clock is read before the lock,
+/// because the clock of a test can run timer callbacks when it is read, and those could change the namespace.
 /// </remarks>
 internal sealed class NamespaceManager(
     EntityRegistry registry, BrokerClocks clocks, IRuleCompiler? ruleCompiler, long maxMessageSizeInKilobytes) : INamespaceManager
@@ -27,6 +28,7 @@ internal sealed class NamespaceManager(
 
         var created = EntityDefaults.Fill(queue, maxMessageSizeInKilobytes);
         created = created with { AuthorizationRules = EntityUpdates.FillKeys(created.AuthorizationRules, current: null) };
+        var now = GetNow();
         lock (_lock)
         {
             error = registry.CheckCanAdd(created.Name);
@@ -40,7 +42,7 @@ internal sealed class NamespaceManager(
                 return new BrokerResult<QueueDescription>(error, null);
             }
 
-            registry.Add(new MessageEntity(++_lastId, created.Name, EntityKind.Queue, new EntitySettings(created), clocks));
+            registry.Add(new MessageEntity(++_lastId, created.Name, EntityKind.Queue, new EntitySettings(created), clocks, now));
         }
 
         return new BrokerResult<QueueDescription>(default, created);
@@ -71,6 +73,7 @@ internal sealed class NamespaceManager(
 
         QueueDescription updated;
         ClosedConsumers closed;
+        var now = GetNow();
         lock (_lock)
         {
             error = IsCurrent(entity) ? CheckForwardingTargets(queue) : EntityErrors.NotFound(entity.Path);
@@ -80,7 +83,7 @@ internal sealed class NamespaceManager(
             }
 
             updated = EntityUpdates.Merge(queue, (QueueDescription)entity.Description);
-            closed = entity.Update(new EntitySettings(updated));
+            closed = entity.Update(new EntitySettings(updated), now);
         }
 
         closed.Notify();
@@ -98,6 +101,7 @@ internal sealed class NamespaceManager(
 
         var created = EntityDefaults.Fill(topic, maxMessageSizeInKilobytes);
         created = created with { AuthorizationRules = EntityUpdates.FillKeys(created.AuthorizationRules, current: null) };
+        var now = GetNow();
         lock (_lock)
         {
             error = registry.CheckCanAdd(created.Name);
@@ -106,7 +110,7 @@ internal sealed class NamespaceManager(
                 return new BrokerResult<TopicDescription>(error, null);
             }
 
-            registry.Add(new TopicEntity(++_lastId, new EntitySettings(created), clocks));
+            registry.Add(new TopicEntity(++_lastId, new EntitySettings(created), now));
         }
 
         return new BrokerResult<TopicDescription>(default, created);
@@ -132,6 +136,7 @@ internal sealed class NamespaceManager(
         }
 
         TopicDescription updated;
+        var now = GetNow();
         lock (_lock)
         {
             if (!IsCurrent(entity))
@@ -140,7 +145,7 @@ internal sealed class NamespaceManager(
             }
 
             updated = EntityUpdates.Merge(topic, entity.Description);
-            entity.Update(new EntitySettings(updated));
+            entity.Update(new EntitySettings(updated), now);
         }
 
         return new BrokerResult<TopicDescription>(default, updated);
@@ -161,6 +166,7 @@ internal sealed class NamespaceManager(
         }
 
         var created = EntityDefaults.Fill(subscription);
+        var now = GetNow();
         lock (_lock)
         {
             if (!registry.TryGet<TopicEntity>(created.TopicName, out var topic))
@@ -186,8 +192,8 @@ internal sealed class NamespaceManager(
                 return new BrokerResult<SubscriptionDescription>(error, null);
             }
 
-            var entity = new MessageEntity(++_lastId, path, EntityKind.Subscription, new EntitySettings(created), clocks);
-            topic.AddSubscription(new Subscription(entity, rule.Value));
+            var entity = new MessageEntity(++_lastId, path, EntityKind.Subscription, new EntitySettings(created), clocks, now);
+            topic.AddSubscription(new Subscription(entity, rule.Value), now);
         }
 
         return new BrokerResult<SubscriptionDescription>(default, created);
@@ -209,6 +215,7 @@ internal sealed class NamespaceManager(
 
         SubscriptionDescription updated;
         ClosedConsumers closed;
+        var now = GetNow();
         lock (_lock)
         {
             error = IsCurrent(existing) ? CheckForwardingTargets(subscription) : EntityErrors.NotFound(existing.Entity.Path);
@@ -218,7 +225,7 @@ internal sealed class NamespaceManager(
             }
 
             updated = EntityUpdates.Merge(subscription, existing.Description);
-            closed = existing.Entity.Update(new EntitySettings(updated));
+            closed = existing.Entity.Update(new EntitySettings(updated), now);
         }
 
         closed.Notify();
@@ -447,9 +454,12 @@ internal sealed class NamespaceManager(
         return errors.Count > 0;
     }
 
+    /// <summary>Returns a part of a list that is already sorted by name.</summary>
     private static IReadOnlyList<T> GetPage<T>(IEnumerable<T> entities, int skip, int top)
-        where T : EntityDescription =>
-        [.. entities.OrderBy(entity => entity.Name, StringComparer.OrdinalIgnoreCase).Skip(skip).Take(top)];
+        where T : EntityDescription => [.. entities.Skip(skip).Take(top)];
+
+    /// <summary>The time of the broker clock in UTC ticks. Never called under a lock.</summary>
+    private long GetNow() => EntityTimes.GetTicks(clocks.Broker);
 
     /// <summary>Checks and compiles a rule. Called without a lock, because compiling can take long.</summary>
     private BrokerResult<StoredRule> Prepare(RuleDescription rule)
@@ -471,7 +481,7 @@ internal sealed class NamespaceManager(
             evaluator = compiled.Value;
         }
 
-        var createdAt = new DateTimeOffset(EntityTimes.GetTicks(clocks.Broker), TimeSpan.Zero);
+        var createdAt = new DateTimeOffset(GetNow(), TimeSpan.Zero);
 
         return new BrokerResult<StoredRule>(default, new StoredRule(rule with { CreatedAt = createdAt }, evaluator));
     }

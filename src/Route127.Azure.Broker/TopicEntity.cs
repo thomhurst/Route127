@@ -15,7 +15,7 @@ internal sealed class TopicEntity : IMessageEntity
     private readonly ConcurrentDictionary<string, Subscription> _subscriptions =
         new(concurrencyLevel: 1, capacity: 1, StringComparer.OrdinalIgnoreCase);
 
-    private readonly TimeProvider _clock;
+    private readonly SortedSnapshot<Subscription> _sorted;
     private volatile EntitySettings _settings;
     private volatile bool _isDeleted;
     private EntityTimes _times;
@@ -26,14 +26,14 @@ internal sealed class TopicEntity : IMessageEntity
     /// <summary>Creates a topic without subscriptions.</summary>
     /// <param name="id">The internal id, which gives the order of locks.</param>
     /// <param name="settings">The settings.</param>
-    /// <param name="clocks">The clocks of the broker.</param>
-    public TopicEntity(long id, EntitySettings settings, BrokerClocks clocks)
+    /// <param name="createdTicks">The time of creation, from <see cref="EntityTimes.GetTicks"/>. Passed in, because the caller holds a lock.</param>
+    public TopicEntity(long id, EntitySettings settings, long createdTicks)
     {
         Id = id;
         Path = settings.Description.Name;
         _settings = settings;
-        _clock = clocks.Broker;
-        _times = new EntityTimes(EntityTimes.GetTicks(_clock));
+        _sorted = new SortedSnapshot<Subscription>(_subscriptions);
+        _times = new EntityTimes(createdTicks);
     }
 
     /// <summary>The internal id. Entity locks are taken in ascending order of it.</summary>
@@ -47,8 +47,8 @@ internal sealed class TopicEntity : IMessageEntity
 
     public TopicDescription Description => (TopicDescription)_settings.Description;
 
-    /// <summary>The subscriptions at this moment, in no order.</summary>
-    public ICollection<Subscription> Subscriptions => _subscriptions.Values;
+    /// <summary>The subscriptions at this moment, sorted by name.</summary>
+    public IReadOnlyList<Subscription> Subscriptions => _sorted.Get();
 
     public SendResult Enqueue(EncodedMessage message, in SendOptions options, IBrokerTransaction? transaction = null)
     {
@@ -116,12 +116,11 @@ internal sealed class TopicEntity : IMessageEntity
     /// <summary>
     /// Adds a complete subscription, which counts as an access. The name must be free. Called under the namespace lock.
     /// </summary>
-    public void AddSubscription(Subscription subscription)
+    public void AddSubscription(Subscription subscription, long nowTicks)
     {
-        var now = EntityTimes.GetTicks(_clock);
         lock (_lock)
         {
-            _times.MarkAccessed(now);
+            _times.MarkAccessed(nowTicks);
             _subscriptionCount++;
             foreach (var rule in subscription.Rules)
             {
@@ -130,12 +129,14 @@ internal sealed class TopicEntity : IMessageEntity
         }
 
         _subscriptions[subscription.Description.Name] = subscription;
+        _sorted.Invalidate();
     }
 
     /// <summary>Removes a subscription of this topic. Called under the namespace lock.</summary>
     public void RemoveSubscription(Subscription subscription)
     {
         _subscriptions.TryRemove(subscription.Description.Name, out _);
+        _sorted.Invalidate();
         lock (_lock)
         {
             _subscriptionCount--;
@@ -159,13 +160,12 @@ internal sealed class TopicEntity : IMessageEntity
     }
 
     /// <summary>Replaces the settings. Called under the namespace lock.</summary>
-    public void Update(EntitySettings settings)
+    public void Update(EntitySettings settings, long nowTicks)
     {
-        var now = EntityTimes.GetTicks(_clock);
         lock (_lock)
         {
             _settings = settings;
-            _times.MarkUpdated(now);
+            _times.MarkUpdated(nowTicks);
         }
     }
 
