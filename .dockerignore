@@ -1,0 +1,10 @@
+# Only the files that docker/Dockerfile copies.
+*
+!.editorconfig
+!Directory.Build.props
+!Directory.Packages.props
+!global.json
+!nuget.config
+!src
+**/bin
+**/obj
