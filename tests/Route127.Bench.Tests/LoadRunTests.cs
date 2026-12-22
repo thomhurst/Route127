@@ -31,10 +31,50 @@ public class LoadRunTests
     public async Task Losing_one_message_fails_the_run()
     {
         var outcome = await RunAsync(
-            new InMemoryTarget { Drop = 100 },
+            new InMemoryTarget { Drop = number => number == 100 },
             CreateOptions("receive-and-delete") with { Messages = 1_000, DrainLimit = TimeSpan.FromMilliseconds(200) });
 
         await Assert.That(outcome.Failure!).StartsWith("1 of ").And.EndsWith(" accepted messages were lost");
+    }
+
+    [Test]
+    public async Task A_server_that_stops_delivering_ends_the_run()
+    {
+        var outcome = await RunAsync(
+            new InMemoryTarget { Drop = number => number > 100 },
+            CreateOptions("receive-and-delete") with { Messages = 1_000, DrainLimit = TimeSpan.FromMilliseconds(200) });
+
+        await Assert.That(outcome.Failure!).EndsWith(" accepted messages were lost");
+    }
+
+    [Test]
+    public async Task An_error_while_the_receivers_stop_fails_the_run()
+    {
+        var outcome = await RunAsync(
+            new InMemoryTarget { ErrorOnStop = new InvalidOperationException("broken") },
+            CreateOptions("receive-and-delete") with { Messages = 1_000 });
+
+        await Assert.That(outcome.Failure!).Contains("broken");
+    }
+
+    [Test]
+    public async Task A_failed_send_ends_an_open_loop_at_once()
+    {
+        var sends = 0;
+        var target = new InMemoryTarget
+        {
+            BeforeSend = () => Interlocked.Increment(ref sends) == 50 ? throw new InvalidOperationException("broken") : Task.CompletedTask,
+        };
+
+        // The test would run for an hour if the error did not end the loop.
+        var outcome = await RunAsync(target, CreateOptions("send-single") with
+        {
+            Mode = LoadMode.Latency,
+            Rate = 1_000,
+            Duration = TimeSpan.FromHours(1),
+        }).WaitAsync(TimeSpan.FromSeconds(30));
+
+        await Assert.That(outcome.Failure!).Contains("broken");
     }
 
     [Test]

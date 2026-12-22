@@ -12,8 +12,11 @@ internal sealed class InMemoryTarget : ILoadTarget
 
     public string ClientType => "in-memory";
 
-    /// <summary>The number of the message to accept and then lose.</summary>
-    public int? Drop { get; init; }
+    /// <summary>Says for the number of a message whether to accept it and then lose it.</summary>
+    public Func<int, bool> Drop { get; init; } = _ => false;
+
+    /// <summary>Ends receiving with this error when it is cancelled.</summary>
+    public Exception? ErrorOnStop { get; init; }
 
     /// <summary>The number of the message to deliver twice.</summary>
     public int? Duplicate { get; init; }
@@ -36,7 +39,7 @@ internal sealed class InMemoryTarget : ILoadTarget
             foreach (var message in messages)
             {
                 var number = Interlocked.Increment(ref target._sent);
-                var copies = number == target.Drop ? 0 : number == target.Duplicate ? 2 : 1;
+                var copies = target.Drop(number) ? 0 : number == target.Duplicate ? 2 : 1;
                 foreach (var destination in destinations)
                 {
                     for (var copy = 0; copy < copies; copy++)
@@ -58,6 +61,10 @@ internal sealed class InMemoryTarget : ILoadTarget
             }
             catch (OperationCanceledException)
             {
+                if (target.ErrorOnStop is not null)
+                {
+                    throw target.ErrorOnStop;
+                }
             }
         }
 

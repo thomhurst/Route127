@@ -85,6 +85,7 @@ internal sealed class LoadRun
             var drained = await DrainAsync(abort.Token);
             await stopReceiving.CancelAsync();
             await Task.WhenAll(receivers);
+            abort.Token.ThrowIfCancellationRequested();
 
             return new LoadOutcome(FindFailure(drained), CreateMetrics(measurement), measurement.Samples);
         }
@@ -202,7 +203,7 @@ internal sealed class LoadRun
                 measureUntil,
                 _options.Rate / _batch,
                 () => _enough.Task.IsCompleted,
-                intended => SendAsync(connections, intended, cancellationToken),
+                intended => guard(SendAsync(connections, intended, cancellationToken)),
                 cancellationToken));
         }
         else
@@ -230,7 +231,7 @@ internal sealed class LoadRun
         }
         else
         {
-            await _enough.Task.WaitAsync(cancellationToken);
+            await WaitForProgressAsync(() => _enough.Task.IsCompleted, cancellationToken);
         }
 
         var until = _time.GetTimestamp();
@@ -318,13 +319,25 @@ internal sealed class LoadRun
 
     /// <summary>
     /// Waits until every message has arrived, and then a little longer for duplicates. Returns false when messages are
-    /// missing and nothing has arrived for the time limit.
+    /// missing.
     /// </summary>
     private async Task<bool> DrainAsync(CancellationToken cancellationToken)
     {
+        if (!await WaitForProgressAsync(() => _tracker.UnderWay == 0, cancellationToken))
+        {
+            return false;
+        }
+
+        await Task.Delay(_options.QuietPeriod, _time, cancellationToken);
+        return true;
+    }
+
+    /// <summary>Returns false when nothing has arrived for the time limit and the condition is still not met.</summary>
+    private async Task<bool> WaitForProgressAsync(Func<bool> condition, CancellationToken cancellationToken)
+    {
         var lastProgress = _time.GetTimestamp();
         var received = _tracker.Received;
-        while (_tracker.UnderWay > 0)
+        while (!condition())
         {
             await Task.Delay(TimeSpan.FromMilliseconds(10), _time, cancellationToken);
             if (_tracker.Received != received)
@@ -338,7 +351,6 @@ internal sealed class LoadRun
             }
         }
 
-        await Task.Delay(_options.QuietPeriod, _time, cancellationToken);
         return true;
     }
 
