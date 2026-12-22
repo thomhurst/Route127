@@ -1,3 +1,5 @@
+using Route127.Testing;
+
 namespace Route127.Amqp.Server.Tests;
 
 /// <summary>Frames, open, heartbeats and close.</summary>
@@ -41,7 +43,7 @@ public class ConnectionTests
     public async Task Rejects_an_identity_that_does_not_fit_into_the_open_frame()
     {
         await Assert.That(() => new AmqpConnectionHost(
-            new AmqpServerIdentity(new string('p', 300), "1"), TimeProvider.System, Microsoft.Extensions.Logging.Abstractions.NullLogger<AmqpConnectionHost>.Instance))
+            new AmqpServerIdentity(new string('p', 300), "1"), FakeLinkEndpointResolver.Refusing(default), TimeProvider.System, Microsoft.Extensions.Logging.Abstractions.NullLogger<AmqpConnectionHost>.Instance))
             .Throws<ArgumentException>();
     }
 

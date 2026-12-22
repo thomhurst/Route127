@@ -61,6 +61,9 @@ internal sealed class FrameBuffer : IBufferWriter<byte>
         return isComplete;
     }
 
+    /// <summary>Removes what was added after the given length.</summary>
+    public void Truncate(int length) => Length = length;
+
     /// <summary>Removes the content. The caller returns the array to the shared pool after use.</summary>
     public ArraySegment<byte> Take()
     {

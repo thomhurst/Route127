@@ -2,6 +2,7 @@ using System.IO.Pipelines;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
+using Route127.Amqp.Server.Links;
 using Route127.Testing;
 
 namespace Route127.Amqp.Server.Tests;
@@ -20,11 +21,15 @@ internal sealed class TestConnection
         _client = pair.Client;
         Received = new FrameStream(_client.Input);
         var host = new AmqpConnectionHost(
-            identity ?? new AmqpServerIdentity("Test", "1.2.3"), Clock, logger ?? NullLogger.Instance, createHandler ?? (session => new RefusingSessionHandler(session)));
+            identity ?? new AmqpServerIdentity("Test", "1.2.3"), Clock, logger ?? NullLogger.Instance, createHandler ?? RefuseLinks);
         Completion = host.RunAsync(pair.Server, new ConnectionInfo("c1", null, IsTls: false, IsWebSocket: false), _shutdown.Token);
     }
 
     public FakeTimeProvider Clock { get; } = new();
+
+    /// <summary>Creates a session that refuses every link.</summary>
+    public static ISessionHandler RefuseLinks(AmqpSession session) =>
+        new LinkRegistry(session, FakeLinkEndpointResolver.Refusing(new AmqpErrorInfo("amqp:not-found", "No links.")));
 
     public FrameStream Received { get; }
 

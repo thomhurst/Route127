@@ -15,4 +15,6 @@ internal static class AmqpErrorConditions
     public const string FramingError = "amqp:connection:framing-error";
     public const string UnattachedHandle = "amqp:session:unattached-handle";
     public const string HandleInUse = "amqp:session:handle-in-use";
+    public const string Stolen = "amqp:link:stolen";
+    public const string MessageSizeExceeded = "amqp:link:message-size-exceeded";
 }

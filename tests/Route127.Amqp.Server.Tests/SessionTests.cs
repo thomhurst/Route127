@@ -63,7 +63,7 @@ public class SessionTests
                 released.Add(new WeakReference(session));
             }
 
-            return new RefusingSessionHandler(session);
+            return TestConnection.RefuseLinks(session);
         });
         var requests = Enumerable.Range(0, Batch)
             .SelectMany(i => new[] { Frames.Begin((ushort)(i % 3)), Frames.End((ushort)(i % 3)) })
@@ -336,34 +336,5 @@ public class SessionTests
             session.RunOnReadLoop(action);
             return new WeakReference(action);
         }
-    }
-
-    // The exchange for a refused link: https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-amqp-protocol-guide
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task Refuses_every_link_until_the_engine_has_links(bool isReceiver)
-    {
-        var connection = await TestConnection.BeginAsync();
-
-        await connection.SendAsync(
-            Frames.Attach(3, isReceiver), Frames.Flow(handle: 3), Frames.Transfer(3), Frames.Disposition(0), Frames.Detach(3), Frames.Attach(3, isReceiver), Frames.End());
-
-        for (var i = 0; i < 2; i++)
-        {
-            var attach = await connection.Received.ReadAsync(AmqpDescriptor.Attach);
-            await Assert.That(DescribeAttach(attach)).IsEqualTo((3u, !isReceiver, false, isReceiver));
-            var detach = await connection.Received.ReadAsync(AmqpDescriptor.Detach);
-            await Assert.That(detach.Condition).IsEqualTo("amqp:not-implemented");
-            await Assert.That(AmqpDetach.Decode(detach.Body).Closed).IsTrue();
-        }
-
-        await Assert.That((await connection.Received.ReadAsync(AmqpDescriptor.End)).Condition).IsNull();
-    }
-
-    private static (uint Handle, bool IsReceiver, bool HasSource, bool HasTarget) DescribeAttach(ReceivedFrame frame)
-    {
-        var attach = AmqpAttach.Decode(frame.Body);
-        return (attach.Handle, attach.IsReceiver, !attach.Source.IsEmpty, !attach.Target.IsEmpty);
     }
 }

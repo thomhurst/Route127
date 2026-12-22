@@ -24,6 +24,12 @@ internal sealed partial class AmqpConnection
     /// </summary>
     public const int MaxLinks = 2 * (ChannelMax + 1);
 
+    /// <summary>
+    /// The most attaches that can wait for the resolver. <see cref="MaxLinks"/> does not limit them, because an attach still
+    /// waits after its link has ended, until the resolver has reacted to the cancellation.
+    /// </summary>
+    public const int MaxPendingAttaches = MaxLinks;
+
     /// <summary>The idle timeout that we announce.</summary>
     public static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(120);
 
@@ -119,6 +125,12 @@ internal sealed partial class AmqpConnection
     /// <summary>The links of all sessions, with those that wait for the client's detach. Used only by the read loop.</summary>
     public int LinkCount { get; set; }
 
+    /// <summary>
+    /// The attaches that wait for the resolver, with those whose links have ended meanwhile. The connection does not finish
+    /// before all of them have an answer, so that no endpoint is left over. Used only by the read loop.
+    /// </summary>
+    public int PendingAttaches { get; set; }
+
     public async Task RunAsync(CancellationToken ct)
     {
         LogStarted(Info.ConnectionId, Info.RemoteEndPoint);
@@ -140,7 +152,6 @@ internal sealed partial class AmqpConnection
             }
 
             EndSessions();
-            RefuseWork();
         }
 
         // The writer gets the same time as the client's answer to write what is left.
@@ -157,6 +168,7 @@ internal sealed partial class AmqpConnection
         }
 
         await _timer.DisposeAsync().ConfigureAwait(false);
+        await FinishWorkAsync().ConfigureAwait(false);
         try
         {
             await _input.CompleteAsync().ConfigureAwait(false);
@@ -661,6 +673,37 @@ internal sealed partial class AmqpConnection
         {
             return _work.TryDequeue(out action);
         }
+    }
+
+    /// <summary>
+    /// Runs the work that is left until no attach waits for the resolver. All of them have been cancelled by now, so this
+    /// takes long only when a resolver ignores that.
+    /// </summary>
+    private async Task FinishWorkAsync()
+    {
+        while (true)
+        {
+            while (TryDequeueWork(out var action))
+            {
+                try
+                {
+                    action();
+                }
+                catch (Exception exception)
+                {
+                    OnHandlerFailed(exception);
+                }
+            }
+
+            if (PendingAttaches == 0)
+            {
+                break;
+            }
+
+            await _wake.WaitAsync().ConfigureAwait(false);
+        }
+
+        RefuseWork();
     }
 
     /// <summary>Drops the work that is left, and all that comes later. Whoever still holds a session must not fill the memory.</summary>

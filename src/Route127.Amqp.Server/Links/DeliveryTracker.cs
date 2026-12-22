@@ -1,0 +1,137 @@
+using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+namespace Route127.Amqp.Server.Links;
+
+/// <summary>A delivery that one side still has to settle.</summary>
+internal struct TrackedDelivery
+{
+    private readonly TagBytes _tag;
+    private readonly byte _tagLength;
+
+    public TrackedDelivery(Link link, ReadOnlySpan<byte> tag)
+    {
+        Link = link;
+        _tagLength = (byte)tag.Length;
+        tag.CopyTo(_tag);
+    }
+
+    public readonly Link Link { get; }
+
+    /// <summary>Whether the client has given its outcome. The delivery stays here until one side settles it.</summary>
+    public bool HasOutcome { get; set; }
+
+    [UnscopedRef]
+    public readonly ReadOnlySpan<byte> Tag => ((ReadOnlySpan<byte>)_tag)[.._tagLength];
+
+    [InlineArray(ConnectionOutbox.MaxTagLength)]
+    private struct TagBytes
+    {
+        private byte _first;
+    }
+}
+
+/// <summary>The unsettled deliveries of one AMQP session in one direction. All members need the outbox lock.</summary>
+/// <remarks>
+/// This is a dictionary and not a ring buffer over the ids. A client can leave a few deliveries unsettled for ever, for
+/// example when their message lock has expired, and a ring buffer would grow with every delivery after them. The ids of
+/// incoming deliveries come from the client, which can choose any.
+/// </remarks>
+internal sealed class DeliveryTracker
+{
+    private readonly Dictionary<uint, TrackedDelivery> _deliveries = [];
+
+    public int Count => _deliveries.Count;
+
+    /// <summary>Adds a delivery. It replaces one with the same id, which only a client that repeats an id can cause.</summary>
+    public void Add(uint id, Link link, ReadOnlySpan<byte> tag)
+    {
+        ref var entry = ref CollectionsMarshal.GetValueRefOrAddDefault(_deliveries, id, out var exists);
+        if (exists)
+        {
+            entry.Link.TrackedDeliveries--;
+        }
+
+        entry = new TrackedDelivery(link, tag);
+        link.TrackedDeliveries++;
+    }
+
+    /// <summary>
+    /// Notes that the client has given its outcome for a delivery, and removes the delivery if the client has settled it.
+    /// Returns false when the delivery is not here or already had an outcome, so that each one is handled once.
+    /// </summary>
+    public bool TryTakeOutcome(uint id, bool settled, out TrackedDelivery delivery)
+    {
+        ref var entry = ref CollectionsMarshal.GetValueRefOrNullRef(_deliveries, id);
+        if (Unsafe.IsNullRef(ref entry))
+        {
+            delivery = default;
+            return false;
+        }
+
+        delivery = entry;
+        entry.HasOutcome = true;
+        if (settled)
+        {
+            Remove(id, delivery.Link);
+        }
+
+        return !delivery.HasOutcome;
+    }
+
+    /// <summary>Removes a delivery if it belongs to the link. Returns whether it did.</summary>
+    public bool Remove(uint id, Link link)
+    {
+        if (!_deliveries.TryGetValue(id, out var delivery) || delivery.Link != link)
+        {
+            return false;
+        }
+
+        _deliveries.Remove(id);
+        link.TrackedDeliveries--;
+        return true;
+    }
+
+    public void RemoveAll(Link link)
+    {
+        if (link.TrackedDeliveries == 0 || _deliveries.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var (id, delivery) in _deliveries)
+        {
+            if (delivery.Link == link)
+            {
+                _deliveries.Remove(id);
+            }
+        }
+
+        link.TrackedDeliveries = 0;
+    }
+
+    public void Clear() => _deliveries.Clear();
+
+    /// <summary>
+    /// Finds the deliveries from <paramref name="first"/> to <paramref name="first"/> + <paramref name="distance"/>. The cost
+    /// depends on the number of deliveries here and not on the size of the range.
+    /// </summary>
+    /// <returns>Their distances from the first id, not sorted, in an array of the shared pool.</returns>
+    public ArraySegment<uint> FindRange(uint first, uint distance)
+    {
+        var found = ArrayPool<uint>.Shared.Rent(_deliveries.Count);
+        var count = 0;
+        foreach (var id in _deliveries.Keys)
+        {
+            var offset = unchecked(id - first);
+            if (offset <= distance)
+            {
+                found[count++] = offset;
+            }
+        }
+
+        return new ArraySegment<uint>(found, 0, count);
+    }
+}

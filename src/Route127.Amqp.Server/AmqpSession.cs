@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using Microsoft.Extensions.Logging;
 
 namespace Route127.Amqp.Server;
 
@@ -15,6 +16,7 @@ internal sealed class AmqpSession
     private readonly AmqpConnection _connection;
     private readonly ISessionHandler _handler;
     private Dictionary<uint, ILinkHandler>? _links;
+    private uint? _highestHandle;
 
     public AmqpSession(AmqpConnection connection, ushort channel, in AmqpBegin begin)
     {
@@ -27,6 +29,15 @@ internal sealed class AmqpSession
     public ConnectionInfo Connection => _connection.Info;
 
     public ConnectionOutbox Outbox => _connection.Outbox;
+
+    public ILogger Logger => _connection.Host.Logger;
+
+    /// <inheritdoc cref="AmqpConnection.PendingAttaches"/>
+    public int PendingAttaches
+    {
+        get => _connection.PendingAttaches;
+        set => _connection.PendingAttaches = value;
+    }
 
     public SessionWindow Window { get; }
 
@@ -46,6 +57,9 @@ internal sealed class AmqpSession
 
     /// <summary>Runs an action on the read loop, unless the connection has ended by then.</summary>
     public void RunOnReadLoop(Action action) => _connection.RunOnReadLoop(action);
+
+    /// <summary>Logs an exception that a link endpoint or its resolver has thrown.</summary>
+    public void OnHandlerFailed(Exception exception) => _connection.OnHandlerFailed(exception);
 
     /// <summary>Ends the session. The client gets the error, if there is one, and all links are told.</summary>
     public void End(AmqpErrorInfo? error)
@@ -96,6 +110,13 @@ internal sealed class AmqpSession
             return;
         }
 
+        if (PendingAttaches >= AmqpConnection.MaxPendingAttaches)
+        {
+            End(new AmqpErrorInfo(AmqpErrorConditions.ResourceLimitExceeded, "The connection has too many links that wait to be opened."));
+            return;
+        }
+
+        _highestHandle = Math.Max(attach.Handle, _highestHandle ?? 0);
         var link = _handler.OnAttach(attach);
         if (IsEnded)
         {
@@ -150,6 +171,12 @@ internal sealed class AmqpSession
     public void OnDetach(ReadOnlySpan<byte> body)
     {
         var detach = AmqpDetach.Decode(body);
+        if (_links?.ContainsKey(detach.Handle) != true && detach.Handle <= _highestHandle)
+        {
+            // The Python SDK can detach a link twice. The second one must not end the other links of the session.
+            return;
+        }
+
         if (TryFindLink(detach.Handle, out var link))
         {
             _links!.Remove(detach.Handle);

@@ -47,7 +47,17 @@ One lock per entity was chosen over a mailbox or channel per entity because it w
 - **Order.** Control frames go first, in the order in which they were queued. Transfers wait in one queue for each link, and the links take turns, one frame at a time. A detach or a drain answer goes behind the transfers of its own link (`SendAfterTransfers`).
 - **Delivery ids.** The writer assigns a delivery id when it takes the first frame of the delivery, so the ids follow the order on the wire. The link learns the id through `TransferQueue.OnDeliveryStarted`, before the client can see it.
 - **Limits.** Deliveries are refused from 256 KB or 1,000 queued deliveries on, until half is left. When 256 KB of control frames wait, the connection stops reading, because the client is not reading the answers. A drain answer replaces one that still waits behind the same deliveries, so a repeated drain request does not add frames. A connection has at most 5,000 sessions and 10,000 links, and the engine enforces both.
+- **Dispositions.** A reply that settles a delivery extends the last frame in the outbox, if that is still waiting and settles the delivery before it with the same `accepted` or `released`.
 - **Waking the read loop.** The writer, the timer and other threads never change the state of a connection or a session. They set a flag or call `RunOnReadLoop`, and the read loop does the work.
+
+## Links
+
+`Route127.Amqp.Server/Links` has the engine's side of a link. `LinkRegistry` holds the links of one AMQP session and their unsettled deliveries.
+
+- **State.** The read loop owns a link. What `IAmqpLink` needs on other threads, such as credit and unsettled deliveries, is guarded by the lock of the connection outbox. A link can therefore check its credit and queue a delivery in one step, and there is no further lock in the lock order.
+- **End.** A link ends when either side detaches, when a new link takes its name, or with its session or connection. Each way leads to one `OnDetached` call. When the client detaches, that call comes before our answer, so the client can use at once what the link held.
+- **Waiting attaches.** A connection does not finish before the resolver has answered every attach, because an endpoint that arrives late must still be released. A resolver that ignores its cancellation token keeps the connection from finishing. An attach counts until the resolver has answered, also when its link has ended before that. A connection has at most 10,000 of them, and the next attach ends its session.
+- **Unsettled deliveries.** They are in a dictionary, not in a ring buffer over their ids. A client can leave a message unsettled for ever, for example when its lock has expired, and a ring buffer would then grow with every later delivery. One AMQP session has at most 65,536 of them in each direction. At the limit, a link of a client that sends is detached, and unsettled deliveries to a client are refused, as with a full outbox, until it settles one.
 
 ## Clocks
 

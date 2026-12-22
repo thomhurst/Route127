@@ -1,3 +1,5 @@
+using Route127.Amqp.Server.Links;
+
 namespace Route127.Amqp.Server;
 
 /// <summary>
@@ -15,6 +17,12 @@ internal sealed class SessionWindow
 
     /// <summary>The id of our first transfer frame.</summary>
     public const uint InitialOutgoingId = 1;
+
+    /// <summary>
+    /// The most deliveries to the client that can wait for its outcome. Neither credit nor the window limits them, because a
+    /// client can renew both without settling anything.
+    /// </summary>
+    public const int MaxUnsettledDeliveries = 65_536;
 
     private uint _nextIncomingId;
     private uint _framesReceived;
@@ -40,6 +48,15 @@ internal sealed class SessionWindow
 
     /// <summary>The deliveries of the session that wait in the outbox. Only for code that holds the outbox lock.</summary>
     public int QueuedDeliveries { get; set; }
+
+    /// <summary>The part of <see cref="QueuedDeliveries"/> that is unsettled and has not started. Only for code that holds the outbox lock.</summary>
+    public int QueuedUnsettled { get; set; }
+
+    /// <summary>The deliveries that have started and that the client still has to settle. Only for code that holds the outbox lock.</summary>
+    public DeliveryTracker Unsettled { get; } = new();
+
+    /// <summary>Whether no more unsettled deliveries are accepted. Only for code that holds the outbox lock.</summary>
+    public bool IsUnsettledFull => QueuedUnsettled + Unsettled.Count >= MaxUnsettledDeliveries;
 
     /// <summary>Whether the session has ended, so that nothing may be sent for it. Only for code that holds the outbox lock.</summary>
     public bool IsEnded { get; set; }

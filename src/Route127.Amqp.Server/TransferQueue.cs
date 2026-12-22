@@ -8,7 +8,7 @@ namespace Route127.Amqp.Server;
 internal readonly record struct LinkFlow(uint Handle, uint DeliveryCount, uint LinkCredit, bool Drain);
 
 /// <summary>
-/// The deliveries of one outgoing link that wait to be written. The link derives from it. <see cref="ConnectionOutbox"/>
+/// The deliveries of one link that wait to be written. The link derives from it. <see cref="ConnectionOutbox"/>
 /// owns the state and guards it with its lock.
 /// </summary>
 /// <param name="session">The session of the link.</param>
@@ -36,8 +36,17 @@ internal abstract class TransferQueue(SessionWindow session, uint handle)
     /// <summary>Whether a delivery was refused since the last <see cref="OnWritable"/>.</summary>
     internal bool IsRefused { get; set; }
 
+    /// <summary>Whether all deliveries that were refused are unsettled, so that they also need room for those.</summary>
+    internal bool IsRefusedUnsettled { get; set; }
+
     /// <summary>Whether the link takes no more deliveries.</summary>
     internal bool IsClosed { get; set; }
+
+    /// <summary>Whether the detach has been handed to the writer. There is only one.</summary>
+    internal bool IsDetachSent { get; set; }
+
+    /// <summary>The delivery count of the link after everything that has been handed to the writer.</summary>
+    internal uint DeliveryCount { get; set; }
 
     /// <summary>
     /// Tells the id of a delivery, just before its first frame is written. Ids are assigned that late because they must

@@ -48,8 +48,8 @@ public sealed class AttachContext
     public required object SessionKey { get; init; }
 
     /// <summary>
-    /// The engine's side of the link. The endpoint may already grant credit before it returns its result. Nothing is sent
-    /// for the link before the reply to the attach.
+    /// The engine's side of the link. The endpoint may already grant credit before it returns its result. The reply to
+    /// the attach is sent first. Only messages that the client sends before that reply are answered at once, as released.
     /// </summary>
     public required IAmqpLink Link { get; init; }
 
@@ -137,7 +137,7 @@ public interface IAmqpLink
 {
     /// <summary>
     /// Queues a delivery. Returns false, without any effect, when the link has no credit, the AMQP session window is
-    /// closed, the outbox is full or the link has ended.
+    /// closed, the outbox is full, the client has too many unsettled deliveries or the link has ended.
     /// </summary>
     /// <remarks>
     /// Called on any thread, normally under the lock of the entity that delivers. Copies the tag and
@@ -200,7 +200,10 @@ public interface IOutgoingLink
 {
     /// <summary>Tells the current credit.</summary>
     /// <remarks>Called by the read loop. May call the broker, which may deliver before the call returns.</remarks>
-    /// <param name="credit">The number of deliveries that the client can accept now. Replaces the earlier value.</param>
+    /// <param name="credit">
+    /// The number of deliveries that the client can accept now. Replaces the earlier value. A delivery on another thread can use
+    /// it before this call, so only the result of <see cref="IAmqpLink.TrySend"/> is certain.
+    /// </param>
     /// <param name="drain">
     /// When true, send what is available and then call <see cref="IAmqpLink.CompleteDrain"/>, also when the credit is zero.
     /// </param>
@@ -208,8 +211,9 @@ public interface IOutgoingLink
 
     /// <summary>Handles the client's outcome for one delivery.</summary>
     /// <remarks>
-    /// Called by the read loop, once per delivery. The spans are valid only during the call. Answer with
-    /// <see cref="IAmqpLink.Settle"/>, now or later, because most clients wait for it.
+    /// Called by the read loop, once per delivery. When the client sends another outcome later, the first one counts. The
+    /// spans are valid only during the call. Answer with <see cref="IAmqpLink.Settle"/>, now or later, because most clients
+    /// wait for it.
     /// </remarks>
     void OnDisposition(uint deliveryId, ReadOnlySpan<byte> deliveryTag, in DeliveryOutcome outcome);
 
