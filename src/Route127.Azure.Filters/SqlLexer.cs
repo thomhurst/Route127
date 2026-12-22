@@ -40,6 +40,7 @@ internal enum SqlTokenKind : byte
     Percent,
     Dot,
     Comma,
+    Semicolon,
     LeftParenthesis,
     RightParenthesis,
 }
@@ -296,6 +297,7 @@ internal ref struct SqlLexer
             ('%', _) => (SqlTokenKind.Percent, 1),
             ('.', _) => (SqlTokenKind.Dot, 1),
             (',', _) => (SqlTokenKind.Comma, 1),
+            (';', _) => (SqlTokenKind.Semicolon, 1),
             ('(', _) => (SqlTokenKind.LeftParenthesis, 1),
             (')', _) => (SqlTokenKind.RightParenthesis, 1),
             _ => (SqlTokenKind.End, 0),

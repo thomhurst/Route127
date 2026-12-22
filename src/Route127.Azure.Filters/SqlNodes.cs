@@ -73,19 +73,33 @@ internal sealed class ConstantNode(PropertyValue value) : ValueNode
 /// <summary>A property that the expression names.</summary>
 internal sealed class PropertyNode : ValueNode
 {
-    private readonly string _name;
-    private readonly bool _isSystem;
-    private readonly string? _error;
-
     public PropertyNode(string name, bool isSystem)
     {
-        _name = name;
-        _isSystem = isSystem;
-        if (isSystem && !SystemProperties.TryGetName(name, out _name))
+        Name = name;
+        IsSystem = isSystem;
+        if (!isSystem)
         {
-            _error = $"The system property 'sys.{name}' does not exist.";
+            return;
+        }
+
+        if (SystemProperties.TryGetName(name, out var known))
+        {
+            Name = known;
+        }
+        else
+        {
+            Error = $"The system property 'sys.{name}' does not exist.";
         }
     }
+
+    /// <summary>The name without its scope. A system property that exists has its usual spelling.</summary>
+    public string Name { get; }
+
+    /// <summary>Whether the name has the scope <c>sys</c>.</summary>
+    public bool IsSystem { get; }
+
+    /// <summary>Why the property cannot be used, or null. Only for a system property that does not exist.</summary>
+    public string? Error { get; }
 
     public override PropertyValue Evaluate(ref SqlContext context)
     {
@@ -97,15 +111,15 @@ internal sealed class PropertyNode : ValueNode
     /// <summary>Returns whether the property is present. The caller checks <see cref="SqlContext.HasFailed"/> afterwards.</summary>
     public bool TryRead(ref SqlContext context, out PropertyValue value)
     {
-        if (_error is not null)
+        if (Error is not null)
         {
-            value = context.Fail(_error);
+            value = context.Fail(Error);
 
             return false;
         }
 
         // The reader decides what it writes when there is no value, so do not use that.
-        var isPresent = _isSystem ? context.Message.TryGetSystem(_name, out value) : context.Message.TryGetUser(_name, out value);
+        var isPresent = IsSystem ? context.Message.TryGetSystem(Name, out value) : context.Message.TryGetUser(Name, out value);
         if (!isPresent)
         {
             value = default;

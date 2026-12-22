@@ -3,6 +3,8 @@
 //     (SqlRuleFilterOnTheMessageProperties, SqlRuleFilterOnTheUserProperties, SqlRuleFilterUsingANDOperator,
 //     SqlRuleFilterUsingOROperator, CorrelationRuleFilterWithSqlRuleAction)
 //   sdk/servicebus/Azure.Messaging.ServiceBus/tests/Administration/ServiceBusManagementClientLiveTests.cs (SqlFilterParams)
+// and from Azure/azure-sdk-for-js at e280a953df3c08ff06a810cb9d1320421d6604ee
+//   sdk/servicebus/service-bus/test/public/ruleManager.spec.ts (list rules)
 // Copyright (c) Microsoft Corporation. Licensed under the MIT License.
 
 using Route127.Azure.Broker;
@@ -44,6 +46,29 @@ public class SdkRuleTests
         var rule = Rules.Compile(new CorrelationFilter { Properties = Rules.ToProperties([("Color", "blue")]) });
 
         await Assert.That(Select(rule)).IsEqualTo("0, 3, 4, 5");
+    }
+
+    [Test]
+    public async Task Correlation_filter_with_an_action_changes_the_priority()
+    {
+        var rule = Rules.Compile(
+            new CorrelationFilter { Properties = Rules.ToProperties([("Color", "blue")]) }, new RuleAction("Set Priority = 'high'"));
+
+        await Assert.That(Select(rule)).IsEqualTo("0, 3, 4, 5");
+
+        // The orders have the property in lower case, and the rewriter keeps that spelling.
+        var changed = Rules.Apply(rule, Rules.Message(("color", "blue"), ("priority", "low")));
+        await Assert.That(changed.TryGetUser("priority", out var priority)).IsTrue();
+        await Assert.That(priority).IsEqualTo(PropertyValue.FromString("high"));
+    }
+
+    [Test]
+    public async Task Action_without_a_scope_sets_an_application_property()
+    {
+        var rule = Rules.Compile(new TrueFilter(), new RuleAction("Set CorrelationId = 'newValue'"));
+
+        await Assert.That(rule.Evaluate(Rules.Message()).Changes!.Single())
+            .IsEqualTo(new PropertyChange("CorrelationId", IsSystem: false, IsRemoval: false, PropertyValue.FromString("newValue")));
     }
 
     [Test]

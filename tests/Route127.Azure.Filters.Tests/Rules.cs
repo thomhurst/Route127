@@ -19,6 +19,24 @@ internal static class Rules
         return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.Detail);
     }
 
+    public static BrokerResult<IRuleEvaluator> TryCompileAction(string action, params (string Name, object? Value)[] parameters) =>
+        new RuleCompiler().Compile(new RuleDescription("rule", new TrueFilter(), new RuleAction(action, ToProperties(parameters))));
+
+    /// <summary>Evaluates a rule with an action, and returns the message with the changes.</summary>
+    public static IMessagePropertyReader Apply(IRuleEvaluator rule, FakeMessagePropertyReader message)
+    {
+        var result = rule.Evaluate(message);
+        if (result.Outcome != RuleOutcome.Match)
+        {
+            throw new InvalidOperationException($"{result.Outcome}: {result.Error}");
+        }
+
+        var factory = new FakeMessagePropertyReaderFactory();
+        var original = factory.SetProperties(new EncodedMessage(default, default), message);
+
+        return factory.Create(new FakeMessageRewriter(factory).Apply(original, result.Changes!));
+    }
+
     public static FakeMessagePropertyReader Message(params (string Name, object? Value)[] user) => new(ToProperties(user));
 
     public static FakeMessagePropertyReader SystemMessage(params (string Name, object? Value)[] system) => new(system: ToProperties(system));

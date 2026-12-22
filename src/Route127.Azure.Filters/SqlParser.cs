@@ -16,6 +16,10 @@ internal sealed class SqlParser
     /// <summary>The most levels of parentheses, <c>NOT</c>, signs and function calls. Our own limit, to protect the stack.</summary>
     public const int MaxDepth = 64;
 
+    /// <summary>The most statements in an action. Microsoft calls them "expressions per rule action".</summary>
+    /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas</remarks>
+    public const int MaxStatements = 32;
+
     private const int MaxQuotedLength = 40;
 
     private readonly string _text;
@@ -49,19 +53,11 @@ internal sealed class SqlParser
     /// <summary>Parses the expression of a filter. Returns null and the error when it is invalid.</summary>
     public static ConditionNode? ParseFilter(string text, IReadOnlyDictionary<string, PropertyValue>? parameters, out SqlSyntaxError error)
     {
-        if (text.Length > MaxLength)
-        {
-            error = new SqlSyntaxError(MaxLength, "the expression is longer than 1,024 characters");
-
-            return null;
-        }
-
-        if (SqlLexer.Tokenize(text, out error) is not { } tokens)
+        if (Create(text, parameters, out error) is not { } parser)
         {
             return null;
         }
 
-        var parser = new SqlParser(text, tokens, parameters);
         var condition = parser.ParseCondition(Binding.Or);
         if (condition is not null && parser.Current.Kind != SqlTokenKind.End)
         {
@@ -71,6 +67,33 @@ internal sealed class SqlParser
         error = parser._error;
 
         return condition;
+    }
+
+    /// <summary>Parses the statements of an action. Returns null and the error when one is invalid.</summary>
+    public static ActionStatement[]? ParseAction(string text, IReadOnlyDictionary<string, PropertyValue>? parameters, out SqlSyntaxError error)
+    {
+        if (Create(text, parameters, out error) is not { } parser)
+        {
+            return null;
+        }
+
+        var statements = parser.ParseStatements();
+        error = parser._error;
+
+        return statements;
+    }
+
+    /// <summary>Checks the length and finds the tokens, which filters and actions do in the same way.</summary>
+    private static SqlParser? Create(string text, IReadOnlyDictionary<string, PropertyValue>? parameters, out SqlSyntaxError error)
+    {
+        if (text.Length > MaxLength)
+        {
+            error = new SqlSyntaxError(MaxLength, "the expression is longer than 1,024 characters");
+
+            return null;
+        }
+
+        return SqlLexer.Tokenize(text, out error) is { } tokens ? new SqlParser(text, tokens, parameters) : null;
     }
 
     /// <summary>
@@ -88,6 +111,63 @@ internal sealed class SqlParser
         SqlTokenKind.Star or SqlTokenKind.Slash or SqlTokenKind.Percent => Binding.Multiplicative,
         _ => Binding.None,
     };
+
+    /// <summary>Parses statements up to the end. Each may end with a semicolon, and a comma may stand between two of them.</summary>
+    private ActionStatement[]? ParseStatements()
+    {
+        List<ActionStatement> statements = [];
+        do
+        {
+            if (statements.Count == MaxStatements)
+            {
+                return Fail<ActionStatement[]>(Current.Position, "the action has more than 32 statements");
+            }
+
+            if (ParseStatement() is not { } statement)
+            {
+                return null;
+            }
+
+            statements.Add(statement);
+            TrySkip(SqlTokenKind.Semicolon);
+        }
+        while (TrySkip(SqlTokenKind.Comma) || Current.Kind != SqlTokenKind.End);
+
+        return [.. statements];
+    }
+
+    private ActionStatement? ParseStatement()
+    {
+        var isRemoval = Current.Kind == SqlTokenKind.Remove;
+        if (!isRemoval && Current.Kind != SqlTokenKind.Set)
+        {
+            return FailExpected<ActionStatement>("SET or REMOVE");
+        }
+
+        _index++;
+        var position = Current.Position;
+        if (ParseProperty() is not { } property)
+        {
+            return null;
+        }
+
+        if (isRemoval)
+        {
+            return property.IsSystem
+                ? Fail<ActionStatement>(position, "expected an application property, because a system property cannot be removed")
+                : new RemoveStatement(property.Name);
+        }
+
+        // A name that does not exist fails at evaluation, as it does in an expression.
+        if (property is { IsSystem: true, Error: null } && !SystemProperties.IsSettable(property.Name))
+        {
+            return Fail<ActionStatement>(position, "expected a system property that an action can set");
+        }
+
+        return Expect(SqlTokenKind.Equal, "'='") && ParseValue(Binding.Or) is { } value
+            ? property.IsSystem ? new SetSystemStatement(property, value) : new SetUserStatement(property.Name, value)
+            : null;
+    }
 
     /// <summary>Parses a condition or a value, up to the first operator that binds less tightly than <paramref name="minimum"/>.</summary>
     private SqlNode? Parse(Binding minimum)

@@ -47,6 +47,8 @@ public class InvalidExpressionTests
     [Arguments("1 + (a = 1) = 2", 4, "expected a value but found a condition")]
     [Arguments("a = b = c", 0, "expected a value but found a condition")]
     [Arguments("a = 1 b", 6, "expected an operator or the end of the expression but found 'b'")]
+    [Arguments("a = 1;", 5, "expected an operator or the end of the expression but found ';'")]
+    [Arguments("a = ;", 4, "expected a value but found ';'")]
     [Arguments("a = 1)", 5, "expected an operator or the end of the expression but found ')'")]
     [Arguments("(a = 1", 6, "expected an operator or ')' but found the end of the expression")]
     [Arguments("a = 'x", 6, "expected a closing ' for the text that starts at position 4")]

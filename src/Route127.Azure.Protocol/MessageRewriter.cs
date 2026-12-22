@@ -4,37 +4,86 @@ using Route127.Azure.Broker;
 
 namespace Route127.Azure.Protocol;
 
-/// <summary>Changes the application properties of messages. All other sections are copied byte for byte.</summary>
+/// <summary>
+/// Changes the application properties of messages, and the system properties that an action can set. Everything else is copied
+/// byte for byte.
+/// </summary>
 /// <remarks>
 /// The message must come from <see cref="MessageDecoder"/> or from this class, and a value of kind
 /// <see cref="PropertyValueKind.Encoded"/> must be one valid encoded value.
 /// </remarks>
 public sealed class MessageRewriter : IMessageRewriter
 {
+    /// <summary>The most application properties that the action of a rule adds to a message: one for each statement.</summary>
+    public const int MaxAddedApplicationProperties = 32;
+
+    /// <summary>The most message annotations that the action of a rule adds: the partition key and the scheduled time.</summary>
+    public const int MaxAddedAnnotations = 2;
+
     /// <inheritdoc/>
     /// <remarks>
     /// Names are compared without regard to case, and a property that exists keeps its spelling. When several names differ
     /// only in case, setting changes the one with the same case or else the first, and removing removes them all.
     /// </remarks>
-    /// <exception cref="NotSupportedException">A change is for a system property.</exception>
+    /// <exception cref="ArgumentException">
+    /// A change is for a system property that cannot be set, or its value does not have the type of that property.
+    /// </exception>
     public EncodedMessage Apply(EncodedMessage message, IReadOnlyList<PropertyChange> changes)
     {
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(changes);
 
-        var section = message.GetSection(message.Sections.ApplicationProperties);
-        var properties = ReadProperties(section);
+        SystemChanges? system = null;
+        var hasUserChanges = false;
         foreach (var change in changes)
         {
             if (change.IsSystem)
             {
-                throw new NotSupportedException("Changing a system property is not supported.");
+                (system ??= new SystemChanges()).Add(change);
             }
-
-            Apply(change, section, properties);
+            else
+            {
+                hasUserChanges = true;
+            }
         }
 
-        return changes.Count == 0 ? message : ReplaceSection(message, Encode(section, properties));
+        if (system is null && !hasUserChanges)
+        {
+            return message;
+        }
+
+        var sections = message.Sections;
+        var header = message.GetSection(sections.Header);
+        var annotations = message.GetSection(sections.MessageAnnotations);
+        var properties = message.GetSection(sections.Properties);
+        var applicationProperties = message.GetSection(sections.ApplicationProperties);
+        if (system is not null)
+        {
+            header = system.RewriteHeader(header);
+            annotations = system.RewriteAnnotations(annotations);
+            properties = system.RewriteProperties(properties);
+        }
+
+        if (hasUserChanges)
+        {
+            applicationProperties = RewriteApplicationProperties(applicationProperties, changes);
+        }
+
+        return Join(message, header, annotations, properties, applicationProperties);
+    }
+
+    private static ReadOnlySpan<byte> RewriteApplicationProperties(ReadOnlySpan<byte> section, IReadOnlyList<PropertyChange> changes)
+    {
+        var properties = ReadProperties(section);
+        foreach (var change in changes)
+        {
+            if (!change.IsSystem)
+            {
+                Apply(change, section, properties);
+            }
+        }
+
+        return Encode(section, properties);
     }
 
     private static List<Property> ReadProperties(ReadOnlySpan<byte> section)
@@ -154,29 +203,41 @@ public sealed class MessageRewriter : IMessageRewriter
         }
     }
 
-    private static EncodedMessage ReplaceSection(EncodedMessage message, ReadOnlySpan<byte> applicationProperties)
+    /// <summary>Puts new sections before the body and footer of a message.</summary>
+    private static EncodedMessage Join(
+        EncodedMessage message,
+        ReadOnlySpan<byte> header,
+        ReadOnlySpan<byte> annotations,
+        ReadOnlySpan<byte> properties,
+        ReadOnlySpan<byte> applicationProperties)
     {
-        var source = message.Bytes.Span;
+        // The sections have no gaps, so the body and footer are the rest of the message.
         var sections = message.Sections;
+        var rest = message.Bytes.Span[(sections.Header.Length + sections.MessageAnnotations.Length
+            + sections.Properties.Length + sections.ApplicationProperties.Length)..];
+        var bytes = GC.AllocateUninitializedArray<byte>(
+            header.Length + annotations.Length + properties.Length + applicationProperties.Length + rest.Length);
 
-        // The sections have no gaps, so this is also the right place when the message has no application properties yet.
-        var start = sections.Header.Length + sections.MessageAnnotations.Length + sections.Properties.Length;
-        var end = start + sections.ApplicationProperties.Length;
-        var difference = applicationProperties.Length - sections.ApplicationProperties.Length;
+        var position = 0;
+        var result = new MessageSections(
+            Header: Append(header, bytes, ref position),
+            MessageAnnotations: Append(annotations, bytes, ref position),
+            Properties: Append(properties, bytes, ref position),
+            ApplicationProperties: Append(applicationProperties, bytes, ref position),
+            Body: new SectionRange(position, sections.Body.Length),
+            Footer: new SectionRange(position + sections.Body.Length, sections.Footer.Length));
+        rest.CopyTo(bytes.AsSpan(position));
 
-        var bytes = GC.AllocateUninitializedArray<byte>(source.Length + difference);
-        source[..start].CopyTo(bytes);
-        applicationProperties.CopyTo(bytes.AsSpan(start));
-        source[end..].CopyTo(bytes.AsSpan(start + applicationProperties.Length));
+        return new EncodedMessage(bytes, result);
+    }
 
-        return new EncodedMessage(
-            bytes,
-            sections with
-            {
-                ApplicationProperties = new SectionRange(start, applicationProperties.Length),
-                Body = sections.Body with { Offset = sections.Body.Offset + difference },
-                Footer = sections.Footer with { Offset = sections.Footer.Offset + difference },
-            });
+    private static SectionRange Append(ReadOnlySpan<byte> section, Span<byte> destination, ref int position)
+    {
+        section.CopyTo(destination[position..]);
+        var range = new SectionRange(position, section.Length);
+        position += section.Length;
+
+        return range;
     }
 
     /// <summary>One property. Ranges are positions in the section that the message had before.</summary>
