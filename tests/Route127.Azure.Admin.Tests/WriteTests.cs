@@ -137,6 +137,15 @@ public class WriteTests
     }
 
     [Test]
+    public async Task Only_a_slash_and_a_dollar_sign_are_not_escaped_in_the_URLs_of_a_list()
+    {
+        var xml = Xml.Write(output => EntityXml.WriteFeed(
+            output, Recording.Request("/$Resources/queues"), default, [(Xml.Queue with { Name = "a/$b c%?#+" }, default(EntityRuntimeInfo))]));
+
+        await Assert.That(xml).Contains($"<id>https://{Recording.Host}/a/$b%20c%25%3F%23%2B?api-version=2021-05</id>");
+    }
+
+    [Test]
     [Arguments(AdminApiVersion.V2017_04, false)]
     [Arguments(AdminApiVersion.V2021_05, true)]
     [Arguments(AdminApiVersion.V2024_05, true)]

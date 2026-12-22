@@ -224,6 +224,9 @@ public class SubscriptionTests
     [Arguments("<SubscriptionDescription><IsClientAffine>true</IsClientAffine></SubscriptionDescription>", "IsClientAffine is not supported by Route127.")]
     [Arguments("<SubscriptionDescription><DefaultRuleDescription/></SubscriptionDescription>", "Bad Request. The rule has no Filter.")]
     [Arguments("""<SubscriptionDescription><DefaultRuleDescription><Filter i:type="New"/></DefaultRuleDescription></SubscriptionDescription>""", "Bad Request. The type 'New' of the Filter is not supported.")]
+    [Arguments("""<SubscriptionDescription><DefaultRuleDescription><Filter i:type="TrueFilter"/></DefaultRuleDescription><DefaultRuleDescription><Filter i:type="FalseFilter"/></DefaultRuleDescription></SubscriptionDescription>""", "Bad Request. The element 'DefaultRuleDescription' occurs more than once.")]
+    [Arguments("""<SubscriptionDescription><DefaultRuleDescription><Filter i:type="TrueFilter"/></DefaultRuleDescription><DefaultRuleDescription i:nil="true"/></SubscriptionDescription>""", "Bad Request. The element 'DefaultRuleDescription' occurs more than once.")]
+    [Arguments("""<SubscriptionDescription><DefaultRuleDescription i:nil="true"/><DefaultRuleDescription><Filter i:type="TrueFilter"/></DefaultRuleDescription></SubscriptionDescription>""", "Bad Request. The element 'DefaultRuleDescription' occurs more than once.")]
     public async Task Request_that_cannot_be_read_is_an_error(string description, string expected)
     {
         await Assert.That(Xml.ReadSubscription(Xml.Entry(description)).Error.Detail).IsEqualTo(expected);

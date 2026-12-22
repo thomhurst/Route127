@@ -34,6 +34,7 @@ public static class SubscriptionEntryXml
             }
 
             RuleDescription? defaultRule = null;
+            var hasDefaultRule = false;
             var subscription = SubscriptionXml.Table.Read(
                 reader, new SubscriptionDescription(topicName, name), version, other =>
                 {
@@ -42,6 +43,15 @@ public static class SubscriptionEntryXml
                         return false;
                     }
 
+                    if (hasDefaultRule)
+                    {
+                        // One of the two would be lost.
+                        other.FailRequest($"The element '{SubscriptionXml.DefaultRule}' occurs more than once.");
+
+                        return true;
+                    }
+
+                    hasDefaultRule = true;
                     defaultRule = other.SkipNil() ? null : RuleXml.Read(other, name: null);
 
                     return true;
