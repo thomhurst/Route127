@@ -311,7 +311,9 @@ public class RuleOperationTests
         var compiler = new FakeRuleCompiler(rule => rule.Filter is SqlFilter { Expression: InvalidExpression }
             ? new BrokerResult<IRuleEvaluator>(new BrokerError(BrokerErrorCode.InvalidArgument, "Error at position 3."), null)
             : new BrokerResult<IRuleEvaluator>(default, FakeRuleEvaluator.MatchNone()));
-        var broker = new Broker.Broker(new BrokerClocks(new FakeTimeProvider(), new FakeTimeProvider()), new MessageRewriter(), compiler);
+        var broker = new Broker.Broker(
+            new BrokerClocks(new FakeTimeProvider(), new FakeTimeProvider()), new MessageRewriter(), new MessagePropertyReaderFactory(),
+            compiler);
         manager = broker.Namespace;
         Create(manager);
         return new ManagementFixture(broker, Path);

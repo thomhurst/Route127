@@ -45,7 +45,7 @@ internal sealed class MessageStore
 
     /// <summary>Stores a message under the next sequence number and returns that number.</summary>
     public long Add(EncodedMessage message, long enqueuedTicks, StoredState state) =>
-        Add(new StoredMessage { Message = message, EnqueuedTicks = enqueuedTicks }, state);
+        Add(new StoredMessage(message) { EnqueuedTicks = enqueuedTicks }, state);
 
     /// <summary>Stores a message with its values under the next sequence number and returns that number.</summary>
     public long Add(in StoredMessage message, StoredState state)
@@ -75,8 +75,11 @@ internal sealed class MessageStore
         var segment = GetSegment(sequenceNumber);
         var slot = SlotOf(sequenceNumber);
         var state = GetState(segment, slot);
+        ref var stored = ref segment[slot];
 
-        SizeInBytes -= segment[slot].Message.Bytes.Length;
+        // The only place where one record lets go of its message. ReleaseAll does it for all.
+        SizeInBytes -= stored.Message.Bytes.Length;
+        stored.Release();
         Count--;
         CountLeft(state);
 
@@ -88,13 +91,29 @@ internal sealed class MessageStore
         }
     }
 
+    /// <summary>Lets go of all messages. The store must not be used afterwards.</summary>
+    public void ReleaseAll()
+    {
+        for (var i = 0; i < _segments.Count; i++)
+        {
+            var segment = _segments[i];
+            for (var slot = segment.FindOccupied(0); slot >= 0;
+                slot = slot + 1 < MessageSegment.SlotCount ? segment.FindOccupied(slot + 1) : -1)
+            {
+                segment[slot].Release();
+            }
+        }
+    }
+
     /// <summary>Replaces the encoded message and keeps the other values.</summary>
     /// <exception cref="InvalidOperationException">There is no message with this number.</exception>
     public void Replace(long sequenceNumber, EncodedMessage message)
     {
         ref var stored = ref this[sequenceNumber];
         SizeInBytes += message.Bytes.Length - stored.Message.Bytes.Length;
-        stored.Message = message;
+        var previous = stored;
+        stored = previous.CopyWith(message);
+        previous.Release();
     }
 
     /// <summary>Changes the state of a message. A message that becomes ready again is back at its original position.</summary>

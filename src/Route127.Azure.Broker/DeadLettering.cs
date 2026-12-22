@@ -66,6 +66,32 @@ internal static class DeadLettering
     }
 
     /// <summary>
+    /// Returns a message with a reason and a description as application properties. Null adds none. If they cannot be added, the
+    /// message stays as it is: it is dead-lettered without them, because it must not get lost.
+    /// </summary>
+    /// <remarks>Called without a lock.</remarks>
+    public static EncodedMessage AddReason(EncodedMessage message, string? reason, string? description, IMessageRewriter rewriter)
+    {
+        if (GetChanges(null, reason, description) is not { } changes)
+        {
+            return message;
+        }
+
+        try
+        {
+            var result = rewriter.Apply(message, changes);
+
+            return result.IsSuccess ? result.Value : message;
+        }
+        catch (Exception)
+        {
+            // Also called by timers, where an exception would end the process. Logging it is
+            // https://github.com/thomhurst/Route127/issues/52.
+            return message;
+        }
+    }
+
+    /// <summary>
     /// Adds the reason and the description to the changes of a client. Returns null when nothing changes. A null reason or
     /// description adds no property.
     /// </summary>

@@ -2,11 +2,14 @@ namespace Route127.Azure.Broker;
 
 /// <summary>A rule of a subscription.</summary>
 /// <param name="Description">The rule as clients see it.</param>
-/// <param name="Evaluator">
-/// The compiled rule. Null when the broker has no compiler, until
-/// https://github.com/thomhurst/Route127/issues/21 makes it mandatory.
-/// </param>
-internal sealed record StoredRule(RuleDescription Description, IRuleEvaluator? Evaluator);
+/// <param name="Evaluator">The compiled rule.</param>
+internal sealed record StoredRule(RuleDescription Description, IRuleEvaluator Evaluator)
+{
+    /// <summary>
+    /// Whether the rule matches every message and changes none, as the default rule does. It then needs no evaluation.
+    /// </summary>
+    public bool MatchesAll { get; } = Description is { Filter: TrueFilter, Action: null };
+}
 
 /// <summary>A subscription: the entity that stores its messages, and its rules.</summary>
 internal sealed class Subscription(MessageEntity entity, StoredRule firstRule)

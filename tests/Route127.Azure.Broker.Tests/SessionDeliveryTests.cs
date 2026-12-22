@@ -32,36 +32,6 @@ public class SessionDeliveryTests
         await Assert.That(fixture.Lock().Numbers().Single()).IsEqualTo(1);
     }
 
-    // Unconfirmed: that such a copy is dead-lettered.
-    [Test]
-    public async Task Copy_from_a_topic_without_a_session_id_is_dead_lettered()
-    {
-        var fixture = new SessionFixture();
-        var message = TestMessages.CreateText();
-
-        var copied = fixture.Entity.EnqueueCopy(message, default);
-        var normal = fixture.Entity.EnqueueCopy(message, new SendOptions { SessionId = "a" });
-
-        await Assert.That((copied.Error.IsSuccess, normal.Error.IsSuccess)).IsEqualTo((true, true));
-        await Assert.That(fixture.Peek().Numbers().Single()).IsEqualTo(normal.SequenceNumber);
-        var dead = fixture.DeadLetterQueue.PeekOne();
-        await Assert.That(fixture.GetProperty(dead.Message, "DeadLetterReason")).IsEqualTo(PropertyValue.FromString("Session ID is null"));
-        await Assert.That(fixture.GetProperty(dead.Message, "DeadLetterErrorDescription")).IsEqualTo(
-            PropertyValue.FromString("Session enabled entity doesn't allow a message whose session identifier is null."));
-
-        fixture.Entity.Delete().Finish();
-        await Assert.That(fixture.Entity.EnqueueCopy(message, default).Error.Code).IsEqualTo(BrokerErrorCode.EntityNotFound);
-    }
-
-    [Test]
-    public async Task Copy_without_a_session_id_is_an_ordinary_message_for_an_entity_without_sessions()
-    {
-        var fixture = new EntityFixture();
-
-        await Assert.That(fixture.Entity.EnqueueCopy(TestMessages.CreateText(), default).Error.IsSuccess).IsTrue();
-        await Assert.That(fixture.Lock().Length).IsEqualTo(1);
-    }
-
     [Test]
     public async Task Consumer_needs_a_session_and_a_session_has_one_consumer_at_a_time()
     {

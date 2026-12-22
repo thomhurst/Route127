@@ -22,6 +22,7 @@ internal sealed class EntitySettings
         }
 
         RequiresSession = description is ReceivableDescription { RequiresSession: true };
+        MaxSizeInBytes = 1024 * 1024 * ((description as TopicDescription)?.MaxSizeInMegabytes ?? 0);
         MaxMessageSizeInBytes = 1024 * description switch
         {
             QueueDescription queue => queue.MaxMessageSizeInKilobytes ?? 0,
@@ -47,6 +48,11 @@ internal sealed class EntitySettings
 
     /// <summary>Whether consumers need the lock of a session.</summary>
     public bool RequiresSession { get; }
+
+    /// <summary>
+    /// The size limit of a topic. Zero for other entities: that of a queue is https://github.com/thomhurst/Route127/issues/24.
+    /// </summary>
+    public long MaxSizeInBytes { get; }
 
     /// <summary>The size limit of one message. Zero for a subscription, whose topic has it.</summary>
     public long MaxMessageSizeInBytes { get; }

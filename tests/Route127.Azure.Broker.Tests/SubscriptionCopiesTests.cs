@@ -167,7 +167,8 @@ public class SubscriptionCopiesTests
         ];
         var copies = new List<SubscriptionCopy>();
 
-        SubscriptionCopies.Add(_message, _properties.Create(_message), rules, deadLetterOnError: true, rewriter, copies);
+        var published = Publish();
+        SubscriptionCopies.Add(ref published, rules, deadLetterOnError: true, rewriter, copies);
 
         await Assert.That(rewriter.Calls).IsEqualTo(2);
         await Assert.That(copies.Count).IsEqualTo(3);
@@ -195,8 +196,8 @@ public class SubscriptionCopiesTests
         var rewriter = new CallbackRewriter { OnApply = () => throw new ArgumentException("too many properties") };
         var copies = new List<SubscriptionCopy>();
 
-        SubscriptionCopies.Add(
-            _message, _properties.Create(_message), [Rule("a", Set("Color", "blue"))], deadLetterOnError: false, rewriter, copies);
+        var published = Publish();
+        SubscriptionCopies.Add(ref published, [Rule("a", Set("Color", "blue"))], deadLetterOnError: false, rewriter, copies);
 
         await Assert.That(rewriter.Calls).IsEqualTo(1);
         await Assert.That(copies).IsEmpty();
@@ -213,7 +214,8 @@ public class SubscriptionCopiesTests
             return true;
         });
 
-        SubscriptionCopies.Add(_message, reader, [Rule("a", evaluator), Rule("b", evaluator)], deadLetterOnError: true, _rewriter, []);
+        var published = Publish();
+        SubscriptionCopies.Add(ref published, [Rule("a", evaluator), Rule("b", evaluator)], deadLetterOnError: true, _rewriter, []);
 
         await Assert.That(seen.Count).IsEqualTo(2);
         await Assert.That(seen.All(properties => ReferenceEquals(properties, reader))).IsTrue();
@@ -224,9 +226,10 @@ public class SubscriptionCopiesTests
     {
         var other = new SubscriptionCopy(TestMessages.CreateText("other"));
         List<SubscriptionCopy> copies = [other];
+        var published = Publish();
 
         SubscriptionCopies.Add(
-            _message, _properties.Create(_message), [Rule("a", Set("Color", "blue")), Rule("b", FakeRuleEvaluator.MatchAll())],
+            ref published, [Rule("a", Set("Color", "blue")), Rule("b", FakeRuleEvaluator.MatchAll())],
             deadLetterOnError: true, _rewriter, copies);
 
         await Assert.That(copies.Count).IsEqualTo(3);
@@ -236,41 +239,75 @@ public class SubscriptionCopiesTests
     }
 
     [Test]
-    public async Task Rule_that_is_not_compiled_is_a_defect_of_the_caller()
+    public async Task Rule_that_matches_everything_needs_no_evaluation_unless_it_has_an_action()
     {
-        await Assert.That(() => GetCopies(new StoredRule(new RuleDescription("a", new TrueFilter()), null)))
-            .Throws<InvalidOperationException>();
+        var evaluator = Set("Color", "blue");
+        var action = new RuleAction("SET Color = 'blue'");
+
+        var plain = GetCopies(new StoredRule(new RuleDescription("a", new TrueFilter()), evaluator)).Single();
+        var changed = GetCopies(new StoredRule(new RuleDescription("a", new TrueFilter(), action), evaluator)).Single();
+
+        await Assert.That(plain).IsEqualTo(new SubscriptionCopy(_message));
+        await Assert.That(Get(changed, "Color")).IsEqualTo("blue");
+    }
+
+    [Test]
+    public async Task Copy_has_the_session_and_time_to_live_that_an_action_set()
+    {
+        var published = new PublishedMessage(_message, "old", _properties);
+        var evaluator = FakeRuleEvaluator.MatchAll(
+            new PropertyChange("SessionId", IsSystem: true, IsRemoval: false, PropertyValue.FromString("new")),
+            new PropertyChange("TimeToLive", IsSystem: true, IsRemoval: false, PropertyValue.FromTimeSpan(TimeSpan.FromMinutes(1))));
+        var copies = new List<SubscriptionCopy>();
+
+        SubscriptionCopies.Add(
+            ref published, [Rule("a", evaluator), Rule("b", FakeRuleEvaluator.MatchAll())], deadLetterOnError: true, _rewriter, copies);
+
+        await Assert.That(copies.Select(copy => $"{copy.SessionId} {copy.TimeToLive}"))
+            .IsEquivalentTo(["old ", "new 00:01:00"], CollectionOrdering.Matching);
+    }
+
+    [Test]
+    public async Task Action_that_sets_a_session_id_that_is_too_long_fails()
+    {
+        var evaluator = FakeRuleEvaluator.MatchAll(
+            new PropertyChange("SessionId", IsSystem: true, IsRemoval: false, PropertyValue.FromString(new string('x', 129))));
+
+        await AssertDeadLettered(GetCopies(Rule("a", evaluator)).Single(), "Rule 'a': A session id can have at most 128 characters.");
     }
 
     [Test]
     public async Task Default_rule_allocates_nothing()
     {
         var description = new RuleDescription("$Default", new TrueFilter());
-        StoredRule[] rules = [new StoredRule(description, new FakeRuleCompiler().Compile(description).Value)];
-        var reader = _properties.Create(_message);
+        StoredRule[] rules = [new StoredRule(description, new FakeRuleCompiler().Compile(description).Value!)];
+        var published = Publish();
         var copies = new List<SubscriptionCopy>();
 
         var allocated = Allocations.Measure(() =>
         {
             copies.Clear();
-            SubscriptionCopies.Add(_message, reader, rules, deadLetterOnError: true, _rewriter, copies);
+            SubscriptionCopies.Add(ref published, rules, deadLetterOnError: true, _rewriter, copies);
         });
 
         await Assert.That(allocated).IsEqualTo(0);
         await Assert.That(copies.Single().Message).IsSameReferenceAs(_message);
     }
 
-    private static StoredRule Rule(string name, IRuleEvaluator evaluator) => new(new RuleDescription(name, new TrueFilter()), evaluator);
+    private static StoredRule Rule(string name, IRuleEvaluator evaluator) => new(new RuleDescription(name, new SqlFilter("fake")), evaluator);
 
     private static FakeRuleEvaluator Set(string name, string value) =>
         FakeRuleEvaluator.MatchAll(new PropertyChange(name, IsSystem: false, IsRemoval: false, PropertyValue.FromString(value)));
+
+    private PublishedMessage Publish() => new(_message, sessionId: null, _properties);
 
     private List<SubscriptionCopy> GetCopies(params StoredRule[] rules) => GetCopies(deadLetterOnError: true, rules);
 
     private List<SubscriptionCopy> GetCopies(bool deadLetterOnError, params StoredRule[] rules)
     {
         var copies = new List<SubscriptionCopy>();
-        SubscriptionCopies.Add(_message, _properties.Create(_message), rules, deadLetterOnError, _rewriter, copies);
+        var published = Publish();
+        SubscriptionCopies.Add(ref published, rules, deadLetterOnError, _rewriter, copies);
 
         return copies;
     }

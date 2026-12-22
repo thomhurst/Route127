@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol;
+using Route127.Testing;
 
 namespace Route127.Amqp.ProtocolTests.Management;
 
@@ -18,7 +19,9 @@ internal sealed class ManagementHarness
 
     public ManagementHarness()
     {
-        Broker = new Broker(new BrokerClocks(BrokerClock, new FakeTimeProvider()), new MessageRewriter());
+        Broker = new Broker(
+            new BrokerClocks(BrokerClock, new FakeTimeProvider()), new MessageRewriter(), new MessagePropertyReaderFactory(),
+            new FakeRuleCompiler());
         Broker.Namespace.CreateQueue(new QueueDescription("orders") { LockDuration = TimeSpan.FromMinutes(1) });
         Server = new ProtocolServer(new ServiceBusLinkResolver(Broker, new FakeTimeProvider(), NullLoggerFactory.Instance));
     }

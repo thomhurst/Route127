@@ -1,13 +1,14 @@
-using System.Diagnostics.CodeAnalysis;
-
 namespace Route127.Azure.Broker;
 
 /// <summary>One copy of a message for a subscription.</summary>
 /// <param name="Message">The message of the sender, or a new one with the changes of a rule.</param>
+/// <param name="SessionId">The session of the copy, which a rule can change, or null.</param>
+/// <param name="TimeToLive">The time-to-live that a rule set, or null.</param>
 /// <param name="DeadLetterReason">Null for a copy that consumers receive. Otherwise the copy belongs in the dead-letter subqueue.</param>
 /// <param name="DeadLetterDescription">The description that goes with the reason. <paramref name="Message"/> has neither.</param>
 internal readonly record struct SubscriptionCopy(
-    EncodedMessage Message, string? DeadLetterReason = null, string? DeadLetterDescription = null);
+    EncodedMessage Message, string? SessionId = null, TimeSpan? TimeToLive = null, string? DeadLetterReason = null,
+    string? DeadLetterDescription = null);
 
 /// <summary>Decides which copies of a message a subscription gets. Stores nothing.</summary>
 /// <remarks>
@@ -25,8 +26,7 @@ internal static class SubscriptionCopies
     /// the rules, then the one for the dead-letter subqueue.
     /// </summary>
     /// <remarks>Called by the thread that sends, never while a lock is held, because it evaluates rules and rewrites messages.</remarks>
-    /// <param name="message">The message of the sender. Stays as it was.</param>
-    /// <param name="properties">Reads <paramref name="message"/>. One reader can serve all subscriptions.</param>
+    /// <param name="published">The message of the sender. Its content stays as it was.</param>
     /// <param name="rules">The rules of the subscription, sorted by name.</param>
     /// <param name="deadLetterOnError">
     /// The value of <see cref="SubscriptionDescription.DeadLetteringOnFilterEvaluationExceptions"/>. When false, a rule that fails
@@ -34,19 +34,23 @@ internal static class SubscriptionCopies
     /// </param>
     /// <param name="rewriter">Makes the changed copies.</param>
     /// <param name="copies">Gets the copies. What it already holds stays, so one list can serve many subscriptions.</param>
-    /// <exception cref="InvalidOperationException">A rule is not compiled.</exception>
     public static void Add(
-        EncodedMessage message, IMessagePropertyReader properties, ReadOnlySpan<StoredRule> rules, bool deadLetterOnError,
-        IMessageRewriter rewriter, List<SubscriptionCopy> copies)
+        ref PublishedMessage published, ReadOnlySpan<StoredRule> rules, bool deadLetterOnError, IMessageRewriter rewriter,
+        List<SubscriptionCopy> copies)
     {
         var start = copies.Count;
         var hasUnchangedCopy = false;
         string? firstError = null;
         foreach (var rule in rules)
         {
+            if (rule.MatchesAll)
+            {
+                hasUnchangedCopy = true;
+                continue;
+            }
+
             var name = rule.Description.Name;
-            var evaluator = rule.Evaluator ?? throw new InvalidOperationException($"The rule '{name}' is not compiled.");
-            var evaluation = evaluator.Evaluate(properties);
+            var evaluation = rule.Evaluator.Evaluate(published.Properties);
             var error = evaluation.Error;
             if (evaluation.Outcome == RuleOutcome.Match)
             {
@@ -56,9 +60,9 @@ internal static class SubscriptionCopies
                     continue;
                 }
 
-                if (TryRewrite(message, changes, name, rewriter, out var changed, out error))
+                if (TryRewrite(published, changes, name, rewriter, out var changed, out error))
                 {
-                    copies.Add(new SubscriptionCopy(changed));
+                    copies.Add(changed);
                     continue;
                 }
             }
@@ -75,18 +79,19 @@ internal static class SubscriptionCopies
 
         if (hasUnchangedCopy)
         {
-            copies.Insert(start, new SubscriptionCopy(message));
+            copies.Insert(start, new SubscriptionCopy(published.Message, published.SessionId));
         }
 
         if (firstError is not null)
         {
-            copies.Add(new SubscriptionCopy(message, DeadLettering.FilterException, firstError));
+            copies.Add(new SubscriptionCopy(
+                published.Message, published.SessionId, DeadLetterReason: DeadLettering.FilterException, DeadLetterDescription: firstError));
         }
     }
 
     private static bool TryRewrite(
-        EncodedMessage message, IReadOnlyList<PropertyChange> changes, string ruleName, IMessageRewriter rewriter,
-        [NotNullWhen(true)] out EncodedMessage? changed, out string? error)
+        in PublishedMessage published, IReadOnlyList<PropertyChange> changes, string ruleName, IMessageRewriter rewriter,
+        out SubscriptionCopy changed, out string? error)
     {
         // The name comes last, so that it wins over an action that sets the same property.
         PropertyChange[] all =
@@ -97,16 +102,30 @@ internal static class SubscriptionCopies
         try
         {
             // An error when the message would have too many properties.
-            var result = rewriter.Apply(message, all);
-            changed = result.Value;
-            error = result.Error.Detail;
+            var result = rewriter.Apply(published.Message, all);
+            if (!result.IsSuccess)
+            {
+                changed = default;
+                error = result.Error.Detail;
 
-            return result.IsSuccess;
+                return false;
+            }
+
+            var properties = published.Read(result.Value);
+            var sessionId = properties.TryGetSystem("SessionId", out var session) ? session.Reference as string : null;
+            changed = new SubscriptionCopy(
+                result.Value, sessionId,
+                properties.TryGetSystem("TimeToLive", out var timeToLive) ? TimeSpan.FromTicks(timeToLive.Bits) : null);
+
+            // A sender could not have used this id either.
+            error = sessionId is null ? null : SessionManager.CheckSend(sessionId).Detail;
+
+            return error is null;
         }
         catch (Exception exception)
         {
             // A defect of the rewriter or the compiled rule. One rule must not cost the others their copies.
-            changed = null;
+            changed = default;
             error = exception.Message;
 
             return false;

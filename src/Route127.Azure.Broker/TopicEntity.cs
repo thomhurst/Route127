@@ -3,11 +3,10 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace Route127.Azure.Broker;
 
-/// <summary>A topic with its subscriptions.</summary>
-/// <remarks>It does not accept messages yet: https://github.com/thomhurst/Route127/issues/21.</remarks>
+/// <summary>A topic with its subscriptions, which store its messages. <see cref="TopicPublisher"/> distributes them.</summary>
 internal sealed class TopicEntity : IMessageEntity
 {
-    // Guards the times and the counts. The same rules apply as for the lock of a MessageEntity, and neither is taken while
+    // Guards the times, the counts and the sequence numbers. The same rules apply as for the lock of a MessageEntity, and neither is taken while
     // the other is held.
     private readonly Lock _lock = new();
 
@@ -16,9 +15,11 @@ internal sealed class TopicEntity : IMessageEntity
         new(concurrencyLevel: 1, capacity: 1, StringComparer.OrdinalIgnoreCase);
 
     private readonly SortedSnapshot<Subscription> _sorted;
+    private readonly TopicPublisher _publisher;
     private volatile EntitySettings _settings;
     private volatile bool _isDeleted;
     private EntityTimes _times;
+    private long _lastSequenceNumber;
     private int _subscriptionCount;
     private int _sqlFilterCount;
     private int _correlationFilterCount;
@@ -26,13 +27,19 @@ internal sealed class TopicEntity : IMessageEntity
     /// <summary>Creates a topic without subscriptions.</summary>
     /// <param name="id">The internal id, which gives the order of locks.</param>
     /// <param name="settings">The settings.</param>
+    /// <param name="clocks">The clocks of the broker.</param>
+    /// <param name="rewriter">Changes the properties of messages.</param>
+    /// <param name="readers">Creates the readers with which rules look at a message.</param>
     /// <param name="createdTicks">The time of creation, from <see cref="EntityTimes.GetTicks"/>. Passed in, because the caller holds a lock.</param>
-    public TopicEntity(long id, EntitySettings settings, long createdTicks)
+    public TopicEntity(
+        long id, EntitySettings settings, BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers,
+        long createdTicks)
     {
         Id = id;
         Path = settings.Description.Name;
         _settings = settings;
         _sorted = new SortedSnapshot<Subscription>(_subscriptions);
+        _publisher = new TopicPublisher(this, clocks.Broker, rewriter, readers);
         _times = new EntityTimes(createdTicks);
     }
 
@@ -50,6 +57,12 @@ internal sealed class TopicEntity : IMessageEntity
     /// <summary>The size limit of one message at this moment, also for the subscriptions.</summary>
     public long MaxMessageSizeInBytes => _settings.MaxMessageSizeInBytes;
 
+    /// <summary>The size limit of all messages at this moment.</summary>
+    public long MaxSizeInBytes => _settings.MaxSizeInBytes;
+
+    /// <summary>The size of the messages that the subscriptions hold.</summary>
+    public TopicSize Size { get; } = new();
+
     /// <summary>The subscriptions at this moment, sorted by name.</summary>
     public IReadOnlyList<Subscription> Subscriptions => _sorted.Get();
 
@@ -66,14 +79,21 @@ internal sealed class TopicEntity : IMessageEntity
     {
         ArgumentNullException.ThrowIfNull(message);
 
-        return new SendResult(RefuseSend(), 0);
+        long number = 0;
+        var error = _publisher.Publish([new EnqueueItem(message, options)], new Span<long>(ref number), transaction);
+
+        return new SendResult(error, number);
     }
 
     public BrokerError EnqueueBatch(ReadOnlySpan<EnqueueItem> items, Span<long> sequenceNumbers, IBrokerTransaction? transaction = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(sequenceNumbers.Length, items.Length);
+        foreach (ref readonly var item in items)
+        {
+            ArgumentNullException.ThrowIfNull(item.Message, nameof(items));
+        }
 
-        return RefuseSend();
+        return _publisher.Publish(items, sequenceNumbers, transaction);
     }
 
     public BrokerError CancelScheduled(ReadOnlySpan<long> sequenceNumbers, IBrokerTransaction? transaction = null) =>
@@ -96,6 +116,33 @@ internal sealed class TopicEntity : IMessageEntity
         new(RefuseReceive(), 0);
 
     public BrokerResult<int> DeleteMessages(int maxCount, DateTimeOffset enqueuedBefore, string? sessionId) => new(RefuseReceive(), 0);
+
+    /// <summary>Checks that the topic exists and that its status lets messages in. Takes no lock.</summary>
+    public BrokerError CheckCanSend() =>
+        _isDeleted ? EntityErrors.NotFound(Path) : _settings.CanSend ? default : EntityErrors.Disabled(Path);
+
+    /// <summary>
+    /// Accepts messages whose copies are ready to be stored, which counts as an access. A refusal uses no sequence number.
+    /// </summary>
+    /// <param name="count">The number of messages.</param>
+    /// <param name="now">The time in UTC ticks. Passed in, because the clock must not be read under the lock.</param>
+    /// <param name="firstNumber">The number of the first message. The others follow it.</param>
+    public BrokerError Accept(int count, long now, out long firstNumber)
+    {
+        lock (_lock)
+        {
+            // Checked again, because evaluating the rules took time.
+            var error = CheckCanSend();
+            firstNumber = _lastSequenceNumber + 1;
+            if (error.IsSuccess)
+            {
+                _lastSequenceNumber += count;
+                _times.MarkAccessed(EntityTimes.ToMilliseconds(now));
+            }
+
+            return error;
+        }
+    }
 
     /// <summary>Finds a subscription. Takes no lock and does not allocate.</summary>
     public bool TryGetSubscription(ReadOnlySpan<char> name, [NotNullWhen(true)] out Subscription? subscription) =>
@@ -182,18 +229,25 @@ internal sealed class TopicEntity : IMessageEntity
     }
 
     /// <summary>Makes every later operation fail. The subscriptions are deleted one by one. Called under the namespace lock.</summary>
-    public void Delete() => _isDeleted = true;
+    public void Delete()
+    {
+        // Under the lock, so that no message is accepted afterwards.
+        lock (_lock)
+        {
+            _isDeleted = true;
+        }
+    }
 
     /// <summary>Returns the counts and times, or null when the topic was deleted.</summary>
     public EntityRuntimeInfo? GetRuntimeInfo()
     {
         lock (_lock)
         {
-            // The size stays 0 until the topic distributes messages: https://github.com/thomhurst/Route127/issues/21.
+            // Its subscriptions count the messages: https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-counters
             return _isDeleted
                 ? null
                 : new EntityRuntimeInfo(
-                    0, 0, 0, 0, 0, 0, _subscriptionCount, _times.CreatedAt, _times.UpdatedAt, _times.AccessedAt,
+                    0, 0, 0, 0, 0, Size.Bytes, _subscriptionCount, _times.CreatedAt, _times.UpdatedAt, _times.AccessedAt,
                     _sqlFilterCount, _correlationFilterCount);
         }
     }
@@ -217,11 +271,6 @@ internal sealed class TopicEntity : IMessageEntity
             _sqlFilterCount += change;
         }
     }
-
-    private BrokerError RefuseSend() =>
-        !_isDeleted && !_settings.CanSend
-            ? EntityErrors.Disabled(Path)
-            : Refuse(BrokerErrorCode.NotSupported, "Publishing to topics is not implemented yet.");
 
     private BrokerError RefuseReceive() =>
         Refuse(BrokerErrorCode.NotAllowed, "A topic has no messages to receive. Use one of its subscriptions.");

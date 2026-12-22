@@ -238,19 +238,6 @@ public class NamespaceManagerTests
         await Assert.That(compiler.Compiled.Count).IsEqualTo(4);
     }
 
-    // Until https://github.com/thomhurst/Route127/issues/21 makes the compiler mandatory. No rule is ignored in the meantime, because the topic accepts no message.
-    [Test]
-    public async Task Without_a_compiler_a_rule_is_stored_unchecked_and_its_topic_accepts_no_message()
-    {
-        var fixture = new BrokerFixture();
-        var rule = new RuleDescription("rule", new SqlFilter("("));
-        fixture.CreateTopic();
-        fixture.CreateSubscription(rule: rule);
-
-        await Assert.That(fixture.Namespace.GetRule("topic", "sub", "rule")!.Filter).IsEqualTo(rule.Filter);
-        await Assert.That(BrokerFixture.Send(fixture.GetEntity("topic")).Code).IsEqualTo(BrokerErrorCode.NotSupported);
-    }
-
     [Test]
     public async Task Rule_with_values_that_are_too_large_is_refused_before_it_is_compiled()
     {
@@ -308,7 +295,8 @@ public class NamespaceManagerTests
     public async Task Clock_is_never_read_under_the_namespace_lock()
     {
         var clock = new CallbackClock();
-        var broker = new Broker(new BrokerClocks(clock, TimeProvider.System), BrokerFixture.CreateRewriter());
+        var broker = new Broker(new BrokerClocks(clock, TimeProvider.System), BrokerFixture.CreateRewriter(),
+            new FakeMessagePropertyReaderFactory(), BrokerFixture.CreateRuleCompiler());
         var manager = broker.Namespace;
         BrokerFixture.Require(manager.CreateQueue(new QueueDescription("probe")));
         var reads = 0;
@@ -405,8 +393,9 @@ public class NamespaceManagerTests
 
         // For a subscription only receiving counts, not a message that arrives.
         const string SubscriptionPath = "topic/Subscriptions/sub";
-        BrokerFixture.Send(fixture.GetEntity(SubscriptionPath));
+        BrokerFixture.Require(BrokerFixture.Send(fixture.GetEntity("topic")));
         await Assert.That(AccessedAt(SubscriptionPath)).IsEqualTo(start);
+        await Assert.That(AccessedAt("topic")).IsEqualTo(start.AddMinutes(4));
         BrokerFixture.Receive(fixture.GetEntity(SubscriptionPath), credit: 1);
         await Assert.That(AccessedAt(SubscriptionPath)).IsEqualTo(start.AddMinutes(4));
 
@@ -433,9 +422,11 @@ public class NamespaceManagerTests
     public async Task Broker_refuses_a_default_message_size_that_no_entity_can_have(long size)
     {
         var clocks = new BrokerClocks(TimeProvider.System, TimeProvider.System);
+        var readers = new FakeMessagePropertyReaderFactory();
+        var compiler = BrokerFixture.CreateRuleCompiler();
 
-        await Assert.That(() => new Broker(clocks, BrokerFixture.CreateRewriter(), maxMessageSizeInKilobytes: size)).Throws<ArgumentOutOfRangeException>();
-        await Assert.That(new Broker(clocks, BrokerFixture.CreateRewriter(), maxMessageSizeInKilobytes: 1024).Namespace.CreateQueue(new QueueDescription("queue"))
+        await Assert.That(() => new Broker(clocks, BrokerFixture.CreateRewriter(), readers, compiler, size)).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(new Broker(clocks, BrokerFixture.CreateRewriter(), readers, compiler, 1024).Namespace.CreateQueue(new QueueDescription("queue"))
             .Value!.MaxMessageSizeInKilobytes).IsEqualTo(1024);
     }
 
