@@ -89,6 +89,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 
 ## Code guidance
 
+- **Architecture:** [docs/architecture.md](docs/architecture.md) has the rules for threads, lock order, clocks and buffer ownership. Read it before changing the engine, the broker or a contract between them.
 - **Native AOT:** server code must publish with no trimming or AOT warnings. Fix the cause instead of suppressing the warning. Avoid runtime code generation and unbounded reflection, and use source generators for work such as JSON serialization.
 - **Hot paths:** on the send, route, deliver and settle paths, avoid unnecessary allocations, copies, blocking and lock contention.
 - **Dependencies:** each server dependency costs startup time, memory and image size. Justify new ones in the pull request.

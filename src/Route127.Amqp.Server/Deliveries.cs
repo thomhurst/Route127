@@ -1,0 +1,89 @@
+namespace Route127.Amqp.Server;
+
+/// <summary>The outcome of a delivery.</summary>
+public enum OutcomeKind : byte
+{
+    /// <summary>No outcome. The delivery is settled without one, or its state only names a transaction.</summary>
+    None,
+
+    /// <summary>The message was processed.</summary>
+    Accepted,
+
+    /// <summary>The message is invalid.</summary>
+    Rejected,
+
+    /// <summary>The message was not processed.</summary>
+    Released,
+
+    /// <summary>The message was not processed and has changes.</summary>
+    Modified,
+
+    /// <summary>A transaction was started. <see cref="DeliveryOutcome.TransactionId"/> is its id.</summary>
+    Declared,
+}
+
+/// <summary>The outcome of a delivery with its details. The spans are valid only during the call that passes it.</summary>
+public readonly ref struct DeliveryOutcome
+{
+    /// <summary>The kind of outcome.</summary>
+    public OutcomeKind Kind { get; init; }
+
+    /// <summary>For <see cref="OutcomeKind.Modified"/>: do not deliver the message to this link again.</summary>
+    public bool UndeliverableHere { get; init; }
+
+    /// <summary>For <see cref="OutcomeKind.Rejected"/>: the reason, when there is one.</summary>
+    public AmqpErrorInfo? Error { get; init; }
+
+    /// <summary>
+    /// An encoded AMQP map, or empty: the info of the error for <see cref="OutcomeKind.Rejected"/>, or the message
+    /// annotations for <see cref="OutcomeKind.Modified"/>.
+    /// </summary>
+    public ReadOnlySpan<byte> EncodedInfo { get; init; }
+
+    /// <summary>The transaction that the outcome belongs to, or empty.</summary>
+    public ReadOnlySpan<byte> TransactionId { get; init; }
+}
+
+/// <summary>
+/// A complete message from a client. The spans point into buffers of the engine and are valid only during
+/// <see cref="IIncomingLink.OnMessage"/>.
+/// </summary>
+public readonly ref struct IncomingDelivery
+{
+    /// <summary>Identifies the delivery in <see cref="IAmqpLink.Settle"/>.</summary>
+    public uint DeliveryId { get; init; }
+
+    /// <summary>The AMQP message format. Zero is a normal message.</summary>
+    public uint MessageFormat { get; init; }
+
+    /// <summary>Whether the client has already settled the delivery, so that it expects no outcome.</summary>
+    public bool Settled { get; init; }
+
+    /// <summary>The client's tag for the delivery.</summary>
+    public ReadOnlySpan<byte> DeliveryTag { get; init; }
+
+    /// <summary>The transaction that the message belongs to, or empty.</summary>
+    public ReadOnlySpan<byte> TransactionId { get; init; }
+
+    /// <summary>The whole encoded message, already reassembled from its frames.</summary>
+    public ReadOnlySpan<byte> Payload { get; init; }
+}
+
+/// <summary>A message to send to a client. The bytes on the wire are the prefix followed by the payload.</summary>
+public readonly ref struct LinkTransfer
+{
+    /// <summary>The tag that the client uses to settle the delivery. Copied by the engine.</summary>
+    public ReadOnlySpan<byte> DeliveryTag { get; init; }
+
+    /// <summary>The AMQP message format. Zero is a normal message.</summary>
+    public uint MessageFormat { get; init; }
+
+    /// <summary>Whether the delivery is sent settled, so that the client gives no outcome.</summary>
+    public bool Settled { get; init; }
+
+    /// <summary>The sections that were rebuilt for this delivery, such as header and annotations. Copied by the engine.</summary>
+    public ReadOnlySpan<byte> Prefix { get; init; }
+
+    /// <summary>The unchanged sections. Must never be modified, because the engine refers to it until it is written.</summary>
+    public ReadOnlyMemory<byte> Payload { get; init; }
+}

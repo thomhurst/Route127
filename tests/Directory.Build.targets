@@ -1,6 +1,11 @@
 <Project>
 
-  <ItemGroup>
+  <PropertyGroup>
+    <!-- A test project whose library has another assembly name sets this property itself. -->
+    <LibraryUnderTestName Condition="'$(LibraryUnderTestName)' == ''">$(MSBuildProjectName.Replace('.Tests', ''))</LibraryUnderTestName>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(IsRoute127TestProject)' == 'true'">
     <Compile Include="$(MSBuildThisFileDirectory)Shared/**/*.cs" LinkBase="Shared" />
   </ItemGroup>
 
@@ -8,10 +13,10 @@
     Embeds the library under test, so tests can read its metadata. Reflection cannot list the references of an
     assembly in a Native AOT test binary, but the metadata of an embedded copy is available everywhere.
   -->
-  <Target Name="EmbedLibraryUnderTest" AfterTargets="ResolveAssemblyReferences" BeforeTargets="PrepareResources">
+  <Target Name="EmbedLibraryUnderTest" Condition="'$(IsRoute127TestProject)' == 'true'" AfterTargets="ResolveAssemblyReferences" BeforeTargets="PrepareResources">
     <ItemGroup>
       <EmbeddedResource Include="@(ReferencePath)"
-                        Condition="'%(Filename).Tests' == '$(MSBuildProjectName)' and Exists('%(FullPath)')"
+                        Condition="'%(Filename)' == '$(LibraryUnderTestName)' and Exists('%(FullPath)')"
                         LogicalName="LibraryUnderTest.dll"
                         Type="Non-Resx"
                         WithCulture="false" />

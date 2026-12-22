@@ -4,6 +4,7 @@
     <!-- Replaces the library frameworks from Directory.Build.props. -->
     <TargetFrameworks />
     <TargetFramework>net11.0</TargetFramework>
+    <LibraryUnderTestName>route127-azure</LibraryUnderTestName>
   </PropertyGroup>
 
   <ItemGroup>
