@@ -40,12 +40,17 @@ public class ConfigFileValidTests
     };
 
     [Test]
+    public async Task The_file_for_the_interop_scenarios_is_accepted()
+    {
+        var file = await Config.ReadValid(await ReadResource("Interop.Config.json"));
+
+        await Assert.That(file.Queues).IsNotEmpty();
+    }
+
+    [Test]
     public async Task Microsofts_default_file_gives_its_entities()
     {
-        await using var stream = typeof(ConfigFileValidTests).Assembly.GetManifestResourceStream("Microsoft.Config.json")!;
-        using var reader = new StreamReader(stream);
-
-        var file = await Config.ReadValid(await reader.ReadToEndAsync());
+        var file = await Config.ReadValid(await ReadResource("Microsoft.Config.json"));
 
         await Assert.That(file.NamespaceName).IsEqualTo("sbemulatorns");
         await Assert.That(file.Logging).IsEqualTo(ConfigFileLogging.File);
@@ -467,5 +472,12 @@ public class ConfigFileValidTests
         await Assert.That(rules[0].GetPath("Filter")).IsEqualTo($"{Subscriptions}[0].Rules[0].Properties.CorrelationFilter");
         await Assert.That(rules[1].GetPath("Filter")).IsEqualTo($"{Subscriptions}[0].Rules[1].Properties.SqlFilter.SqlExpression");
         await Assert.That(rules[1].GetPath("Action")).IsEqualTo($"{Subscriptions}[0].Rules[1].Properties.Action.SqlExpression");
+    }
+
+    private static async Task<string> ReadResource(string name)
+    {
+        await using var stream = typeof(ConfigFileValidTests).Assembly.GetManifestResourceStream(name)!;
+        using var reader = new StreamReader(stream);
+        return await reader.ReadToEndAsync();
     }
 }

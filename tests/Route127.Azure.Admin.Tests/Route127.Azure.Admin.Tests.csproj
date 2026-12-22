@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="../../docker/Config.json" LogicalName="Microsoft.Config.json" />
+    <EmbeddedResource Include="../interop/Config.json" LogicalName="Interop.Config.json" />
   </ItemGroup>
 
 </Project>

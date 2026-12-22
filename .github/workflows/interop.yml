@@ -1,0 +1,44 @@
+name: Interop
+
+# Tests the runner and the containers of the interop scenarios. It does not run them against Route127 yet.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/interop.yml
+      - tests/interop/**
+      # interop-java.yml tests the Java suite.
+      - "!tests/interop/java/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: interop-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  runner:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the runner
+        run: tests/interop/test.sh
+
+  language:
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the containers against a closed port
+        run: tests/interop/test.sh ${{ matrix.language }}
