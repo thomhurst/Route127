@@ -80,7 +80,9 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Build the Docker image | `docker build -f docker/Dockerfile -t route127-azure:local .` |
 | Test the Docker image | `docker/test.sh` |
 | Measure the Docker image, on Linux | `docker/measure.sh` |
+| Run the conformance tests, after building the image | `dotnet run --project tests/Route127.Azure.Conformance -c Release` |
 
+- The conformance tests need Docker, so they are not in `Route127.slnx`. [tests/README.md](tests/README.md) explains how to write one, and what a feature needs to be done.
 - Native AOT cannot cross-compile between operating systems. Replace `linux-x64` with the identifier of your own system, for example `osx-arm64`.
 - Warnings are errors, including trimming and AOT warnings.
 - Package versions live only in `Directory.Packages.props`.

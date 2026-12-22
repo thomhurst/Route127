@@ -1,0 +1,67 @@
+using Azure.Messaging.ServiceBus;
+using Azure.Messaging.ServiceBus.Administration;
+using TUnit.Core.Interfaces;
+
+namespace Route127.Azure.Conformance.Harness;
+
+/// <summary>
+/// The broker that all tests of a run share. A test gets connection strings, clients and entities only from here, so it
+/// does not know how the broker was started. Use it with
+/// <c>[ClassDataSource&lt;Route127Session&gt;(Shared = SharedType.PerTestSession)]</c>.
+/// </summary>
+public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITestEndEventReceiver
+{
+    private Route127Container? _container;
+    private IEntityProvisioner? _provisioner;
+
+    /// <summary>For <c>ServiceBusClient</c>.</summary>
+    public string ConnectionString => Container.ConnectionString;
+
+    /// <summary>For <c>ServiceBusAdministrationClient</c>.</summary>
+    public string AdministrationConnectionString => Container.AdministrationConnectionString;
+
+    private Route127Container Container => _container ?? throw new InvalidOperationException("The session has not started.");
+
+    /// <summary>Stops the run before the first test when a setting is wrong.</summary>
+    [Before(TestSession)]
+    public static async Task CheckSettingsAsync(CancellationToken cancellationToken)
+    {
+        ProvisionerSetting.Parse(Environment.GetEnvironmentVariable(ProvisionerSetting.Variable));
+        await Route127Image.RequireAsync(Route127Image.Name, cancellationToken);
+    }
+
+    public async Task InitializeAsync()
+    {
+        var provisioner = new ConfigProvisioner(Topologies.All);
+        _container = await Route127Container.StartSharedAsync(new() { ConfigJson = provisioner.ConfigJson });
+        _provisioner = provisioner;
+    }
+
+    /// <summary>Creates a client that the test disposes.</summary>
+    /// <param name="options">
+    /// By default a 15 second try timeout and 3 retries, as in the live tests of the SDK:
+    /// https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Infrastructure/ServiceBusLiveTestBase.cs#L16-L34
+    /// A test that expects a timeout or a retriable error uses a short timeout and no retries.
+    /// </param>
+    public ServiceBusClient CreateClient(ServiceBusClientOptions? options = null) =>
+        new(ConnectionString, options ?? new ServiceBusClientOptions
+        {
+            RetryOptions = new ServiceBusRetryOptions { TryTimeout = TimeSpan.FromSeconds(15), MaxRetries = 3 },
+        });
+
+    public ServiceBusAdministrationClient CreateAdministrationClient() => new(AdministrationConnectionString);
+
+    /// <summary>Gives the test its own copy of a topology from <see cref="Topologies"/>.</summary>
+    public Task<EntityScope> CreateAsync(Topology topology, CancellationToken cancellationToken = default) =>
+        (_provisioner ?? throw new InvalidOperationException("The session has not started.")).CreateAsync(topology, cancellationToken);
+
+    async ValueTask ITestEndEventReceiver.OnTestEnd(TestContext context)
+    {
+        if (_container is not null)
+        {
+            await _container.WriteLogOnFailureAsync(context);
+        }
+    }
+
+    public ValueTask DisposeAsync() => _container?.DisposeAsync() ?? ValueTask.CompletedTask;
+}
