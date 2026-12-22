@@ -6,6 +6,12 @@ using Route127.Azure.Broker;
 
 namespace Route127.Azure.Admin;
 
+/// <summary>The value of an <c>i:type</c> attribute.</summary>
+/// <param name="Namespace">The namespace of the prefix, or null when the prefix is not declared.</param>
+/// <param name="Name">The name without the prefix.</param>
+/// <param name="Text">The value as the client sent it.</param>
+internal readonly record struct TypeName(string? Namespace, string Name, string Text);
+
 /// <summary>Reads the description in the body of a request.</summary>
 /// <remarks>
 /// Elements are matched by local name and namespace, never by prefix. The first problem is kept in <see cref="Error"/>, and
@@ -96,18 +102,37 @@ internal sealed class DescriptionReader
         }
     }
 
-    /// <summary>Reads the current element. Returns null when it says that it has no value.</summary>
-    public string? ReadString()
-    {
-        if (_xml.GetAttribute("nil", XmlNamespaces.SchemaInstance) is "true" or "1")
-        {
-            _xml.Skip();
+    /// <summary>Keeps the error for a request that cannot be read, unless there is an error already.</summary>
+    public void FailRequest(string reason) => Fail(BrokerErrorCode.InvalidArgument, BadRequest(reason).Detail!);
 
+    /// <summary>Returns the <c>i:type</c> of the current element, or null when it has none.</summary>
+    public TypeName? GetTypeName()
+    {
+        if (_xml.GetAttribute("type", XmlNamespaces.SchemaInstance)?.Trim() is not { } text)
+        {
             return null;
         }
 
-        return ReadText();
+        var colon = text.IndexOf(':', StringComparison.Ordinal);
+
+        return new TypeName(_xml.LookupNamespace(colon < 0 ? "" : text[..colon]), text[(colon + 1)..], text);
     }
+
+    /// <summary>Moves behind the current element and returns true, if it says that it has no value.</summary>
+    public bool SkipNil()
+    {
+        if (_xml.GetAttribute("nil", XmlNamespaces.SchemaInstance) is not ("true" or "1"))
+        {
+            return false;
+        }
+
+        _xml.Skip();
+
+        return true;
+    }
+
+    /// <summary>Reads the current element. Returns null when it says that it has no value.</summary>
+    public string? ReadString() => SkipNil() ? null : ReadText();
 
     public bool? ReadBoolean()
     {

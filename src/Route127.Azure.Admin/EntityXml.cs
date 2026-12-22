@@ -8,7 +8,20 @@ namespace Route127.Azure.Admin;
 /// <param name="Skip">How many entities come before the page.</param>
 /// <param name="Top">The largest number of entities on the page, after the limit of the service was applied.</param>
 /// <param name="Now">The time of the response.</param>
-public readonly record struct FeedPage(int Skip, int Top, DateTimeOffset Now);
+public readonly record struct FeedPage(int Skip, int Top, DateTimeOffset Now)
+{
+    /// <summary>Returns the URL of the next page, or null when this page is not full.</summary>
+    /// <param name="request">The request.</param>
+    /// <param name="path">The path of the list, without a leading <c>/</c>.</param>
+    /// <param name="count">The number of entries on this page.</param>
+    internal string? GetNextUrl(AdminRequest request, string path, int count) =>
+        // An empty page is never full. Otherwise a client that asks for pages of 0 would follow the link forever.
+        count > 0 && count >= Top
+            ? string.Create(
+                CultureInfo.InvariantCulture,
+                $"{request.Scheme}://{request.Host}/{path}?api-version={request.ApiVersion.ToText()}&enrich=False&%24skip={(long)Skip + Top}&%24top={Top}")
+            : null;
+}
 
 /// <summary>Reads and writes the Atom XML of queues and topics.</summary>
 /// <remarks>
@@ -73,16 +86,8 @@ public static class EntityXml
         where T : EntityDescription
     {
         var version = request.ApiVersion.ToText();
-
-        // An empty page is never full. Otherwise a client that asks for pages of 0 would follow the link forever.
-        var next = entities.Count > 0 && entities.Count >= page.Top
-            ? string.Create(
-                CultureInfo.InvariantCulture,
-                $"{request.Scheme}://{request.Host}/$Resources/{resource}?api-version={version}&enrich=False&%24skip={(long)page.Skip + page.Top}&%24top={page.Top}")
-            : null;
-
         using var writer = new AtomWriter(output);
-        writer.StartFeed(title, request.Url, next, page.Now);
+        writer.StartFeed(title, request.Url, page.GetNextUrl(request, $"$Resources/{resource}", entities.Count), page.Now);
         foreach (var (entity, runtime) in entities)
         {
             var path = $"{EntityUrl.EscapeName(entity.Name)}?api-version={version}";

@@ -1,0 +1,23 @@
+<entry xmlns="http://www.w3.org/2005/Atom">
+  <content type="application/xml">
+    <RuleDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect">
+      <Filter p4:type="CorrelationFilter" xmlns:p4="http://www.w3.org/2001/XMLSchema-instance">
+        <CorrelationId>correlationId</CorrelationId>
+        <MessageId>messageId</MessageId>
+        <To>to</To>
+        <ReplyTo>replyTo</ReplyTo>
+        <Label>label</Label>
+        <SessionId>sessionId</SessionId>
+        <ReplyToSessionId>replyToSessionId</ReplyToSessionId>
+        <ContentType>contentType</ContentType>
+        <Properties>
+          <KeyValueOfstringanyType>
+            <Key>customKey</Key>
+            <Value p4:type="l28:string" xmlns:l28="http://www.w3.org/2001/XMLSchema">customValue</Value>
+          </KeyValueOfstringanyType>
+        </Properties>
+      </Filter>
+      <Name>rule3</Name>
+    </RuleDescription>
+  </content>
+</entry>

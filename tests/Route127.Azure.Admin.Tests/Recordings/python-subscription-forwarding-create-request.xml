@@ -1,0 +1,2 @@
+<?xml version='1.0' encoding='utf-8'?>
+<ns0:entry xmlns:ns0="http://www.w3.org/2005/Atom" xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect"><ns0:content type="application/xml"><SubscriptionDescription><ForwardTo>sb://example.servicebus.windows.net/dkfthj</ForwardTo><ForwardDeadLetteredMessagesTo>sb://example.servicebus.windows.net/dkfthj</ForwardDeadLetteredMessagesTo></SubscriptionDescription></ns0:content></ns0:entry>

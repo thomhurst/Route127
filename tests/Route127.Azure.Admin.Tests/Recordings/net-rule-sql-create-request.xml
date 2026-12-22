@@ -1,0 +1,36 @@
+<entry xmlns="http://www.w3.org/2005/Atom">
+  <content type="application/xml">
+    <RuleDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect">
+      <Filter p4:type="SqlFilter" xmlns:p4="http://www.w3.org/2001/XMLSchema-instance">
+        <SqlExpression>stringValue = @stringParam AND intValue = @intParam AND longValue = @longParam AND dateValue = @dateParam AND timeSpanValue = @timeSpanParam</SqlExpression>
+        <Parameters>
+          <KeyValueOfstringanyType>
+            <Key>@stringParam</Key>
+            <Value p4:type="l28:string" xmlns:l28="http://www.w3.org/2001/XMLSchema">string</Value>
+          </KeyValueOfstringanyType>
+          <KeyValueOfstringanyType>
+            <Key>@intParam</Key>
+            <Value p4:type="l28:int" xmlns:l28="http://www.w3.org/2001/XMLSchema">1</Value>
+          </KeyValueOfstringanyType>
+          <KeyValueOfstringanyType>
+            <Key>@longParam</Key>
+            <Value p4:type="l28:long" xmlns:l28="http://www.w3.org/2001/XMLSchema">12</Value>
+          </KeyValueOfstringanyType>
+          <KeyValueOfstringanyType>
+            <Key>@dateParam</Key>
+            <Value p4:type="l28:dateTime" xmlns:l28="http://www.w3.org/2001/XMLSchema">2024-09-06T21:26:38.3897634Z</Value>
+          </KeyValueOfstringanyType>
+          <KeyValueOfstringanyType>
+            <Key>@timeSpanParam</Key>
+            <Value p4:type="l28:duration" xmlns:l28="http://www.w3.org/2001/XMLSchema">P1D</Value>
+          </KeyValueOfstringanyType>
+        </Parameters>
+      </Filter>
+      <Action p4:type="SqlRuleAction" xmlns:p4="http://www.w3.org/2001/XMLSchema-instance">
+        <SqlExpression>SET a='b'</SqlExpression>
+        <Parameters />
+      </Action>
+      <Name>rule2</Name>
+    </RuleDescription>
+  </content>
+</entry>

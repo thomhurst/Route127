@@ -134,15 +134,17 @@ internal static class DescriptionElements
     public static DescriptionElement<T> AccessedAt<T>() =>
         new("AccessedAt", (writer, element, source) => writer.Write(element, source.Runtime.AccessedAt)) { Forms = EntryForm.Get };
 
-    public static DescriptionElement<T> CountDetails<T>() =>
+    /// <param name="prefix">The prefix for the namespace of the counts in a single entry.</param>
+    public static DescriptionElement<T> CountDetails<T>(string prefix = "d2p1") =>
         new("CountDetails", (writer, element, source) =>
         {
-            writer.StartCounts(element);
-            writer.WriteCount("ActiveMessageCount", source.Runtime.ActiveMessageCount);
-            writer.WriteCount("DeadLetterMessageCount", source.Runtime.DeadLetterMessageCount);
-            writer.WriteCount("ScheduledMessageCount", source.Runtime.ScheduledMessageCount);
-            writer.WriteCount("TransferMessageCount", source.Runtime.TransferMessageCount);
-            writer.WriteCount("TransferDeadLetterMessageCount", source.Runtime.TransferDeadLetterMessageCount);
+            var used = source.IsInFeed ? "d2p1" : prefix;
+            writer.StartCounts(element, used);
+            writer.WriteCount(used, "ActiveMessageCount", source.Runtime.ActiveMessageCount);
+            writer.WriteCount(used, "DeadLetterMessageCount", source.Runtime.DeadLetterMessageCount);
+            writer.WriteCount(used, "ScheduledMessageCount", source.Runtime.ScheduledMessageCount);
+            writer.WriteCount(used, "TransferMessageCount", source.Runtime.TransferMessageCount);
+            writer.WriteCount(used, "TransferDeadLetterMessageCount", source.Runtime.TransferDeadLetterMessageCount);
             writer.End();
         })
         {
