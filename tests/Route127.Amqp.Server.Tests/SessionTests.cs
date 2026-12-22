@@ -228,6 +228,9 @@ public class SessionTests
         var end = await connection.Received.ReadAsync(AmqpDescriptor.End);
         await Assert.That(end.Channel).IsEqualTo((ushort)2);
         await Assert.That(end.Condition).IsEqualTo("amqp:resource-limit-exceeded");
+
+        // The end frame can arrive before the session has told its links.
+        await connection.SynchronizeAsync();
         await Assert.That(handlers[2].Links.Single().EndCalls).IsEqualTo(1);
 
         // The link of the ended session no longer counts, and neither do those of a session that the client ends.

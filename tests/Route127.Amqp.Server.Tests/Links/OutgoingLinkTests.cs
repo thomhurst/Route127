@@ -200,16 +200,19 @@ public class OutgoingLinkTests
     {
         var server = await new LinkServer().BeginAsync();
         var feed = await server.OpenReceiverAsync(0);
-        feed.Add("large", new byte[150_000]);
+
+        // The large one needs three frames. It comes last, because the window could be used up before a delivery behind it is
+        // accepted.
         feed.Add("small", [1]);
+        feed.Add("large", new byte[150_000]);
 
         await server.SendAsync(Frames.Credit(0, 10, drain: true, incomingWindow: 2));
-        await server.Received.ReadAsync(AmqpDescriptor.Transfer);
-        await server.Received.ReadAsync(AmqpDescriptor.Transfer);
+        await Assert.That((await server.Received.ReadAsync(AmqpDescriptor.Transfer)).Transfer().Tag).IsEqualTo("small");
+        await Assert.That((await server.Received.ReadAsync(AmqpDescriptor.Transfer)).Transfer().Tag).IsEqualTo("large");
         await server.SendAsync(Frames.Flow(nextIncomingId: 3, incomingWindow: 100));
 
+        await Assert.That((await server.Received.ReadAsync(AmqpDescriptor.Transfer)).Transfer().More).IsTrue();
         await Assert.That((await server.Received.ReadAsync(AmqpDescriptor.Transfer)).Transfer().More).IsFalse();
-        await Assert.That((await server.Received.ReadAsync(AmqpDescriptor.Transfer)).Transfer().Tag).IsEqualTo("small");
         var flow = (await server.Received.ReadAsync(AmqpDescriptor.Flow)).Flow();
         await Assert.That((flow.DeliveryCount, flow.LinkCredit, flow.Drain)).IsEqualTo((10u, 0u, true));
     }
