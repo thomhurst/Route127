@@ -35,6 +35,7 @@ The JUnit XML and the Java log are written to `/results`. The exit code is the s
 
 - a selected class or method ran no test
 - a full run ran fewer tests than `minimum-tests.txt`
+- the XML or the log could not be written to `/results`
 
 Skipped tests do not count as run. The minimum is 256, which is every case that can run. The eight classes report 261 cases, and upstream has disabled 5 of them. `test.sh` checks that the minimum matches the suite.
 

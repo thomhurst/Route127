@@ -67,7 +67,9 @@ env -i \
   AZURE_SERVICEBUS_NAMESPACE_CONNECTION_STRING="$connection_string" \
   mvn -f "$module/pom.xml" -o -B -ntp surefire:test -Dtest="$maven_selection" -DparallelizeTests=same_thread || status=$?
 
-cp "$module"/target/surefire-reports/TEST-*.xml "$module"/target/*-test.log "$results"/ || true
+problems=()
+cp "$module"/target/surefire-reports/TEST-*.xml "$module"/target/*-test.log "$results"/ ||
+  problems+=("cannot save the reports and the log to $results")
 
 # Prints the number of tests in a report that were not skipped. With a method name, counts only that method.
 # Fails when the report is not complete. Relies on Surefire starting each <testcase> and <skipped> on its own line.
@@ -87,7 +89,6 @@ count_run() {
 }
 
 total=0
-problems=()
 declare -A counted_classes=()
 for selection in "${selected[@]}"; do
   class=${selection%%#*}
@@ -109,8 +110,8 @@ done
 echo "Total: $total tests ran, and the minimum is $minimum"
 ((total >= minimum)) || problems+=("only $total tests ran, and the minimum is $minimum")
 
-((status == 0)) || exit "$status"
 if ((${#problems[@]})); then
   printf 'FAILED: %s\n' "${problems[@]}" >&2
-  exit 1
+  ((status != 0)) || status=1
 fi
+exit "$status"

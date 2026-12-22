@@ -119,7 +119,35 @@ check_live_mode() {
   grep -q 'AZURE_TEST_MODE must be RECORD or PLAYBACK' "$work/live.out" || fail "the run failed for another reason"
 }
 
-checks=(config patch skipped closed_port methods bad_selection real_namespace live_mode)
+# No real test passes without a server, so a stand-in for Maven writes a report of one passed test.
+check_unsaved_results() {
+  local status class=ServiceBusSenderClientIntegrationTest
+  mkdir "$work/saved" "$work/unsaved"
+  cat >"$work/mvn" <<'EOF'
+#!/usr/bin/env bash
+target=/upstream/sdk/servicebus/azure-messaging-servicebus/target
+mkdir -p "$target/surefire-reports"
+printf '<testsuite>\n  <testcase name="passes"/>\n</testsuite>\n' \
+  >"$target/surefire-reports/TEST-com.azure.messaging.servicebus.ServiceBusSenderClientIntegrationTest.xml"
+echo log >"$target/azure-messaging-servicebus-test.log"
+EOF
+  chmod +x "$work/mvn"
+
+  status=0
+  run_suite -v "$work/mvn:/usr/local/bin/mvn:ro" -v "$work/saved:/results" "$image" 60 \
+    /suite/run-suite.sh "$connection_string" "$class" 2>&1 || status=$?
+  ((status == 0)) || fail "a passing run exited with $status"
+  [[ -s $work/saved/TEST-com.azure.messaging.servicebus.$class.xml && -s $work/saved/azure-messaging-servicebus-test.log ]] ||
+    fail "a passing run did not save its results"
+
+  status=0
+  run_suite -v "$work/mvn:/usr/local/bin/mvn:ro" -v "$work/unsaved:/results:ro" "$image" 60 \
+    /suite/run-suite.sh "$connection_string" "$class" 2>&1 | tee "$work/unsaved.out" || status=$?
+  ((status == 1)) || fail "a run that could not save its results exited with $status"
+  grep -q 'cannot save the reports and the log' "$work/unsaved.out" || fail "the run failed for another reason"
+}
+
+checks=(config patch skipped closed_port methods unsaved_results bad_selection real_namespace live_mode)
 pids=()
 for check in "${checks[@]}"; do
   "check_$check" >"$work/$check.log" 2>&1 &
