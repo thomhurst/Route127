@@ -2,16 +2,14 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  # One group for each pull request. Each push to main gets its own group, so those runs never replace each other.
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # One group for each pull request, so a new push replaces the run in progress.
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 env:
   DOTNET_NOLOGO: true
