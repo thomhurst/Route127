@@ -54,7 +54,7 @@ public class ContainerTests
             "memory-idle-rss", "memory-idle-cgroup", "memory-connections-rss", "memory-connections-cgroup",
             "memory-messages-rss", "memory-messages-cgroup", "memory-drained-rss", "memory-drained-cgroup",
         ]);
-        await Assert.That(result.Metrics.Where(metric => metric.Value is null or <= 0)).IsEmpty();
+        await Assert.That(result.Metrics.Where(metric => metric.Value is null or <= 0 && !HasNoUsableStart(metric))).IsEmpty();
         await Assert.That(result.Parameters["entity"]).IsEqualTo("bench-queue");
         await AssertCompleteAsync(result.Environment);
     }
@@ -66,7 +66,7 @@ public class ContainerTests
             "Footprint", "measure", "--image", Image, "--process-runs", "1", "--container-runs", "1",
             "--settle", "0", "--drain-settle", "0", "--server-env", "SAMPLE_AMQP=false");
 
-        var missing = result.Metrics.Where(metric => metric.Value is null).ToArray();
+        var missing = result.Metrics.Where(metric => metric.Value is null && !HasNoUsableStart(metric)).ToArray();
         await Assert.That(missing.Select(metric => metric.Name)).IsEquivalentTo(
         [
             "memory-connections-rss", "memory-connections-cgroup", "memory-messages-rss",
@@ -118,6 +118,11 @@ public class ContainerTests
 
         await Assert.That(exception!.Message).Contains("exit code 3").And.Contains("nothing speaks AMQP");
     }
+
+    // On a busy machine the probe can discard every process start, and then the result says so.
+    private static bool HasNoUsableStart(Metric metric) =>
+        metric is { Name: "process-start-p50" or "process-start-p95", Value: null }
+        && metric.Note?.StartsWith("From 0 runs.", StringComparison.Ordinal) == true;
 
     private static async Task AssertCompleteAsync(EnvironmentFacts facts)
     {

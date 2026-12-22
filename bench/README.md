@@ -33,6 +33,8 @@ dotnet run --project bench/Micro -c Release -- --filter '*'
 
 The arguments are those of BenchmarkDotNet, for example `--list flat` or `--filter '*Histogram*'`. Native AOT needs the [platform tools](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites). The result files are `BenchmarkDotNet.Artifacts/micro-*.json`, one for each runtime. `--artifacts <directory>` puts them in another directory.
 
+The Native AOT code is compiled for the default instruction set, as the server is, and not for the processor of your machine.
+
 To add a benchmark, create a class in the folder of its component, for example `Micro/Codec/FrameDecodeBenchmarks.cs`. Benchmark only code that exists.
 
 ## Load
