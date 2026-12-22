@@ -1,0 +1,30 @@
+---
+slug: /
+title: What is Route127?
+description: Lightweight, in-memory service bus emulators for development and testing.
+---
+
+Route127 is a family of lightweight, in-memory service bus emulators for development and testing. The first is **Route127.Azure**, which emulates Azure Service Bus.
+
+The aim is for an application using an official Azure Service Bus SDK to work against it by changing only the connection string.
+
+> **Route127 is not usable yet.** The server and its Docker image start and report their health, but the emulator does not send or receive messages, and no Docker image or NuGet package has been published. Follow [the tracking issue](https://github.com/thomhurst/Route127/issues/1) for progress.
+
+## What it will do
+
+Route127.Azure is planned in two forms, both using the same broker and protocol code:
+
+- **Docker image:** works with any language. It is designed as a drop-in replacement for Microsoft's Service Bus emulator, with the same `Config.json`, ports and connection string.
+- **NuGet package:** runs inside a .NET application's own process, mainly for tests. Tests can control its clock through `TimeProvider`.
+
+The main compatibility target is the .NET SDK, `Azure.Messaging.ServiceBus`. The Java SDK will also be tested, and Python, JavaScript and Go are planned.
+
+## What it is not for
+
+Route127 is not a production message broker. All state is in memory and is lost when it stops.
+
+## Where to go next
+
+- [Run from source](run-from-source.md) to build the server and its Docker image.
+- [Compatibility](compatibility.md) for behaviour that could not be confirmed against Azure Service Bus.
+- [Architecture](architecture.md) for how the parts work together, if you want to contribute.

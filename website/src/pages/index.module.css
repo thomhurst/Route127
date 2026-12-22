@@ -1,0 +1,115 @@
+/* The artwork's own sky, with its pavement colour behind the rounded bottom corners. */
+.hero {
+  padding-top: clamp(3rem, 7vw, 5.5rem);
+  overflow: hidden;
+  background: linear-gradient(#c3ccd3, #c3ccd3) bottom / 100% 24px no-repeat #bfe3ef;
+  color: #17212b;
+}
+
+.hero h1 {
+  max-width: 14ch;
+  margin: 0;
+  color: #17212b;
+  font-size: clamp(2.7rem, 7vw, 5.25rem);
+  font-weight: 900;
+  letter-spacing: -0.035em;
+  line-height: 0.98;
+}
+
+.lede {
+  max-width: 38rem;
+  margin: 1.4rem 0 0;
+  font-size: clamp(1.1rem, 1.6vw, 1.25rem);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 1.75rem;
+}
+
+.primary,
+.secondary {
+  padding: 0.75rem 1.35rem 0.65rem;
+  border: 2px solid #17324d;
+  border-radius: 6px;
+  font-weight: 700;
+}
+.primary { background: #17324d; color: #ffffff; }
+.primary:hover { background: #17212b; color: #ffffff; text-decoration: none; }
+.secondary { color: #17324d; }
+.secondary:hover { background: #ffffff; color: #17324d; text-decoration: none; }
+.hero a:focus-visible { outline-color: #17324d; outline-offset: 3px; }
+
+.artwork {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 1rem auto 0;
+}
+
+/* Reads like the destination blind on the front of the bus. */
+.status {
+  background: #17212b;
+  color: #ffc53d;
+  font-family: var(--ifm-font-family-monospace);
+}
+.status p { max-width: 62rem; margin: 0; padding: 1.1rem 0; }
+
+.section { padding: clamp(3rem, 6vw, 5rem) 0; }
+.section + .section { border-top: 1px solid var(--bus-rule); }
+.section h2 { margin: 0 0 0.75rem; font-size: clamp(1.7rem, 3vw, 2.3rem); font-weight: 850; letter-spacing: -0.02em; }
+
+.intro { max-width: 42rem; margin: 0; color: var(--bus-ink-soft); font-size: 1.08rem; }
+.intro a { text-decoration: underline; text-underline-offset: 0.18em; }
+
+.ways {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2rem clamp(2rem, 5vw, 4rem);
+  margin-top: 2rem;
+}
+.ways p { margin: 0; color: var(--bus-ink-soft); }
+
+/* A route diagram: one line, one ring for each stop. */
+.route {
+  --stop: 1.35rem;
+  max-width: 44rem;
+  margin: 2.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.route li {
+  position: relative;
+  padding: 0 0 1.6rem calc(var(--stop) + 1.25rem);
+}
+.route li:last-child { padding-bottom: 0; }
+.route li::before {
+  content: '';
+  position: absolute;
+  top: 0.8rem;
+  bottom: -0.8rem;
+  left: calc(var(--stop) / 2 - 3px);
+  width: 6px;
+  background: var(--bus-route);
+}
+.route li:last-child::before { display: none; }
+.route li::after {
+  content: '';
+  position: absolute;
+  top: 0.1rem;
+  left: 0;
+  box-sizing: border-box;
+  width: var(--stop);
+  height: var(--stop);
+  border: 5px solid var(--bus-route);
+  border-radius: 50%;
+  background: var(--bus-surface);
+}
+.route strong { display: block; font-size: 1.12rem; line-height: 1.5; }
+.route span { color: var(--bus-ink-soft); }
+
+@media (max-width: 700px) {
+  .ways { grid-template-columns: minmax(0, 1fr); }
+}

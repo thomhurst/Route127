@@ -1,0 +1,112 @@
+/*
+ * The palette comes from the bus artwork in docs/images/route127.svg: red bodywork,
+ * navy window frames, a pale sky and the amber lamps of the destination blind.
+ */
+
+:root {
+  --bus-paper: #f8fafb;
+  --bus-surface: #ffffff;
+  --bus-sunken: #e9f0f3;
+  --bus-ink: #17212b;
+  --bus-ink-soft: #4f5d69;
+  --bus-rule: #d5dfe4;
+  --bus-route: #dc352d;
+  --bus-navy: #17324d;
+  --bus-sky: #bfe3ef;
+  --bus-lamp: #ffc53d;
+
+  --ifm-color-primary: #b8261f;
+  --ifm-color-primary-dark: #a6221c;
+  --ifm-color-primary-darker: #9c201a;
+  --ifm-color-primary-darkest: #811b16;
+  --ifm-color-primary-light: #ca2a22;
+  --ifm-color-primary-lighter: #d42c24;
+  --ifm-color-primary-lightest: #df4740;
+
+  --ifm-background-color: var(--bus-paper);
+  --ifm-background-surface-color: var(--bus-surface);
+  --ifm-font-color-base: var(--bus-ink);
+  --ifm-heading-color: var(--bus-ink);
+  --ifm-color-emphasis-300: var(--bus-rule);
+  --ifm-toc-border-color: var(--bus-rule);
+  --ifm-hr-background-color: var(--bus-rule);
+
+  --ifm-font-family-base: 'Overpass', system-ui, sans-serif;
+  --ifm-font-family-monospace: 'Overpass Mono', 'Cascadia Code', Consolas, ui-monospace, monospace;
+  --ifm-heading-font-weight: 750;
+  --ifm-font-size-base: 17px;
+  --ifm-line-height-base: 1.65;
+  --ifm-code-font-size: 88%;
+  --ifm-code-background: var(--bus-sunken);
+  --ifm-navbar-height: 3.75rem;
+  --ifm-navbar-background-color: var(--bus-paper);
+  --ifm-navbar-shadow: none;
+  --ifm-menu-color: var(--bus-ink-soft);
+  --ifm-menu-color-background-active: transparent;
+  --ifm-menu-color-background-hover: var(--bus-sunken);
+  --ifm-global-radius: 6px;
+}
+
+/* html is needed to outrank the dark background that Infima sets. */
+html[data-theme='dark'] {
+  --bus-paper: #111b25;
+  --bus-surface: #182430;
+  --bus-sunken: #213140;
+  --bus-ink: #e6edf1;
+  --bus-ink-soft: #a9b7c2;
+  --bus-rule: #2c3e4e;
+
+  --ifm-background-color: var(--bus-paper);
+  --ifm-background-surface-color: var(--bus-surface);
+  --ifm-code-background: var(--bus-sunken);
+
+  --ifm-color-primary: #ffc53d;
+  --ifm-color-primary-dark: #ffbb1a;
+  --ifm-color-primary-darker: #ffb608;
+  --ifm-color-primary-darkest: #d39400;
+  --ifm-color-primary-light: #ffcf60;
+  --ifm-color-primary-lighter: #ffd472;
+  --ifm-color-primary-lightest: #ffe3a6;
+}
+
+.navbar { border-bottom: 1px solid var(--bus-rule); }
+.navbar__title { font-size: 1.15rem; font-weight: 800; letter-spacing: -0.01em; }
+.navbar__link { font-size: 0.96rem; font-weight: 600; }
+
+/* The active page is a stop on the route. */
+.theme-doc-sidebar-container { border-right-color: var(--bus-rule) !important; }
+.menu { font-size: 0.94rem; }
+.menu__link--active:not(.menu__link--sublist) {
+  color: var(--bus-ink);
+  font-weight: 700;
+}
+.menu__link--active:not(.menu__link--sublist)::before {
+  content: '';
+  flex: none;
+  width: 0.7rem;
+  height: 0.7rem;
+  margin-right: 0.5rem;
+  border: 3px solid var(--bus-route);
+  border-radius: 50%;
+  background: var(--bus-surface);
+}
+
+.theme-doc-markdown { max-width: 48rem; }
+.theme-doc-markdown h1 { font-size: clamp(2rem, 3.5vw, 2.6rem); font-weight: 850; letter-spacing: -0.02em; line-height: 1.12; }
+.theme-doc-markdown h2 { margin-top: 2.5rem; font-size: 1.6rem; }
+.theme-doc-markdown h3 { font-size: 1.2rem; }
+.theme-doc-markdown a:not(.hash-link) { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+
+.theme-code-block { border: 1px solid var(--bus-rule); box-shadow: none !important; }
+
+.theme-doc-markdown table { font-size: 0.92rem; }
+.theme-doc-markdown thead tr { border-bottom: 2px solid var(--bus-ink); }
+.theme-doc-markdown tr { background: transparent !important; border-top: 0; border-bottom: 1px solid var(--bus-rule); }
+.theme-doc-markdown th { text-align: left; }
+.theme-doc-markdown th, .theme-doc-markdown td { padding: 0.6rem 0.75rem; border: 0; }
+
+.footer--dark { --ifm-footer-background-color: #17324d; }
+[data-theme='dark'] .footer--dark { --ifm-footer-background-color: #0c141c; }
+.footer__copyright { color: #b9c8d3; font-size: 0.88rem; }
+
+:focus-visible { outline: 2px solid var(--ifm-color-primary); outline-offset: 2px; }

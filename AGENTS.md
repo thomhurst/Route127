@@ -81,12 +81,14 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Test the Docker image | `docker/test.sh` |
 | Measure the Docker image, on Linux | `docker/measure.sh` |
 | Run the conformance tests, after building the image | `dotnet run --project tests/Route127.Azure.Conformance -c Release` |
+| Build the documentation site, with Node.js 24 | `npm --prefix website ci`, then `npm --prefix website run build` |
 
 - The conformance tests need Docker, so they are not in `Route127.slnx`. [tests/README.md](tests/README.md) explains how to write one, and what a feature needs to be done.
 - Native AOT cannot cross-compile between operating systems. Replace `linux-x64` with the identifier of your own system, for example `osx-arm64`.
 - Warnings are errors, including trimming and AOT warnings.
 - Package versions live only in `Directory.Packages.props`.
 - Shared settings live in the `Directory.Build.props` files in the root, `src/` and `tests/`. Do not repeat them in project files.
+- `website/` is the Docusaurus site. Its pages are the Markdown files in `docs/`, so do not copy them into `website/`. Add a new page to `website/sidebars.js`.
 - Record behaviour that you could not confirm in `docs/compatibility.md`, and the source of adapted tests in `THIRD-PARTY-NOTICES.md`.
 
 ## Code guidance
@@ -125,6 +127,7 @@ Changes that only edit documentation (including this file and the agent skills),
 - Read the full diff first. Every changed line must be documentation text or a comment. If anything else changed, use a pull request for the whole change.
 - These do not qualify: comments that tools act on (such as `#pragma` or `// ReSharper disable`), workflow files, configuration and dependencies.
 - Compile the project after editing XML documentation comments, because warnings are errors.
+- Build the documentation site after editing `docs/`, because a broken link stops it from being published. In `docs/`, link to files outside that folder with full GitHub URLs.
 - Rebase on the latest `origin/main`, then push. Never force-push `main`.
 - An open pull request that qualifies does not need to wait for a missing review. Under its lock, address any findings, merge its head into an up-to-date `main` with `git merge --no-ff`, and push. GitHub then marks it as merged. This is the only exception to merging with `scripts/Merge-Pr.ps1`.
 

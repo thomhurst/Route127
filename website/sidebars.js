@@ -1,0 +1,25 @@
+/** @type {import('@docusaurus/plugin-content-docs').SidebarsConfig} */
+const sidebars = {
+  docsSidebar: [
+    {
+      type: 'category',
+      label: 'Get started',
+      collapsed: false,
+      items: ['intro', 'run-from-source'],
+    },
+    {
+      type: 'category',
+      label: 'Reference',
+      collapsed: false,
+      items: ['compatibility'],
+    },
+    {
+      type: 'category',
+      label: 'Contributing',
+      collapsed: false,
+      items: ['architecture'],
+    },
+  ],
+};
+
+export default sidebars;
