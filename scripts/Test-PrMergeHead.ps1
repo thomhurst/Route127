@@ -65,28 +65,14 @@ if ($Gate) {
 exit $LASTEXITCODE
 '@ | Set-Content -LiteralPath $runner
 
-    # The checks that ci.yml reports: one for each job, or one for each runner of a matrix job.
-    $jobsText = ((Get-Content -LiteralPath (Join-Path $PSScriptRoot '../.github/workflows/ci.yml') -Raw) -split '(?m)^jobs:\r?\n', 2)[1]
-    $ciJobs = @(foreach ($job in [regex]::Matches($jobsText, '(?ms)^  ([\w-]+):\r?\n(.*?)(?=^  [\w-]+:\r?\n|\z)')) {
-            $matrix = [regex]::Match($job.Groups[2].Value, '(?m)^        runner: \[(.+)\]')
-            @{
-                Id = $job.Groups[1].Value
-                Gated = $job.Groups[2].Value -match '(?m)^    if: github\.event\.pull_request\.draft == false\r?$'
-                Checks = @(if ($matrix.Success) {
-                        $matrix.Groups[1].Value -split ',\s*' | ForEach-Object { "$($job.Groups[1].Value) ($_)" }
-                    } else { $job.Groups[1].Value })
-            }
-        })
-    if ($ciJobs.Count -eq 0) { throw 'Found no jobs in ci.yml.' }
-    foreach ($job in $ciJobs) { if (-not $job.Gated) { throw "ci.yml job $($job.Id) runs on drafts." } }
     function New-Check([string]$Name, [int]$Run, [string]$Conclusion) {
         @{ name = $Name; status = 'COMPLETED'; conclusion = $Conclusion; workflowName = 'CI'
             detailsUrl = "https://github.com/fixture/repo/actions/runs/$Run/job/1" }
     }
-    $ciChecks = @($ciJobs | ForEach-Object { $_.Checks })
-    $passed = @($ciChecks | ForEach-Object { New-Check $_ 2 'SUCCESS' })
-    # GitHub reports a skipped matrix job once, under its id.
-    $draftRun = @($ciJobs | ForEach-Object { New-Check $_.Id 1 'SKIPPED' })
+    $built = New-Check 'build-test' 2 'SUCCESS'
+    $passed = @($built, (New-Check 'CI Passed' 2 'SUCCESS'))
+    # A job skipped on a draft reports the text of its name expression.
+    $draftRun = @((New-Check 'build-test' 1 'SKIPPED'), (New-Check "`${{ github.event.pull_request.draft && 'CI (draft)' || 'CI Passed' }}" 1 'SKIPPED'))
     $oldHead = 'a' * 40
     $newHead = 'b' * 40
     foreach ($scenario in @('changed-before-gate', 'changed-before-merge', 'unchanged')) {
@@ -113,9 +99,8 @@ exit $LASTEXITCODE
     $gateCases = @(
         @{ Name = 'draft run only'; Checks = $draftRun; Allowed = $false }
         @{ Name = 'draft run, then ready run'; Checks = $draftRun + $passed; Allowed = $true }
-        foreach ($missing in $ciChecks) {
-            @{ Name = "missing $missing"; Checks = @($passed | Where-Object { $_.name -ne $missing }); Allowed = $false }
-        }
+        @{ Name = 'CI Passed missing'; Checks = @($built); Allowed = $false }
+        @{ Name = 'CI Passed skipped'; Checks = @($built, (New-Check 'CI Passed' 2 'SKIPPED')); Allowed = $false }
     )
     for ($i = 0; $i -lt $gateCases.Count; $i++) {
         $gateCases[$i].Data = Join-Path $testRoot "gate-$i.json"
@@ -127,7 +112,7 @@ exit $LASTEXITCODE
             $output = & $using:pwshPath -NoProfile -File $using:runner -Scripts $using:scripts -DataPath $_.Data -PwshPath $using:pwshPath -Gate -ExpectedHead $using:oldHead 2>&1 | Out-String
             $allowed = $LASTEXITCODE -eq 0
             # A denial must come from the CI rule, not from a broken fixture.
-            if ($allowed -ne $_.Allowed -or (-not $allowed -and $output -notmatch 'CI has not succeeded')) { "$($_.Name): $output" }
+            if ($allowed -ne $_.Allowed -or (-not $allowed -and $output -notmatch 'CI Passed has not succeeded')) { "$($_.Name): $output" }
         })
     if ($wrong.Count -gt 0) { throw "Wrong gate result for: $($wrong -join '; ')" }
     Write-Host 'OK unchanged head merges; changes before gate and before merge fail closed; skipped or missing CI never merges.'

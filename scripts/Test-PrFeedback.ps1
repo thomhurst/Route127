@@ -5,6 +5,7 @@ $reader = Join-Path $PSScriptRoot 'Read-PrFeedback.ps1'
 $body = 'initial'
 $broken = $false
 $native = $false
+$actions = [Collections.Generic.List[string]]::new()
 function gh {
     $global:LASTEXITCODE = 0
     switch ("$($args[0]) $($args[1])") {
@@ -17,7 +18,17 @@ function gh {
             ConvertTo-Json -InputObject $pages -Depth 10 -Compress
         }
         'pr view' {
-            @{statusCheckRollup=@();headRefOid=('a' * 40);isDraft=$true;state='OPEN';baseRefName='main';mergeable='MERGEABLE'} | ConvertTo-Json -Compress
+            $sha = if ($actions.Count) { 'b' * 40 } else { 'a' * 40 }
+            $rollup = @()
+            if ($failUndo) { $rollup = @(@{name='build'}) }
+            @{statusCheckRollup=$rollup;headRefOid=$sha;isDraft=($actions.Count -eq 0);state='OPEN';baseRefName='main';mergeable='MERGEABLE'} | ConvertTo-Json -Compress
+        }
+        'pr checks' { '[{"name":"build","state":"SUCCESS"}]' }
+        'pr ready' {
+            if ('--undo' -in $args) {
+                $actions.Add('undo')
+                if ($failUndo) { $global:LASTEXITCODE = 1 }
+            } else { $actions.Add('ready') }
         }
         default {
             if ($args[0] -ne 'api' -or '--paginate' -notin $args) { throw "Unexpected gh call $args" }
@@ -57,4 +68,18 @@ $broken = $true
 try { Inspect-Feedback; throw 'accepted partial feedback' }
 catch { if ($_.Exception.Message -notlike 'Cannot read issues/*') { throw } }
 $broken = $false
+foreach ($failUndo in $false,$true) {
+    $actions.Clear()
+    $errors = [IO.StringWriter]::new()
+    $original = [Console]::Error
+    try {
+        [Console]::SetError($errors)
+        & (Join-Path $PSScriptRoot 'Enable-AutoMerge.ps1') -Pr 7 -Repo fixture/repo -ReviewedSnapshot $current.Snapshot
+        $code = $LASTEXITCODE
+    } finally { [Console]::SetError($original) }
+    $expected = if ($failUndo) { 'draft restoration failed' } else { 'restored draft' }
+    if ($code -ne 1 -or ($actions -join ',') -ne 'ready,undo' -or $errors.ToString() -notmatch $expected) {
+        throw "Incorrect handling of changed head ($actions) $errors"
+    }
+}
 Write-Host 'PR feedback tests passed'
