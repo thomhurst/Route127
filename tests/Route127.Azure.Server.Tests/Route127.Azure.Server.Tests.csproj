@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Replaces the library frameworks from Directory.Build.props. -->
+    <TargetFrameworks />
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Route127.Azure.Server/Route127.Azure.Server.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <!-- Replaces the library frameworks from Directory.Build.props. -->
+    <TargetFrameworks />
+    <TargetFramework>net11.0</TargetFramework>
+    <AssemblyName>route127-azure</AssemblyName>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <PublishAot>true</PublishAot>
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <!-- Native AOT chooses the garbage collector when linking, not at start-up. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <!-- Keeps dotnet-counters and dotnet-trace usable. -->
+    <EventSourceSupport>true</EventSourceSupport>
+    <StackTraceSupport>true</StackTraceSupport>
+    <!-- Lists each trimming warning instead of one summary per assembly. -->
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Route127.Azure/Route127.Azure.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Route127.Amqp.Server/Route127.Amqp.Server.csproj" />
+  </ItemGroup>
+
+</Project>

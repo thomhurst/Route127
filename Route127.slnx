@@ -1,0 +1,22 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Route127.Amqp/Route127.Amqp.csproj" />
+    <Project Path="src/Route127.Amqp.Server/Route127.Amqp.Server.csproj" />
+    <Project Path="src/Route127.Azure/Route127.Azure.csproj" />
+    <Project Path="src/Route127.Azure.Admin/Route127.Azure.Admin.csproj" />
+    <Project Path="src/Route127.Azure.Broker/Route127.Azure.Broker.csproj" />
+    <Project Path="src/Route127.Azure.Filters/Route127.Azure.Filters.csproj" />
+    <Project Path="src/Route127.Azure.Protocol/Route127.Azure.Protocol.csproj" />
+    <Project Path="src/Route127.Azure.Server/Route127.Azure.Server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Route127.Amqp.Tests/Route127.Amqp.Tests.csproj" />
+    <Project Path="tests/Route127.Amqp.Server.Tests/Route127.Amqp.Server.Tests.csproj" />
+    <Project Path="tests/Route127.Azure.Tests/Route127.Azure.Tests.csproj" />
+    <Project Path="tests/Route127.Azure.Admin.Tests/Route127.Azure.Admin.Tests.csproj" />
+    <Project Path="tests/Route127.Azure.Broker.Tests/Route127.Azure.Broker.Tests.csproj" />
+    <Project Path="tests/Route127.Azure.Filters.Tests/Route127.Azure.Filters.Tests.csproj" />
+    <Project Path="tests/Route127.Azure.Protocol.Tests/Route127.Azure.Protocol.Tests.csproj" />
+    <Project Path="tests/Route127.Azure.Server.Tests/Route127.Azure.Server.Tests.csproj" />
+  </Folder>
+</Solution>

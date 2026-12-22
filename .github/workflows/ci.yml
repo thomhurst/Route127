@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  # One group for each pull request. Each push to main gets its own group, so those runs never replace each other.
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          # Provides the runtimes for the net10.0 tests.
+          dotnet-version: 10.0.x
+
+      - run: dotnet restore Route127.slnx
+
+      - run: dotnet build Route127.slnx -c Release --no-restore
+
+      - run: dotnet test --solution Route127.slnx -c Release --no-build
+
+  aot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Publish the server
+        run: dotnet publish src/Route127.Azure.Server -c Release -r linux-x64 -o artifacts/server
+
+      - name: Run the server
+        run: ./artifacts/server/route127-azure
+
+      - name: Publish the AMQP tests
+        run: dotnet publish tests/Route127.Amqp.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true -p:TrimmerSingleWarn=false -o artifacts/amqp-tests
+
+      - name: Run the AMQP tests
+        run: ./artifacts/amqp-tests/Route127.Amqp.Tests

@@ -4,7 +4,7 @@ Route127 is a family of lightweight, in-memory service bus emulators. The first 
 
 This file holds the project's requirements and working rules. Read it before starting an issue. If an issue conflicts with it, raise the conflict on the issue instead of picking one silently.
 
-**Status:** discovery. There is no code yet. Work is being scoped into GitHub issues, which will hold the detailed protocol and behaviour specifications.
+**Status:** early development. The solution, build settings and CI exist, but there is no protocol or broker behaviour yet. The work is scoped into GitHub issues, which hold the detailed protocol and behaviour specifications. Start with the tracking issue, #1.
 
 ## Goal
 
@@ -65,6 +65,24 @@ Numeric targets will be set from measurements and tracked in issues. Do not clai
 | Licence | MIT |
 
 Do not add an AMQP library such as `Microsoft.Azure.Amqp` or AMQPNetLite to the server. The official SDKs, and the AMQP libraries they bring with them, are fine in test projects.
+
+## Build and test
+
+These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Run them from the repository root.
+
+| Task | Command |
+|---|---|
+| Build | `dotnet build Route127.slnx -c Release` |
+| Run all tests | `dotnet test --solution Route127.slnx -c Release` |
+| Run one test project | `dotnet test --project tests/Route127.Amqp.Tests -c Release` |
+| Publish the server with Native AOT | `dotnet publish src/Route127.Azure.Server -c Release -r linux-x64` |
+| Publish the AMQP tests with Native AOT | `dotnet publish tests/Route127.Amqp.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true` |
+
+- Native AOT cannot cross-compile between operating systems. Replace `linux-x64` with the identifier of your own system, for example `osx-arm64`.
+- Warnings are errors, including trimming and AOT warnings.
+- Package versions live only in `Directory.Packages.props`.
+- Shared settings live in the `Directory.Build.props` files in the root, `src/` and `tests/`. Do not repeat them in project files.
+- Record behaviour that you could not confirm in `docs/compatibility.md`, and the source of adapted tests in `THIRD-PARTY-NOTICES.md`.
 
 ## Code guidance
 

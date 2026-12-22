@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Route127.Azure.Admin/Route127.Azure.Admin.csproj" />
+  </ItemGroup>
+
+</Project>
