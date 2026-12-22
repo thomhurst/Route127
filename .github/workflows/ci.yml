@@ -17,7 +17,7 @@ env:
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
-# scripts/Assert-PrGreen.ps1 lists the checks that these jobs report. Update it when you add, rename or remove a job.
+# `CI Passed` needs every other job, so add a new job to its `needs`. scripts/workflows/CiPassedPolicyTests.py checks this.
 jobs:
   build-test:
     if: github.event.pull_request.draft == false
@@ -166,3 +166,36 @@ jobs:
 
       - name: Run the Java smoke test
         run: tests/interop/java/smoke/run.sh route127-azure:local
+
+  ci-passed:
+    # The only check that the ruleset on main requires, so auto-merge merges as soon as it passes.
+    # The name is an expression on purpose. A skipped job with a fixed name reports a skipped check, which satisfies
+    # a required check. With an expression, the skipped run of a draft reports the expression text instead.
+    name: ${{ github.event.pull_request.draft && 'CI (draft)' || 'CI Passed' }}
+    needs: [build-test, aot, image, conformance]
+    if: always() && github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Require every job to pass
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/workflows
+          persist-credentials: false
+
+      # Interop, documentation and disarm-auto-merge.yml do not run for every pull request, so none can be required.
+      - name: Wait for the other workflows of this head
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/workflows/PrWorkflowGate.py --repo "$REPOSITORY" --head-sha "$HEAD_SHA" --own-path .github/workflows/ci.yml --timeout-minutes 30

@@ -80,7 +80,7 @@ internal static class ErrorMapper
         BrokerErrorCode.MessageSizeExceeded => (ErrorConditions.MessageSizeExceeded, 403),
         BrokerErrorCode.NotAllowed => (ErrorConditions.NotAllowed, 400),
         BrokerErrorCode.NotSupported => (ErrorConditions.NotImplemented, 501),
-        BrokerErrorCode.InvalidArgument => (ErrorConditions.ArgumentError, 400),
+        BrokerErrorCode.InvalidArgument or BrokerErrorCode.ForwardingTargetNotFound => (ErrorConditions.ArgumentError, 400),
         BrokerErrorCode.ArgumentOutOfRange => (ErrorConditions.ArgumentOutOfRange, 400),
         BrokerErrorCode.TransactionUnknown => (ErrorConditions.TransactionUnknownId, 400),
         BrokerErrorCode.TransactionRolledBack => (ErrorConditions.TransactionRollback, 400),

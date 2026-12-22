@@ -66,4 +66,45 @@ public class StartProbeTests
         await Assert.That(start).IsEqualTo(before);
         await Assert.That(uncertainty).IsEqualTo(TimeSpan.FromMilliseconds(50));
     }
+
+    [Test]
+    public async Task A_server_that_Docker_starts_after_a_minute_is_still_measured()
+    {
+        var time = new FakeTimeProvider();
+        var before = time.GetTimestamp();
+
+        var (processId, _, _) = StartProbe.WaitForStart(
+            () =>
+            {
+                time.Advance(TimeSpan.FromSeconds(1));
+                return time.GetElapsedTime(before) > TimeSpan.FromMinutes(1) ? "42" : null;
+            },
+            before,
+            time,
+            CancellationToken.None);
+
+        await Assert.That(processId).IsEqualTo("42");
+    }
+
+    [Test]
+    public async Task A_server_that_never_starts_ends_the_wait()
+    {
+        var time = new FakeTimeProvider();
+        var before = time.GetTimestamp();
+
+        await Assert.That(() =>
+        {
+            StartProbe.WaitForStart(
+                () =>
+                {
+                    time.Advance(TimeSpan.FromSeconds(1));
+                    return null;
+                },
+                before,
+                time,
+                CancellationToken.None);
+        }).Throws<TimeoutException>();
+
+        await Assert.That(time.GetElapsedTime(before)).IsEqualTo(StartProbe.StartLimit);
+    }
 }

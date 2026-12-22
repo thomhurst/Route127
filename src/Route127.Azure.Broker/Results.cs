@@ -55,6 +55,9 @@ public enum BrokerErrorCode
     /// <summary>A value is invalid.</summary>
     InvalidArgument,
 
+    /// <summary>The queue or topic to which an entity should forward its messages does not exist.</summary>
+    ForwardingTargetNotFound,
+
     /// <summary>A value is outside its limits.</summary>
     ArgumentOutOfRange,
 

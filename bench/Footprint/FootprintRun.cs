@@ -161,6 +161,13 @@ internal static class FootprintRun
                 ? (results, discarded)
                 : throw new InvalidOperationException($"The server did not start. {await errors}\n{await ServerContainer.DescribeFailureAsync(target)}");
         }
+        catch (DockerException exception)
+        {
+            // The server cannot start without the namespaces of the probe, so the cause can be that the probe ended.
+            // Removing the probe ends its output.
+            await Docker.RemoveContainersAsync(probe);
+            throw new InvalidOperationException($"{exception.Message}\n{await errors}".TrimEnd(), exception);
+        }
         finally
         {
             await Docker.RemoveContainersAsync(target, probe);

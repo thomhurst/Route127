@@ -63,7 +63,7 @@ internal static class ErrorTexts
             BrokerErrorCode.MessageSizeExceeded => MessageSizeExceeded(in context),
             BrokerErrorCode.NotAllowed => "The operation is not allowed on this entity or in its current state.",
             BrokerErrorCode.NotSupported => "The operation is not supported.",
-            BrokerErrorCode.InvalidArgument => "An argument of the operation is invalid.",
+            BrokerErrorCode.InvalidArgument or BrokerErrorCode.ForwardingTargetNotFound => "An argument of the operation is invalid.",
             BrokerErrorCode.ArgumentOutOfRange => "An argument of the operation is outside its limits.",
             BrokerErrorCode.TransactionUnknown => "The transaction does not exist.",
             BrokerErrorCode.TransactionRolledBack => "The transaction was rolled back.",

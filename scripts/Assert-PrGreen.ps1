@@ -8,7 +8,7 @@
 #   - mergeStateStatus == CLEAN
 #   - every status check is terminal AND passing (CheckRun: status=COMPLETED and
 #     conclusion in SUCCESS/SKIPPED/NEUTRAL; StatusContext: state=SUCCESS)
-#   - every job of ci.yml succeeded; skipped or missing is not enough
+#   - the `CI Passed` check of ci.yml succeeded; skipped or missing is not enough
 #   - no top-level review has actionable finding headings, except a stale Claude
 #     review whose current-head check passed, or a CodeRabbit or Greptile review
 #     that a later maintainer comment marked <!-- REVIEW_DISPOSITION --> links
@@ -20,19 +20,25 @@
 # check, an unresolved thread, or an API hiccup — exits 1 so the caller MUST NOT
 # merge. The default on uncertainty is DENY.
 #
-# Why this exists: `main` has no required status checks, so GitHub alone would allow
-# a merge with failed or pending CI. This script validates every reported check and
-# review disposition. The merge wrapper calls this fail-closed gate
-# immediately before `gh pr merge`, and only merges if it exits 0.
+# Why this exists: the ruleset on `main` requires only `CI Passed`, and administrators
+# bypass it. This script also validates every reported check and review disposition. The
+# merge wrapper calls this fail-closed gate immediately before `gh pr merge`, and only
+# merges if it exits 0.
 #
-# Usage: pwsh scripts/Assert-PrGreen.ps1 -Pr 1234 [-Repo owner/name]
-# Exit:  0 = safe to merge; 1 = DO NOT MERGE (reason printed to stderr).
+# -ForAutoMerge is the gate for arming auto-merge (Enable-AutoMerge.ps1). GitHub then waits
+# for `CI Passed` itself, so checks may still be queued or running, and mergeStateStatus may
+# be BLOCKED by them. When nothing blocks the merge, `gh pr merge --auto` merges at once, so
+# `CI Passed` must then have succeeded already.
+#
+# Usage: pwsh scripts/Assert-PrGreen.ps1 -Pr 1234 [-Repo owner/name] [-ForAutoMerge]
+# Exit:  0 = safe to merge (or to arm auto-merge); 1 = DO NOT MERGE (reason printed to stderr).
 
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][int]$Pr,
     [string]$Repo,
-    [ValidatePattern('^[0-9a-fA-F]{40}$')][string]$ExpectedHead
+    [ValidatePattern('^[0-9a-fA-F]{40}$')][string]$ExpectedHead,
+    [switch]$ForAutoMerge
 )
 
 $ErrorActionPreference = 'Stop'
@@ -60,7 +66,10 @@ if ($view.state -ne 'OPEN') { Deny "state=$($view.state) (need OPEN)" }
 if ($view.isDraft -ne $false) { Deny 'PR is a draft; mark it ready only after its reviewers approve the current head' }
 if ($ExpectedHead -and $view.headRefOid -ne $ExpectedHead) { Deny 'PR head changed before gate validation' }
 if ($view.mergeable -ne 'MERGEABLE') { Deny "mergeable=$($view.mergeable) (need MERGEABLE)" }
-if ($view.mergeStateStatus -ne 'CLEAN') { Deny "mergeStateStatus=$($view.mergeStateStatus) (need CLEAN)" }
+$allowedMergeStates = if ($ForAutoMerge) { @('CLEAN', 'BLOCKED', 'UNSTABLE', 'HAS_HOOKS', 'BEHIND') } else { @('CLEAN') }
+if ($allowedMergeStates -notcontains $view.mergeStateStatus) {
+    Deny "mergeStateStatus=$($view.mergeStateStatus) (need $($allowedMergeStates -join '/'))"
+}
 
 $checks = @($view.statusCheckRollup | Where-Object { $null -ne $_ })
 if ($checks.Count -eq 0) {
@@ -130,8 +139,10 @@ $allowedConclusions = @('SUCCESS', 'SKIPPED', 'NEUTRAL')
 $bad = @()
 foreach ($c in $checks) {
     if ($null -ne $c.status) {
-        # CheckRun: must be terminal AND passing.
+        # CheckRun: must be terminal AND passing. Auto-merge waits for pending CI
+        # itself, but never for the review, whose findings must be read first.
         if ($c.status -ne 'COMPLETED') {
+            if ($ForAutoMerge -and $c.name -ne 'claude-review') { continue }
             $bad += "$($c.name): status=$($c.status)"
             continue
         }
@@ -140,8 +151,9 @@ foreach ($c in $checks) {
         }
     }
     elseif ($null -ne $c.state) {
-        # StatusContext: state must be SUCCESS.
+        # StatusContext: state must be SUCCESS (or still pending when arming).
         if ($c.state -ne 'SUCCESS') {
+            if ($ForAutoMerge -and $c.state -in @('PENDING', 'EXPECTED')) { continue }
             $bad += "$($c.context): state=$($c.state)"
         }
     }
@@ -154,15 +166,11 @@ if ($bad.Count -gt 0) {
 }
 
 # ci.yml skips its jobs on a draft, and those skipped checks stay on the head when the PR is
-# marked ready. Until the ready run registers they are all there is, so require real successes.
-# Test-PrMergeHead.ps1 fails when this list does not match the jobs in ci.yml.
-$requiredChecks = @('build-test', 'aot', 'image (ubuntu-24.04)', 'image (ubuntu-24.04-arm)',
-    'conformance (ubuntu-24.04)', 'conformance (ubuntu-24.04-arm)')
-$succeeded = @($checks | Where-Object { $_.conclusion -eq 'SUCCESS' } | ForEach-Object { [string]$_.name })
-$notRun = @($requiredChecks | Where-Object { $succeeded -notcontains $_ })
-if ($notRun.Count -gt 0) {
-    Deny ("CI has not succeeded on this head: " + ($notRun -join ', '))
-}
+# marked ready. Until the ready run registers they are all there is, so require a real success.
+# Only a merge that GitHub itself holds back may go without: that is what arming is for.
+$githubWaits = $ForAutoMerge -and $view.mergeStateStatus -in @('BLOCKED', 'BEHIND')
+$ciPassed = @($checks | Where-Object { $_.name -eq 'CI Passed' -and $_.conclusion -eq 'SUCCESS' })
+if (-not $githubWaits -and $ciPassed.Count -eq 0) { Deny 'CI Passed has not succeeded on this head' }
 
 $headCommit = @($view.commits | Where-Object { $null -ne $_ }) | Select-Object -Last 1
 $headCommittedAt = if ($headCommit) { ConvertTo-UtcDateTimeOffset $headCommit.committedDate } else { $null }
@@ -300,5 +308,10 @@ $claudeReviewReason = Get-UnansweredClaudeReviewReason -Comments $issueComments 
     -HeadSha $view.headRefOid -RequireReview:$requiresClaude -ReviewSkipped:$skippedClaude
 if ($claudeReviewReason) { Deny $claudeReviewReason }
 
-Write-Host "OK #${Pr} -- MERGEABLE, CLEAN, $($checks.Count) check(s) green, no unresolved threads, Claude review answered. Safe to merge."
+if ($ForAutoMerge) {
+    Write-Host "OK #${Pr} -- MERGEABLE, no failed checks, no unresolved threads, Claude review answered. Safe to arm auto-merge."
+}
+else {
+    Write-Host "OK #${Pr} -- MERGEABLE, CLEAN, $($checks.Count) check(s) green, no unresolved threads, Claude review answered. Safe to merge."
+}
 exit 0

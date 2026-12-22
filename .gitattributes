@@ -1,3 +1,6 @@
 # Shell scripts run on Unix, and agents share PowerShell scripts across operating systems.
 *.ps1 text eol=lf
 *.sh text eol=lf
+
+# Fuzz inputs are raw bytes, also when they look like text.
+tests/corpus/go-amqp/marshal/* binary
