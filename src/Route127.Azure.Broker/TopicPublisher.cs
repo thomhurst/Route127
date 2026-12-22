@@ -128,12 +128,12 @@ internal sealed class TopicPublisher(
             var message = DeadLettering.AddReason(copy.Message, copy.DeadLetterReason, copy.DeadLetterDescription, rewriter);
             payload = GetPayload(message, ref published, ref bytes);
         }
-        else if (requiresSession && copy.SessionId is null)
+        else if (DeadLettering.IsHeaderTooLarge(copy.Message) || (requiresSession && copy.SessionId is null))
         {
-            // The sender's message is accepted, but no session can have this copy.
+            // The sender's message is accepted, but no consumer can have this copy.
             payload = ReferenceEquals(copy.Message, published.Message)
-                ? published.WithoutSession ??= GetPayload(AddMissingSession(copy.Message), ref published, ref bytes)
-                : GetPayload(AddMissingSession(copy.Message), ref published, ref bytes);
+                ? published.DeadLettered ??= GetPayload(AddRefusal(copy.Message), ref published, ref bytes)
+                : GetPayload(AddRefusal(copy.Message), ref published, ref bytes);
         }
         else
         {
@@ -145,8 +145,13 @@ internal sealed class TopicPublisher(
         return new TopicCopy(payload.Hold(), index, copy.SessionId, isDeadLettered);
     }
 
-    private EncodedMessage AddMissingSession(EncodedMessage message) =>
-        DeadLettering.AddReason(message, DeadLettering.SessionIdIsNull, DeadLettering.SessionIdIsNullDescription, rewriter);
+    /// <summary>
+    /// Adds the reason why a subscription cannot offer a message. A header that is too large comes first, because it counts in
+    /// every subscription. The unchanged message therefore has the same reason in all of them.
+    /// </summary>
+    private EncodedMessage AddRefusal(EncodedMessage message) => DeadLettering.IsHeaderTooLarge(message)
+        ? DeadLettering.AddReason(message, DeadLettering.HeaderSizeExceeded, DeadLettering.HeaderSizeExceededDescription, rewriter)
+        : DeadLettering.AddReason(message, DeadLettering.SessionIdIsNull, DeadLettering.SessionIdIsNullDescription, rewriter);
 
     /// <summary>Returns the payload that all unchanged copies share, or a new one for a changed copy.</summary>
     private TopicPayload GetPayload(EncodedMessage message, ref PublishedMessage published, ref long bytes)

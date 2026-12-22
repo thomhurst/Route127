@@ -21,10 +21,10 @@ internal struct PublishedMessage(EncodedMessage message, string? sessionId, IMes
     public TopicPayload? Payload { get; set; }
 
     /// <summary>
-    /// The message with the reason why subscriptions that require sessions dead-letter it. Null until one needs it. All of them
-    /// share it.
+    /// The message with the reason why subscriptions dead-letter it: its header is too large, or it has no session id and they
+    /// require sessions. Null until one needs it. All of them share it.
     /// </summary>
-    public TopicPayload? WithoutSession { get; set; }
+    public TopicPayload? DeadLettered { get; set; }
 
     /// <summary>Reads a changed copy of the message.</summary>
     public readonly IMessagePropertyReader Read(EncodedMessage changed) => readers.Create(changed);

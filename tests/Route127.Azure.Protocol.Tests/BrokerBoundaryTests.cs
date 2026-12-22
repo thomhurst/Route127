@@ -5,6 +5,7 @@ using Route127.Amqp;
 using Route127.Amqp.Server;
 using Route127.Amqp.Tests;
 using Route127.Azure.Broker;
+using Route127.Testing;
 
 namespace Route127.Azure.Protocol.Tests;
 
@@ -19,7 +20,8 @@ public class BrokerBoundaryTests
     public BrokerBoundaryTests()
     {
         var clock = new FakeTimeProvider();
-        _broker = new Broker.Broker(new BrokerClocks(clock, clock), new MessageRewriter());
+        _broker = new Broker.Broker(
+            new BrokerClocks(clock, clock), new MessageRewriter(), new MessagePropertyReaderFactory(), new FakeRuleCompiler());
         _broker.Namespace.CreateQueue(new QueueDescription("orders"));
         _broker.Namespace.CreateQueue(new QueueDescription("sessions") { RequiresSession = true });
         _client = TestClient.For(new ServiceBusLinkResolver(_broker, clock, new RecordingLogger()));

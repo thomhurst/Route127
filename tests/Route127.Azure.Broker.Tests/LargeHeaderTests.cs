@@ -66,6 +66,41 @@ public class LargeHeaderTests
         await Assert.That(fixture.DeadLetterQueue.PeekOne().EnqueuedSequenceNumber).IsEqualTo(1);
     }
 
+    [Test]
+    public async Task Subscriptions_share_one_dead_lettered_copy_of_a_message_with_a_large_header()
+    {
+        var fixture = new TopicFixture();
+        MessageEntity[] subscriptions =
+        [
+            fixture.Subscribe("a"),
+            fixture.Subscribe(new SubscriptionDescription("topic", "sessions") { RequiresSession = true }),
+        ];
+        var message = Create(Limit + 1);
+
+        await Assert.That(fixture.Send(message)).IsEqualTo(1);
+
+        foreach (var subscription in subscriptions)
+        {
+            await Assert.That(TopicFixture.Peek(subscription)).IsEmpty();
+            var dead = TopicFixture.Peek(subscription.DeadLetterQueue!).Single();
+            await Assert.That(fixture.Get(dead, "DeadLetterReason")).IsEqualTo("HeaderSizeExceeded");
+        }
+
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(message.Bytes.Length);
+    }
+
+    [Test]
+    public async Task A_copy_that_an_action_makes_too_large_is_dead_lettered_alone()
+    {
+        var fixture = new TopicFixture(new CallbackRewriter { Result = Create(Limit + 1) });
+        var subscription = fixture.Subscribe("sub", ("a", FakeRuleEvaluator.MatchAll()), ("b", TopicFixture.Set("color", "blue")));
+
+        fixture.Send();
+
+        await Assert.That(TopicFixture.Peek(subscription).Length).IsEqualTo(1);
+        await Assert.That(TopicFixture.Peek(subscription.DeadLetterQueue!).Length).IsEqualTo(1);
+    }
+
     private static EncodedMessage Create(int headerSize, int bodySize = 1)
     {
         var part = new byte[headerSize / 4];
