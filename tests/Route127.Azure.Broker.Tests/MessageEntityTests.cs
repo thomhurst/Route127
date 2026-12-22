@@ -1,0 +1,228 @@
+using Route127.Testing;
+using TUnit.Assertions.Enums;
+
+namespace Route127.Azure.Broker.Tests;
+
+public class MessageEntityTests
+{
+    [Test]
+    public async Task Enqueued_time_comes_from_the_broker_clock_in_whole_milliseconds()
+    {
+        var fixture = new EntityFixture();
+        var start = fixture.Clock.GetUtcNow();
+        fixture.Clock.Advance(TimeSpan.FromTicks((7 * TimeSpan.TicksPerMillisecond) + 1234));
+
+        fixture.Send();
+
+        var peeked = fixture.Peek().Single();
+        await Assert.That(peeked.EnqueuedTime).IsEqualTo(start.AddMilliseconds(7));
+        await Assert.That(peeked.EnqueuedTime.Offset).IsEqualTo(TimeSpan.Zero);
+    }
+
+    [Test]
+    public async Task Stored_message_is_not_copied()
+    {
+        var fixture = new EntityFixture();
+        var message = TestMessages.CreateText("shared");
+        fixture.Send(message);
+        var peeked = fixture.Peek().Single();
+        var sink = new RecordingDeliverySink();
+
+        fixture.AddConsumer(sink, credit: 1);
+
+        await Assert.That(peeked.Message).IsSameReferenceAs(message);
+        await Assert.That(sink.Deliveries.Single().Message).IsSameReferenceAs(message);
+    }
+
+    [Test]
+    public async Task Refused_messages_use_no_sequence_number()
+    {
+        var fixture = new EntityFixture();
+        var message = TestMessages.CreateText();
+        var scheduled = new SendOptions { ScheduledEnqueueTime = fixture.Clock.GetUtcNow().AddHours(1) };
+        var numbers = new long[2];
+
+        var single = fixture.Entity.Enqueue(message, scheduled);
+        var expiring = fixture.Entity.Enqueue(message, new SendOptions { TimeToLive = TimeSpan.FromHours(1) });
+        var batch = fixture.Entity.EnqueueBatch([new(message, default), new(message, scheduled)], numbers);
+
+        await Assert.That(single.Error.Code).IsEqualTo(BrokerErrorCode.NotSupported);
+        await Assert.That(expiring.Error.Code).IsEqualTo(BrokerErrorCode.NotSupported);
+        await Assert.That(batch.Code).IsEqualTo(BrokerErrorCode.NotSupported);
+        await Assert.That(fixture.Peek()).IsEmpty();
+        await Assert.That(fixture.Send()).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Sequence_numbers_go_on_after_the_entity_becomes_empty()
+    {
+        var fixture = new EntityFixture();
+        fixture.SendMany(3);
+        fixture.AddConsumer(new RecordingDeliverySink(), credit: 3);
+
+        await Assert.That(fixture.Peek()).IsEmpty();
+        await Assert.That(fixture.Send()).IsEqualTo(4);
+    }
+
+    [Test]
+    public async Task Size_counts_the_bytes_of_stored_messages()
+    {
+        var fixture = new EntityFixture();
+        fixture.Send("123");
+        fixture.Send("45678");
+        await Assert.That(fixture.Entity.SizeInBytes).IsEqualTo(8);
+
+        fixture.AddConsumer(new RecordingDeliverySink(), credit: 1);
+
+        await Assert.That(fixture.Entity.SizeInBytes).IsEqualTo(5);
+    }
+
+    [Test]
+    public async Task Batch_gets_consecutive_numbers_while_another_thread_enqueues()
+    {
+        const int Rounds = 2000;
+        var fixture = new EntityFixture();
+        var message = TestMessages.CreateText();
+        var batches = new List<long[]>();
+        var singles = new List<long>();
+        using var start = new Barrier(2);
+
+        await Task.WhenAll(
+            Task.Run(() =>
+            {
+                EnqueueItem[] items = [.. Enumerable.Repeat(new EnqueueItem(message, default), 5)];
+                start.SignalAndWait();
+                for (var i = 0; i < Rounds; i++)
+                {
+                    var numbers = new long[items.Length];
+                    fixture.Entity.EnqueueBatch(items, numbers);
+                    batches.Add(numbers);
+                }
+            }),
+            Task.Run(() =>
+            {
+                start.SignalAndWait();
+                for (var i = 0; i < Rounds; i++)
+                {
+                    singles.Add(fixture.Send(message));
+                }
+            }));
+
+        await Assert.That(batches.All(numbers => numbers.SequenceEqual(DeliveryExtensions.Range(numbers[0], numbers[0] + 4)))).IsTrue();
+        await Assert.That(batches.SelectMany(numbers => numbers).Concat(singles).Order())
+            .IsEquivalentTo(DeliveryExtensions.Range(1, Rounds * 6), CollectionOrdering.Matching);
+    }
+
+    [Test]
+    public async Task Batch_needs_room_for_all_numbers()
+    {
+        var fixture = new EntityFixture();
+        var item = new EnqueueItem(TestMessages.CreateText(), default);
+
+        await Assert.That(() => fixture.Entity.EnqueueBatch([item, item], new long[1])).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(fixture.Peek()).IsEmpty();
+    }
+
+    [Test]
+    [Arguments(long.MinValue, 1)]
+    [Arguments(0, 1)]
+    [Arguments(2, 5)]
+    [Arguments(5, 5)]
+    public async Task Peek_starts_at_the_number_or_the_next_higher_one(long from, long expected)
+    {
+        var fixture = new EntityFixture();
+        LeaveOnly(fixture, 5, 1, 5);
+
+        await Assert.That(fixture.Peek(from, max: 1).Numbers()).IsEquivalentTo([expected]);
+    }
+
+    [Test]
+    public async Task Peek_finds_the_next_message_after_segments_that_are_gone()
+    {
+        var fixture = new EntityFixture();
+        LeaveOnly(fixture, 5000, 1, 4500, 5000);
+
+        await Assert.That(fixture.Peek().Numbers()).IsEquivalentTo([1L, 4500L, 5000L], CollectionOrdering.Matching);
+        await Assert.That(fixture.Peek(from: 2000, max: 1).Numbers()).IsEquivalentTo([4500L]);
+        await Assert.That(fixture.Peek(from: long.MaxValue)).IsEmpty();
+    }
+
+    [Test]
+    public async Task Peek_returns_at_most_250_messages()
+    {
+        var fixture = new EntityFixture();
+        fixture.SendMany(300);
+
+        await Assert.That(fixture.Peek(max: 300).Numbers()).IsEquivalentTo(DeliveryExtensions.Range(1, 250), CollectionOrdering.Matching);
+        await Assert.That(fixture.Peek(max: 0)).IsEmpty();
+    }
+
+    [Test]
+    public async Task Peek_shows_a_locked_message_without_its_lock_and_changes_nothing()
+    {
+        var fixture = new EntityFixture();
+        fixture.SendMany(2);
+        var consumer = fixture.AddConsumer(new RecordingDeliverySink(), credit: 1, ReceiveMode.PeekLock);
+
+        var first = fixture.Peek();
+        var second = fixture.Peek();
+
+        await Assert.That(first).IsEquivalentTo(second, CollectionOrdering.Matching);
+        await Assert.That(first.Numbers()).IsEquivalentTo([1L, 2L], CollectionOrdering.Matching);
+        await Assert.That(first[0].State).IsEqualTo(MessageState.Active);
+        await Assert.That(first[0].LockToken).IsEqualTo(Guid.Empty);
+        await Assert.That(first[0].LockedUntil).IsEqualTo(default);
+        await Assert.That(first[0].DeliveryCount).IsEqualTo(0);
+        consumer.Close();
+    }
+
+    [Test]
+    public async Task Operations_of_later_features_are_refused()
+    {
+        var fixture = new EntityFixture();
+        var entity = fixture.Entity;
+        fixture.Send();
+        var message = TestMessages.CreateText();
+        var transaction = new FakeTransactionManager().Begin(new object());
+        BrokerErrorCode[] codes =
+        [
+            entity.Enqueue(message, default, transaction).Error.Code,
+            entity.EnqueueBatch([new(message, default)], new long[1], transaction).Code,
+            entity.EnqueueTransfer("other", message, default, transaction).Error.Code,
+            entity.CancelScheduled([1]).Code,
+            entity.Settle(Guid.NewGuid(), new Settlement(SettlementKind.Complete)).Code,
+            entity.RenewLock(Guid.NewGuid()).Error.Code,
+            entity.Peek(0, "session", new OutgoingDelivery[1]).Error.Code,
+            entity.ReceiveBySequenceNumber([1], ReceiveMode.PeekLock, null, new OutgoingDelivery[1]).Error.Code,
+            entity.DeleteMessages(1, DateTimeOffset.MaxValue, null).Error.Code,
+        ];
+
+        await Assert.That(codes.Distinct()).IsEquivalentTo([BrokerErrorCode.NotSupported]);
+        await Assert.That(fixture.Peek().Numbers()).IsEquivalentTo([1L]);
+    }
+
+    [Test]
+    public async Task Topic_cannot_store_messages()
+    {
+        await Assert.That(() => new MessageEntity("topic", EntityKind.Topic, new BrokerClocks(TimeProvider.System, TimeProvider.System)))
+            .Throws<ArgumentOutOfRangeException>();
+    }
+
+    /// <summary>Sends messages and removes all but the given ones, which end up available.</summary>
+    private static void LeaveOnly(EntityFixture fixture, int count, params long[] remaining)
+    {
+        fixture.SendMany(count);
+        var holder = fixture.AddConsumer(new RecordingDeliverySink(), credit: (uint)count, ReceiveMode.PeekLock);
+        holder.Close();
+        foreach (var number in DeliveryExtensions.Range(1, count).Except(remaining))
+        {
+            fixture.Entity.TryUnlock(number);
+        }
+
+        fixture.AddConsumer(new RecordingDeliverySink(), credit: (uint)(count - remaining.Length)).Close();
+        foreach (var number in remaining)
+        {
+            fixture.Entity.TryUnlock(number);
+        }
+    }
+}
