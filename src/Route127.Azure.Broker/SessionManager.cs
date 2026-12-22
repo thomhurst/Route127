@@ -15,11 +15,19 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
     /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas</remarks>
     public const int MaxIdLength = 128;
 
+    /// <summary>The most callers that can wait for a session at the same time. The next one is refused as server busy.</summary>
+    /// <remarks>
+    /// The quota for concurrent receive requests on an entity:
+    /// https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas.
+    /// </remarks>
+    internal const int MaxWaiters = 5000;
+
     // The longest time that a timer accepts, about 49 days.
     private static readonly TimeSpan MaxTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
     private readonly SessionTable _table = new();
     private LinkedItems<SessionWaiter, SessionWaiter.Waiting> _waiters;
+    private int _waiterCount;
 
     /// <summary>The number of session records in memory, for tests.</summary>
     internal int Count
@@ -55,8 +63,16 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
 
             if (error.Code == BrokerErrorCode.Timeout && timeout > TimeSpan.Zero)
             {
-                waiter = new SessionWaiter();
-                _waiters.AddLast(waiter);
+                if (_waiterCount < MaxWaiters)
+                {
+                    waiter = new SessionWaiter();
+                    _waiters.AddLast(waiter);
+                    _waiterCount++;
+                }
+                else
+                {
+                    error = new BrokerError(BrokerErrorCode.ServerBusy, $"{MaxWaiters} callers already wait for a session.");
+                }
             }
         }
 
@@ -368,8 +384,7 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
     {
         while (_waiters.First is { } waiter)
         {
-            _waiters.Remove(waiter);
-            waiter.SetResult(new BrokerResult<ISessionLock>(reason, null));
+            Complete(waiter, new BrokerResult<ISessionLock>(reason, null));
         }
     }
 
@@ -450,8 +465,7 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
     {
         if (_waiters.First is { } waiter)
         {
-            _waiters.Remove(waiter);
-            waiter.SetResult(new BrokerResult<ISessionLock>(default, Lock(session, now)));
+            Complete(waiter, new BrokerResult<ISessionLock>(default, Lock(session, now)));
         }
         else
         {
@@ -509,6 +523,14 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
         }
     }
 
+    /// <summary>Ends the wait of a caller with a result. Called under the lock.</summary>
+    private void Complete(SessionWaiter waiter, BrokerResult<ISessionLock> result)
+    {
+        _waiters.Remove(waiter);
+        _waiterCount--;
+        waiter.SetResult(result);
+    }
+
     private async ValueTask<BrokerResult<ISessionLock>> WaitAsync(SessionWaiter waiter, TimeSpan timeout, CancellationToken ct)
     {
         BrokerResult<ISessionLock> result;
@@ -537,8 +559,7 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
         {
             if (waiter.IsWaiting)
             {
-                _waiters.Remove(waiter);
-                waiter.SetResult(new BrokerResult<ISessionLock>(new BrokerError(BrokerErrorCode.Timeout), null));
+                Complete(waiter, new BrokerResult<ISessionLock>(new BrokerError(BrokerErrorCode.Timeout), null));
             }
         }
     }

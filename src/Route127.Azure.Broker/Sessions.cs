@@ -15,6 +15,7 @@ public interface ISessionManager
     /// <remarks>
     /// Called on any thread and never blocks it. Only a call for the next available session waits. The wait holds no lock
     /// and can end on any thread. Cancellation removes the caller, and a session never stays locked by a cancelled call.
+    /// The number of callers that wait is limited. Above it, the result is <see cref="BrokerErrorCode.ServerBusy"/> at once.
     /// </remarks>
     /// <param name="sessionId">The session, or null for the next available one.</param>
     /// <param name="timeout">

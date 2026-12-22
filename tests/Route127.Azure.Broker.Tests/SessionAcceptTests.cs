@@ -198,6 +198,68 @@ public class SessionAcceptTests
         await Assert.That(fixture.TryAccept(null).IsSuccess).IsTrue();
     }
 
+    // https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas: 5,000 concurrent receive requests on an
+    // entity, and "Subsequent receive requests are rejected with a server busy error".
+    [Test]
+    public async Task Number_of_waiting_callers_is_limited_and_every_end_of_a_wait_makes_room()
+    {
+        var fixture = new SessionFixture();
+        using var source = new CancellationTokenSource();
+        var cancelled = fixture.StartAccept(source.Token);
+        var served = fixture.StartAccept();
+        for (var i = 2; i < SessionManager.MaxWaiters; i++)
+        {
+            _ = fixture.StartAccept();
+        }
+
+        await AssertFull();
+        await Assert.That(fixture.TryAccept("named").IsSuccess).IsTrue();
+        await Assert.That(fixture.TryAccept(null).Error.Code).IsEqualTo(BrokerErrorCode.Timeout);
+
+        await source.CancelAsync();
+        await Assert.That(async () => await cancelled).Throws<OperationCanceledException>();
+        await AssertRoomForOne();
+
+        fixture.Send();
+        await Assert.That((await served).IsSuccess).IsTrue();
+        await AssertRoomForOne();
+
+        fixture.ConnectionClock.Advance(SessionFixture.Wait);
+        await AssertRoomForAll();
+
+        fixture.Update(queue => queue with { Status = "ReceiveDisabled" });
+        fixture.Update(queue => queue with { Status = "Active" });
+        await AssertRoomForAll();
+
+        async Task AssertFull()
+        {
+            var timers = fixture.ConnectionTimers.Created.Count;
+            var refused = fixture.StartAccept();
+            await Assert.That(refused.IsCompleted).IsTrue();
+            await Assert.That((await refused).Error.Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+            await Assert.That(fixture.ConnectionTimers.Created.Count).IsEqualTo(timers);
+        }
+
+        async Task AssertRoomForOne()
+        {
+            await Assert.That(fixture.StartAccept().IsCompleted).IsFalse();
+            await AssertFull();
+        }
+
+        async Task AssertRoomForAll()
+        {
+            for (var i = 0; i < SessionManager.MaxWaiters; i++)
+            {
+                if (fixture.StartAccept().IsCompleted)
+                {
+                    Assert.Fail($"Only {i} callers could wait.");
+                }
+            }
+
+            await AssertFull();
+        }
+    }
+
     [Test]
     public async Task Deletion_and_disabling_end_every_wait()
     {
