@@ -196,7 +196,11 @@ internal static class FootprintRun
         return results;
     }
 
-    private static IEnumerable<Metric> Summarise(string name, List<double> milliseconds, int minimumRuns)
+    /// <summary>
+    /// Gives null when there is no usable time, which happens when the probe discarded every start, and says so in the
+    /// note.
+    /// </summary>
+    internal static IEnumerable<Metric> Summarise(string name, List<double> milliseconds, int minimumRuns)
     {
         var note = milliseconds.Count < minimumRuns ? $"From {milliseconds.Count} runs. A usable result needs at least {minimumRuns}." : null;
         yield return new Metric($"{name}-p50", "ms", milliseconds.Count == 0 ? null : Percentiles.NearestRank(milliseconds, 50), Better.Lower, note);

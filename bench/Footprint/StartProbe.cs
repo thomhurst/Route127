@@ -122,9 +122,9 @@ internal static class StartProbe
         {
             return File.ReadAllText($"{directory}/cmdline").Split('\0')[0];
         }
-        catch (IOException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // The process ended between the listing and the read.
+            // The process ended between the listing and the read, or it belongs to another user.
             return null;
         }
     }

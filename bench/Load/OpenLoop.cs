@@ -61,6 +61,8 @@ internal sealed class OpenLoop(TimeProvider time, int slots, Func<CancellationTo
                 running.Add(SendOneAsync(intended));
                 if (running.Count >= slots * 2)
                 {
+                    // A failed operation stays, so that its error is thrown at the end. The caller must cancel stop when an
+                    // operation fails, or the failed ones would add up.
                     running.RemoveAll(task => task.IsCompletedSuccessfully);
                 }
             }
