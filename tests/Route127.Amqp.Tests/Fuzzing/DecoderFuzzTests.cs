@@ -20,11 +20,11 @@ public class DecoderFuzzTests
         await Assert.That(goAmqp.Length).IsEqualTo(215);
 
         var target = new DecoderTarget();
-        await new FuzzRunner(target.Run).RunWithSettingsAsync([.. goAmqp, .. FuzzInputs.Values()], Seed, Mutations);
+        var mutations = await new FuzzRunner(target.Run).RunWithSettingsAsync([.. goAmqp, .. FuzzInputs.Values()], Seed, Mutations);
 
         // Without this, values that the library cannot write could hide that nothing is compared.
         Console.WriteLine($"{target.RepeatedValues} values were compared and {target.SkippedValues} were skipped.");
-        await Assert.That(target.RepeatedValues).IsGreaterThan(1_000);
+        await Assert.That(target.RepeatedValues).IsGreaterThan(mutations / 20);
         await Assert.That(target.SkippedValues).IsLessThan(target.RepeatedValues / 2);
     }
 
@@ -32,16 +32,18 @@ public class DecoderFuzzTests
     public async Task Performatives_and_other_composite_types()
     {
         var target = new DecoderTarget();
-        await new FuzzRunner(target.Run).RunWithSettingsAsync([.. FuzzInputs.Composites()], Seed, Mutations);
+        var mutations = await new FuzzRunner(target.Run).RunWithSettingsAsync([.. FuzzInputs.Composites()], Seed, Mutations);
 
         foreach (var (symbol, count) in target.Composites)
         {
             Console.WriteLine($"{symbol} was compared {count} times.");
         }
 
+        // The input of each type counts once, so this needs mutations that are still valid. The rarest types have only 5 to 20
+        // of them in 20,000, depending on the seed.
         foreach (var testCase in PerformativeTests.Cases().Select(create => create()))
         {
-            await Assert.That(target.Composites.GetValueOrDefault(testCase.Symbol)).IsGreaterThan(10).Because(testCase.Symbol);
+            await Assert.That(target.Composites.GetValueOrDefault(testCase.Symbol)).IsGreaterThan(mutations / 20_000).Because(testCase.Symbol);
         }
     }
 
@@ -49,9 +51,9 @@ public class DecoderFuzzTests
     public async Task Messages()
     {
         var target = new DecoderTarget();
-        await new FuzzRunner(target.Run).RunWithSettingsAsync([.. FuzzInputs.Messages()], Seed, Mutations);
+        var mutations = await new FuzzRunner(target.Run).RunWithSettingsAsync([.. FuzzInputs.Messages()], Seed, Mutations);
 
         Console.WriteLine($"{target.Messages} messages had valid sections.");
-        await Assert.That(target.Messages).IsGreaterThan(1_000);
+        await Assert.That(target.Messages).IsGreaterThan(mutations / 20);
     }
 }

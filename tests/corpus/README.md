@@ -9,7 +9,7 @@ Inputs for the fuzz tests. Each file is one input, as raw bytes. A test project 
 | `sdk` | A recorded conversation of each SDK. See its [README](sdk/README.md) | `tests/Route127.Amqp.ProtocolTests` |
 | `regressions/connection` | Conversations that once failed. The directory does not exist until there is one | `tests/Route127.Amqp.ProtocolTests` |
 
-The mutation runner is in `tests/Shared/Fuzzing`. A pull request runs every input and 20,000 mutations for each test, with a fixed seed. `.github/workflows/fuzz.yml` runs each test for 15 minutes every night, with a random seed.
+The mutation runner is in `tests/Shared/Fuzzing`. A pull request runs every input and 20,000 mutations for each test, with a fixed seed. `.github/workflows/fuzz.yml` runs each test for 15 minutes every night, with a random seed. A failure of the nightly run opens an issue, or adds a comment to the open one.
 
 ## When a test fails
 

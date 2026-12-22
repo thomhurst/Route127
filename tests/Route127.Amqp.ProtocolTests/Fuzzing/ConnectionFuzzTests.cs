@@ -28,14 +28,14 @@ public class ConnectionFuzzTests
     public async Task Conversations_of_clients()
     {
         var target = new ConnectionTarget();
-        await CreateRunner(target).RunWithSettingsAsync(
+        var mutations = await CreateRunner(target).RunWithSettingsAsync(
             [.. Corpus.Load("sdk/"), .. Corpus.Load("regressions/connection/"), .. Conversations.All()], Seed, Mutations);
 
         // Without this, a target that refuses every input at its start would also pass.
         Console.WriteLine($"{target.Links} links, {target.Messages} messages and {target.Outcomes} outcomes.");
-        await Assert.That(target.Links).IsGreaterThan(Mutations / 2);
-        await Assert.That(target.Messages).IsGreaterThan(Mutations / 10);
-        await Assert.That(target.Outcomes).IsGreaterThan(Mutations / 100);
+        await Assert.That(target.Links).IsGreaterThan(mutations / 2);
+        await Assert.That(target.Messages).IsGreaterThan(mutations / 10);
+        await Assert.That(target.Outcomes).IsGreaterThan(mutations / 100);
     }
 
     [Test]
@@ -91,7 +91,7 @@ public class ConnectionFuzzTests
             hash.AppendData(SHA256.HashData(ConversationMutator.Mutate(inputs, Seed, number)));
         }
 
-        await Assert.That(Convert.ToHexStringLower(hash.GetHashAndReset())).IsEqualTo("4e1a3f9e612021297093126a93b86480c72291abd5a858f83129937db87fd0b9");
+        await Assert.That(Convert.ToHexStringLower(hash.GetHashAndReset())).IsEqualTo("a3e63452b3d488d1110bf61f3782612b4552d1260b5a8466fdf3ae220465a473");
     }
 
     private static FuzzRunner CreateRunner(ConnectionTarget target) =>

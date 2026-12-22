@@ -10,7 +10,7 @@ on:
         description: Seed, to repeat a run. Empty for a random one
         default: ''
       seconds:
-        description: Seconds for each test
+        description: Seconds for each test, at most 1500
         default: '900'
 
 permissions:
@@ -21,13 +21,45 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
 jobs:
+  settings:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      seed: ${{ steps.settings.outputs.seed }}
+      seconds: ${{ steps.settings.outputs.seconds }}
+    steps:
+      # The seed is printed before the run, because an input that ends the process leaves no report.
+      - name: Check the inputs and choose the seed
+        id: settings
+        env:
+          INPUT_SEED: ${{ inputs.seed }}
+          INPUT_SECONDS: ${{ inputs.seconds || '900' }}
+        run: |
+          seed="${INPUT_SEED:-$(od -An -N8 -tu8 /dev/urandom | tr -d ' ')}"
+          # Both have 20 digits when they are compared, so the order of the text is that of the numbers.
+          # shellcheck disable=SC2071
+          if [[ ! "$seed" =~ ^(0|[1-9][0-9]{0,19})$ ]] || [[ ${#seed} -eq 20 && "$seed" > 18446744073709551615 ]]; then
+            echo "::error::The seed must be an unsigned 64-bit integer."
+            exit 1
+          fi
+          # The connection job runs two tests one after the other, within its limit of 60 minutes.
+          if [[ ! "$INPUT_SECONDS" =~ ^[1-9][0-9]{0,3}$ ]] || (( INPUT_SECONDS > 1500 )); then
+            echo "::error::The seconds must be a number from 1 to 1500."
+            exit 1
+          fi
+          echo "Seed: $seed" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "seed=$seed" >> "$GITHUB_OUTPUT"
+          echo "seconds=$INPUT_SECONDS" >> "$GITHUB_OUTPUT"
+
   fuzz:
+    needs: settings
     name: fuzz (${{ matrix.target }})
     strategy:
       # A defect in one target says nothing about the other.
       fail-fast: false
       matrix:
         include:
+          # Its three fuzz tests run at the same time.
           - target: decoder
             project: tests/Route127.Amqp.Tests
             tests: DecoderFuzzTests
@@ -40,8 +72,8 @@ jobs:
     env:
       PROJECT: ${{ matrix.project }}
       TESTS: ${{ matrix.tests }}
-      INPUT_SEED: ${{ inputs.seed }}
-      ROUTE127_FUZZ_SECONDS: ${{ inputs.seconds || '900' }}
+      ROUTE127_FUZZ_SEED: ${{ needs.settings.outputs.seed }}
+      ROUTE127_FUZZ_SECONDS: ${{ needs.settings.outputs.seconds }}
       ROUTE127_FUZZ_FAILURES: ${{ github.workspace }}/artifacts/fuzz-failures
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,11 +86,8 @@ jobs:
 
       - run: dotnet build "$PROJECT" -c Release -f net11.0
 
-      # The seed is printed before the run, because an input that ends the process leaves no report.
       - name: Run the fuzz tests
-        run: |
-          export ROUTE127_FUZZ_SEED="${INPUT_SEED:-$(od -An -N8 -tu8 /dev/urandom | tr -d ' ')}"
-          echo "Seed: $ROUTE127_FUZZ_SEED" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: >-
           dotnet run --project "$PROJECT" -c Release -f net11.0 --no-build -- --treenode-filter "/*/*/$TESTS/*" --output Detailed
 
       - name: Upload the inputs that failed
@@ -68,3 +97,39 @@ jobs:
           name: fuzz-failures-${{ matrix.target }}
           path: artifacts/fuzz-failures
           if-no-files-found: ignore
+
+  # Nobody watches a scheduled run, so a failure becomes an issue. Later failures are added to it while it is open.
+  report:
+    needs: [settings, fuzz]
+    # A job that reaches its time limit counts as cancelled, which failure() does not include.
+    if: always() && github.event_name == 'schedule' && needs.fuzz.result != 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SEED: ${{ needs.settings.outputs.seed }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      TITLE: The nightly fuzz run failed
+    steps:
+      - name: Open an issue or add to the open one
+        # The backticks are Markdown.
+        run: |
+          # shellcheck disable=SC2016
+          {
+            echo "The nightly fuzz run failed: $RUN_URL"
+            echo
+            echo "- Seed: \`${SEED:-unknown}\`"
+            echo '- Inputs that failed: the artifacts `fuzz-failures-decoder` and `fuzz-failures-connection` of the run, if a test saved one'
+            echo
+            echo 'See `tests/corpus/README.md` for how to repeat the run and keep the input.'
+          } > body.md
+          number=$(gh issue list --state open --author 'app/github-actions' --limit 100 --json number,title \
+            --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')
+          if [[ -n "$number" ]]; then
+            gh issue comment "$number" --body-file body.md
+          else
+            gh issue create --title "$TITLE" --label bug --label area:amqp --body-file body.md
+          fi

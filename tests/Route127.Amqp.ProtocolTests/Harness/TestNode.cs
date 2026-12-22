@@ -39,8 +39,8 @@ internal sealed class TestNode : ILinkEndpointResolver
     /// <summary>The number of links that clients have attached.</summary>
     public int AttachCount => Volatile.Read(ref _attachCount);
 
-    /// <summary>The number of messages that were given to clients.</summary>
-    public int Sent => Volatile.Read(ref _sent);
+    /// <summary>The number of messages that were given to clients, with the responses.</summary>
+    public int Sent => Volatile.Read(ref _sent) + (_requestNode.IsValueCreated ? _requestNode.Value.Sent : 0);
 
     /// <summary>The data of the accepted messages as text, in their order.</summary>
     public string Texts => string.Join(' ', Messages.Select(message => Encoding.UTF8.GetString(message.Payload.AsSpan(8))));

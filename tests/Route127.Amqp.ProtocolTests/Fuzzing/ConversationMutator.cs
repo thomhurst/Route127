@@ -152,6 +152,12 @@ internal static class ConversationMutator
                 continue;
             }
 
+            // The size of a short list has one byte. A longer list would need another encoding.
+            if (width == 1 && part[list + 1] + 5 - length > byte.MaxValue)
+            {
+                continue;
+            }
+
             var value = new byte[5];
             value[0] = 0x70;
             BinaryPrimitives.WriteUInt32BigEndian(value.AsSpan(1), unchecked((uint)Mutator.NextInteger(random)));
@@ -160,7 +166,7 @@ internal static class ConversationMutator
             var size = frame.AsSpan(list + 1, width);
             if (width == 1)
             {
-                size[0] = unchecked((byte)(size[0] + value.Length - length));
+                size[0] = (byte)(size[0] + value.Length - length);
             }
             else
             {
