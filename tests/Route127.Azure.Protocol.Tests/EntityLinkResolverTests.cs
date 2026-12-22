@@ -29,6 +29,7 @@ public class EntityLinkResolverTests
     [Arguments("a/b/c", "/a/b/c")]
     [Arguments("a/b/c", "amqps://localhost/a/b/c")]
     [Arguments("a%2Fb", "/a%252Fb")]
+    [Arguments("a%zz", "/a%zz")]
     public async Task A_name_can_have_slashes_and_is_decoded_once(string name, string address)
     {
         var queue = _fixture.Broker.Add(new FakeMessageEntity(name));
@@ -57,6 +58,14 @@ public class EntityLinkResolverTests
 
         await Assert.That(refusal?.Condition).IsEqualTo("amqp:not-found");
         await Assert.That(refusal?.Description).StartsWith("The messaging entity 'sb://localhost/missing' could not be found.");
+    }
+
+    [Test]
+    public async Task A_sender_to_an_entity_that_was_deleted_after_it_was_found_is_refused()
+    {
+        _fixture.Broker.Namespace.DeleteQueue("orders");
+
+        await Assert.That(_fixture.GetRefusal(LinkDirection.Incoming, "orders")?.Condition).IsEqualTo("amqp:not-found");
     }
 
     [Test]

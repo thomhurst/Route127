@@ -71,6 +71,8 @@ public class DisconnectTests
             // A send that failed may have arrived. Sending it again can only add a copy.
             while (!await TryAsync(() => sender.SendMessageAsync(new ServiceBusMessage(body), cancellationToken)))
             {
+                // TryAsync also hides the cancellation of the test.
+                cancellationToken.ThrowIfCancellationRequested();
             }
         }
     }

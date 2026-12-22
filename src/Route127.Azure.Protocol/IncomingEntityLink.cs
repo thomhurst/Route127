@@ -11,8 +11,8 @@ internal sealed partial class IncomingEntityLink(
 {
     /// <inheritdoc/>
     /// <remarks>
-    /// The answer is always accepted or rejected with an error. .NET handles nothing else, and Go takes every other outcome for
-    /// success.
+    /// The answer to a message that is not settled is always accepted or rejected with an error. .NET handles nothing else, and
+    /// Go takes every other outcome for success.
     /// https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/AmqpSender.cs#L320-L330
     /// </remarks>
     public void OnMessage(in IncomingDelivery delivery)
@@ -28,10 +28,14 @@ internal sealed partial class IncomingEntityLink(
         }
 
         LogRefused(logger, connectionId, entity.Path, error.Condition, error.Description);
-        if (!delivery.Settled)
+        if (delivery.Settled)
         {
-            link.Settle(delivery.DeliveryId, new DeliveryOutcome { Kind = OutcomeKind.Rejected, Error = error });
+            // A settled message has no outcome to carry the error, so the end of the link does.
+            link.Detach(error);
+            return;
         }
+
+        link.Settle(delivery.DeliveryId, new DeliveryOutcome { Kind = OutcomeKind.Rejected, Error = error });
     }
 
     /// <inheritdoc/>

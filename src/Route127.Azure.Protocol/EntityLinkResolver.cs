@@ -16,9 +16,6 @@ internal sealed class EntityLinkResolver(IBroker broker, TimeProvider connection
     /// <summary>How many messages a client can send before it has to wait for more credit. Our own choice.</summary>
     internal const uint SendCredit = 1_000;
 
-    // Only for an entity whose description is gone, because it was deleted after it was found.
-    private const long DefaultMaxMessageSizeInKilobytes = 256;
-
     private static ReadOnlySpan<byte> SessionFilter => "com.microsoft:session-filter"u8;
 
     /// <inheritdoc/>
@@ -50,11 +47,17 @@ internal sealed class EntityLinkResolver(IBroker broker, TimeProvider connection
         var maxMessageSize = entity.Kind == EntityKind.Queue
             ? broker.Namespace.GetQueue(entity.Path)?.MaxMessageSizeInKilobytes
             : broker.Namespace.GetTopic(entity.Path)?.MaxMessageSizeInKilobytes;
+        if (maxMessageSize is not { } kilobytes)
+        {
+            // Every description has a limit, so the entity was deleted after it was found.
+            return Refuse(new BrokerError(BrokerErrorCode.EntityNotFound), entity.Path);
+        }
+
         context.Link.GrantCredit(SendCredit);
         return new LinkAttachResult
         {
             Incoming = new IncomingEntityLink(entity, context.Link, context.Connection.ConnectionId, connectionClock, logger),
-            MaxMessageSize = (ulong)(maxMessageSize ?? DefaultMaxMessageSizeInKilobytes) * 1024,
+            MaxMessageSize = (ulong)kilobytes * 1024,
         };
     }
 

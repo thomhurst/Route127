@@ -66,14 +66,16 @@ public class IncomingEntityLinkTests
     }
 
     [Test]
-    public async Task A_settled_message_gets_no_answer_and_its_failure_is_logged()
+    public async Task A_settled_message_gets_no_answer_and_its_failure_detaches_the_link()
     {
         var sender = _fixture.OpenSender();
 
         sender.Send(Message, settled: true);
+        await Assert.That(sender.Link.IsDetached).IsFalse();
         sender.Send(Message, settled: true, format: BatchFormat);
 
         await Assert.That(sender.Outcomes).IsEmpty();
+        await Assert.That(sender.Link.DetachError?.Condition).IsEqualTo("amqp:not-implemented");
         await Assert.That(_fixture.Queue.Enqueued.Count).IsEqualTo(1);
         await Assert.That(_fixture.Logger.GetTexts(LogLevel.Debug).Single()).Contains("refused a message for orders with amqp:not-implemented");
     }

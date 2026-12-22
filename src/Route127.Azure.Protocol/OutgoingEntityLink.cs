@@ -131,12 +131,13 @@ internal sealed partial class OutgoingEntityLink(
             return Map(new BrokerError(BrokerErrorCode.NotSupported, "Settling in a transaction is not supported yet."));
         }
 
+        // The byte order of MessageEncoder.WriteDeliveryTag. The engine passes back the tag of TryDeliver, never one from the client.
+        var lockToken = new Guid(deliveryTag);
         try
         {
             if (DispositionMapper.TryMap(outcome, out var settlement, out var error))
             {
-                // The byte order of MessageEncoder.WriteDeliveryTag.
-                error = entity.Settle(new Guid(deliveryTag), settlement);
+                error = entity.Settle(lockToken, settlement);
             }
 
             return error.IsSuccess ? null : Map(error);
