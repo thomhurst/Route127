@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <LibraryUnderTestName>Route127.Amqp.Server</LibraryUnderTestName>
+  </PropertyGroup>
+
+  <!-- Only public members of the engine are visible here, so the tests see what a client sees. -->
+  <ItemGroup>
+    <ProjectReference Include="../../src/Route127.Amqp/Route127.Amqp.csproj" />
+    <ProjectReference Include="../../src/Route127.Amqp.Server/Route127.Amqp.Server.csproj" />
+    <ProjectReference Include="../Route127.Testing/Route127.Testing.csproj" />
+  </ItemGroup>
+
+</Project>

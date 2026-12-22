@@ -80,6 +80,6 @@ public static Topology ForwardingQueue { get; } = new()
 2. Each test has a comment with a permalink to the SDK source, SDK test or documentation that supports its expected result. Adapted code also has the header and entry that [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) describes.
 3. If no source settles the behaviour, the test asserts the provisional behaviour from the issue, has `[Category("Unconfirmed")]`, and has a row in [docs/compatibility.md](../docs/compatibility.md).
 4. The tests pass against the container image, not against `dotnet run`.
-5. New performatives and management operations also have raw protocol tests in the project that [#40](https://github.com/thomhurst/Route127/issues/40) adds.
+5. New performatives and management operations also have raw protocol tests in [Route127.Amqp.ProtocolTests](Route127.Amqp.ProtocolTests/README.md).
 
 A test is merged together with the feature that makes it pass, so there are no attributes for missing features or known failures.

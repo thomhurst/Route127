@@ -20,6 +20,7 @@
     <Project Path="tests/Route127.Testing.Tests/Route127.Testing.Tests.csproj" />
     <Project Path="tests/Route127.Amqp.Tests/Route127.Amqp.Tests.csproj" />
     <Project Path="tests/Route127.Amqp.Server.Tests/Route127.Amqp.Server.Tests.csproj" />
+    <Project Path="tests/Route127.Amqp.ProtocolTests/Route127.Amqp.ProtocolTests.csproj" />
     <Project Path="tests/Route127.Azure.Tests/Route127.Azure.Tests.csproj" />
     <Project Path="tests/Route127.Azure.Admin.Tests/Route127.Azure.Admin.Tests.csproj" />
     <Project Path="tests/Route127.Azure.Broker.Tests/Route127.Azure.Broker.Tests.csproj" />
