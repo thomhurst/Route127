@@ -174,11 +174,16 @@ internal sealed class SessionTable
     }
 
     /// <summary>
-    /// Finds the first message of a session whose number is not below a given one. Reading page after page does not start from the
-    /// beginning each time, as long as the last message of the page before is still there.
+    /// Finds the first message of a session whose number is not below a given one. A number that exists is found directly. Reading
+    /// page after page does not start from the beginning each time, as long as the last message of the page before is still there.
     /// </summary>
     public SessionMessage? FindMessage(Session session, long fromNumber)
     {
+        if (_messages.TryGetValue(fromNumber, out var exact) && ReferenceEquals(exact.Session, session))
+        {
+            return exact;
+        }
+
         if (_messages.TryGetValue(fromNumber - 1, out var before) && ReferenceEquals(before.Session, session))
         {
             return before.Next;

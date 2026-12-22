@@ -17,6 +17,7 @@ internal static class MessageEntryWriter
     private const int LockTokenLength = 12 + 17;
 
     /// <summary>Returns a size that is enough for the entry of a message, with or without a lock.</summary>
+    /// <remarks>It always counts the lock token, so it is a little too large for a message without a lock.</remarks>
     public static long GetMaxLength(in OutgoingDelivery message) =>
         (long)MaxOverhead + LockTokenLength + MessageEncoder.GetMaxPrefixLength(in message) + MessageEncoder.GetPayload(in message).Length;
 

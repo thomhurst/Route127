@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Globalization;
 using Route127.Amqp;
 using Route127.Azure.Broker;
@@ -34,30 +33,23 @@ internal sealed class ReceiveBySequenceNumberOperation : IManagementOperation
             return error;
         }
 
-        error = CheckReplySize(request.Entity, sequenceNumbers);
+        error = CheckReplySize(request.Entity, sequenceNumbers, sessionId);
         if (!error.IsSuccess)
         {
             return error;
         }
 
-        var buffer = ArrayPool<OutgoingDelivery>.Shared.Rent(sequenceNumbers.Length);
-        try
+        // The reply is encoded later, so it needs an array of its own. A receive that succeeds fills it.
+        var messages = new OutgoingDelivery[sequenceNumbers.Length];
+        var result = request.Entity.ReceiveBySequenceNumber(sequenceNumbers, mode, sessionId, messages);
+        if (!result.IsSuccess)
         {
-            var result = request.Entity.ReceiveBySequenceNumber(
-                sequenceNumbers, mode, sessionId, buffer.AsSpan(0, sequenceNumbers.Length));
-            if (!result.IsSuccess)
-            {
-                return result.Error;
-            }
+            return result.Error;
+        }
 
-            // The messages are immutable, so they can be encoded later, without the entity lock.
-            var messages = buffer.AsSpan(0, result.Value).ToArray();
-            return ManagementResult.Ok((ref writer) => WriteMessages(ref writer, messages));
-        }
-        finally
-        {
-            ArrayPool<OutgoingDelivery>.Shared.Return(buffer, clearArray: true);
-        }
+        // The messages are immutable, so no entity lock is needed to encode them.
+        var count = result.Value;
+        return ManagementResult.Ok((ref writer) => WriteMessages(ref writer, messages.AsSpan(0, count)));
     }
 
     private static bool TryReadMode(in ManagementBody body, out ReceiveMode mode, out BrokerError error)
@@ -87,10 +79,11 @@ internal sealed class ReceiveBySequenceNumberOperation : IManagementOperation
     /// locked and then left out of the reply would be lost to the client.
     /// </summary>
     /// <remarks>
-    /// A number without a message counts as nothing: the receive refuses it. A message can only grow between this check and the
-    /// receive when another client changes its properties. The reply then exceeds the limit by that growth.
+    /// The check ends at the first number without a message in the session, because the receive then refuses the whole request. A
+    /// message can only grow between this check and the receive when another client changes its properties. The reply then exceeds
+    /// the limit by that growth. Each number takes the entity lock for a short time, so other clients can use the entity in between.
     /// </remarks>
-    private static BrokerError CheckReplySize(IMessageEntity entity, long[] sequenceNumbers)
+    private static BrokerError CheckReplySize(IMessageEntity entity, long[] sequenceNumbers, string? sessionId)
     {
         if (sequenceNumbers.Length == 1)
         {
@@ -101,7 +94,7 @@ internal sealed class ReceiveBySequenceNumberOperation : IManagementOperation
         var found = default(OutgoingDelivery);
         foreach (var sequenceNumber in sequenceNumbers)
         {
-            var result = entity.Peek(sequenceNumber, sessionId: null, new Span<OutgoingDelivery>(ref found));
+            var result = entity.Peek(sequenceNumber, sessionId, new Span<OutgoingDelivery>(ref found));
             if (!result.IsSuccess)
             {
                 return result.Error;
@@ -109,7 +102,7 @@ internal sealed class ReceiveBySequenceNumberOperation : IManagementOperation
 
             if (result.Value == 0 || found.SequenceNumber != sequenceNumber)
             {
-                continue;
+                return default;
             }
 
             size += MessageEntryWriter.GetMaxLength(in found);
@@ -126,13 +119,13 @@ internal sealed class ReceiveBySequenceNumberOperation : IManagementOperation
         return default;
     }
 
-    private static void WriteMessages(ref AmqpWriter writer, OutgoingDelivery[] messages)
+    private static void WriteMessages(ref AmqpWriter writer, ReadOnlySpan<OutgoingDelivery> messages)
     {
         Span<byte> prefixBuffer = stackalloc byte[MessageEntryWriter.PrefixBufferSize];
         var map = writer.BeginMap();
         writer.WriteString("messages"u8);
         var list = writer.BeginList();
-        foreach (ref readonly var message in messages.AsSpan())
+        foreach (ref readonly var message in messages)
         {
             MessageEntryWriter.TryWrite(ref writer, in message, omitBody: false, long.MaxValue, prefixBuffer);
         }

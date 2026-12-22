@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using Route127.Amqp;
 using Route127.Amqp.Tests;
 using Route127.Azure.Broker;
@@ -177,6 +178,44 @@ public class SequenceNumberOperationTests
 
         await Assert.That(response.Properties).IsEqualTo(Ok);
         await Assert.That(_fixture.Entity.Receives.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Sizes_are_read_in_the_session_up_to_the_first_missing_number()
+    {
+        _fixture.Entity.StoredMessages = [CreateDelivery(1, Wire.Bytes(Data)), CreateDelivery(3, Wire.Bytes(Data))];
+
+        _fixture.Send(
+            Receive, ("sequence-numbers", Numbers(1, 2, 3)), ("receiver-settle-mode", PeekLockMode), ("session-id", Text("s")));
+
+        await Assert.That(_fixture.Entity.Peeks.SequenceEqual([new RecordedPeek(1, "s", 1), new RecordedPeek(2, "s", 1)])).IsTrue();
+        await Assert.That(_fixture.Entity.Receives.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Messages_of_another_session_do_not_count_for_the_size()
+    {
+        var clocks = new BrokerClocks(new FakeTimeProvider(), new FakeTimeProvider());
+        var broker = new Broker.Broker(clocks, new MessageRewriter(), maxMessageSizeInKilobytes: 1024);
+        await Assert.That(broker.Namespace.CreateQueue(new QueueDescription("orders") { RequiresSession = true }).IsSuccess).IsTrue();
+        broker.TryGetEntity("orders", out var entity);
+        const int BodySize = 1000 * 1024;
+        var message = Decode(CreateBody(BodySize)).Message;
+        var numbers = new long[(ReceiveBySequenceNumberOperation.MaxReplySize / BodySize) + 1];
+        for (var i = 0; i < numbers.Length; i++)
+        {
+            var sent = entity!.Enqueue(message, new SendOptions { SessionId = "large" });
+            await Assert.That(sent.Error.IsSuccess).IsTrue();
+            numbers[i] = sent.SequenceNumber;
+        }
+
+        var fixture = new ManagementFixture(broker, "orders");
+        TestResponse Request(string session) => fixture.Send(
+            Receive, ("sequence-numbers", Numbers(numbers)), ("receiver-settle-mode", PeekLockMode), ("session-id", Text(session)));
+
+        // The broker refuses the other session, because nobody holds its lock.
+        await AssertFailure(Request("other"), 410, "com.microsoft:session-lock-lost", "session");
+        await AssertFailure(Request("large"), 403, "amqp:link:message-size-exceeded", "at most");
     }
 
     public static IEnumerable<(string Operation, string Key, string? Value, string Condition, string Error)> InvalidValues()
