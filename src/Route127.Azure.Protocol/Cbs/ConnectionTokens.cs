@@ -98,7 +98,7 @@ internal sealed partial class ConnectionTokens(string connectionId, TimeProvider
 
     private void RemoveExpired()
     {
-        List<string> expired = [];
+        List<string>? expired = logger.IsEnabled(LogLevel.Debug) ? [] : null;
         lock (_lock)
         {
             var now = clock.GetUtcNow().UtcDateTime;
@@ -107,7 +107,7 @@ internal sealed partial class ConnectionTokens(string connectionId, TimeProvider
             {
                 if (expiry <= now)
                 {
-                    expired.Add(audience);
+                    expired?.Add(audience);
                     _expiries.Remove(audience);
                 }
                 else if (expiry < next)
@@ -123,7 +123,7 @@ internal sealed partial class ConnectionTokens(string connectionId, TimeProvider
             }
         }
 
-        if (logger.IsEnabled(LogLevel.Debug))
+        if (expired is not null)
         {
             foreach (var audience in expired)
             {

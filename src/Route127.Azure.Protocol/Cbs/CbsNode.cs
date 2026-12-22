@@ -28,18 +28,18 @@ internal sealed partial class CbsNode : ILinkNode, IRequestHandler
     // https://github.com/Azure/azure-amqp/blob/a09e9eb5b166245a9fe11e64cb5f3f0d8657d835/src/Cbs/CbsConstants.cs#L23-L80
     private static readonly RequestResponseOptions Options = new("status-code", "status-description", MaxRequestSize);
 
-    private readonly TimeProvider _clock;
     private readonly ILogger _logger;
     private readonly RequestResponseNode _requests;
 
     // Go closes its links after each token, so the tokens belong to the connection and not to a link. There is one
     // ConnectionInfo for each connection, and this table compares by reference and does not keep it alive.
     private readonly ConditionalWeakTable<ConnectionInfo, ConnectionTokens> _tokens = [];
+    private readonly ConditionalWeakTable<ConnectionInfo, ConnectionTokens>.CreateValueCallback _createTokens;
 
     public CbsNode(TimeProvider connectionClock, ILogger logger)
     {
-        _clock = connectionClock;
         _logger = logger;
+        _createTokens = connection => new ConnectionTokens(connection.ConnectionId, connectionClock, logger);
         _requests = new RequestResponseNode(this, Options, logger);
     }
 
@@ -74,8 +74,7 @@ internal sealed partial class CbsNode : ILinkNode, IRequestHandler
     }
 
     /// <summary>Returns the tokens of a connection.</summary>
-    internal ConnectionTokens GetTokens(ConnectionInfo connection) =>
-        _tokens.GetValue(connection, key => new ConnectionTokens(key.ConnectionId, _clock, _logger));
+    internal ConnectionTokens GetTokens(ConnectionInfo connection) => _tokens.GetValue(connection, _createTokens);
 
     /// <summary>Decides whether a token is valid for an audience. Accepts everything: checks can be added here.</summary>
     internal static bool Validate(ReadOnlySpan<byte> token, string audience) => true;
