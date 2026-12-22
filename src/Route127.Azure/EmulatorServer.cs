@@ -80,8 +80,13 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         var loggerFactory = options.LoggerFactory ?? NullLoggerFactory.Instance;
         // First, so that no client can connect before all entities exist.
         var configured = await ConfigLoader.LoadAsync(options, loggerFactory, cancellationToken).ConfigureAwait(false);
-        var amqp = new AmqpConnectionHandler(configured.Broker, TimeProvider.System, loggerFactory);
+        var amqp = new AmqpConnectionHandler(configured.Broker, configured.Clocks.Connection, loggerFactory);
         var readiness = new ReadinessState();
+        var http = new HttpEndpoints(
+            readiness,
+            new ManagementEndpoint(
+                new AdminHandler(configured.Broker.Namespace, configured.NamespaceName, configured.Clocks.Broker),
+                loggerFactory.CreateLogger<ManagementEndpoint>()));
         ListenOptions? amqpListener = null;
         ListenOptions? httpListener = null;
 
@@ -107,7 +112,6 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
             });
         });
 
-        builder.Services.AddRoutingCore();
         // Registered as an instance, so disposing the host does not dispose the caller's factory.
         builder.Services.Replace(ServiceDescriptor.Singleton(loggerFactory));
         builder.Services.Replace(ServiceDescriptor.Singleton<IHostLifetime, EmbeddedHostLifetime>());
@@ -118,7 +122,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
 
         try
         {
-            app.MapGet(HealthEndpoint.Path, (RequestDelegate)(context => HealthEndpoint.WriteAsync(context, readiness)));
+            app.Run(http.HandleAsync);
 
             await app.StartAsync(cancellationToken).ConfigureAwait(false);
 

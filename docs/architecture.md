@@ -79,6 +79,12 @@ One lock per entity was chosen over a mailbox or channel per entity because it w
 - **Sending.** Each flush is one binary message in one WebSocket frame, because the Java client ignores continuation frames. A flush of more than one 4 KB segment is copied together first.
 - **Closing.** Only `DisposeAsync` sends a close message, after the engine has stopped and the last send has ended. It aborts the WebSocket after 2 seconds on the connection clock.
 
+## HTTP
+
+`HttpEndpoints` in `Route127.Azure` chooses who answers a request on the HTTP port: a preflight request of a browser, `/health`, the paths under `/.route127`, or else the management API. It does not use the routing of ASP.NET Core, because the name of an entity can contain `/` and must be read from the raw target.
+
+`ManagementEndpoint` reads the body, up to 1 MB, and passes it to `AdminHandler` in `Route127.Azure.Admin`, which knows nothing about the HTTP server. To add a resource to the management API, implement `IAdminResource` there and add it to the list in `AdminHandler`.
+
 ## Entity links
 
 `ServiceBusLinkResolver` asks its nodes in order, and `EntityLinkResolver` is the last one because it answers every address. A feature with an address or a filter of its own puts an `ILinkNode` before it.

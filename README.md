@@ -11,7 +11,7 @@ Lightweight, in-memory service bus emulators for development and testing.
 The first is **Route127.Azure**, which emulates Azure Service Bus. The aim is for an application using an official Azure Service Bus SDK to work against it by changing only the connection string.
 
 > [!IMPORTANT]
-> **Route127 is at an early stage.** Clients can send messages to queues, one at a time or in a batch, and peek, receive, complete, abandon and dead-letter them, and renew their locks. The other features below do not work yet, and no Docker image or NuGet package has been published. Follow [the tracking issue](https://github.com/thomhurst/Route127/issues/1) for progress.
+> **Route127 is at an early stage.** Clients can send messages to queues, one at a time or in a batch, and peek, receive, complete, abandon and dead-letter them, and renew their locks. `ServiceBusAdministrationClient` can manage queues and topics. The other features below do not work yet, and no Docker image or NuGet package has been published. Follow [the tracking issue](https://github.com/thomhurst/Route127/issues/1) for progress.
 
 ## What it will do
 
@@ -39,7 +39,7 @@ The main compatibility target is the .NET SDK, `Azure.Messaging.ServiceBus`. The
 
 Route127 is not a production message broker. All state is in memory and is lost when it stops.
 
-It also gives no protection. It accepts every shared access key and token, and checks no rights. Do not make its ports available to a network that you do not trust.
+It also gives no protection. It accepts every shared access key and token, and checks no rights. The management API also answers web pages of any origin. Do not make its ports available to a network that you do not trust.
 
 ## Building from source
 
@@ -63,10 +63,12 @@ docker run --rm --name route127 -p 5672:5672 -p 5300:5300 route127-azure:local
 Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 ```
 
+`ServiceBusAdministrationClient` uses the HTTP port, so it needs `Endpoint=sb://localhost:5300;` with the same other parts.
+
 | Port | Use |
 |---|---|
 | 5672 | AMQP without TLS |
-| 5300 | HTTP. Set `EMULATOR_HTTP_PORT` to change it |
+| 5300 | HTTP: the management API and `/health`. Set `EMULATOR_HTTP_PORT` to change it |
 
 #### Configuration
 

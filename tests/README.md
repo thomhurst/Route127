@@ -47,7 +47,7 @@ public sealed class QueueTests(Route127Session broker)
 }
 ```
 
-- Get connection strings, clients and entities only from `Route127Session` and `EntityScope`. The same tests will also run without a container ([#39](https://github.com/thomhurst/Route127/issues/39)).
+- Get connection strings, clients and entities only from `Route127Session` and `EntityScope`. Tests of the management API also create their own entities, and have `[NotInParallel("Administration")]`. The same tests will also run without a container ([#39](https://github.com/thomhurst/Route127/issues/39)).
 - `scope["queue"]` translates the local name of a queue or topic to its name in the broker. Subscriptions and rules keep their local names.
 - A test that needs a container of its own, for example for a restart, a memory limit or environment variables, uses `Route127Container.StartAsync` and has `[Category("Container")]`. No other test uses `Route127Container`.
 - Tests run in parallel and share one broker. Do not change an entity outside your scope, and do not assert on all the entities of the namespace without filtering by the names in your scope.

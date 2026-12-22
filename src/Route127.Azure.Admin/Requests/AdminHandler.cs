@@ -9,6 +9,9 @@ namespace Route127.Azure.Admin;
 /// </remarks>
 public sealed class AdminHandler
 {
+    /// <summary>The most bytes in the body of a request. The caller refuses a larger one with <see cref="RefuseLargeBody"/>.</summary>
+    public const int MaxBodySize = 1024 * 1024;
+
     // The first resource that knows the path answers. Entities come last, because almost every path can be a name.
     private static readonly IAdminResource[] Resources =
     [
@@ -51,22 +54,10 @@ public sealed class AdminHandler
     public AdminHttpResponse Handle(AdminHttpRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var target = AdminTarget.Parse(request.Target);
-        var call = new AdminCall(
-            request,
-            target ?? AdminTarget.Root,
-            new AdminRequest
-            {
-                Scheme = request.Scheme,
-                Host = request.Host,
-                Target = target?.Display ?? "/",
-                NamespaceName = _namespaceName,
-                ApiVersion = target?.ApiVersion ?? AdminApiVersion.V2021_05,
-            },
-            _namespaces, _startedAt, _brokerClock.GetUtcNow(), _createId);
+        var call = CreateCall(request, out var isValid);
         try
         {
-            if (target is not null && !IsReserved(target.Path))
+            if (isValid && !IsReserved(call.Path))
             {
                 foreach (var resource in Resources)
                 {
@@ -83,6 +74,36 @@ public sealed class AdminHandler
         {
             return call.Failed(exception);
         }
+    }
+
+    /// <summary>Returns the answer to a request whose body is larger than <see cref="MaxBodySize"/>.</summary>
+    /// <param name="request">The request, without its body.</param>
+    public AdminHttpResponse RefuseLargeBody(AdminHttpRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        // Not 413, which the SDKs do not know. They report a 400 as an invalid argument.
+        return CreateCall(request, out _).Error(400, $"SubCode=40000. Bad Request. The body is larger than {MaxBodySize} bytes. ");
+    }
+
+    /// <summary>Reads the target of a request. One that is not valid counts as <c>/</c>.</summary>
+    private AdminCall CreateCall(AdminHttpRequest request, out bool isValid)
+    {
+        var target = AdminTarget.Parse(request.Target);
+        isValid = target is not null;
+
+        return new AdminCall(
+            request,
+            target ?? AdminTarget.Root,
+            new AdminRequest
+            {
+                Scheme = request.Scheme,
+                Host = request.Host,
+                Target = target?.Display ?? "/",
+                NamespaceName = _namespaceName,
+                ApiVersion = target?.ApiVersion ?? AdminApiVersion.V2021_05,
+            },
+            _namespaces, _startedAt, _brokerClock.GetUtcNow(), _createId);
     }
 
     /// <summary>Whether a path belongs to the server itself, so that no entity can be managed under it.</summary>
