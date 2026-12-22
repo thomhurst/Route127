@@ -210,7 +210,10 @@ public class ManagementOperationTests
     public async Task Peek_returns_a_list_of_maps_with_complete_messages()
     {
         var properties = ApplicationProperties(("a", "41"));
-        _fixture.Entity.StoredMessages = [CreateDelivery(7, properties, Wire.Bytes(Data), Wire.Bytes(Footer)) with { DeliveryCount = 3 }];
+        _fixture.Entity.StoredMessages =
+        [
+            CreateDelivery(7, properties, Wire.Bytes(Data), Wire.Bytes(Footer)) with { DeliveryCount = 3, State = MessageState.Scheduled },
+        ];
 
         var response = _fixture.Send(Peek, ("from-sequence-number", "55 05"), ("message-count", "54 0a"), ("session-id", Text("s")));
 
@@ -222,7 +225,8 @@ public class ManagementOperationTests
         var annotations = Pairs(layout.MessageAnnotations.Slice(message));
         await Assert.That(header).IsEqualTo(3u);
         await Assert.That(annotations).IsEqualTo(
-            "x-opt-sequence-number=55 07;x-opt-enqueue-sequence-number=55 07;x-opt-enqueued-time=83 00 00 00 00 00 00 01 02");
+            "x-opt-sequence-number=55 07;x-opt-enqueue-sequence-number=55 07;x-opt-enqueued-time=83 00 00 00 00 00 00 01 02;"
+            + "x-opt-message-state=54 02");
         await Assert.That(Wire.Hex(message)).EndsWith(Wire.Hex(Join(properties, Wire.Bytes(Data), Wire.Bytes(Footer))));
     }
 
