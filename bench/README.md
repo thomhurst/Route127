@@ -8,7 +8,6 @@ Tools that measure the speed, start time, memory and size of Route127. They meas
 | `Load` | Throughput, latency and long runs through a real client. Also compares result files |
 | `Footprint` | Binary size, image size, start time and memory |
 | `Common` | The result format, the comparison and the Docker code that the tools share |
-| `SampleServer` | A small stand-in for the server image, for testing the tools. It is not a benchmark target |
 
 You need the .NET SDK from `global.json`. `Load --image` and `Footprint` also need Docker, on Linux or macOS. Run every command from the repository root.
 
@@ -16,11 +15,11 @@ You need the .NET SDK from `global.json`. `Load --image` and `Footprint` also ne
 > Route127 has no server image and no broker yet. Until it does, only `Micro` measures anything real. To try the other tools, build the sample image:
 >
 > ```shell
-> dotnet build bench/SampleServer -c Release
-> docker build -t route127-bench-sample:local bench/SampleServer/bin/Release/net11.0
+> dotnet build tests/Route127.Bench.SampleServer -c Release
+> docker build -t route127-bench-sample:local tests/Route127.Bench.SampleServer/bin/Release/net11.0
 > ```
 >
-> It supports every preset except `sessions`. Use it as `--image route127-bench-sample:local`.
+> It is a small fake that only tests the tools, and is not a benchmark target. It supports every preset except `sessions`. Use it as `--image route127-bench-sample:local`.
 
 ## Micro benchmarks
 
@@ -95,7 +94,7 @@ dotnet run --project bench/Footprint -c Release -- measure --image route127-azur
 | `memory-messages-*` | Holding 100,000 messages of 1 KB |
 | `memory-drained-*` | 30 seconds after the last message is settled |
 
-`-rss` is `VmRSS` of the process. `-cgroup` is `memory.current` of its cgroup. A value that needs a feature the server lacks is `null`, and its note names the reason.
+`-rss` is `VmRSS` of the process. `-cgroup` is `memory.current` of its cgroup. A value that needs a feature the server lacks is `null`, and its note names the reason. Any other error ends the run.
 
 Start time is measured to `/health` because the server does not speak AMQP yet. The parameter `ready` in the result says which was used.
 
@@ -122,7 +121,7 @@ dotnet run --project bench/Load -c Release -- compare results/base results/candi
 
 This works for the results of all tools. It prints the medians, the change and a confidence interval of at least 95%, and says "no clear difference" when the interval includes zero. It needs at least 4 runs of each version. Run the two versions in turns, not one after the other, so that a change in the machine's load affects both.
 
-Only runs with the same tool, scenario, server mode and parameters are compared. A difference in the environment gives a warning.
+Only runs with the same tool, scenario, server mode and parameters are compared. A difference in the environment, or another image name, gives a warning.
 
 ## In CI
 

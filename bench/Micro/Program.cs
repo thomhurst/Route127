@@ -12,7 +12,7 @@ internal static class Program
     /// <summary>Takes the arguments of BenchmarkDotNet, for example <c>--filter '*Histogram*'</c>.</summary>
     internal static async Task<int> Main(string[] arguments)
     {
-        var startedAt = DateTimeOffset.UtcNow;
+        var startedAt = TimeProvider.System.GetUtcNow();
         var environment = (await EnvironmentFacts.ReadHostAsync(CancellationToken.None)).Or(EnvironmentFacts.ReadLocal());
 
         // Every benchmark runs twice, because the container uses Native AOT and the NuGet package uses the normal

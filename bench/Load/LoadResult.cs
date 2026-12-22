@@ -14,7 +14,7 @@ internal static class LoadResult
         Func<ProcessReading?> readServer,
         CancellationToken cancellationToken)
     {
-        var startedAt = DateTimeOffset.UtcNow;
+        var startedAt = TimeProvider.System.GetUtcNow();
         var environment = hostFacts.Or(EnvironmentFacts.ReadLocal());
         var outcome = await new LoadRun(target, options, TimeProvider.System, OpenLoop.WaitPreciselyAsync, readServer).RunAsync(cancellationToken);
 

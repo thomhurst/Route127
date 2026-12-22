@@ -55,6 +55,7 @@ public class ContainerTests
             "memory-messages-rss", "memory-messages-cgroup", "memory-drained-rss", "memory-drained-cgroup",
         ]);
         await Assert.That(result.Metrics.Where(metric => metric.Value is null or <= 0)).IsEmpty();
+        await Assert.That(result.Parameters["entity"]).IsEqualTo("bench-queue");
         await AssertCompleteAsync(result.Environment);
     }
 

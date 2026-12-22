@@ -99,6 +99,18 @@ public class ResultComparerTests
     }
 
     [Test]
+    [Arguments("route127-bench-sample:local", true)]
+    [Arguments("ghcr.io/thomhurst/route127-azure:1.2.0", false)]
+    public async Task Warns_about_another_image_but_not_another_version(string image, bool warns)
+    {
+        var run = CreateRun(1, Better.Higher);
+        var azure = run with { Environment = run.Environment with { Image = "route127-azure:local" } };
+        var other = run with { Environment = run.Environment with { Image = image } };
+
+        await Assert.That(ResultComparer.Compare([azure], [other]).Contains("Different images", StringComparison.Ordinal)).IsEqualTo(warns);
+    }
+
+    [Test]
     public async Task Compares_result_files()
     {
         var runs = ResultComparer.ReadAll(Path.Combine(AppContext.BaseDirectory, "Samples"));

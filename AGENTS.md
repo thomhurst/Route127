@@ -64,7 +64,7 @@ Numeric targets will be set from measurements and tracked in issues. Do not clai
 | Authentication | Accept any SAS key by default |
 | Licence | MIT |
 
-Do not add an AMQP library such as `Microsoft.Azure.Amqp` or AMQPNetLite to the server. The official SDKs, and the AMQP libraries they bring with them, are fine in test projects and in `bench/`.
+Do not add an AMQP library such as `Microsoft.Azure.Amqp` or AMQPNetLite to the server. The official SDKs, and the AMQP libraries they bring with them, are fine in test projects.
 
 ## Build and test
 

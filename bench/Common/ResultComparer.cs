@@ -115,10 +115,14 @@ public static class ResultComparer
 
     private static string ListKeys(IEnumerable<string> keys) => string.Join("\n", keys.Select(key => $"- {key}"));
 
+    /// <summary>Removes the registry, tag and digest, because two versions of one image differ in those.</summary>
+    private static string? ImageNameOf(string? image) => image?.Split('@')[0].Split('/')[^1].Split(':')[0];
+
     private static IEnumerable<string> FindEnvironmentDifferences(BenchResult[] runs)
     {
         (string Name, Func<EnvironmentFacts, string?> Read)[] facts =
         [
+            ("images", facts => ImageNameOf(facts.Image)),
             ("runners", facts => facts.Runner),
             ("CPU models", facts => facts.CpuModel),
             ("CPU counts", facts => facts.CpuCount?.ToString(CultureInfo.InvariantCulture)),

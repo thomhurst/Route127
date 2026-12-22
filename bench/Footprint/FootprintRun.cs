@@ -16,7 +16,7 @@ internal static class FootprintRun
         Action<string> log,
         CancellationToken cancellationToken)
     {
-        var startedAt = DateTimeOffset.UtcNow;
+        var startedAt = TimeProvider.System.GetUtcNow();
         // Without a network, a copy that exists already is good enough.
         await Docker.TryRunAsync(["pull", "--quiet", Docker.ToolImage], cancellationToken);
         var kernel = JsonSerializer.Deserialize(
@@ -54,6 +54,7 @@ internal static class FootprintRun
                 ["connections"] = Format(options.Connections),
                 ["containerRuns"] = Format(options.ContainerRuns),
                 ["drainSettleSeconds"] = Format(options.DrainSettle.TotalSeconds),
+                ["entity"] = options.Queue,
                 ["messageBytes"] = Format(options.MessageBytes),
                 ["messages"] = Format(options.Messages),
                 ["processRuns"] = Format(options.ProcessRuns),

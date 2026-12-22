@@ -25,8 +25,12 @@ internal sealed class FakeServiceBus : ILinkProcessor, IRequestProcessor, IDispo
     private readonly Dictionary<string, FakeEntity[]> _targets;
     private readonly Dictionary<string, FakeEntity> _sources;
 
-    public FakeServiceBus(string address, int port)
+    private readonly Error? _refusal;
+
+    /// <param name="refusal">The error for every link, or null to accept links.</param>
+    public FakeServiceBus(string address, int port, Error? refusal = null)
     {
+        _refusal = refusal;
         var queue = new FakeEntity();
         var subscriptions = Enumerable.Range(0, 10).ToDictionary(index => $"{Topic}/Subscriptions/sub-{index}", _ => new FakeEntity());
         _targets = new(StringComparer.OrdinalIgnoreCase) { [Queue] = [queue], [Topic] = [.. subscriptions.Values] };
@@ -55,6 +59,12 @@ internal sealed class FakeServiceBus : ILinkProcessor, IRequestProcessor, IDispo
 
     void ILinkProcessor.Process(AttachContext context)
     {
+        if (_refusal is not null)
+        {
+            context.Complete(_refusal);
+            return;
+        }
+
         var attach = context.Attach;
         if (context.Link.Role)
         {

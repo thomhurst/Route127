@@ -26,12 +26,14 @@ internal static class MemoryProbe
     /// <summary>The first process of a container has this number in the container's own namespace.</summary>
     private const int ServerProcessId = 1;
 
-    private const string ConnectionString =
-        "Endpoint=sb://127.0.0.1;SharedAccessKeyName=bench;SharedAccessKey=bench;UseDevelopmentEmulator=true";
+    private const string Host = "127.0.0.1";
+    private const int AmqpPort = 5672;
+
+    private static readonly string ConnectionString = AmqpCheck.ConnectionString(Host, AmqpPort);
 
     public static async Task<List<MemoryRow>> RunAsync(MemoryPhase phase, FootprintOptions options, CancellationToken cancellationToken)
     {
-        HealthProbe.WaitUntilReady("127.0.0.1", HealthProbe.DefaultPort, TimeSpan.FromSeconds(30), cancellationToken);
+        HealthProbe.WaitUntilReady(Host, HealthProbe.DefaultPort, TimeSpan.FromSeconds(30), cancellationToken);
 
         var rows = new List<MemoryRow>();
         if (phase == MemoryPhase.Connections)
@@ -40,13 +42,8 @@ internal static class MemoryProbe
         }
 
         string[] amqpRows = phase == MemoryPhase.Connections ? ["memory-connections"] : ["memory-messages", "memory-drained"];
-        try
+        if (await AmqpCheck.FindMissingFeatureAsync(Host, AmqpPort, options.Queue, cancellationToken) is { } note)
         {
-            await CheckAmqpAsync(options, cancellationToken);
-        }
-        catch (Exception exception) when (exception is ServiceBusException or UnauthorizedAccessException or NotSupportedException)
-        {
-            var note = $"Needs AMQP and the queue {options.Queue}: {exception.Message.ReplaceLineEndings(" ")}";
             rows.AddRange(amqpRows.Select(row => new MemoryRow(row, null, null, note)));
             return rows;
         }
@@ -65,21 +62,6 @@ internal static class MemoryProbe
         return new MemoryRow(name, reading.RssBytes, reading.CgroupBytes, null);
     }
 
-    private static async Task CheckAmqpAsync(FootprintOptions options, CancellationToken cancellationToken)
-    {
-        await using var client = new ServiceBusClient(ConnectionString, new ServiceBusClientOptions
-        {
-            RetryOptions = { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(10) },
-        });
-        await OpenLinkAsync(client, options.Queue, cancellationToken);
-    }
-
-    /// <summary>The SDK connects on first use, and asking for a batch is the cheapest use: it opens one link.</summary>
-    private static async Task OpenLinkAsync(ServiceBusClient client, string queue, CancellationToken cancellationToken)
-    {
-        using var batch = await client.CreateSender(queue).CreateMessageBatchAsync(cancellationToken);
-    }
-
     private static async Task<MemoryRow> MeasureConnectionsAsync(FootprintOptions options, CancellationToken cancellationToken)
     {
         // Each client has a connection of its own.
@@ -89,7 +71,7 @@ internal static class MemoryProbe
             await Parallel.ForEachAsync(
                 clients,
                 new ParallelOptions { MaxDegreeOfParallelism = 32, CancellationToken = cancellationToken },
-                async (client, token) => await OpenLinkAsync(client, options.Queue, token));
+                async (client, token) => await AmqpCheck.OpenLinkAsync(client, options.Queue, token));
             return await ReadAsync("memory-connections", options.Settle, cancellationToken);
         }
         finally

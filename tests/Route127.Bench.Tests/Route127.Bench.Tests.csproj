@@ -4,6 +4,7 @@
     <!-- Replaces the library frameworks from Directory.Build.props. -->
     <TargetFrameworks />
     <TargetFramework>net11.0</TargetFramework>
+    <LibraryUnderTestName>Route127.Bench.Load</LibraryUnderTestName>
   </PropertyGroup>
 
   <ItemGroup>
@@ -15,7 +16,7 @@
     <ProjectReference Include="../../bench/Footprint/Route127.Bench.Footprint.csproj" />
     <ProjectReference Include="../../bench/Load/Route127.Bench.Load.csproj" />
     <ProjectReference Include="../../bench/Micro/Route127.Bench.Micro.csproj" />
-    <ProjectReference Include="../../bench/SampleServer/Route127.Bench.SampleServer.csproj" />
+    <ProjectReference Include="../Route127.Bench.SampleServer/Route127.Bench.SampleServer.csproj" />
   </ItemGroup>
 
   <ItemGroup>
