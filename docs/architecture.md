@@ -114,6 +114,8 @@ Only links to the same node count. When several links match a rule, the most rec
 
 `RequestResponseNode` in `Route127.Azure.Protocol` does this for every node that answers requests. It also decodes requests, keeps responses until the link has credit, and cancels slow operations when the response link ends. A new node implements `IRequestHandler` and registers an `ILinkNode` with `ServiceBusLinkResolver`.
 
+`ManagementRequestHandler` is the handler for `$management`. Each operation is a class that implements `IManagementOperation`, with one line in `ManagementOperations`. An operation gets the bytes of the request in a `ref struct`, so the compiler stops it from keeping them after it returns. It answers with a `BrokerError` or a writer for the body, and the handler writes the status and the error conditions.
+
 ## Errors
 
 Expected refusals are values: `BrokerError`, `BrokerResult<T>` or `LinkAttachResult.Refusal`. Exceptions are only for programming errors. `BrokerErrorCode` is the complete list of reasons for which the broker can refuse something. The broker never names an AMQP condition; the protocol layer translates the codes.

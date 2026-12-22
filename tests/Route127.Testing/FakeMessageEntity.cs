@@ -53,7 +53,13 @@ public sealed class FakeMessageEntity(string path, EntityKind kind = EntityKind.
     /// <summary>What <see cref="RenewLock"/> returns.</summary>
     public DateTimeOffset LockedUntil { get; set; }
 
-    /// <summary>What <see cref="Peek"/> and <see cref="ReceiveBySequenceNumber"/> return, up to the size of the destination.</summary>
+    /// <summary>Tokens for which <see cref="Settle"/> and <see cref="RenewLock"/> report a lost lock.</summary>
+    public IReadOnlyCollection<Guid> LostLocks { get; set; } = [];
+
+    /// <summary>
+    /// What <see cref="Peek"/> and <see cref="ReceiveBySequenceNumber"/> return, up to the size of the destination. A peek
+    /// leaves out the messages before its first number.
+    /// </summary>
     public IReadOnlyList<OutgoingDelivery> StoredMessages { get; set; } = [];
 
     /// <summary>What <see cref="DeleteMessages"/> returns, up to its largest number.</summary>
@@ -145,6 +151,11 @@ public sealed class FakeMessageEntity(string path, EntityKind kind = EntityKind.
 
     public BrokerError Settle(Guid lockToken, in Settlement settlement, IBrokerTransaction? transaction = null)
     {
+        if (Error.IsSuccess && LostLocks.Contains(lockToken))
+        {
+            return new BrokerError(BrokerErrorCode.MessageLockLost);
+        }
+
         if (Error.IsSuccess)
         {
             _settlements.Add(new RecordedMessageSettlement(lockToken, settlement, transaction));
@@ -158,6 +169,11 @@ public sealed class FakeMessageEntity(string path, EntityKind kind = EntityKind.
         if (!Error.IsSuccess)
         {
             return new BrokerResult<DateTimeOffset>(Error, default);
+        }
+
+        if (LostLocks.Contains(lockToken))
+        {
+            return new BrokerResult<DateTimeOffset>(new BrokerError(BrokerErrorCode.MessageLockLost), default);
         }
 
         _renewals.Add(lockToken);
@@ -174,7 +190,7 @@ public sealed class FakeMessageEntity(string path, EntityKind kind = EntityKind.
 
         _peeks.Add(new RecordedPeek(fromSequenceNumber, sessionId, destination.Length));
 
-        return new BrokerResult<int>(default, CopyStoredMessages(destination));
+        return new BrokerResult<int>(default, CopyStoredMessages(destination, fromSequenceNumber));
     }
 
     public BrokerResult<int> ReceiveBySequenceNumber(
@@ -188,7 +204,7 @@ public sealed class FakeMessageEntity(string path, EntityKind kind = EntityKind.
 
         _receives.Add(new RecordedReceive(sequenceNumbers.ToArray(), mode, sessionId));
 
-        return new BrokerResult<int>(default, CopyStoredMessages(destination[..sequenceNumbers.Length]));
+        return new BrokerResult<int>(default, CopyStoredMessages(destination[..sequenceNumbers.Length], long.MinValue));
     }
 
     public BrokerResult<int> DeleteMessages(int maxCount, DateTimeOffset enqueuedBefore, string? sessionId)
@@ -203,13 +219,12 @@ public sealed class FakeMessageEntity(string path, EntityKind kind = EntityKind.
         return new BrokerResult<int>(default, Math.Min(maxCount, DeletableMessages));
     }
 
-    private int CopyStoredMessages(Span<OutgoingDelivery> destination)
+    private int CopyStoredMessages(Span<OutgoingDelivery> destination, long fromSequenceNumber)
     {
-        var messages = StoredMessages;
-        var count = Math.Min(messages.Count, destination.Length);
-        for (var i = 0; i < count; i++)
+        var count = 0;
+        foreach (var message in StoredMessages.Where(message => message.SequenceNumber >= fromSequenceNumber).Take(destination.Length))
         {
-            destination[i] = messages[i];
+            destination[count++] = message;
         }
 
         return count;

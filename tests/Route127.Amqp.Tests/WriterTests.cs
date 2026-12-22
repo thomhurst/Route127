@@ -37,6 +37,22 @@ public class WriterTests
     }
 
     [Test]
+    [Arguments(0)]
+    [Arguments(255)]
+    [Arguments(256)]
+    public async Task Reserved_binary_has_the_same_bytes_as_a_written_one(int length)
+    {
+        var content = Enumerable.Range(0, length).Select(i => (byte)i).ToArray();
+        var expected = Wire.Write((ref w) => w.WriteBinary(content));
+
+        await Assert.That(Wire.Write((ref w) => content.CopyTo(w.ReserveBinary(length)))).IsEqualTo(expected);
+
+        var output = new ChunkedOutput(1);
+        WriteTo(output, (ref w) => content.CopyTo(w.ReserveBinary(length)));
+        await Assert.That(Wire.Hex(output.ToArray())).IsEqualTo(expected);
+    }
+
+    [Test]
     public async Task Writes_to_a_pipe()
     {
         var pipe = new Pipe();

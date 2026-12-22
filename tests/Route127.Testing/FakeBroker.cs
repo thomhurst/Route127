@@ -26,5 +26,8 @@ public sealed class FakeBroker : IBroker
         return entity;
     }
 
+    /// <summary>Removes an entity, as if it had been deleted.</summary>
+    public void Remove(string path) => _entities.TryRemove(path, out _);
+
     public bool TryGetEntity(string path, [NotNullWhen(true)] out IMessageEntity? entity) => _entities.TryGetValue(path, out entity);
 }
