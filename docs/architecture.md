@@ -10,7 +10,7 @@ How the parts of Route127.Azure work together, and the rules that every part mus
 | `Route127.Amqp.Server` | The engine: connections, AMQP sessions and links. Knows nothing about Service Bus | `Route127.Amqp` |
 | `Route127.Azure.Broker` | Entities, messages, sessions, transactions and rules. Knows nothing about AMQP | Nothing |
 | `Route127.Azure.Filters` | Compiles and evaluates rules | The broker |
-| `Route127.Azure.Admin` | The HTTP management API | The broker |
+| `Route127.Azure.Admin` | The HTTP management API, and the reader of `Config.json` | The broker |
 | `Route127.Azure.Protocol` | Connects the engine to the broker | AMQP, the engine and the broker |
 | `Route127.Azure` | Puts the parts together. The library that can be embedded | All of the above |
 | `Route127.Azure.Server` | The executable in the container | `Route127.Azure` |
