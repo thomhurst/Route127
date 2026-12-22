@@ -105,6 +105,26 @@ internal static class PropertyValueCodec
         }
     }
 
+    /// <summary>
+    /// Writes a value like <see cref="Write"/>, but keeps a time that has a fraction of a millisecond. A timestamp would cut
+    /// it. Over AMQP, only a date-time offset can carry such a time, so it is written as one.
+    /// </summary>
+    public static void WriteExact(ref AmqpWriter writer, PropertyValue value)
+    {
+        // The largest time has a fraction too, but its timestamp stands for exactly this value.
+        if (value.Kind == PropertyValueKind.DateTime
+            && value.Bits % TimeSpan.TicksPerMillisecond != 0
+            && value.Bits != DateTime.MaxValue.Ticks)
+        {
+            writer.WriteDescriptor(DateTimeOffsetName);
+            writer.WriteInt64(value.Bits);
+        }
+        else
+        {
+            Write(ref writer, value);
+        }
+    }
+
     /// <summary>Returns the text of a field, or null when it is absent.</summary>
     public static string? ToText(AmqpOptionalBytes field) => field.HasValue ? Encoding.UTF8.GetString(field.Value) : null;
 

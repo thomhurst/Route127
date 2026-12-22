@@ -85,7 +85,7 @@ internal static class TestMessage
         return position == message.Bytes.Length;
     }
 
-    private static void WriteMap(ref AmqpWriter writer, (string Key, string Value)[] entries, bool isSymbol)
+    public static void WriteMap(ref AmqpWriter writer, (string Key, string Value)[] entries, bool isSymbol)
     {
         var map = writer.BeginMap();
         foreach (var (key, value) in entries)
