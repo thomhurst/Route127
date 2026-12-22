@@ -295,7 +295,7 @@ public static class EntityValidation
 
         Rune.DecodeFromUtf16(name, out var first, out _);
         var problem = !Rune.IsLetterOrDigit(first) ? "The value supplied must start with a letter or a digit."
-            : name[^1] == '/' ? "The value supplied must not end with '/'."
+            : EntityPath.HasEmptySegment(name) ? "The value supplied must not end with '/' or have two '/' in a row."
             : EntityPath.HasReservedSegment(name) ? "The value supplied must not have 'Subscriptions' or a name that starts with '$' after a '/', because these are reserved."
             : null;
         if (problem is not null)

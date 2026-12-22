@@ -65,7 +65,7 @@ internal readonly ref struct EntityPath
             }
         }
 
-        if (name.IsEmpty || name[0] is '/' or '$' || name[^1] == '/' || HasReservedSegment(name))
+        if (name.IsEmpty || name[0] == '$' || HasEmptySegment(name) || HasReservedSegment(name))
         {
             return false;
         }
@@ -74,6 +74,10 @@ internal readonly ref struct EntityPath
 
         return true;
     }
+
+    /// <summary>Whether a name starts or ends with <c>/</c>, or has two in a row.</summary>
+    public static bool HasEmptySegment(ReadOnlySpan<char> name) =>
+        name.StartsWith('/') || name.EndsWith('/') || name.Contains("//", StringComparison.Ordinal);
 
     /// <summary>
     /// Whether a segment after the first starts with <c>$</c> or is <c>Subscriptions</c>. In a path these name a subqueue, a

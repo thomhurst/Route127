@@ -170,6 +170,10 @@ public class EntityValidationTests
     [Arguments("other/$DeadLetterQueue", false)]
     [Arguments("sb://any.host", false)]
     [Arguments("sb://any.host/other?a", false)]
+    [Arguments("a//b", false)]
+    [Arguments("sb://any.host/a//b", false)]
+    [Arguments("a\nb", false)]
+    [Arguments("sb://any.host/a%0Ab", false)]
     [Arguments("://other", false)]
     public async Task Forwarding_target_is_a_name_or_a_URI(string target, bool isValid)
     {
@@ -191,6 +195,15 @@ public class EntityValidationTests
         AuthorizationRule[] rules = [new("first", "1", "2", ["Send"]), new("second", "1", "2", ["Listen", right])];
 
         await AssertAll(isValid, "AuthorizationRules[1].Rights", BrokerErrorCode.InvalidArgument,
+            Queue with { AuthorizationRules = rules }, Topic with { AuthorizationRules = rules }, null);
+    }
+
+    [Test]
+    public async Task Rights_can_be_empty()
+    {
+        AuthorizationRule[] rules = [new("key", "1", "2", [])];
+
+        await AssertAll(true, "AuthorizationRules[0].Rights", default,
             Queue with { AuthorizationRules = rules }, Topic with { AuthorizationRules = rules }, null);
     }
 
@@ -226,6 +239,8 @@ public class EntityValidationTests
     [Arguments("", BrokerErrorCode.InvalidArgument, BrokerErrorCode.InvalidArgument)]
     [Arguments("/a", BrokerErrorCode.InvalidArgument, BrokerErrorCode.InvalidArgument)]
     [Arguments("a/", BrokerErrorCode.InvalidArgument, BrokerErrorCode.InvalidArgument)]
+    [Arguments("a//b", BrokerErrorCode.InvalidArgument, BrokerErrorCode.InvalidArgument)]
+    [Arguments("a///b", BrokerErrorCode.InvalidArgument, BrokerErrorCode.InvalidArgument)]
     [Arguments("~a", BrokerErrorCode.InvalidArgument, BrokerErrorCode.InvalidArgument)]
     [Arguments(".a", BrokerErrorCode.InvalidArgument, BrokerErrorCode.InvalidArgument)]
     [Arguments("-a", BrokerErrorCode.InvalidArgument, BrokerErrorCode.InvalidArgument)]
@@ -271,6 +286,8 @@ public class EntityValidationTests
 
     [Test]
     [Arguments("a/b")]
+    [Arguments("a//b")]
+    [Arguments("a/")]
     [Arguments("Subscriptions/b")]
     [Arguments("a/b/$DeadLetterQueue")]
     [Arguments("a/Subscriptions/b")]
