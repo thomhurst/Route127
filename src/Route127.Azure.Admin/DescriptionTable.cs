@@ -3,7 +3,8 @@ using Route127.Azure.Broker;
 namespace Route127.Azure.Admin;
 
 /// <summary>What the elements of one entry are written from.</summary>
-internal readonly record struct EntrySource<T>(T Description, EntityRuntimeInfo Runtime, string Host, EntryForm Form);
+internal readonly record struct EntrySource<T>(
+    T Description, EntityRuntimeInfo Runtime, string Host, EntryForm Form, bool IsInFeed = false);
 
 /// <summary>One element of a description.</summary>
 /// <param name="Name">The name of the element.</param>
@@ -49,14 +50,21 @@ internal sealed class DescriptionTable<T>(string name, DescriptionElement<T>[] e
     /// <param name="reader">The reader. It has the error, if there is one.</param>
     /// <param name="description">A description without values.</param>
     /// <param name="version">The version of the request.</param>
-    public T Read(DescriptionReader reader, T description, AdminApiVersion version)
+    /// <param name="readOther">
+    /// Reads an element that is in the request but not in the description. Returns false, without moving, for any other element.
+    /// </param>
+    public T Read(
+        DescriptionReader reader, T description, AdminApiVersion version, Func<DescriptionReader, bool>? readOther = null)
     {
         for (var inside = reader.Enter(); inside && reader.NextChild();)
         {
             var element = Find(reader.Name);
             if (element?.Read is not { } read)
             {
-                reader.Skip();
+                if (readOther?.Invoke(reader) is not true)
+                {
+                    reader.Skip();
+                }
             }
             else if (version < element.Since)
             {

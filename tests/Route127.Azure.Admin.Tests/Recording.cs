@@ -25,9 +25,11 @@ internal static class Recording
 
     /// <summary>
     /// Gives an element without content one spelling. The service uses <c>&lt;link/&gt;</c> and <c>&lt;link&gt;&lt;/link&gt;</c>,
-    /// and <see cref="System.Xml.XmlWriter"/> <c>&lt;link /&gt;</c>. Nothing else is changed.
+    /// and <see cref="System.Xml.XmlWriter"/> <c>&lt;link /&gt;</c>. For other elements, only the space is removed. Nothing else is
+    /// changed.
     /// </summary>
-    public static string Normalize(string xml) => Regex.Replace(xml, "(<link [^<>]*?)(?: ?/>|></link>)", "$1/>");
+    public static string Normalize(string xml) =>
+        Regex.Replace(Regex.Replace(xml, "(<link [^<>]*?)(?: ?/>|></link>)", "$1/>"), "(<[^<>]*?) />", "$1/>");
 
     /// <summary>Removes elements of a description.</summary>
     public static string Without(string xml, params string[] elements) =>

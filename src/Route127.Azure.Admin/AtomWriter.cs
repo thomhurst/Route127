@@ -33,12 +33,12 @@ internal readonly struct AtomWriter : IDisposable
     /// <param name="id">The absolute URL of the entry.</param>
     /// <param name="self">The link to the entry.</param>
     /// <param name="title">The name.</param>
-    /// <param name="author">The name of the namespace.</param>
+    /// <param name="author">The name of the namespace, or null to leave it out.</param>
     /// <param name="published">When the entity was created, or null to leave it out.</param>
     /// <param name="updated">When the entity last changed.</param>
     /// <param name="feedUrl">The URL of the feed that the entry is in, or null.</param>
     public void StartEntry(
-        string id, string self, string title, string author, DateTimeOffset? published, DateTimeOffset updated,
+        string id, string self, string title, string? author, DateTimeOffset? published, DateTimeOffset updated,
         string? feedUrl = null)
     {
         _xml.WriteStartElement("entry", XmlNamespaces.Atom);
@@ -55,9 +55,13 @@ internal readonly struct AtomWriter : IDisposable
         }
 
         WriteAtom("updated", FormatAtomDate(updated));
-        _xml.WriteStartElement("author", XmlNamespaces.Atom);
-        WriteAtom("name", author);
-        _xml.WriteEndElement();
+        if (author is not null)
+        {
+            _xml.WriteStartElement("author", XmlNamespaces.Atom);
+            WriteAtom("name", author);
+            _xml.WriteEndElement();
+        }
+
         WriteLink("self", self);
         _xml.WriteStartElement("content", XmlNamespaces.Atom);
         _xml.WriteAttributeString("type", "application/xml");
@@ -131,17 +135,29 @@ internal readonly struct AtomWriter : IDisposable
     }
 
     /// <summary>Starts an element whose children are in the namespace for counts. End it with <see cref="End"/>.</summary>
-    public void StartCounts(string name)
+    public void StartCounts(string name, string prefix)
     {
         Start(name);
-        _xml.WriteAttributeString("xmlns", "d2p1", null, XmlNamespaces.CountDetails);
+        _xml.WriteAttributeString("xmlns", prefix, null, XmlNamespaces.CountDetails);
     }
 
-    public void WriteCount(string name, long value) =>
-        _xml.WriteElementString("d2p1", name, XmlNamespaces.CountDetails, XmlConvert.ToString(value));
+    public void WriteCount(string prefix, string name, long value) =>
+        _xml.WriteElementString(prefix, name, XmlNamespaces.CountDetails, XmlConvert.ToString(value));
+
+    /// <summary>Writes an element whose <c>i:type</c> is in another namespace, which the element declares.</summary>
+    public void WriteTyped(string name, string prefix, string typeNamespace, string type, string value)
+    {
+        Start(name, $"{prefix}:{type}");
+        _xml.WriteAttributeString("xmlns", prefix, null, typeNamespace);
+        _xml.WriteString(Clean(value));
+        _xml.WriteEndElement();
+    }
 
     /// <summary>Ends the element that was started last. An empty element gets an end tag, as in the service.</summary>
     public void End() => _xml.WriteFullEndElement();
+
+    /// <summary>Ends the element that was started last. An empty element gets no end tag, as in the rules of the service.</summary>
+    public void EndShort() => _xml.WriteEndElement();
 
     public void Write(string name, string value) => _xml.WriteElementString(name, XmlNamespaces.Description, Clean(value));
 
@@ -154,6 +170,13 @@ internal readonly struct AtomWriter : IDisposable
     /// <summary>Writes a time in UTC with up to three decimal places.</summary>
     public void Write(string name, DateTimeOffset value) =>
         Write(name, value.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.FFF'Z'", CultureInfo.InvariantCulture));
+
+    /// <summary>Writes a time in UTC with all its decimal places, as the service does for subscriptions and rules.</summary>
+    public void WriteExact(string name, DateTimeOffset value) => Write(name, FormatExact(value));
+
+    /// <summary>Returns a time in UTC with up to seven decimal places.</summary>
+    public static string FormatExact(DateTimeOffset value) =>
+        value.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'", CultureInfo.InvariantCulture);
 
     private static string FormatAtomDate(DateTimeOffset value) =>
         value.UtcDateTime.ToString(AtomDateFormat, CultureInfo.InvariantCulture);

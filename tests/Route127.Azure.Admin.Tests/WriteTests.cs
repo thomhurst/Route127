@@ -146,6 +146,27 @@ public class WriteTests
         await Assert.That(Xml.WriteTopic(Xml.Topic, version: version).Contains("MaxMessageSizeInKilobytes")).IsEqualTo(expected);
     }
 
+    // Expected by https://github.com/Azure/azure-sdk-for-go/blob/534275c0903d028c52e654a4208bd4b8eadc3b21/sdk/messaging/azservicebus/admin/admin_client_topic_filtercount_live_test.go#L22
+    [Test]
+    [Arguments(AdminApiVersion.V2017_04, EntryForm.Get, false)]
+    [Arguments(AdminApiVersion.V2021_05, EntryForm.Get, false)]
+    [Arguments(AdminApiVersion.V2024_05, EntryForm.Get, true)]
+    [Arguments(AdminApiVersion.V2024_05, EntryForm.Create, false)]
+    [Arguments(AdminApiVersion.V2024_05, EntryForm.Update, false)]
+    public async Task Filter_counts_are_only_in_the_newest_version(AdminApiVersion version, EntryForm form, bool expected)
+    {
+        var runtime = default(EntityRuntimeInfo) with { SqlFilterCount = 2, CorrelationFilterCount = 1 };
+        const string counts = "</MaxMessageSizeInKilobytes><SqlFilterCount>2</SqlFilterCount><CorrelationFilterCount>1</CorrelationFilterCount></TopicDescription>";
+
+        var entry = Xml.WriteTopic(Xml.Topic, form, version, runtime);
+        var feed = Xml.Write(output => EntityXml.WriteFeed(output, Recording.Request("/", version), default, [(Xml.Topic, runtime)]));
+
+        await Assert.That(entry.Contains(counts)).IsEqualTo(expected);
+        await Assert.That(entry.Contains("FilterCount")).IsEqualTo(expected);
+        await Assert.That(feed.Contains(counts)).IsEqualTo(version == AdminApiVersion.V2024_05);
+        await Assert.That(Xml.Read(entry, version).IsSuccess).IsTrue();
+    }
+
     // The next link as in the recording BasicQueueCrudOperationsAsync.json of the .NET SDK, where the pages are full.
     [Test]
     [Arguments(0, false)]

@@ -43,6 +43,20 @@ internal static class Xml
         MaxMessageSizeInKilobytes = 256,
     };
 
+    /// <summary>A subscription with the defaults of the service.</summary>
+    public static readonly SubscriptionDescription Subscription = new("t", "s")
+    {
+        LockDuration = TimeSpan.FromMinutes(1),
+        RequiresSession = false,
+        DefaultMessageTimeToLive = TimeSpan.MaxValue,
+        DeadLetteringOnMessageExpiration = false,
+        DeadLetteringOnFilterEvaluationExceptions = true,
+        MaxDeliveryCount = 10,
+        EnableBatchedOperations = true,
+        Status = "Active",
+        AutoDeleteOnIdle = TimeSpan.MaxValue,
+    };
+
     public static byte[] WriteBytes(Action<IBufferWriter<byte>> write)
     {
         var output = new ArrayBufferWriter<byte>();
@@ -62,6 +76,20 @@ internal static class Xml
         TopicDescription topic, EntryForm form = EntryForm.Get, AdminApiVersion version = AdminApiVersion.V2021_05,
         EntityRuntimeInfo runtime = default) =>
         Write(output => EntityXml.WriteEntry(output, Recording.Request("/t", version), topic, runtime, form));
+
+    public static string WriteSubscription(
+        SubscriptionDescription subscription, EntryForm form = EntryForm.Get, EntityRuntimeInfo runtime = default) =>
+        Write(output => SubscriptionEntryXml.WriteEntry(
+            output, Recording.Request("/t/Subscriptions/s"), subscription, runtime, form));
+
+    public static string WriteRule(RuleDescription rule, EntryForm form = EntryForm.Get) =>
+        Write(output => SubscriptionEntryXml.WriteEntry(output, Recording.Request("/t/Subscriptions/s/Rules/r"), rule, form));
+
+    public static BrokerResult<SubscriptionEntry> ReadSubscription(string xml) =>
+        SubscriptionEntryXml.ReadSubscription(Encoding.UTF8.GetBytes(xml), "t", "s", AdminApiVersion.V2021_05);
+
+    public static BrokerResult<RuleDescription> ReadRule(string xml) =>
+        SubscriptionEntryXml.ReadRule(Encoding.UTF8.GetBytes(xml), "r");
 
     public static BrokerResult<EntityDescription> Read(string xml, AdminApiVersion version = AdminApiVersion.V2021_05) =>
         EntityXml.ReadEntry(Encoding.UTF8.GetBytes(xml), "q", version);

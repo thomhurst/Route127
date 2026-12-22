@@ -1,0 +1,2 @@
+<?xml version='1.0' encoding='utf-8'?>
+<ns0:entry xmlns:ns0="http://www.w3.org/2005/Atom" xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><ns0:content type="application/xml"><RuleDescription><Filter xsi:type="CorrelationFilter"><CorrelationId>updatedcid</CorrelationId></Filter><Action xsi:type="EmptyRuleAction" /><CreatedAt>2024-09-04T18:18:52.410181Z</CreatedAt><Name>rule</Name></RuleDescription></ns0:content></ns0:entry>

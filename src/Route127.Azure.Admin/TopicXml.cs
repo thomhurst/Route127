@@ -41,5 +41,15 @@ internal static class TopicXml
         {
             Since = AdminApiVersion.V2021_05,
         },
+        new("SqlFilterCount", (writer, name, source) => writer.Write(name, source.Runtime.SqlFilterCount))
+        {
+            Forms = EntryForm.Get,
+            Since = AdminApiVersion.V2024_05,
+        },
+        new("CorrelationFilterCount", (writer, name, source) => writer.Write(name, source.Runtime.CorrelationFilterCount))
+        {
+            Forms = EntryForm.Get,
+            Since = AdminApiVersion.V2024_05,
+        },
     ]);
 }
