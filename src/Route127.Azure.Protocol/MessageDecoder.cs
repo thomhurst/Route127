@@ -11,6 +11,9 @@ namespace Route127.Azure.Protocol;
 /// </remarks>
 internal static class MessageDecoder
 {
+    // In milliseconds. Anything longer is out of range when it is added to any DateTimeOffset.
+    private const long MaxTimeToLive = 315_537_897_599_999;
+
     /// <summary>
     /// Copies a message without its delivery annotations and without the annotations that only the broker may set.
     /// </summary>
@@ -41,21 +44,26 @@ internal static class MessageDecoder
     private static EnqueueItem Decode(ReadOnlySpan<byte> payload)
     {
         var layout = SectionScanner.Scan(payload);
+        uint? headerTimeToLive = null;
         if (!layout.Header.IsEmpty)
         {
-            AmqpMessageHeader.Decode(layout.Header.Slice(payload));
+            headerTimeToLive = AmqpMessageHeader.Decode(layout.Header.Slice(payload)).TimeToLive;
         }
 
         var annotations = FilterAnnotations(layout.MessageAnnotations.Slice(payload), out var partitionKey);
 
         string? messageId = null;
         string? sessionId = null;
+        long? creationTime = null;
+        long? absoluteExpiryTime = null;
         if (!layout.Properties.IsEmpty)
         {
             var properties = AmqpMessageProperties.Decode(layout.Properties.Slice(payload));
             MessageIdText.Validate(properties.CorrelationId);
             messageId = MessageIdText.Read(properties.MessageId);
             sessionId = PropertyValueCodec.ToText(properties.GroupId);
+            creationTime = properties.CreationTime;
+            absoluteExpiryTime = properties.AbsoluteExpiryTime;
         }
 
         if (!layout.ApplicationProperties.IsEmpty)
@@ -65,7 +73,42 @@ internal static class MessageDecoder
 
         return new EnqueueItem(
             Copy(payload, layout, annotations),
-            new SendOptions { MessageId = messageId, SessionId = sessionId, PartitionKey = partitionKey });
+            new SendOptions
+            {
+                MessageId = messageId,
+                SessionId = sessionId,
+                PartitionKey = partitionKey,
+                TimeToLive = GetTimeToLive(headerTimeToLive, creationTime, absoluteExpiryTime),
+            });
+    }
+
+    /// <summary>Returns the time-to-live that the sender asked for, or null when it set none or the message never expires.</summary>
+    /// <remarks>
+    /// The header field ends at about 49.7 days. For a longer time, the SDKs send its maximum and the exact times in the
+    /// properties:
+    /// https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/core/Azure.Core.Amqp/src/Shared/AmqpAnnotatedMessageConverter.cs#L247-L268
+    /// </remarks>
+    private static TimeSpan? GetTimeToLive(uint? header, long? creationTime, long? absoluteExpiryTime)
+    {
+        if (header is not { } milliseconds)
+        {
+            return null;
+        }
+
+        if (milliseconds == uint.MaxValue && creationTime is { } created && absoluteExpiryTime is { } expires)
+        {
+            // The sender chooses both values, so the difference can be outside the range of a long.
+            var difference = (Int128)expires - created;
+            if (difference > milliseconds)
+            {
+                // The SDKs cut an expiry time that is out of range to the maximum, so that one means "never".
+                return difference > MaxTimeToLive || AmqpTimestamp.ToDateTime(expires) == DateTime.MaxValue
+                    ? null
+                    : TimeSpan.FromTicks((long)difference * TimeSpan.TicksPerMillisecond);
+            }
+        }
+
+        return TimeSpan.FromTicks(milliseconds * TimeSpan.TicksPerMillisecond);
     }
 
     /// <summary>

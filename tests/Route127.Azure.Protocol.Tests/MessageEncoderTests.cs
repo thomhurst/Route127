@@ -113,9 +113,9 @@ public class MessageEncoderTests
     {
         var rest = Join(
             Properties((0, "53 07")), ApplicationProperties(("a", "00 a3 01 74 54 05")), Wire.Bytes(Data), Wire.Bytes(Data), Wire.Bytes(Footer));
-        var message = Decode(Wire.Bytes("00 53 70 c0 02 01 41"), Annotations(("x-custom", "41")), rest).Message;
+        var delivery = CreateDelivery(Decode(Wire.Bytes("00 53 70 c0 02 01 41"), Annotations(("x-custom", "41")), rest));
 
-        await Assert.That(Wire.Hex(MessageEncoder.GetPayload(message).Span)).IsEqualTo(Wire.Hex(rest));
+        await Assert.That(Wire.Hex(MessageEncoder.GetPayload(delivery).Span)).IsEqualTo(Wire.Hex(rest));
     }
 
     [Test]
@@ -124,10 +124,11 @@ public class MessageEncoderTests
         var rest = Join(Properties((0, Text("id"))), Wire.Bytes(Data));
         var delivery = CreateDelivery(Decode(Annotations(("x-custom", "41")), rest));
 
-        var message = Decode(WritePrefix(delivery), MessageEncoder.GetPayload(delivery.Message).ToArray()).Message;
+        var item = Decode(WritePrefix(delivery), MessageEncoder.GetPayload(delivery).ToArray());
 
+        var message = item.Message;
         await Assert.That(Pairs(message.GetSection(message.Sections.MessageAnnotations))).IsEqualTo("x-custom=41");
-        await Assert.That(Wire.Hex(MessageEncoder.GetPayload(message).Span)).IsEqualTo(Wire.Hex(rest));
+        await Assert.That(Wire.Hex(MessageEncoder.GetPayload(CreateDelivery(item)).Span)).IsEqualTo(Wire.Hex(rest));
     }
 
     [Test]
@@ -173,8 +174,8 @@ public class MessageEncoderTests
         {
             MessageEncoder.WriteDeliveryTag(delivery, buffer);
             MessageEncoder.WriteDeliveryTag(delivery with { LockToken = Guid.Empty }, buffer);
-            MessageEncoder.WritePrefix(delivery, buffer[..MessageEncoder.GetMaxPrefixLength(delivery.Message)]);
-            _ = MessageEncoder.GetPayload(delivery.Message);
+            MessageEncoder.WritePrefix(delivery, buffer[..MessageEncoder.GetMaxPrefixLength(delivery)]);
+            _ = MessageEncoder.GetPayload(delivery);
         }
     }
 
@@ -197,7 +198,7 @@ public class MessageEncoderTests
 
     private static byte[] WritePrefix(OutgoingDelivery delivery)
     {
-        var buffer = new byte[MessageEncoder.GetMaxPrefixLength(delivery.Message)];
+        var buffer = new byte[MessageEncoder.GetMaxPrefixLength(delivery)];
         return buffer[..MessageEncoder.WritePrefix(delivery, buffer)];
     }
 

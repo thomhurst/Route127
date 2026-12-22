@@ -17,7 +17,8 @@ public class MalformedMessageTests
         Annotations(
             ("x-opt-partition-key", Text("pk")), ("x-opt-via-partition-key", Text("pk")), ("x-opt-sequence-number", Number(1)),
             ("x-opt-scheduled-enqueue-time", "83 00 00 00 00 00 00 03 e8")),
-        Properties((0, "98 00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff"), (3, Text("subject")), (5, "53 07"), (10, Text("session"))),
+        Properties((0, "98 00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff"), (3, Text("subject")), (5, "53 07"), (8, "83 00 00 00 00 00 00 03 e8"),
+            (9, "83 00 00 00 00 00 00 00 01"), (10, Text("session"))),
         ApplicationProperties(
             ("a", "94 30 3e 00 00 00 00 00 00 00 00 00 00 00 00 00 0f"),
             ("b", "00 a3 16 63 6f 6d 2e 6d 69 63 72 6f 73 6f 66 74 3a 74 69 6d 65 73 70 61 6e 55 2a"),
@@ -86,7 +87,8 @@ public class MalformedMessageTests
 
         Read(item.Message);
         var delivery = new OutgoingDelivery { Message = item.Message, LockToken = Guid.NewGuid() };
-        MessageEncoder.WritePrefix(delivery, new byte[MessageEncoder.GetMaxPrefixLength(item.Message)]);
+        Write(delivery);
+        Write(delivery with { ExpiresAt = DateTimeOffset.MaxValue });
 
         var changes = new[]
         {
@@ -95,6 +97,12 @@ public class MalformedMessageTests
         };
         Read(new MessageRewriter().Apply(item.Message, changes));
         return true;
+    }
+
+    private static void Write(in OutgoingDelivery delivery)
+    {
+        MessageEncoder.WritePrefix(delivery, new byte[MessageEncoder.GetMaxPrefixLength(delivery)]);
+        _ = MessageEncoder.GetPayload(delivery);
     }
 
     private static void Read(EncodedMessage message)
