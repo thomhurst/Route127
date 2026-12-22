@@ -2,10 +2,10 @@
 
 Read before claiming an issue, or when an issue needs splitting.
 
-Ensure the `in-progress` label exists, then list open, unassigned candidates without it:
+Ensure the `in-progress` label exists, then list open, unassigned, unblocked candidates without it:
 
 ```powershell
-gh issue list --state open --search 'no:assignee -label:in-progress' --json number,title,labels,body --limit 1000
+gh issue list --state open --search 'no:assignee -label:in-progress -is:blocked' --json number,title,labels,body --limit 1000
 ```
 
 Skip `wontfix`, `duplicate`, `question`, `needs-human`, `on-hold`, claimed items, issues with open native sub-issues or open `blocked_by` dependencies, and issues with an open closing PR. Take the remaining issues strictly by priority tier: `priority:critical`, then `priority:high`, then `priority:medium` (and unlabelled issues), then `priority:low`, unless [repository guidance](repository.md) defines other labels; never take a lower tier while a higher one has a claimable issue. Within a tier, take pipeline-health issues (`ci`, or the label repository guidance names) first, since every later PR pays for them; then issues that block other issues; then clear, smaller tasks with fewer discussion comments; size alone is not a reason to stop when larger coherent work remains.

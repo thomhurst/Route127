@@ -970,6 +970,17 @@ function Select-Item {
             $surveyStats['pr-changed']++
             continue
         }
+        # A blocker can be linked between the survey and the claim.
+        if ($item.Kind -in 'issue', 'stranded') {
+            $fresh = try { Get-Issue $item.Number } catch { $null }
+            if (-not $fresh -or $fresh.issueDependenciesSummary.blockedBy -gt 0) {
+                $release = Invoke-Locks @('release', '-LockName', $item.LockName)
+                if ($release.ExitCode -ne 0) { throw "Could not release blocked claim $($item.LockName): $($release.Output)" }
+                if (-not $fresh) { throw "Could not refresh issue #$($item.Number) after claiming it." }
+                $surveyStats['issue-blocked']++
+                continue
+            }
+        }
         $null = $script:promoted.Remove($item.Number)
         # A deferral reason describes the state it was recorded in; a changed item gets none.
         $previous = Split-Deferral $deferrals[$item.LockName]

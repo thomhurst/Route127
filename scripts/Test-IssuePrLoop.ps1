@@ -228,6 +228,17 @@ function Invoke-Locks($Arguments) {
     $script:lockCalls += , @($Arguments)
     @{ ExitCode = 0; Output = '' }
 }
+# A blocker linked between the survey and the claim must stop the dispatch.
+$script:openBlockers = 1
+function Get-Issue { [pscustomobject]@{ issueDependenciesSummary = @{ blockedBy = $script:openBlockers } } }
+foreach ($kind in 'issue', 'stranded') {
+    $script:item = New-Candidate $kind 50 6 'fp' $false
+    $script:lockCalls = @()
+    Assert-Equal (Select-Item) $null "A blocked $kind must not dispatch"
+    Assert-Equal @($script:lockCalls | ForEach-Object { $_[0] }) @('acquire', 'release') "A blocked $kind must release its claim"
+}
+$script:openBlockers = 0
+Assert-Equal (Select-Item).Number 50 'An unblocked item must dispatch'
 $script:item = New-Candidate 'issue' 50 6 'changed' $false
 function Get-Deferrals { @{ 'issue-50' = 'old|until=1|n=1|reason=deferred #50 [human]: a | b' } }
 Assert-Equal (Select-Item).PreviousReason $null 'A changed item must not receive a stale deferral reason'
