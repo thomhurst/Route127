@@ -18,9 +18,9 @@ permissions:
   contents: read
 
 concurrency:
-  # A new push replaces the older run of the same pull request, or the older deployment of main.
+  # A new push replaces the older run of the same pull request. Runs on main queue, so a deployment is never cut short.
   group: docs-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
