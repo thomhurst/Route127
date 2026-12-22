@@ -4,4 +4,8 @@
     <ProjectReference Include="../../src/Route127.Amqp/Route127.Amqp.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="AMQPNetLite.Core" />
+  </ItemGroup>
+
 </Project>
