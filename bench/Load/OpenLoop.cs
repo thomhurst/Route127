@@ -35,32 +35,41 @@ internal sealed class OpenLoop(TimeProvider time, int slots, Func<CancellationTo
         using var stopWaiting = CancellationTokenSource.CreateLinkedTokenSource(stop, cancellationToken);
         using var free = new SemaphoreSlim(slots);
         var running = new List<Task>();
-        for (long index = 0; !stop.IsCancellationRequested; index++)
+        try
         {
-            // Calculated from the index each time, so that rounding errors do not add up.
-            var intended = start + (long)(index * (time.TimestampFrequency / operationsPerSecond));
-            if (intended >= end)
+            for (long index = 0; !stop.IsCancellationRequested; index++)
             {
-                break;
-            }
+                // Calculated from the index each time, so that rounding errors do not add up.
+                var intended = start + (long)(index * (time.TimestampFrequency / operationsPerSecond));
+                if (intended >= end)
+                {
+                    break;
+                }
 
-            try
-            {
-                await wait(intended, stopWaiting.Token);
-                await free.WaitAsync(stopWaiting.Token);
-                await admit(stopWaiting.Token);
-            }
-            catch (OperationCanceledException) when (stop.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-            {
-                // At a low rate, the next operation can be minutes away.
-                break;
-            }
+                try
+                {
+                    await wait(intended, stopWaiting.Token);
+                    await free.WaitAsync(stopWaiting.Token);
+                    await admit(stopWaiting.Token);
+                }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    // At a low rate, the next operation can be minutes away.
+                    break;
+                }
 
-            running.Add(SendOneAsync(intended));
-            if (running.Count >= slots * 2)
-            {
-                running.RemoveAll(task => task.IsCompletedSuccessfully);
+                running.Add(SendOneAsync(intended));
+                if (running.Count >= slots * 2)
+                {
+                    running.RemoveAll(task => task.IsCompletedSuccessfully);
+                }
             }
+        }
+        finally
+        {
+            // Also after an error or a cancellation, because the running operations still use the semaphore. Their own
+            // errors must not replace the one that ended the loop.
+            await Task.WhenAll(running).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
 
         await Task.WhenAll(running);

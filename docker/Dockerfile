@@ -23,6 +23,10 @@ RUN dotnet publish src/Route127.Azure.Server -c Release --no-restore -o /publish
 RUN test "$(dotnet msbuild src/Route127.Azure.Server -p:Configuration=Release -getProperty:ServerGarbageCollection)" = true \
   && test "$(dotnet msbuild src/Route127.Azure.Server -p:Configuration=Release -getProperty:ConcurrentGarbageCollection)" != false \
   || { echo "The garbage collector settings changed. Update the label route127.gc-mode in docker/Dockerfile." >&2; exit 1; }
+# Keeps the label route127.dotnet-version below true. DOTNET_VERSION is a variable of the SDK image.
+ARG SERVER_DOTNET_VERSION
+RUN test -z "$SERVER_DOTNET_VERSION" || test "$SERVER_DOTNET_VERSION" = "$DOTNET_VERSION" \
+  || { echo "SERVER_DOTNET_VERSION is $SERVER_DOTNET_VERSION, but the SDK image has .NET $DOTNET_VERSION." >&2; exit 1; }
 
 # The base image runs as the non-root user 1654.
 FROM mcr.microsoft.com/dotnet/runtime-deps:11.0-resolute-chiseled
@@ -33,8 +37,8 @@ COPY --from=build /publish/route127-azure ./
 ENV GLIBC_TUNABLES=glibc.malloc.arena_max=1
 
 # Facts for the result files of bench/, which cannot be read from a Native AOT executable.
-ARG DOTNET_VERSION
-LABEL route127.dotnet-version="$DOTNET_VERSION" route127.gc-mode="server, concurrent"
+ARG SERVER_DOTNET_VERSION
+LABEL route127.dotnet-version="$SERVER_DOTNET_VERSION" route127.gc-mode="server, concurrent"
 
 EXPOSE 5672 5300
 HEALTHCHECK --interval=30s --timeout=3s --start-period=30s --start-interval=500ms CMD ["/app/route127-azure", "healthcheck"]

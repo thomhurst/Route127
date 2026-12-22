@@ -381,7 +381,7 @@ internal sealed class LoadRun
             counted == 0 ? "no message was measured"
                 : counted < _options.Messages ? string.Create(CultureInfo.InvariantCulture, $"only {counted} of {_options.Messages} requested messages were measured")
                 : null,
-            drained ? null : string.Create(CultureInfo.InvariantCulture, $"{_tracker.UnderWay} of {_nextSequence} accepted messages were lost"),
+            drained ? null : string.Create(CultureInfo.InvariantCulture, $"{_tracker.UnderWay} of {Interlocked.Read(ref _nextSequence)} accepted messages were lost"),
             _tracker.Duplicates == 0 ? null : string.Create(CultureInfo.InvariantCulture, $"{_tracker.Duplicates} messages were received more than once"),
         ];
         var found = problems.OfType<string>().ToArray();

@@ -54,7 +54,7 @@ Each command starts the server with 4 CPUs and 512 MB, and the client in a secon
 Every preset works in three modes:
 
 - `throughput` is a closed loop. Each client keeps a fixed number of operations in flight.
-- `latency` is an open loop. It sends at a fixed `--rate`, and measures each message from the time it was *meant* to be sent. When the server stalls, every message that had to wait shows the wait. `late-sends` counts the sends that started more than 1 ms late. `throughput` covers the time until the last measured message finished, so it is below the rate when the server falls behind.
+- `latency` is an open loop. It sends at a fixed `--rate`, and measures each message from the time it was *meant* to be sent. When the server stalls, every message that had to wait shows the wait. `late-sends` counts the sends that started more than 1 ms late. `throughput` covers the time until the last measured message finished, so it is below the rate when the server falls behind. To send on time, the client busy-waits for up to 2 ms before each send. At high rates `tool-cpu` therefore includes up to one CPU of waiting, and says little about the cost of the client.
 - `soak` is a closed loop of 10 minutes that also samples memory every 10 seconds.
 
 ```shell
@@ -91,7 +91,7 @@ dotnet run --project bench/Footprint -c Release -- measure --image route127-azur
 |---|---|
 | `binary-size` | Bytes of the executable that the image starts. Null when it is not stripped |
 | `image-size-*` | The layers in the image manifest, compressed and uncompressed. When Docker stores images uncompressed, the compressed size is that of the layers after gzip, and the result says so |
-| `process-start-*` | From the start of the executable to the first `200` from `/health`, 30 times |
+| `process-start-*` | From the start of the executable to the first `200` from `/health`, 30 times. The start is known to within 1 ms. A start that the probe saw later than that is discarded and repeated |
 | `container-start-*` | From `docker run` to the first `200` through a published port, 12 times |
 | `memory-idle-*` | 10 seconds after the server is ready |
 | `memory-connections-*` | With 1,000 idle connections, each with one link |

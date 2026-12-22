@@ -29,7 +29,13 @@ internal static class FootprintRun
         metrics.AddRange(await MeasureImageAsync(server.Image.Reference, cancellationToken));
 
         log($"Starting the process {options.ProcessRuns} times");
-        metrics.AddRange(Summarise("process-start", await MeasureProcessStartAsync(server, options.ProcessRuns, cancellationToken), FootprintOptions.MinimumProcessRuns));
+        var (processStarts, discarded) = await MeasureProcessStartAsync(server, options.ProcessRuns, cancellationToken);
+        if (discarded > 0)
+        {
+            log($"Did not use {discarded} more process starts, because the probe saw them too late");
+        }
+
+        metrics.AddRange(Summarise("process-start", processStarts, FootprintOptions.MinimumProcessRuns));
 
         log($"Starting the container {options.ContainerRuns} times");
         metrics.AddRange(Summarise("container-start", await MeasureContainerStartAsync(server, options.ContainerRuns, cancellationToken), FootprintOptions.MinimumContainerRuns));
@@ -112,13 +118,15 @@ internal static class FootprintRun
     /// <summary>
     /// Times the server from the moment that its executable starts. The probe container runs first and shares its
     /// process and network namespaces with the server, so it sees the process appear and reaches it without Docker's
-    /// port forwarding. Docker's own work before that moment is not included.
+    /// port forwarding. Docker's own work before that moment is not included. A start that the probe saw too late is
+    /// discarded and repeated. On a machine that is too busy, fewer times than asked for remain.
     /// </summary>
-    private static async Task<List<double>> MeasureProcessStartAsync(ServerContainer server, int runs, CancellationToken cancellationToken)
+    private static async Task<(List<double> Milliseconds, int Discarded)> MeasureProcessStartAsync(ServerContainer server, int runs, CancellationToken cancellationToken)
     {
         var probe = Docker.NewName("probe");
         var target = Docker.NewName("server");
         var results = new List<double>();
+        var discarded = 0;
         using var process = Docker.Start(
             [
                 "run", "--rm", "--name", probe, "--label", Docker.Label, "--network", "none", .. Docker.MountTool(), Docker.ToolImage,
@@ -136,13 +144,21 @@ internal static class FootprintRun
                 }
                 else
                 {
-                    results.Add(double.Parse(line, CultureInfo.InvariantCulture));
+                    if (line == StartProbe.Discarded)
+                    {
+                        discarded++;
+                    }
+                    else
+                    {
+                        results.Add(double.Parse(line, CultureInfo.InvariantCulture));
+                    }
+
                     await Docker.RemoveContainersAsync(target);
                 }
             }
 
-            return results.Count == runs
-                ? results
+            return results.Count == runs || results.Count + discarded == StartProbe.MaximumAttempts(runs)
+                ? (results, discarded)
                 : throw new InvalidOperationException($"The server did not start. {await errors}\n{await ServerContainer.DescribeFailureAsync(target)}");
         }
         finally
@@ -183,8 +199,8 @@ internal static class FootprintRun
     private static IEnumerable<Metric> Summarise(string name, List<double> milliseconds, int minimumRuns)
     {
         var note = milliseconds.Count < minimumRuns ? $"From {milliseconds.Count} runs. A usable result needs at least {minimumRuns}." : null;
-        yield return new Metric($"{name}-p50", "ms", Percentiles.NearestRank(milliseconds, 50), Better.Lower, note);
-        yield return new Metric($"{name}-p95", "ms", Percentiles.NearestRank(milliseconds, 95), Better.Lower, note);
+        yield return new Metric($"{name}-p50", "ms", milliseconds.Count == 0 ? null : Percentiles.NearestRank(milliseconds, 50), Better.Lower, note);
+        yield return new Metric($"{name}-p95", "ms", milliseconds.Count == 0 ? null : Percentiles.NearestRank(milliseconds, 95), Better.Lower, note);
     }
 
     private static async Task<IEnumerable<Metric>> MeasureMemoryAsync(

@@ -7,8 +7,9 @@ cd "$(dirname "$0")/.."
 image=${1:-route127-azure:local}
 
 # The first stage compiles the server, so the runtime in it is the version of its SDK.
-sdk=$(awk '/^FROM / { print $2; exit }' docker/Dockerfile)
+# The Dockerfile checks that it is, in case the tag moves between the pull and the build.
+sdk=$(awk '/^FROM / { for (i = 2; i <= NF; i++) if ($i !~ /^--/) { print $i; exit } }' docker/Dockerfile)
 docker pull --quiet "$sdk"
 version=$(docker run --rm "$sdk" printenv DOTNET_VERSION)
 
-docker build -f docker/Dockerfile --build-arg "DOTNET_VERSION=$version" -t "$image" .
+docker build -f docker/Dockerfile --build-arg "SERVER_DOTNET_VERSION=$version" -t "$image" .

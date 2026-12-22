@@ -114,4 +114,39 @@ public class OpenLoopTests
 
         await Assert.That(loop.Late).IsEqualTo(5);
     }
+
+    [Test]
+    public async Task An_error_in_the_loop_still_waits_for_the_running_sends()
+    {
+        var time = new FakeTimeProvider();
+        var finish = new TaskCompletionSource();
+        var admitted = 0;
+        var loop = new OpenLoop(
+            time,
+            slots: 2,
+            _ => ++admitted == 2 ? throw new InvalidOperationException("The second send was not admitted.") : Task.CompletedTask,
+            (_, _) => ValueTask.CompletedTask);
+
+        // Nothing in the loop has to wait, so it reaches the error before this call returns.
+        var start = time.GetTimestamp();
+        var run = loop.RunAsync(
+            start,
+            countLateFrom: start,
+            end: start + time.TimestampFrequency,
+            operationsPerSecond: 2,
+            async _ =>
+            {
+                await finish.Task;
+                throw new IOException("The send failed too.");
+            },
+            stop: CancellationToken.None,
+            CancellationToken.None);
+
+        await Assert.That(admitted).IsEqualTo(2);
+        await Assert.That(run.IsCompleted).IsFalse();
+        finish.SetResult();
+
+        var exception = await Assert.That(() => run).Throws<InvalidOperationException>();
+        await Assert.That(exception!.Message).IsEqualTo("The second send was not admitted.");
+    }
 }
