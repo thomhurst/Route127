@@ -10,7 +10,10 @@ This file holds the project's requirements and working rules. Read it before sta
 
 Route127.Azure behaves as if it were a real Azure Service Bus. An application using an official Azure Service Bus SDK should work against it with no code changes, only a different connection string.
 
-It is consumed as a Docker container.
+It is consumed in two ways:
+
+- **Docker container:** the main product, usable from any language.
+- **NuGet package:** runs inside a .NET application's own process, mainly for tests. It uses the same broker and protocol code.
 
 ## Requirements
 
@@ -42,6 +45,7 @@ Numeric targets will be set from measurements and tracked in issues. Do not clai
 - Transactions, including cross-entity transactions
 - The HTTP management API used by `ServiceBusAdministrationClient`
 - AMQP over WebSockets
+- The in-process NuGet package, with a `TimeProvider` that tests can control
 
 ### Out of scope
 
@@ -52,9 +56,9 @@ Numeric targets will be set from measurements and tracked in issues. Do not clai
 
 | Area | Decision |
 |---|---|
-| Runtime | .NET 11, published with Native AOT |
-| Distribution | Docker image |
-| Project | `Route127.Azure` |
+| Runtime | Libraries target .NET 10 and .NET 11. The container executable is .NET 11 with Native AOT |
+| Distribution | Docker image and NuGet package |
+| Projects | `Route127.Azure` is the library that can be embedded. `Route127.Azure.Server` is the thin executable in the container |
 | AMQP 1.0 | Our own purpose-built codec and connection, session and link engine, on `System.IO.Pipelines` |
 | Test framework | TUnit |
 | Authentication | Accept any SAS key by default |
@@ -67,7 +71,8 @@ Do not add an AMQP library such as `Microsoft.Azure.Amqp` or AMQPNetLite to the 
 - **Native AOT:** server code must publish with no trimming or AOT warnings. Fix the cause instead of suppressing the warning. Avoid runtime code generation and unbounded reflection, and use source generators for work such as JSON serialization.
 - **Hot paths:** on the send, route, deliver and settle paths, avoid unnecessary allocations, copies, blocking and lock contention.
 - **Dependencies:** each server dependency costs startup time, memory and image size. Justify new ones in the pull request.
-- **Time:** use `TimeProvider` for locks, TTL, scheduling and similar behaviour, so tests can control the clock.
+- **Time:** use `TimeProvider` for locks, TTL, scheduling and similar behaviour, so tests can control the clock. Keep broker time separate from connection time (idle timeouts, heartbeats and receive waits), so that advancing the broker clock never drops a connection.
+- **Embedding:** libraries keep no mutable static state, support several brokers in one process and ports assigned by the operating system, and never touch the host application's console, environment variables, signals or logging. Those belong in the executable.
 - **Bounds:** anything that grows with client input needs a limit. Low memory use has to hold under load, not only when idle.
 - **Unsupported operations:** return a clear protocol error. Never accept an operation and silently ignore it.
 
@@ -75,7 +80,7 @@ Do not add an AMQP library such as `Microsoft.Azure.Amqp` or AMQPNetLite to the 
 
 - Write .NET tests with TUnit. Do not add xUnit, NUnit or MSTest.
 - Every behaviour change needs a test. Test client-visible behaviour through a real SDK where practical, and the codec and broker logic with focused unit tests.
-- Conformance tests use the official SDKs against the Route127 container. Base their expectations on existing SDK tests or documentation, and cite the source.
+- Conformance tests use the official SDKs against the Route127 container and the in-process package. Base their expectations on existing SDK tests or documentation, and cite the source.
 - Look for existing tests to adapt before writing new ones, starting with the Azure SDK repositories. Check the source licence, keep the required notices, and note the original file in the adapted test.
 - Do not weaken, skip or delete a failing conformance test to get a passing build. If the test itself is wrong, fix it and cite the evidence.
 - Wait on conditions or a controlled clock, not fixed sleeps.
