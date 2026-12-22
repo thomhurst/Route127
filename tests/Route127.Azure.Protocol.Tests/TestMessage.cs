@@ -1,0 +1,107 @@
+using Route127.Amqp;
+using Route127.Amqp.Tests;
+using Route127.Azure.Broker;
+
+namespace Route127.Azure.Protocol.Tests;
+
+/// <summary>Builds encoded messages and looks into them.</summary>
+internal static class TestMessage
+{
+    public const string Data = "00 53 75 a0 02 01 02";
+    public const string Footer = "00 53 78 c1 05 02 a3 01 66 41";
+
+    public static byte[] Join(params byte[][] sections) => [.. sections.SelectMany(section => section)];
+
+    public static string Join(IEnumerable<string> pairs) => string.Join(';', pairs);
+
+    public static byte[] Section(ulong descriptor, Wire.WriteAction writeValue) => Wire.Bytes(Wire.Write((ref AmqpWriter writer) =>
+    {
+        writer.WriteDescriptor(descriptor);
+        writeValue(ref writer);
+    }));
+
+    public static byte[] Annotations(params (string Key, string Value)[] entries) => Section(
+        AmqpDescriptor.MessageAnnotations, (ref AmqpWriter writer) => WriteMap(ref writer, entries, isSymbol: true));
+
+    public static byte[] ApplicationProperties(params (string Key, string Value)[] entries) => Section(
+        AmqpDescriptor.ApplicationProperties, (ref AmqpWriter writer) => WriteMap(ref writer, entries, isSymbol: false));
+
+    /// <summary>Builds the properties section. The key is the position of the field, and the value is encoded.</summary>
+    public static byte[] Properties(params (int Field, string Value)[] fields) => Section(
+        AmqpDescriptor.Properties,
+        (ref AmqpWriter writer) =>
+        {
+            var list = writer.BeginList();
+            for (var i = 0; i < 13; i++)
+            {
+                writer.WriteEncoded(Wire.Bytes(fields.FirstOrDefault(field => field.Field == i, (Field: i, Value: "40")).Value));
+            }
+
+            writer.EndList(list, 13);
+        });
+
+    public static string Text(string value) => Wire.Write((ref AmqpWriter writer) => writer.WriteString(value));
+
+    public static string Number(long value) => Wire.Write((ref AmqpWriter writer) => writer.WriteInt64(value));
+
+    public static EnqueueItem Decode(params byte[][] sections) =>
+        MessageDecoder.TryDecode(Join(sections), out var item, out var error)
+            ? item
+            : throw new InvalidOperationException(error);
+
+    public static string? GetError(params byte[][] sections) =>
+        MessageDecoder.TryDecode(Join(sections), out _, out var error) ? null : error;
+
+    public static string Hex(EncodedMessage message, SectionRange range) => Wire.Hex(message.GetSection(range));
+
+    /// <summary>Returns the pairs of a map section as "key=value" in their order, with the value in hexadecimal.</summary>
+    public static string Pairs(ReadOnlySpan<byte> section)
+    {
+        var pairs = new List<string>();
+        var map = new AmqpMapReader(section);
+        while (map.MoveNext())
+        {
+            pairs.Add($"{new AmqpReader(map.Key).ReadString()}={Wire.Hex(map.Value)}");
+        }
+
+        return Join(pairs);
+    }
+
+    /// <summary>Checks that the ranges cover the message in order and without gaps.</summary>
+    public static bool HasNoGaps(EncodedMessage message)
+    {
+        var s = message.Sections;
+        var position = 0;
+        foreach (var range in new[] { s.Header, s.MessageAnnotations, s.Properties, s.ApplicationProperties, s.Body, s.Footer })
+        {
+            if (range.Offset != position)
+            {
+                return false;
+            }
+
+            position += range.Length;
+        }
+
+        return position == message.Bytes.Length;
+    }
+
+    private static void WriteMap(ref AmqpWriter writer, (string Key, string Value)[] entries, bool isSymbol)
+    {
+        var map = writer.BeginMap();
+        foreach (var (key, value) in entries)
+        {
+            if (isSymbol)
+            {
+                writer.WriteSymbol(key);
+            }
+            else
+            {
+                writer.WriteString(key);
+            }
+
+            writer.WriteEncoded(Wire.Bytes(value));
+        }
+
+        writer.EndMap(map, entries.Length);
+    }
+}

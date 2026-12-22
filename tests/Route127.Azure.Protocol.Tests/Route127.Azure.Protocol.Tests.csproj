@@ -2,6 +2,11 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Route127.Azure.Protocol/Route127.Azure.Protocol.csproj" />
+    <ProjectReference Include="../Route127.Testing/Route127.Testing.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Route127.Amqp.Tests/Wire.cs" Link="Wire.cs" />
   </ItemGroup>
 
 </Project>
