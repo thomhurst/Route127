@@ -19,7 +19,8 @@ It is consumed as a Docker container.
 - **.NET SDK:** full compatibility with `Azure.Messaging.ServiceBus`. This is the primary target.
 - **Other SDKs:** also test against the Java SDK, for confidence that we implement the protocol and not one client's habits. Python, JavaScript and Go are desirable.
 - **Microsoft's emulator:** Route127.Azure is a drop-in replacement. It accepts the same `Config.json`, ports and `UseDevelopmentEmulator=true` connection string, so users only swap the image name. Route127-only options are separate additions and must not break an existing `Config.json`.
-- **Source of truth:** where Microsoft's emulator and real Azure Service Bus behave differently, real Azure is the reference. Record the difference on the issue.
+- **Source of truth:** aim for the behaviour of Azure Service Bus itself, established from the SDK source, the SDK repositories' tests and recorded service traffic, and Microsoft's documentation. Where these are silent or conflict, choose the most likely behaviour and record it as unconfirmed.
+- **No Azure subscription:** nothing in this project needs one. Do not add tests, CI jobs or tools that connect to real Azure.
 
 ### Performance
 
@@ -74,21 +75,20 @@ Do not add an AMQP library such as `Microsoft.Azure.Amqp` or AMQPNetLite to the 
 
 - Write .NET tests with TUnit. Do not add xUnit, NUnit or MSTest.
 - Every behaviour change needs a test. Test client-visible behaviour through a real SDK where practical, and the codec and broker logic with focused unit tests.
-- Conformance tests are written once and run against both Route127 and a real Azure Service Bus namespace. The real run shows that the test itself is right.
+- Conformance tests use the official SDKs against the Route127 container. Base their expectations on existing SDK tests or documentation, and cite the source.
 - Look for existing tests to adapt before writing new ones, starting with the Azure SDK repositories. Check the source licence, keep the required notices, and note the original file in the adapted test.
-- Do not weaken, skip or delete a failing conformance test to get a passing build. If real Azure disagrees with the test, fix the test and explain why.
+- Do not weaken, skip or delete a failing conformance test to get a passing build. If the test itself is wrong, fix it and cite the evidence.
 - Wait on conditions or a controlled clock, not fixed sleeps.
 
 ## Working on issues
 
 - Work on one issue per branch and pull request. Keep to the issue's scope, and open a new issue for anything else you find.
 - Check that the issues it depends on are finished before starting.
-- Do not guess protocol details. Confirm them from the AMQP 1.0 specification, SDK source, Microsoft's documentation or real Azure, and cite the source in the pull request.
+- Do not guess protocol details. Confirm them from the AMQP 1.0 specification, SDK source or Microsoft's documentation, and cite the source in the pull request.
 - Say what you tested and what you did not. Report failures plainly.
 - If a requirement is unclear, ask on the issue before building on an assumption.
 - Update this file when a decision here changes.
 
 ## Security
 
-- This repository is public. Never commit credentials, connection strings for real namespaces, or personal information.
-- Real Azure credentials belong in CI secrets and must not be exposed to pull requests from forks.
+- This repository is public. Never commit credentials, real connection strings, or personal information.
