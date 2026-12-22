@@ -1,0 +1,1 @@
+<Error><Code>404</Code><Detail>No service is hosted at the specified address. TrackingId:9f84f5b8-e562-4465-a609-bf07c7171224_G14, SystemTracker:example.servicebus.windows.net:NonExistingTopic/Subscriptions/NonExistingPath, Timestamp:2024-09-06T21:27:50</Detail></Error>

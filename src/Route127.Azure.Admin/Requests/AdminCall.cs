@@ -13,6 +13,9 @@ internal sealed class AdminCall(
     AdminHttpRequest http, AdminTarget target, AdminRequest request, INamespaceManager namespaces, DateTimeOffset startedAt,
     DateTimeOffset now, Func<Guid> createId)
 {
+    /// <summary>What the service writes in an error when it names no system.</summary>
+    public const string NoSystemTracker = "NoSystemTracker";
+
     /// <summary>The second full stop and the last space are in the recorded responses.</summary>
     private const string More = "To know more visit https://aka.ms/sbResourceMgrExceptions. . ";
 
@@ -46,12 +49,20 @@ internal sealed class AdminCall(
     public AdminHttpResponse Entry(int statusCode, DateTimeOffset? updatedAt, Action<IBufferWriter<byte>> write) =>
         WithBody(statusCode, "application/atom+xml; type=entry; charset=utf-8", write, updatedAt);
 
-    public AdminHttpResponse Feed(Action<IBufferWriter<byte>> write) =>
-        WithBody(200, "application/atom+xml; type=feed; charset=utf-8", write);
+    public AdminHttpResponse Feed(Action<IBufferWriter<byte>> write, DateTimeOffset? updatedAt = null) =>
+        WithBody(200, "application/atom+xml; type=feed; charset=utf-8", write, updatedAt);
 
     /// <summary>Returns a page of a list, or an error when the client asked for an impossible one.</summary>
+    /// <param name="list">Returns the entities, given how many to skip and the largest number to return.</param>
+    /// <param name="write">Writes the feed.</param>
+    /// <param name="updatedAt">The time for the <c>ETag</c>, or null for no such header.</param>
+    /// <param name="ifEmpty">
+    /// Called when the page has no entities. Returns another response, for example because the parent does not exist, or null for
+    /// an empty feed.
+    /// </param>
     public AdminHttpResponse Page<T>(
-        Func<int, int, IReadOnlyList<T>> list, Action<IBufferWriter<byte>, FeedPage, IReadOnlyList<T>> write)
+        Func<int, int, IReadOnlyList<T>> list, Action<IBufferWriter<byte>, FeedPage, IReadOnlyList<T>> write,
+        DateTimeOffset? updatedAt = null, Func<AdminHttpResponse?>? ifEmpty = null)
     {
         if (target.Skip is not { } skip || target.Top is not { } top)
         {
@@ -60,7 +71,8 @@ internal sealed class AdminCall(
 
         var entities = list(skip, top);
 
-        return Feed(output => write(output, new FeedPage(skip, top, now), entities));
+        return (entities.Count == 0 ? ifEmpty?.Invoke() : null)
+            ?? Feed(output => write(output, new FeedPage(skip, top, now), entities), updatedAt);
     }
 
     /// <summary>Returns the feed that stands for "not found" in the response to a <c>GET</c>.</summary>
@@ -99,10 +111,15 @@ internal sealed class AdminCall(
     /// <summary>Returns the response to a request that failed because of a defect.</summary>
     public AdminHttpResponse Failed(Exception exception) => Error(500, "SubCode=50000. Internal Server Error. ", exception);
 
-    public AdminHttpResponse Error(int statusCode, string text, Exception? exception = null)
+    /// <summary>Returns an error.</summary>
+    /// <param name="statusCode">The status.</param>
+    /// <param name="text">The text before the tracking part.</param>
+    /// <param name="exception">The defect behind the error, for the log of the server.</param>
+    /// <param name="systemTracker">The system in the tracking part, or null for the host and path of the request.</param>
+    public AdminHttpResponse Error(int statusCode, string text, Exception? exception = null, string? systemTracker = null)
     {
         var trackingId = $"{createId():D}_G0";
-        var systemTracker = Path.Length == 0 ? "NoSystemTracker" : $"{request.Host}:{Path}";
+        systemTracker ??= Path.Length == 0 ? NoSystemTracker : $"{request.Host}:{Path}";
 
         return WithBody(
             statusCode, "application/xml; charset=utf-8",

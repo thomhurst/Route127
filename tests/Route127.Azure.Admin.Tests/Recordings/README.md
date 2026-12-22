@@ -13,7 +13,7 @@ Request and response bodies of the management API of Azure Service Bus, copied f
 | `net-queue-*` | `BasicQueueCrudOperations(False)Async.json` |
 | `net-topic-*` | `BasicTopicCrudOperations(False,False)Async.json` |
 | `net-*-create-conflict` | `ThrowsIfEntityAlreadyExistsAsync.json` |
-| `net-delete-missing`, `net-*-update-missing*` | `ThrowsIfEntityDoesNotExistAsync.json` |
+| `net-delete-missing`, `net-*-update-missing*`, `net-subscription-delete-missing-topic` | `ThrowsIfEntityDoesNotExistAsync.json` |
 | `net-queue-get-dead-letter` | `ThrowsWhenAttemptingToUseDeadLetterPathOnQueueMethodsAsync.json` |
 | `net-namespace` | `GetNamespacePropertiesAsync.json` |
 | `python-queue-2017-*`, `python-queue-list-empty` | `test_mgmt_queue_basic_v2017_04.json` |
@@ -30,9 +30,14 @@ Request and response bodies of the management API of Azure Service Bus, copied f
 | `python-subscription-forwarding-*` | `test_mgmt_sub_create_w_fwd_to.json` |
 | `python-subscription-list*`, `python-subscription-create-request` | `test_mgmt_subscription_list.json` |
 | `python-subscription-update-request` | `test_mgmt_subscription_update_success.json` |
-| `python-rule-create*`, `python-rule-get` | `test_mgmt_rule_create.json` |
-| `python-rule-update*` | `test_mgmt_rule_update_success.json` |
+| `python-rule-create`, `python-rule-create-request`, `python-rule-get` | `test_mgmt_rule_create.json` |
+| `python-rule-update`, `python-rule-update-request` | `test_mgmt_rule_update_success.json` |
+| `python-rule-create-conflict` | `test_mgmt_rule_create_duplicate.json` |
+| `python-rule-update-missing`, `python-rule-update-no-name` | `test_mgmt_rule_update_invalid.json` |
+| `python-subscription-update-missing`, `python-subscription-update-no-name`, `python-subscription-update-lock-too-long` | `test_mgmt_subscription_update_invalid.json` |
 | `java-subscription-with-rule-*` | `ServiceBusAdministrationAsyncClientIntegrationTest.updateSubscriptionWithRule[1].json` |
+| `java-subscription-delete-missing` | `ServiceBusAdministrationAsyncClientIntegrationTest.deleteSubscriptionDoesNotExist[1].json` |
+| `java-rule-delete-missing` | `ServiceBusAdministrationAsyncClientIntegrationTest.deleteRuleDoesNotExist[1].json` |
 | `java-rule-list` | `ServiceBusAdministrationAsyncClientIntegrationTest.listRules[1].json` |
 
 Changes to the originals: the host and namespace are `example.servicebus.windows.net` and `example`, line ends are line feeds, and each file ends with one. The keys were already replaced in the originals.

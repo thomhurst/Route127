@@ -14,6 +14,8 @@ public sealed class AdminHandler
     [
         new NamespaceResource(),
         new EntityListResource(),
+        new SubscriptionResource(),
+        new RuleResource(),
         new EntityResource(),
     ];
 

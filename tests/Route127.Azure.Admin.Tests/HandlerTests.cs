@@ -174,8 +174,19 @@ public class HandlerTests
     [Arguments("GET", "/.route127/state")]
     [Arguments("GET", "/q/$deadletterqueue")]
     [Arguments("DELETE", "/q/$DeadLetterQueue")]
-    [Arguments("GET", "/t/subscriptions")]
-    [Arguments("PUT", "/t/Subscriptions/s")]
+    [Arguments("PUT", "/t/subscriptions")]
+    [Arguments("DELETE", "/t/Subscriptions/s/Rules")]
+    [Arguments("POST", "/t/Subscriptions/s")]
+    [Arguments("get", "/t/Subscriptions/s/Rules/r")]
+    [Arguments("PUT", "/t/Subscriptions/")]
+    [Arguments("PUT", "/t/Subscriptions/s/Rules/")]
+    [Arguments("GET", "/t/Subscriptions//Rules")]
+    [Arguments("GET", "/t/Subscriptions/s/other")]
+    [Arguments("GET", "/t/Subscriptions/s/other/r")]
+    [Arguments("GET", "/t/Subscriptions/s/$DeadLetterQueue")]
+    [Arguments("GET", "/t/$x/Subscriptions/s")]
+    [Arguments("GET", "/$Resources/Subscriptions")]
+    [Arguments("GET", "//Subscriptions")]
     public async Task Unknown_path_or_method_is_refused(string method, string target)
     {
         var fixture = new HandlerFixture();

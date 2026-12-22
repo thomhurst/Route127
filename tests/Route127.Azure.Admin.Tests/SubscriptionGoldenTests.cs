@@ -210,7 +210,7 @@ public class SubscriptionGoldenTests
 
     // The service repeats the letters of the request in the URLs of entries. Route127 always writes capitals, because the
     // JavaScript SDK splits the id with a case-sensitive comparison.
-    private static string WithCapitals(string feed) => Regex.Replace(
+    internal static string WithCapitals(string feed) => Regex.Replace(
         feed, "(?<=<entry [^>]*>)<id>.*?</id>|<link rel=\"self\" href=\"[a-z]+/",
         match => match.Value
             .Replace("/subscriptions/", "/Subscriptions/").Replace("/rules/", "/Rules/")
