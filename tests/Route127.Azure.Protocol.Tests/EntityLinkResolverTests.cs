@@ -91,8 +91,6 @@ public class EntityLinkResolverTests
     {
         await Assert.That(_fixture.GetRefusal(LinkDirection.Outgoing, "orders", filter: "com.microsoft:session-filter")?.Condition)
             .IsEqualTo("amqp:not-implemented");
-        await Assert.That(_fixture.GetRefusal(LinkDirection.Outgoing, "orders/$management")?.Condition).IsEqualTo("amqp:not-implemented");
-        await Assert.That(_fixture.GetRefusal(LinkDirection.Incoming, "/orders/$MANAGEMENT")?.Condition).IsEqualTo("amqp:not-implemented");
         await Assert.That(_fixture.GetRefusal(LinkDirection.Incoming, null, isCoordinator: true)?.Condition).IsEqualTo("amqp:not-implemented");
     }
 

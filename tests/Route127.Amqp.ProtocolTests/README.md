@@ -1,11 +1,12 @@
 # Raw AMQP protocol tests
 
-These tests talk to the AMQP engine in raw frames, without an SDK. They need no Docker, and they run in memory or on a loopback port.
+These tests talk to the server in raw frames, without an SDK. They need no Docker, and they run in memory or on a loopback port.
 
 | Folder | Content |
 |---|---|
 | `BrokerJ/` | One class for each class of the [Apache Qpid Broker-J protocol tests](https://github.com/apache/qpid-broker-j/tree/20f23f40fc1583867067f8595dd327940a859fa3/systests/protocol-tests-amqp-1-0/src/test/java/org/apache/qpid/tests/protocol/v1_0). A comment on each test names the upstream test and its line. The code is our own |
 | `HostileInput/` | Clients that are broken or malicious. Each test also checks that a second connection still works and that the engine has caught no exception of its own |
+| `Management/` | Requests to `<entity>/$management`, with the real protocol layer and broker behind the engine. The expected replies are literal bytes |
 | `Smoke/` | The same client over TCP |
 | `Harness/` | The client, the server and the tests of the client |
 

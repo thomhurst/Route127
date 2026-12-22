@@ -2,14 +2,13 @@ using Microsoft.Extensions.Logging;
 using Route127.Amqp.Server;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Cbs;
+using Route127.Azure.Protocol.Management;
 
 namespace Route127.Azure.Protocol;
 
 /// <summary>Connects each link to the node that its address names.</summary>
 public sealed class ServiceBusLinkResolver : ILinkEndpointResolver
 {
-    private const string ManagementSuffix = "/$management";
-
     private readonly CbsNode _cbs;
     private readonly ILinkNode[] _nodes;
 
@@ -36,8 +35,7 @@ public sealed class ServiceBusLinkResolver : ILinkEndpointResolver
             _cbs,
             .. furtherNodes,
 
-            // https://github.com/thomhurst/Route127/issues/18
-            new UnsupportedNode(IsManagement, "Links to $management are not supported yet.", connectionClock),
+            new ManagementNode(broker, connectionClock, loggerFactory.CreateLogger<ManagementNode>()),
 
             // https://github.com/thomhurst/Route127/issues/35
             new UnsupportedNode(static context => context.IsCoordinator, "Transactions are not supported yet.", connectionClock),
@@ -77,7 +75,4 @@ public sealed class ServiceBusLinkResolver : ILinkEndpointResolver
 
         _cbs.OnConnectionEnded(connection);
     }
-
-    private static bool IsManagement(AttachContext context) =>
-        context.Address is { } address && LinkAddress.GetPath(address).EndsWith(ManagementSuffix, StringComparison.OrdinalIgnoreCase);
 }

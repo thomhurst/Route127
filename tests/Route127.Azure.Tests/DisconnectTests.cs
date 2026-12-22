@@ -104,10 +104,7 @@ public class DisconnectTests
             await action();
             return true;
         }
-        // After its link has ended, the SDK completes a message over $management, which is not supported yet. The message
-        // then comes again. See https://github.com/thomhurst/Route127/issues/18.
-        catch (Exception exception) when (
-            exception is ServiceBusException or OperationCanceledException or TimeoutException or NotSupportedException)
+        catch (Exception exception) when (exception is ServiceBusException or OperationCanceledException or TimeoutException)
         {
             return false;
         }

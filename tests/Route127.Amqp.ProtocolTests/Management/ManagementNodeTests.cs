@@ -1,0 +1,314 @@
+using System.Buffers;
+using System.Text;
+using Route127.Azure.Broker;
+using static Route127.Amqp.ProtocolTests.Management.ManagementHarness;
+
+namespace Route127.Amqp.ProtocolTests.Management;
+
+/// <summary>
+/// Raw frames to <c>orders/$management</c>, through the engine, the protocol layer and the real broker. The expected replies are
+/// literal bytes, because the SDKs of Java and Go fail on another type.
+/// </summary>
+/// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-amqp-request-response</remarks>
+public class ManagementNodeTests
+{
+    private const string Peek = "com.microsoft:peek-message";
+    private const string Renew = "com.microsoft:renew-lock";
+    private const string Settle = "com.microsoft:update-disposition";
+
+    // Application properties with statusCode as an int and statusDescription "OK".
+    private const string Ok200 =
+        "00 53 74 c1 29 04 a1 0a 73 74 61 74 75 73 43 6f 64 65 71 00 00 00 c8 a1 11 73 74 61 74 75 73 44 65 73 63 72 69 70 74 69 6f 6e a1 02 4f 4b";
+
+    private const string Ok204 =
+        "00 53 74 c1 29 04 a1 0a 73 74 61 74 75 73 43 6f 64 65 71 00 00 00 cc a1 11 73 74 61 74 75 73 44 65 73 63 72 69 70 74 69 6f 6e a1 02 4f 4b";
+
+    private const string EmptyMap = "00 53 77 c1 01 00";
+
+    private readonly ManagementHarness _harness = new();
+
+    [Test]
+    [Arguments("98 00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff")]
+    [Arguments("53 07")]
+    [Arguments("80 01 02 03 04 05 06 07 08")]
+    [Arguments("a1 02 69 64")]
+    public async Task Message_id_comes_back_with_its_type(string messageId)
+    {
+        var client = await _harness.ConnectAsync();
+        await client.AttachAsync();
+
+        var reply = await client.SendAsync(Peek, PeekBody(1, 1), messageId);
+
+        await Assert.That(Describe(reply)).IsEqualTo($"{Normalize(messageId)} | {Normalize(Ok204)} | {Normalize(EmptyMap)}");
+        await client.CloseAsync();
+    }
+
+    // Java gives both links one name, and Python repeats the management address as the target of the reply link.
+    [Test]
+    [Arguments("mgmt", "mgmt", "orders/management-client-reply-to", "orders/management-client-reply-to")]
+    [Arguments("a", "b", "orders/$management", "orders/$management")]
+    [Arguments("a", "b", "address", "b")]
+    [Arguments("a", "b", null, null)]
+    public async Task Reply_finds_its_link(string requestName, string replyName, string? target, string? replyTo)
+    {
+        var client = await _harness.ConnectAsync();
+        await client.AttachAsync(requestName: requestName, replyName: replyName, replyTo: target);
+
+        var reply = await client.SendAsync(Peek, PeekBody(1, 1), replyTo: replyTo);
+
+        await Assert.That(Describe(reply)).EndsWith(Normalize(EmptyMap));
+        await client.CloseAsync();
+    }
+
+    [Test]
+    public async Task Renewal_reads_uuid_in_network_order_and_returns_an_array_of_timestamps()
+    {
+        var client = await _harness.ConnectAsync();
+        await client.EnqueueAsync([1]);
+        var (lockToken, _) = await client.ReceiveAsync();
+        await client.AttachAsync();
+        _harness.BrokerClock.Advance(TimeSpan.FromSeconds(30));
+
+        var reply = await client.SendAsync(Renew, TokenBody(lockToken));
+
+        // {"expirations": [now + 1 minute]}. The time is 0x019000000000 + 30,000 + 60,000 milliseconds.
+        await Assert.That(Describe(reply)).IsEqualTo(
+            $"{Normalize("a1 02 69 64")} | {Normalize(Ok200)} | "
+            + Normalize("00 53 77 c1 1a 02 a1 0b 65 78 70 69 72 61 74 69 6f 6e 73 e0 0a 01 83 00 00 01 90 00 01 5f 90"));
+        await client.CloseAsync();
+    }
+
+    [Test]
+    public async Task Failure_has_an_int_status_and_the_condition_as_a_symbol_under_both_names()
+    {
+        var client = await _harness.ConnectAsync();
+        await client.AttachAsync();
+
+        var reply = await client.SendAsync(Renew, TokenBody(Guid.NewGuid()));
+
+        var text = Describe(reply);
+        await Assert.That(text).Contains(Normalize("a1 0a 73 74 61 74 75 73 43 6f 64 65 71 00 00 01 9a"));
+        await Assert.That(text).Contains(String("errorCondition") + Symbol("com.microsoft:message-lock-lost"));
+        await Assert.That(text).Contains(String("error-condition") + Symbol("com.microsoft:message-lock-lost"));
+        await Assert.That(text).EndsWith(Normalize(EmptyMap));
+        await client.CloseAsync();
+    }
+
+    [Test]
+    public async Task Unknown_operation_gives_501_and_the_link_stays_usable()
+    {
+        var client = await _harness.ConnectAsync();
+        await client.AttachAsync();
+
+        var unknown = await client.SendAsync("com.microsoft:unknown", PeekBody(1, 1));
+        var known = await client.SendAsync(Peek, PeekBody(1, 1));
+
+        await Assert.That(Describe(unknown)).Contains(Normalize("a1 0a 73 74 61 74 75 73 43 6f 64 65 71 00 00 01 f5"));
+        await Assert.That(Describe(unknown)).Contains(String("errorCondition") + Symbol("amqp:not-implemented"));
+        await Assert.That(Describe(known)).Contains(Normalize(Ok204));
+        await client.CloseAsync();
+    }
+
+    [Test]
+    public async Task Peek_returns_a_list_of_maps_and_changes_nothing()
+    {
+        var client = await _harness.ConnectAsync();
+        await client.EnqueueAsync([1], [2]);
+        var (lockToken, received) = await client.ReceiveAsync();
+        await client.AttachAsync();
+
+        var first = await client.SendAsync(Peek, PeekBody(0, 10));
+        var second = await client.SendAsync(Peek, PeekBody(0, 10));
+
+        await Assert.That(Describe(second)).IsEqualTo(Describe(first));
+        var messages = ReadMessages(first);
+        await Assert.That(messages.Count).IsEqualTo(2);
+
+        // The peeked message has no x-opt-locked-until. The rest is what the receiver got, with the same delivery count.
+        await Assert.That(Convert.ToHexString(received)).Contains(Symbol("x-opt-locked-until"));
+        await Assert.That(Convert.ToHexString(messages[0])).DoesNotContain(Symbol("x-opt-locked-until"));
+        await Assert.That(ReadDeliveryCount(messages[0])).IsEqualTo(ReadDeliveryCount(received));
+        await Assert.That(ReadDeliveryCount(messages[1])).IsEqualTo(0u);
+
+        // The lock is still valid, and its time did not change.
+        _harness.BrokerClock.Advance(TimeSpan.FromSeconds(59));
+        await Assert.That(Describe(await client.SendAsync(Settle, TokenBody(lockToken, "completed")))).Contains(Normalize(Ok200));
+        await Assert.That(ReadMessages(await client.SendAsync(Peek, PeekBody(0, 10))).Count).IsEqualTo(1);
+        await client.CloseAsync();
+    }
+
+    [Test]
+    public async Task Peek_of_251_messages_returns_250()
+    {
+        var client = await _harness.ConnectAsync();
+        await client.EnqueueAsync([.. Enumerable.Range(0, 251).Select(number => new[] { (byte)number })]);
+        await client.AttachAsync();
+
+        await Assert.That(ReadMessages(await client.SendAsync(Peek, PeekBody(1, 251))).Count).IsEqualTo(250);
+        await Assert.That(ReadMessages(await client.SendAsync(Peek, PeekBody(251, 251))).Count).IsEqualTo(1);
+        await client.CloseAsync();
+    }
+
+    [Test]
+    public async Task Peek_of_large_messages_stops_at_1_MiB_and_continues()
+    {
+        const int Count = 7;
+        var client = await _harness.ConnectAsync();
+        await client.EnqueueAsync([.. Enumerable.Range(1, Count).Select(number => Enumerable.Repeat((byte)number, 250_000).ToArray())]);
+        await client.AttachAsync();
+
+        var numbers = new List<byte>();
+        var sizes = new List<int>();
+        while (numbers.Count < Count)
+        {
+            var reply = await client.SendAsync(Peek, PeekBody(numbers.Count + 1, 100));
+            sizes.Add(reply.Length);
+            numbers.AddRange(ReadMessages(reply).Select(message => message[^1]));
+        }
+
+        await Assert.That(numbers.SequenceEqual(Enumerable.Range(1, Count).Select(number => (byte)number))).IsTrue();
+        await Assert.That(sizes.Count).IsEqualTo(2);
+        await Assert.That(sizes.Max()).IsLessThanOrEqualTo(1024 * 1024);
+        await client.CloseAsync();
+    }
+
+    [Test]
+    public async Task Requests_that_are_sent_together_are_answered_in_order()
+    {
+        var client = await _harness.ConnectAsync();
+        await client.AttachAsync();
+        byte[][] requests = [.. Enumerable.Range(1, 100).Select(number => client.Request(Peek, PeekBody(1, 1), $"53 {number:x2}"))];
+
+        await client.Protocol.SendAsync(requests);
+
+        for (var number = 1; number <= requests.Length; number++)
+        {
+            await Assert.That(Describe(await client.ReadReplyAsync())).StartsWith($"53{number:X2} |");
+        }
+
+        await client.CloseAsync();
+    }
+
+    [Test]
+    [Arguments("completed", 0, 0)]
+    [Arguments("abandoned", 1, 0)]
+    [Arguments("suspended", 0, 1)]
+    public async Task Message_of_a_closed_connection_can_be_settled(string status, int left, int deadLettered)
+    {
+        var first = await _harness.ConnectAsync();
+        await first.EnqueueAsync([1]);
+        var (lockToken, _) = await first.ReceiveAsync();
+        await first.CloseAsync();
+        var second = await _harness.ConnectAsync();
+        await second.AttachAsync();
+
+        var reply = await second.SendAsync(Settle, TokenBody(lockToken, status));
+
+        await Assert.That(Describe(reply)).IsEqualTo($"{Normalize("a1 02 69 64")} | {Normalize(Ok200)} | {Normalize(EmptyMap)}");
+        await Assert.That(CountMessages("orders")).IsEqualTo(left);
+        await Assert.That(CountMessages("orders/$DeadLetterQueue")).IsEqualTo(deadLettered);
+        await second.CloseAsync();
+    }
+
+    [Test]
+    public async Task Link_to_a_missing_entity_is_refused()
+    {
+        var client = await _harness.ConnectAsync();
+
+        await client.Protocol.SendAsync(ManagementClient.AttachRequestLink("missing/$management"));
+
+        await Assert.That((await client.Protocol.ExpectAsync<Attach>()).HasTarget).IsFalse();
+        await Assert.That((await client.Protocol.ExpectAsync<Detach>()).Error?.Condition).IsEqualTo("amqp:not-found");
+        await client.CloseAsync();
+    }
+
+    [After(Test)]
+    public async Task Engine_caught_no_exception() => await Assert.That(_harness.Server.InternalErrors).IsEmpty();
+
+    private int CountMessages(string path)
+    {
+        _harness.Broker.TryGetEntity(path, out var entity);
+        return entity!.Peek(0, sessionId: null, new OutgoingDelivery[10]).Value;
+    }
+
+    private static byte[] PeekBody(long from, int count) => Encode((ref AmqpWriter writer) =>
+    {
+        var map = writer.BeginMap();
+        writer.WriteString("from-sequence-number"u8);
+        writer.WriteInt64(from);
+        writer.WriteString("message-count"u8);
+        writer.WriteInt32(count);
+        writer.EndMap(map, 2);
+    });
+
+    /// <summary>A body with one lock token, as literal bytes in the order of RFC 4122.</summary>
+    private static byte[] TokenBody(Guid lockToken, string? status = null) => Encode((ref AmqpWriter writer) =>
+    {
+        var map = writer.BeginMap();
+        writer.WriteString("lock-tokens"u8);
+        writer.WriteEncoded([0xe0, 0x12, 0x01, 0x98, .. lockToken.ToByteArray(bigEndian: true)]);
+        if (status is not null)
+        {
+            writer.WriteString("disposition-status"u8);
+            writer.WriteString(status);
+        }
+
+        writer.EndMap(map, status is null ? 1 : 2);
+    });
+
+    /// <summary>Returns the correlation id, the application properties and the body in hexadecimal.</summary>
+    private static string Describe(byte[] reply)
+    {
+        var layout = SectionScanner.Scan(reply);
+        var properties = AmqpMessageProperties.Decode(layout.Properties.Slice(reply));
+        return $"{Convert.ToHexString(properties.CorrelationId)} | {Convert.ToHexString(layout.ApplicationProperties.Slice(reply))} | "
+            + Convert.ToHexString(layout.Body.Slice(reply));
+    }
+
+    /// <summary>Returns the messages in a reply to a peek. Reading it fails when a type is not the documented one.</summary>
+    private static List<byte[]> ReadMessages(byte[] reply)
+    {
+        var body = new AmqpReader(SectionScanner.Scan(reply).Body.Slice(reply));
+        body.ReadDescriptor();
+        var messages = new List<byte[]>();
+        if (!AmqpMapReader.TryFind(body.Remaining, "messages"u8, out var encoded))
+        {
+            return messages;
+        }
+
+        var list = new AmqpReader(encoded).ReadList(out var count);
+        for (var i = 0; i < count; i++)
+        {
+            var entry = new AmqpMapReader(list.ReadValidatedValue());
+            if (!entry.MoveNext() || !entry.KeyEquals("message"u8))
+            {
+                throw new InvalidOperationException("An entry does not start with the key 'message'.");
+            }
+
+            messages.Add(new AmqpReader(entry.Value).ReadBinary().ToArray());
+        }
+
+        return messages;
+    }
+
+    private static uint ReadDeliveryCount(byte[] message) =>
+        AmqpMessageHeader.Decode(SectionScanner.Scan(message).Header.Slice(message)).DeliveryCount;
+
+    private static string String(string value) => Convert.ToHexString(Encode((ref AmqpWriter writer) => writer.WriteString(value)));
+
+    private static string Symbol(string value) => Convert.ToHexString(Encode((ref AmqpWriter writer) => writer.WriteSymbol(value)));
+
+    private static string Normalize(string hex) => Convert.ToHexString(Hex(hex));
+
+    private static byte[] Encode(WriteAction write)
+    {
+        var output = new ArrayBufferWriter<byte>();
+        var writer = new AmqpWriter(output);
+        write(ref writer);
+        writer.Flush();
+        writer.Dispose();
+        return output.WrittenSpan.ToArray();
+    }
+
+    private delegate void WriteAction(ref AmqpWriter writer);
+}

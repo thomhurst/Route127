@@ -7,7 +7,7 @@ using Route127.Testing;
 
 namespace Route127.Amqp.ProtocolTests;
 
-/// <summary>An engine whose links lead to a <see cref="TestNode"/>, for clients that connect through memory.</summary>
+/// <summary>An engine whose links normally lead to a <see cref="TestNode"/>, for clients that connect through memory.</summary>
 internal sealed class ProtocolServer
 {
     private readonly AmqpConnectionHost _host;
@@ -15,9 +15,20 @@ internal sealed class ProtocolServer
     private int _connections;
 
     public ProtocolServer(TestNode? node = null)
+        : this(node ??= new TestNode(), node)
     {
-        Node = node ?? new TestNode();
-        _host = new AmqpConnectionHost(new AmqpServerIdentity("Test", "1.0"), Node, Clock, _logger);
+    }
+
+    /// <summary>Uses other links than those of a <see cref="TestNode"/>, so <see cref="Node"/> stays empty.</summary>
+    public ProtocolServer(ILinkEndpointResolver resolver)
+        : this(resolver, new TestNode())
+    {
+    }
+
+    private ProtocolServer(ILinkEndpointResolver resolver, TestNode node)
+    {
+        Node = node;
+        _host = new AmqpConnectionHost(new AmqpServerIdentity("Test", "1.0"), resolver, Clock, _logger);
     }
 
     public TestNode Node { get; }
