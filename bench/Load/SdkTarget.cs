@@ -11,6 +11,10 @@ internal sealed class SdkTarget(string connectionString) : ILoadTarget
     public Task<ILoadConnection> ConnectAsync(CancellationToken cancellationToken) =>
         Task.FromResult<ILoadConnection>(new Connection(new ServiceBusClient(connectionString)));
 
+    /// <summary>The SDK throws <see cref="NotSupportedException"/> for the AMQP error <c>amqp:not-implemented</c>.</summary>
+    public bool IsUnsupported(Exception exception) =>
+        exception is NotSupportedException or ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound };
+
     private sealed class Connection(ServiceBusClient client) : ILoadConnection
     {
         /// <summary>

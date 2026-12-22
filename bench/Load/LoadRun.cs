@@ -39,6 +39,7 @@ internal sealed class LoadRun
     private long _underWaySum;
     private long _measureFrom = long.MaxValue;
     private long _measureUntil = long.MaxValue;
+    private long _lastCounted = long.MinValue;
     private Exception? _error;
 
     /// <param name="wait">Waits until a timestamp of <paramref name="time"/>, for the open loop.</param>
@@ -64,7 +65,7 @@ internal sealed class LoadRun
         _waiting = new SemaphoreSlim(Math.Max(options.Clients * options.InFlight * 2, waitingMessages / _batch));
     }
 
-    /// <exception cref="UnsupportedTargetException">The first operation failed, so the target lacks a feature.</exception>
+    /// <exception cref="UnsupportedTargetException">The first operation failed because the target lacks a feature or an entity.</exception>
     public async Task<LoadOutcome> RunAsync(CancellationToken cancellationToken)
     {
         using var abort = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -91,7 +92,7 @@ internal sealed class LoadRun
         }
         catch (OperationCanceledException) when (_error is not null && !cancellationToken.IsCancellationRequested)
         {
-            return _tracker.Received == 0
+            return _tracker.Received == 0 && _target.IsUnsupported(_error)
                 ? throw new UnsupportedTargetException(
                     $"The target cannot run the preset {_preset.Name} on {_options.Entity}. Its first operation failed: {_error.Message}", _error)
                 : new LoadOutcome($"An operation failed: {_error.GetType().Name}: {_error.Message}", [], null);
@@ -170,12 +171,28 @@ internal sealed class LoadRun
         if (_options.Mode == LoadMode.Latency)
         {
             _latency.Record(_time.GetElapsedTime(intended, now));
+            RaiseLastCounted(now);
         }
 
         Interlocked.Add(ref _underWaySum, (long)_tracker.UnderWay * messages);
         if (Interlocked.Add(ref _counted, messages) >= _options.Messages)
         {
             _enough.TrySetResult();
+        }
+    }
+
+    private void RaiseLastCounted(long timestamp)
+    {
+        var last = Volatile.Read(ref _lastCounted);
+        while (timestamp > last)
+        {
+            var seen = Interlocked.CompareExchange(ref _lastCounted, timestamp, last);
+            if (seen == last)
+            {
+                return;
+            }
+
+            last = seen;
         }
     }
 
@@ -231,6 +248,7 @@ internal sealed class LoadRun
         }
         else
         {
+            // When this gives up, too few messages are counted, and FindFailure reports it.
             await WaitForProgressAsync(() => _enough.Task.IsCompleted, cancellationToken);
         }
 
@@ -240,12 +258,10 @@ internal sealed class LoadRun
             Volatile.Write(ref _measureUntil, until);
         }
 
-        var elapsed = _time.GetElapsedTime(from, until);
         toolCpu = Environment.CpuUsage.TotalTime - toolCpu;
         serverCpu = _readServer()?.CpuTime - serverCpu;
         await stopSampling.CancelAsync();
         var samples = sampling is null ? null : await sampling;
-        var counted = Interlocked.Read(ref _counted);
 
         if (openLoop is null)
         {
@@ -263,7 +279,7 @@ internal sealed class LoadRun
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        return new Measurement(elapsed, counted, toolCpu, serverCpu, openLoop?.Late, samples);
+        return new Measurement(from, until, toolCpu, serverCpu, openLoop?.Late, samples);
     }
 
     private long ToTimestamps(TimeSpan duration) => (long)(duration.TotalSeconds * _time.TimestampFrequency);
@@ -356,11 +372,14 @@ internal sealed class LoadRun
 
     private string? FindFailure(bool drained)
     {
+        var counted = Interlocked.Read(ref _counted);
         string?[] problems =
         [
+            counted == 0 ? "no message was measured"
+                : counted < _options.Messages ? string.Create(CultureInfo.InvariantCulture, $"only {counted} of {_options.Messages} requested messages were measured")
+                : null,
             drained ? null : string.Create(CultureInfo.InvariantCulture, $"{_tracker.UnderWay} of {_nextSequence} accepted messages were lost"),
             _tracker.Duplicates == 0 ? null : string.Create(CultureInfo.InvariantCulture, $"{_tracker.Duplicates} messages were received more than once"),
-            Interlocked.Read(ref _counted) == 0 ? "no message was measured" : null,
         ];
         var found = problems.OfType<string>().ToArray();
         return found.Length == 0 ? null : string.Join(", ", found);
@@ -396,12 +415,17 @@ internal sealed class LoadRun
 
     private List<Metric> CreateMetrics(Measurement measurement)
     {
-        var seconds = measurement.Elapsed.TotalSeconds;
+        var counted = Interlocked.Read(ref _counted);
+        var seconds = _time.GetElapsedTime(measurement.From, measurement.Until).TotalSeconds;
+
+        // An open loop also counts what finishes after the end, so its throughput covers the time until the last of them.
+        // Without that time, a server that falls behind would seem to keep up with the rate.
+        var countedSeconds = _time.GetElapsedTime(measurement.From, Math.Max(measurement.Until, Volatile.Read(ref _lastCounted))).TotalSeconds;
         var metrics = new List<Metric>
         {
-            new("throughput", "messages/s", measurement.Counted / seconds, _options.Mode == LoadMode.Latency ? Better.Neither : Better.Higher,
+            new("throughput", "messages/s", counted / countedSeconds, _options.Mode == LoadMode.Latency ? Better.Neither : Better.Higher,
                 _options.Mode == LoadMode.Latency ? "What was measured at the fixed rate, not what the server can reach." : null),
-            new("messages", "messages", Interlocked.Read(ref _counted), Better.Neither),
+            new("messages", "messages", counted, Better.Neither),
             new("tool-cpu", "CPUs", measurement.ToolCpu.TotalSeconds / seconds, Better.Neither),
             new("server-cpu", "CPUs", measurement.ServerCpu?.TotalSeconds / seconds,
                 // At a fixed rate, less is better. In a closed loop, a faster server uses more.
@@ -423,7 +447,7 @@ internal sealed class LoadRun
         else if (_preset.Measured == MeasuredSide.Receive)
         {
             metrics.Add(new Metric(
-                "messages-under-way", "messages", measurement.Counted == 0 ? null : (double)_underWaySum / measurement.Counted, Better.Neither,
+                "messages-under-way", "messages", counted == 0 ? null : (double)_underWaySum / counted, Better.Neither,
                 "The mean number sent and not yet received. Near zero, the senders are the slow part and the result measures them."));
         }
 
@@ -452,8 +476,8 @@ internal sealed class LoadRun
     }
 
     private sealed record Measurement(
-        TimeSpan Elapsed,
-        long Counted,
+        long From,
+        long Until,
         TimeSpan ToolCpu,
         TimeSpan? ServerCpu,
         long? Late,

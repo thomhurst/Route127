@@ -1,3 +1,4 @@
+using Azure.Messaging.ServiceBus;
 using Route127.Bench.Common;
 using Route127.Bench.Load;
 using Route127.Bench.SampleServer;
@@ -28,6 +29,18 @@ public class SdkTargetTests
         await Assert.That(() => RunAsync("sessions"))
             .Throws<UnsupportedTargetException>()
             .WithMessageContaining("cannot run the preset sessions on bench-session-queue");
+    }
+
+    [Test]
+    public async Task Only_a_missing_feature_or_entity_is_unsupported()
+    {
+        var target = new SdkTarget("");
+
+        await Assert.That(target.IsUnsupported(new NotSupportedException())).IsTrue();
+        await Assert.That(target.IsUnsupported(new ServiceBusException("", ServiceBusFailureReason.MessagingEntityNotFound))).IsTrue();
+        await Assert.That(target.IsUnsupported(new ServiceBusException("", ServiceBusFailureReason.ServiceCommunicationProblem))).IsFalse();
+        await Assert.That(target.IsUnsupported(new ServiceBusException("", ServiceBusFailureReason.ServiceTimeout))).IsFalse();
+        await Assert.That(target.IsUnsupported(new UnauthorizedAccessException())).IsFalse();
     }
 
     private static async Task<LoadOutcome> RunAsync(string preset)

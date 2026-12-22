@@ -26,6 +26,8 @@ internal sealed class InMemoryTarget : ILoadTarget
 
     public Task<ILoadConnection> ConnectAsync(CancellationToken cancellationToken) => Task.FromResult<ILoadConnection>(new Connection(this));
 
+    public bool IsUnsupported(Exception exception) => exception is NotSupportedException;
+
     private Channel<ReadOnlyMemory<byte>> EntityOf(string? subscription) =>
         _entities.GetOrAdd(subscription ?? "", _ => Channel.CreateUnbounded<ReadOnlyMemory<byte>>());
 

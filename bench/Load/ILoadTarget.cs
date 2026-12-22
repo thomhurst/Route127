@@ -11,6 +11,12 @@ internal interface ILoadTarget
 
     /// <summary>Opens one connection. The run asks for one for each client.</summary>
     Task<ILoadConnection> ConnectAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Says whether an error means that the server lacks a feature or an entity. Any other error is a failure of the
+    /// server or the connection.
+    /// </summary>
+    bool IsUnsupported(Exception exception);
 }
 
 internal interface ILoadConnection : IAsyncDisposable

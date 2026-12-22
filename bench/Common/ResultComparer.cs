@@ -66,7 +66,13 @@ public static class ResultComparer
         }
 
         report.Append("| Metric | Base | Candidate | Change | Interval | Result |\n|---|---:|---:|---:|---:|---|\n");
-        foreach (var metric in baseRuns[0].Metrics.Where(metric => metric.Better != Better.Neither))
+
+        // Runs of the micro benchmarks can have different metrics, because a filter chooses the benchmarks.
+        var metrics = baseRuns.Concat(candidateRuns)
+            .SelectMany(run => run.Metrics)
+            .Where(metric => metric.Better != Better.Neither)
+            .DistinctBy(metric => metric.Name);
+        foreach (var metric in metrics)
         {
             var baseValues = ValuesOf(baseRuns, metric.Name);
             var candidateValues = ValuesOf(candidateRuns, metric.Name);

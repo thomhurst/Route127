@@ -51,7 +51,7 @@ Each command starts the server with 4 CPUs and 512 MB, and the client in a secon
 Every preset works in three modes:
 
 - `throughput` is a closed loop. Each client keeps a fixed number of operations in flight.
-- `latency` is an open loop. It sends at a fixed `--rate`, and measures each message from the time it was *meant* to be sent. When the server stalls, every message that had to wait shows the wait. `late-sends` counts the sends that started more than 1 ms late.
+- `latency` is an open loop. It sends at a fixed `--rate`, and measures each message from the time it was *meant* to be sent. When the server stalls, every message that had to wait shows the wait. `late-sends` counts the sends that started more than 1 ms late. `throughput` covers the time until the last measured message finished, so it is below the rate when the server falls behind.
 - `soak` is a closed loop of 10 minutes that also samples memory every 10 seconds.
 
 ```shell
@@ -74,7 +74,7 @@ With 64 clients and large messages, lower `--in-flight`. Up to twice `clients ×
 
 ### When a run fails
 
-Every run receives everything it sends, also when it measures only sending. The exit code is 1 when an accepted message is lost or arrives twice, or when an operation fails. The result file then has a `failure`, and `compare` refuses it. The exit code is 3 when the server does not support the preset.
+Every run receives everything it sends, also when it measures only sending. The exit code is 1 when an accepted message is lost or arrives twice, when an operation fails, or when the run ends before it measured the number of `--messages`. The result file then has a `failure`, and `compare` refuses it. The exit code is 3 when the server does not support the preset or does not have its queue or topic.
 
 A message that comes back after its lock expires is only noticed while the run lasts. To check that completed messages stay completed, run for longer than the lock duration, which is one minute in `Config.json`.
 

@@ -58,6 +58,19 @@ public class ResultComparerTests
     }
 
     [Test]
+    public async Task Shows_a_metric_that_only_some_runs_have()
+    {
+        var speed = CreateRun(1, Better.Higher);
+        BenchResult With(string name) => speed with { Metrics = [.. speed.Metrics, new Metric(name, "x", 2, Better.Lower)] };
+
+        var report = ResultComparer.Compare([speed, With("late-base")], [speed, With("candidate-only")]);
+
+        await Assert.That(report).Contains("| late-base (x) | 2 | n/a | n/a | n/a | not measured |");
+        await Assert.That(report).Contains("| candidate-only (x) | n/a | 2 | n/a | n/a | not measured |");
+        await Assert.That(RowOf(report)).Contains("too few runs");
+    }
+
+    [Test]
     public async Task Refuses_to_compare_a_container_with_the_process_of_the_benchmark()
     {
         var inContainer = CreateRun(1, Better.Higher);

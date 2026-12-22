@@ -96,6 +96,16 @@ public class LoadRunTests
     }
 
     [Test]
+    public async Task Another_error_on_the_first_send_fails_the_run()
+    {
+        var target = new InMemoryTarget { BeforeSend = () => throw new IOException("connection refused") };
+
+        var outcome = await RunAsync(target, CreateOptions("fan-out-10"));
+
+        await Assert.That(outcome.Failure!).Contains("connection refused");
+    }
+
+    [Test]
     public async Task An_error_during_the_run_fails_it()
     {
         var sends = 0;
@@ -112,50 +122,58 @@ public class LoadRunTests
     [Test]
     public async Task Latency_includes_the_wait_behind_a_stalled_server()
     {
-        var time = new FakeTimeProvider();
-        var stall = new TaskCompletionSource();
-        var start = time.GetTimestamp();
-        var target = new InMemoryTarget
-        {
-            // The server stops answering one second into the measurement, and continues two seconds later.
-            BeforeSend = () => time.GetElapsedTime(start) >= TimeSpan.FromSeconds(1) ? stall.Task : Task.CompletedTask,
-        };
-        var options = CreateOptions("send-single") with
-        {
-            Mode = LoadMode.Latency,
-            Rate = 100,
-            Duration = TimeSpan.FromSeconds(4),
-            InFlight = 1,
-        };
-        var run = new LoadRun(target, options, time, WaitAsync, () => null).RunAsync(CancellationToken.None);
-
-        while (!run.IsCompleted)
-        {
-            time.Advance(TimeSpan.FromMilliseconds(5));
-            if (time.GetElapsedTime(start) >= TimeSpan.FromSeconds(3))
+        // The server stops answering one second into the measurement, and continues two seconds later.
+        var outcome = await RunWithStallAsync(
+            CreateOptions("send-single") with
             {
-                stall.TrySetResult();
-            }
-
-            // Gives the sends time to run between two steps of the clock.
-            await Task.Delay(1);
-        }
+                Mode = LoadMode.Latency,
+                Rate = 100,
+                Duration = TimeSpan.FromSeconds(4),
+                InFlight = 1,
+            },
+            stallFrom: TimeSpan.FromSeconds(1),
+            stallUntil: TimeSpan.FromSeconds(3));
 
         // Half of the 400 messages waited for up to two seconds, evenly spread, although only two of them were really
         // being sent during the stall. The other half was on time.
-        var outcome = await run;
         await Assert.That(outcome.Failure).IsNull();
         await Assert.That(ValueOf(outcome, "latency-max")).IsGreaterThan(1_900_000);
         await Assert.That(ValueOf(outcome, "latency-p90")).IsGreaterThan(1_400_000);
         await Assert.That(ValueOf(outcome, "late-sends")).IsGreaterThan(150);
+    }
 
-        async ValueTask WaitAsync(long timestamp, CancellationToken cancellationToken)
-        {
-            if (time.GetElapsedTime(time.GetTimestamp(), timestamp) is { Ticks: > 0 } remaining)
+    [Test]
+    [Arguments("send-single")]
+    [Arguments("receive-and-delete")]
+    public async Task Throughput_of_an_open_loop_includes_what_finishes_after_the_duration(string preset)
+    {
+        var outcome = await RunWithStallAsync(
+            CreateOptions(preset) with
             {
-                await Task.Delay(remaining, time, cancellationToken);
-            }
-        }
+                Mode = LoadMode.Latency,
+                Rate = 100,
+                Duration = TimeSpan.FromSeconds(2),
+                InFlight = 1,
+            },
+            stallFrom: TimeSpan.FromSeconds(1),
+            stallUntil: TimeSpan.FromSeconds(5));
+
+        // All 200 messages count, and the last ones finished after five seconds or a little later.
+        await Assert.That(outcome.Failure).IsNull();
+        await Assert.That(ValueOf(outcome, "messages")).IsEqualTo(200);
+        await Assert.That(ValueOf(outcome, "throughput")).IsGreaterThan(20).And.IsLessThanOrEqualTo(40);
+    }
+
+    [Test]
+    public async Task A_stall_that_ends_the_measurement_early_fails_the_run()
+    {
+        // The server continues after the tool gave up, so every accepted message still arrives.
+        var outcome = await RunWithStallAsync(
+            CreateOptions("receive-and-delete") with { Messages = 1_000_000_000, DrainLimit = TimeSpan.FromSeconds(1) },
+            stallFrom: TimeSpan.FromSeconds(1),
+            stallUntil: TimeSpan.FromSeconds(5));
+
+        await Assert.That(outcome.Failure!).StartsWith("only ").And.EndsWith(" of 1000000000 requested messages were measured");
     }
 
     [Test]
@@ -189,4 +207,39 @@ public class LoadRunTests
 
     private static Task<LoadOutcome> RunAsync(ILoadTarget target, LoadOptions options) =>
         new LoadRun(target, options, TimeProvider.System, OpenLoop.WaitPreciselyAsync, () => null).RunAsync(CancellationToken.None);
+
+    /// <summary>Runs on a fake clock, against a server that answers no send between two moments of the run.</summary>
+    private static async Task<LoadOutcome> RunWithStallAsync(LoadOptions options, TimeSpan stallFrom, TimeSpan stallUntil)
+    {
+        var time = new FakeTimeProvider();
+        var stall = new TaskCompletionSource();
+        var start = time.GetTimestamp();
+        var target = new InMemoryTarget
+        {
+            BeforeSend = () => time.GetElapsedTime(start) >= stallFrom ? stall.Task : Task.CompletedTask,
+        };
+        var run = new LoadRun(target, options, time, WaitAsync, () => null).RunAsync(CancellationToken.None);
+
+        while (!run.IsCompleted)
+        {
+            time.Advance(TimeSpan.FromMilliseconds(5));
+            if (time.GetElapsedTime(start) >= stallUntil)
+            {
+                stall.TrySetResult();
+            }
+
+            // Gives the sends time to run between two steps of the clock.
+            await Task.Delay(1);
+        }
+
+        return await run;
+
+        async ValueTask WaitAsync(long timestamp, CancellationToken cancellationToken)
+        {
+            if (time.GetElapsedTime(time.GetTimestamp(), timestamp) is { Ticks: > 0 } remaining)
+            {
+                await Task.Delay(remaining, time, cancellationToken);
+            }
+        }
+    }
 }
