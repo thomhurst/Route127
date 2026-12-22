@@ -123,7 +123,7 @@ Only links to the same node count. When several links match a rule, the most rec
 
 `RequestResponseNode` in `Route127.Azure.Protocol` does this for every node that answers requests. It also decodes requests, keeps responses until the link has credit, and cancels slow operations when the response link ends. A new node implements `IRequestHandler` and registers an `ILinkNode` with `ServiceBusLinkResolver`.
 
-`ManagementRequestHandler` is the handler for `$management`. Each operation is a class that implements `IManagementOperation`, with one line in `ManagementOperations`. An operation gets the bytes of the request in a `ref struct`, so the compiler stops it from keeping them after it returns. It answers with a `BrokerError` or a writer for the body, and the handler writes the status and the error conditions.
+`ManagementRequestHandler` is the handler for `$management`. Each operation is a class that implements `IManagementOperation`, with one line in `ManagementOperations`. An operation gets the bytes of the request in a `ref struct`, so the compiler stops it from keeping them after it returns. It answers with a `BrokerError` or a writer for the body, and the handler writes the status and the error conditions. The session operations ask an `ISessionLinkFinder` for the lock of the link that a request names, so that a receiver without its session cannot change the session of the next one.
 
 ## Errors
 

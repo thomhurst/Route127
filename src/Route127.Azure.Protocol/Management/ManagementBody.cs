@@ -7,8 +7,8 @@ namespace Route127.Azure.Protocol.Management;
 
 /// <summary>Reads the map in the body of a <c>$management</c> request.</summary>
 /// <remarks>
-/// A null value counts as a missing one. Each method returns false with an error that names the key when the value has the
-/// wrong type, or when it is required and missing. None of them throws.
+/// A null value counts as a missing one, unless a method says otherwise. Each method returns false with an error that names the
+/// key when the value has the wrong type, or when it is required and missing. None of them throws.
 /// </remarks>
 /// <param name="map">One valid encoded map.</param>
 internal readonly ref struct ManagementBody(ReadOnlySpan<byte> map)
@@ -85,6 +85,38 @@ internal readonly ref struct ManagementBody(ReadOnlySpan<byte> map)
 
         value = reader.ReadBoolean();
         return true;
+    }
+
+    /// <summary>Reads binary under a key that must be present, but can be null. Null and empty are different values.</summary>
+    /// <param name="key">The key.</param>
+    /// <param name="value">The bytes in the request, or empty for null.</param>
+    /// <param name="isNull">Whether the value is null.</param>
+    /// <param name="error">The reason when the method returns false.</param>
+    public bool TryReadRequiredBinaryOrNull(
+        ReadOnlySpan<byte> key, out ReadOnlySpan<byte> value, out bool isNull, out BrokerError error)
+    {
+        value = default;
+        isNull = false;
+        error = default;
+        if (!AmqpMapReader.TryFind(_map, key, out var encoded))
+        {
+            error = Missing(key);
+            return false;
+        }
+
+        var reader = new AmqpReader(encoded);
+        switch (reader.PeekType())
+        {
+            case AmqpType.Null:
+                isNull = true;
+                return true;
+            case AmqpType.Binary:
+                value = reader.ReadBinary();
+                return true;
+            default:
+                error = WrongType(key, "binary or null");
+                return false;
+        }
     }
 
     /// <summary>Reads a required array of uuid with at least one element.</summary>

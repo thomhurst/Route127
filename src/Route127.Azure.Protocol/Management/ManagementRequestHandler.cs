@@ -64,7 +64,7 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
             }
             else if (properties.KeyEquals("associated-link-name"u8))
             {
-                associatedLinkName = ReadText(properties.Value);
+                associatedLinkName = properties.Value;
             }
             else if (properties.KeyEquals("com.microsoft:server-timeout"u8))
             {
@@ -104,6 +104,13 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
             return new(Reply(InvalidArgument("The value of 'server-timeout' is not an integer."), context));
         }
 
+        // Ignoring a name of another type would skip the check of who holds a session.
+        var hasAssociatedLinkName = !associatedLinkName.IsEmpty && new AmqpReader(associatedLinkName).PeekType() != AmqpType.Null;
+        if (hasAssociatedLinkName && new AmqpReader(associatedLinkName).PeekType() is not (AmqpType.String or AmqpType.Symbol))
+        {
+            return new(Reply(InvalidArgument("The value of 'associated-link-name' is not a string."), context));
+        }
+
         if (request.Body.IsEmpty || new AmqpReader(request.Body).PeekType() != AmqpType.Map)
         {
             return new(Reply(InvalidArgument("The body of the request is not a map."), context));
@@ -115,7 +122,8 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
             Entity = entity,
             Body = new ManagementBody(request.Body),
             Timeout = serverTimeout,
-            AssociatedLinkName = associatedLinkName,
+            AssociatedLinkName = hasAssociatedLinkName ? ReadText(associatedLinkName) : default,
+            HasAssociatedLinkName = hasAssociatedLinkName,
         };
 
         ValueTask<ManagementResult> result;
