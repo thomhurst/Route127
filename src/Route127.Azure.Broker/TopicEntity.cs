@@ -47,6 +47,9 @@ internal sealed class TopicEntity : IMessageEntity
 
     public TopicDescription Description => (TopicDescription)_settings.Description;
 
+    /// <summary>The size limit of one message at this moment, also for the subscriptions.</summary>
+    public long MaxMessageSizeInBytes => _settings.MaxMessageSizeInBytes;
+
     /// <summary>The subscriptions at this moment, sorted by name.</summary>
     public IReadOnlyList<Subscription> Subscriptions => _sorted.Get();
 

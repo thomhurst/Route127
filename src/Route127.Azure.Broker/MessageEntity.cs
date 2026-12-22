@@ -8,7 +8,7 @@ namespace Route127.Azure.Broker;
 /// </summary>
 /// <remarks>
 /// Between two calls, either no message is ready or no consumer is waiting. Whatever changes one of them therefore ends with
-/// <see cref="Dispatch"/>.
+/// <see cref="Dispatch"/>. When the entity requires sessions, this holds for each session with its consumer.
 /// </remarks>
 internal sealed class MessageEntity : IMessageEntity
 {
@@ -28,7 +28,15 @@ internal sealed class MessageEntity : IMessageEntity
 
     // Every consumer that is not closed, also those without credit, so that they can be closed with the entity.
     private readonly HashSet<Consumer> _consumers = [];
+
+    // The locks of the messages, or those of the sessions when the entity requires them.
     private readonly LockTracker _locks;
+
+    // Null when the entity does not require sessions. Whether it does never changes.
+    private readonly SessionManager? _sessions;
+
+    // For a subscription: its topic, which has the size limit of messages.
+    private readonly TopicEntity? _topic;
     private readonly TimeProvider _clock;
     private readonly IMessageRewriter _rewriter;
 
@@ -48,10 +56,18 @@ internal sealed class MessageEntity : IMessageEntity
     /// <param name="clocks">The clocks of the broker.</param>
     /// <param name="rewriter">Changes the properties of messages.</param>
     /// <param name="createdTicks">The time of creation, from <see cref="EntityTimes.GetTicks"/>. Passed in, because the caller holds a lock.</param>
+    /// <param name="topic">For a subscription: its topic.</param>
     public MessageEntity(
-        long id, string path, EntityKind kind, EntitySettings settings, BrokerClocks clocks, IMessageRewriter rewriter, long createdTicks)
+        long id, string path, EntityKind kind, EntitySettings settings, BrokerClocks clocks, IMessageRewriter rewriter, long createdTicks,
+        TopicEntity? topic = null)
         : this(id, path, kind, settings, clocks, rewriter, createdTicks, parent: null)
     {
+        _topic = topic;
+        if (settings.RequiresSession)
+        {
+            _sessions = new SessionManager(this, _locks, clocks.Connection);
+        }
+
         if (kind is not (EntityKind.Queue or EntityKind.Subscription))
         {
             throw new ArgumentOutOfRangeException(
@@ -88,7 +104,7 @@ internal sealed class MessageEntity : IMessageEntity
 
     public EntityKind Kind { get; }
 
-    public ISessionManager? Sessions => null;
+    public ISessionManager? Sessions => _sessions;
 
     /// <summary>The dead-letter subqueue. Null for a subqueue, because its messages stay until a client removes them.</summary>
     public MessageEntity? DeadLetterQueue { get; }
@@ -105,6 +121,15 @@ internal sealed class MessageEntity : IMessageEntity
     // A new lock duration applies to locks that are taken or renewed later, and a new maximum delivery count to the next failed
     // delivery. A subqueue has no settings of its own.
     private EntitySettings Settings => (_parent ?? this)._settings;
+
+    /// <summary>The lock of the entity, for its <see cref="SessionManager"/>, under the same rules.</summary>
+    internal Lock SyncRoot => _lock;
+
+    /// <summary>How long a new or renewed lock lasts.</summary>
+    internal TimeSpan LockDuration => Settings.LockDuration;
+
+    /// <summary>The size limit of one message, which is also that of the state of a session.</summary>
+    internal long MaxMessageSizeInBytes => _topic?.MaxMessageSizeInBytes ?? Settings.MaxMessageSizeInBytes;
 
     /// <summary>The number of store segments in memory, for tests.</summary>
     internal int SegmentCount
@@ -133,7 +158,7 @@ internal sealed class MessageEntity : IMessageEntity
                 return new SendResult(stateError.IsSuccess ? error : stateError, 0);
             }
 
-            number = _store.Add(message, EntityTimes.ToMilliseconds(now), StoredState.Ready);
+            number = AddReady(message, options.SessionId, now);
             DispatchSent(now);
         }
 
@@ -157,7 +182,6 @@ internal sealed class MessageEntity : IMessageEntity
         }
 
         var now = GetNow();
-        var enqueuedTicks = EntityTimes.ToMilliseconds(now);
         lock (_lock)
         {
             var stateError = CheckCanSend();
@@ -168,7 +192,7 @@ internal sealed class MessageEntity : IMessageEntity
 
             for (var i = 0; i < items.Length; i++)
             {
-                sequenceNumbers[i] = _store.Add(items[i].Message, enqueuedTicks, StoredState.Ready);
+                sequenceNumbers[i] = AddReady(items[i].Message, items[i].Options.SessionId, now);
             }
 
             DispatchSent(now);
@@ -183,29 +207,27 @@ internal sealed class MessageEntity : IMessageEntity
         ArgumentNullException.ThrowIfNull(sink);
 
         var consumer = new Consumer(this, sink, options.Mode);
+        var now = _sessions is null ? 0 : GetNow();
+        var followUp = default(FollowUp);
+        BrokerError error;
         lock (_lock)
         {
-            var error = CheckCanReceive();
-            if (error.IsSuccess && _parent is null && _settings.RequiresSession)
+            error = CheckCanReceive();
+            if (error.IsSuccess)
             {
-                // Without this, the consumer would get messages of every session.
-                // https://github.com/thomhurst/Route127/issues/19
-                error = NotSupported("Receiving from an entity that requires sessions");
-            }
-            else if (error.IsSuccess && options.Session is not null)
-            {
-                error = new BrokerError(BrokerErrorCode.NotAllowed, "The entity does not require sessions.");
+                error = _sessions is not null
+                    ? _sessions.Connect(consumer, options.Session, now, ref followUp)
+                    : CheckNoSession(isNamed: options.Session is not null);
             }
 
-            if (!error.IsSuccess)
+            if (error.IsSuccess)
             {
-                return new BrokerResult<IConsumer>(error, null);
+                _consumers.Add(consumer);
             }
-
-            _consumers.Add(consumer);
         }
 
-        return new BrokerResult<IConsumer>(default, consumer);
+        Finish(followUp);
+        return new BrokerResult<IConsumer>(error, error.IsSuccess ? consumer : null);
     }
 
     public BrokerResult<int> Peek(long fromSequenceNumber, string? sessionId, Span<OutgoingDelivery> destination)
@@ -213,9 +235,9 @@ internal sealed class MessageEntity : IMessageEntity
         lock (_lock)
         {
             var error = CheckCanReceive();
-            if (error.IsSuccess && sessionId is not null)
+            if (error.IsSuccess && _sessions is null)
             {
-                error = NotSupported("Peeking at the messages of one session");
+                error = CheckNoSession(isNamed: sessionId is not null);
             }
 
             if (!error.IsSuccess)
@@ -223,7 +245,9 @@ internal sealed class MessageEntity : IMessageEntity
                 return new BrokerResult<int>(error, 0);
             }
 
-            return new BrokerResult<int>(default, PeekScan.Read(_store, fromSequenceNumber, destination));
+            return new BrokerResult<int>(default, sessionId is null
+                ? PeekScan.Read(_store, fromSequenceNumber, destination)
+                : _sessions!.Peek(_store, sessionId, fromSequenceNumber, destination));
         }
     }
 
@@ -235,7 +259,6 @@ internal sealed class MessageEntity : IMessageEntity
 
     public BrokerError Settle(Guid lockToken, in Settlement settlement, IBrokerTransaction? transaction = null)
     {
-        // The lock token identifies the message, so SessionId is not needed here.
         var error = CheckSettle(settlement, transaction);
         if (!error.IsSuccess)
         {
@@ -245,7 +268,7 @@ internal sealed class MessageEntity : IMessageEntity
         EncodedMessage? changed = null;
         if (GetChanges(settlement) is { } changes)
         {
-            error = TryRead(lockToken, settlement.Kind, out var original);
+            error = TryRead(lockToken, settlement, out var original);
             if (!error.IsSuccess)
             {
                 return error;
@@ -255,17 +278,17 @@ internal sealed class MessageEntity : IMessageEntity
         }
 
         var now = GetNow();
-        ExhaustedMessage? exhausted;
+        var followUp = default(FollowUp);
         lock (_lock)
         {
-            error = Validate(lockToken, settlement.Kind, now, out var number, out exhausted);
+            error = Validate(lockToken, settlement, now, ref followUp, out var number);
             if (error.IsSuccess)
             {
-                exhausted = Apply(lockToken, number, settlement.Kind, changed, now);
+                Apply(lockToken, number, settlement.Kind, changed, now, ref followUp);
             }
         }
 
-        FinishSettlement(exhausted);
+        Finish(followUp);
         return error;
     }
 
@@ -274,23 +297,44 @@ internal sealed class MessageEntity : IMessageEntity
         var now = GetNow();
         var end = now + Settings.LockDuration.Ticks;
         BrokerError error;
-        ExhaustedMessage? exhausted;
+        var followUp = default(FollowUp);
         lock (_lock)
         {
-            error = ValidateLock(lockToken, now, out _, out exhausted);
+            error = ValidateLock(lockToken, sessionId: null, now, ref followUp, out _);
+            if (error.IsSuccess && _sessions is not null)
+            {
+                error = new BrokerError(
+                    BrokerErrorCode.NotAllowed, "A message of a session has no lock of its own. Renew the lock of the session instead.");
+            }
+
             if (error.IsSuccess)
             {
                 _locks.Renew(lockToken, end);
             }
         }
 
-        FinishSettlement(exhausted);
+        Finish(followUp);
         return new BrokerResult<DateTimeOffset>(error, error.IsSuccess ? new DateTimeOffset(end, TimeSpan.Zero) : default);
     }
 
     public BrokerResult<int> ReceiveBySequenceNumber(
-        ReadOnlySpan<long> sequenceNumbers, ReceiveMode mode, string? sessionId, Span<OutgoingDelivery> destination) =>
-        new(RefuseUnsupported("Receiving by sequence number"), 0);
+        ReadOnlySpan<long> sequenceNumbers, ReceiveMode mode, string? sessionId, Span<OutgoingDelivery> destination)
+    {
+        var error = default(BrokerError);
+        if (_sessions is not null)
+        {
+            var now = GetNow();
+            var followUp = default(FollowUp);
+            lock (_lock)
+            {
+                error = _sessions.CheckHeld(sessionId, holder: null, now, ref followUp, out _);
+            }
+
+            Finish(followUp);
+        }
+
+        return new(error.IsSuccess ? RefuseUnsupported("Receiving by sequence number") : error, 0);
+    }
 
     public BrokerResult<int> DeleteMessages(int maxCount, DateTimeOffset enqueuedBefore, string? sessionId) =>
         new(RefuseUnsupported("Deleting messages"), 0);
@@ -307,7 +351,16 @@ internal sealed class MessageEntity : IMessageEntity
             _settings = settings;
             _times.MarkUpdated(nowTicks);
 
-            return settings.CanReceive ? new ClosedConsumers([], default) : RemoveConsumers(EntityErrors.Disabled(Path));
+            if (settings.CanReceive)
+            {
+                return new ClosedConsumers([], default);
+            }
+
+            // Session locks stay, as those of messages do.
+            var reason = EntityErrors.Disabled(Path);
+            _sessions?.EndWaits(reason);
+
+            return RemoveConsumers(reason);
         }
     }
 
@@ -366,6 +419,37 @@ internal sealed class MessageEntity : IMessageEntity
                 _times.UpdatedAt,
                 _times.AccessedAt);
         }
+    }
+
+    /// <summary>
+    /// Stores the copy that a topic made for this subscription. The sender's message was already accepted, so a copy without a
+    /// session id is dead-lettered when the subscription requires sessions, instead of refused.
+    /// </summary>
+    /// <remarks>Called without a lock. https://github.com/thomhurst/Route127/issues/21 calls it.</remarks>
+    internal SendResult EnqueueCopy(EncodedMessage message, in SendOptions options)
+    {
+        if (_sessions is null || options.SessionId is not null)
+        {
+            return Enqueue(message, options);
+        }
+
+        var error = CheckSendOptions(options, transaction: null);
+        var now = GetNow();
+        long number;
+        lock (_lock)
+        {
+            var stateError = CheckCanSend();
+            if (!stateError.IsSuccess || !error.IsSuccess)
+            {
+                return new SendResult(stateError.IsSuccess ? error : stateError, 0);
+            }
+
+            // It belongs to no session, so nobody can receive it.
+            number = _store.Add(message, EntityTimes.ToMilliseconds(now), StoredState.Locked);
+        }
+
+        DeadLetter(number, message, DeadLettering.SessionIdIsNull, DeadLettering.SessionIdIsNullDescription);
+        return new SendResult(default, number);
     }
 
     /// <summary>
@@ -449,7 +533,7 @@ internal sealed class MessageEntity : IMessageEntity
             }
 
             consumer.IsBlocked = false;
-            SetCredit(consumer, consumer.Credit);
+            Resume(consumer);
             DispatchAndMarkAccessed(now);
         }
 
@@ -462,9 +546,93 @@ internal sealed class MessageEntity : IMessageEntity
         lock (_lock)
         {
             // Messages that this consumer holds in peek-lock stay locked until they are settled or their locks end.
-            consumer.IsClosed = true;
-            _waiting.Remove(consumer);
-            _consumers.Remove(consumer);
+            RemoveConsumer(consumer);
+        }
+    }
+
+    /// <summary>
+    /// Returns the time in UTC ticks. Never called under a lock: a clock that a test controls can run timer callbacks in this
+    /// call, and those take entity locks.
+    /// </summary>
+    internal long GetNow() => _clock.GetUtcNow().UtcTicks;
+
+    /// <summary>Checks that the entity was not deleted. Called under the lock.</summary>
+    internal BrokerError CheckExists() => _isDeleted ? EntityErrors.NotFound(Path) : default;
+
+    /// <summary>
+    /// Checks that messages can be received. The status of an entity does not apply to its subqueue. Called under the lock.
+    /// </summary>
+    internal BrokerError CheckCanReceive() => CheckState(_parent is not null || _settings.CanReceive);
+
+    /// <summary>Checks that a session can be accepted, and counts it as a request to receive. Called under the lock.</summary>
+    internal BrokerError StartAccept(long now)
+    {
+        var error = CheckCanReceive();
+        if (error.IsSuccess)
+        {
+            _times.MarkAccessed(EntityTimes.ToMilliseconds(now));
+        }
+
+        return error;
+    }
+
+    /// <summary>Gives a consumer a turn if it can receive messages. Called under the lock, and followed by a dispatch.</summary>
+    internal void Resume(Consumer consumer) => SetCredit(consumer, consumer.Credit);
+
+    /// <summary>Removes a consumer, without telling it. Does nothing when it was removed. Called under the lock.</summary>
+    internal void RemoveConsumer(Consumer consumer)
+    {
+        consumer.IsClosed = true;
+        SessionManager.Disconnect(consumer);
+        _waiting.Remove(consumer);
+        _consumers.Remove(consumer);
+    }
+
+    /// <summary>Makes a message that has no lock available again at its original position. Called under the lock.</summary>
+    internal void MakeReady(long number, long now)
+    {
+        _store.SetState(number, StoredState.Ready);
+        _sessions?.MakeReady(number, now);
+    }
+
+    /// <summary>
+    /// Makes a message without a lock available again after a failed delivery. When it failed too often, it keeps its state
+    /// instead, so that nobody receives it, and <see cref="Finish"/> dead-letters it. Called under the lock.
+    /// </summary>
+    internal void CountFailedDelivery(long number, long now, ref FollowUp followUp)
+    {
+        ref var stored = ref _store[number];
+        stored.DeliveryCount++;
+        var maximum = Settings.MaxDeliveryCount;
+        if (DeadLetterQueue is not null && stored.DeliveryCount >= maximum)
+        {
+            followUp.DeadLetter(new ExhaustedMessage(number, stored.Message, maximum));
+            return;
+        }
+
+        MakeReady(number, now);
+    }
+
+    /// <summary>Does what an operation leaves for after the lock. Called without any broker lock.</summary>
+    internal void Finish(in FollowUp followUp)
+    {
+        if (followUp.Exhausted is { } exhausted)
+        {
+            foreach (var message in exhausted)
+            {
+                DeadLetter(
+                    message.SequenceNumber, message.Message,
+                    DeadLettering.MaxDeliveryCountExceeded, DeadLettering.DescribeMaxDeliveryCount(message.MaxDeliveryCount));
+            }
+        }
+
+        UpdateTimers();
+        if (followUp.Closed is { } closed)
+        {
+            foreach (var consumer in closed)
+            {
+                consumer.Sink.OnClosed(new BrokerError(BrokerErrorCode.SessionLockLost));
+            }
         }
     }
 
@@ -492,7 +660,14 @@ internal sealed class MessageEntity : IMessageEntity
         _ => null,
     };
 
-    private static BrokerError CheckSend(in SendOptions options, IBrokerTransaction? transaction)
+    private BrokerError CheckSend(in SendOptions options, IBrokerTransaction? transaction)
+    {
+        var error = _sessions is null ? default : SessionManager.CheckSend(options.SessionId);
+
+        return error.IsSuccess ? CheckSendOptions(options, transaction) : error;
+    }
+
+    private static BrokerError CheckSendOptions(in SendOptions options, IBrokerTransaction? transaction)
     {
         if (transaction is not null)
         {
@@ -506,6 +681,9 @@ internal sealed class MessageEntity : IMessageEntity
 
         return options.TimeToLive is not null ? NotSupported("Message time-to-live") : default;
     }
+
+    private static BrokerError CheckNoSession(bool isNamed) =>
+        isNamed ? new BrokerError(BrokerErrorCode.NotAllowed, "The entity does not require sessions.") : default;
 
     private static BrokerError NotSupported(string operation) =>
         new(BrokerErrorCode.NotSupported, $"{operation} is not supported yet.");
@@ -531,9 +709,6 @@ internal sealed class MessageEntity : IMessageEntity
             : error;
     }
 
-    /// <summary>Checks that messages can be received. The status of an entity does not apply to its subqueue.</summary>
-    private BrokerError CheckCanReceive() => CheckState(_parent is not null || _settings.CanReceive);
-
     private BrokerError CheckState(bool isEnabled) =>
         _isDeleted ? EntityErrors.NotFound(Path) : isEnabled ? default : EntityErrors.Disabled(Path);
 
@@ -547,8 +722,10 @@ internal sealed class MessageEntity : IMessageEntity
             // A link or a settlement can hold this object for a long time, so let go of the messages.
             _store = new MessageStore();
             _locks.Clear();
+            var reason = EntityErrors.NotFound(Path);
+            _sessions?.Clear(reason);
 
-            return RemoveConsumers(EntityErrors.NotFound(Path));
+            return RemoveConsumers(reason);
         }
     }
 
@@ -556,35 +733,27 @@ internal sealed class MessageEntity : IMessageEntity
     private ClosedConsumers RemoveConsumers(BrokerError reason)
     {
         Consumer[] consumers = [.. _consumers];
-        _consumers.Clear();
         foreach (var consumer in consumers)
         {
-            consumer.IsClosed = true;
-            _waiting.Remove(consumer);
+            RemoveConsumer(consumer);
         }
 
         return new ClosedConsumers(consumers, reason);
     }
 
-    /// <summary>
-    /// Returns the time in UTC ticks. Never called under a lock: a clock that a test controls can run timer callbacks in this
-    /// call, and those take entity locks.
-    /// </summary>
-    private long GetNow() => _clock.GetUtcNow().UtcTicks;
-
     /// <summary>Returns the message of a valid lock token, for a settlement that changes its properties.</summary>
-    private BrokerError TryRead(Guid lockToken, SettlementKind kind, out EncodedMessage? message)
+    private BrokerError TryRead(Guid lockToken, in Settlement settlement, out EncodedMessage? message)
     {
         var now = GetNow();
         BrokerError error;
-        ExhaustedMessage? exhausted;
+        var followUp = default(FollowUp);
         lock (_lock)
         {
-            error = Validate(lockToken, kind, now, out var number, out exhausted);
+            error = Validate(lockToken, settlement, now, ref followUp, out var number);
             message = error.IsSuccess ? _store[number].Message : null;
         }
 
-        FinishSettlement(exhausted);
+        Finish(followUp);
         return error;
     }
 
@@ -592,11 +761,11 @@ internal sealed class MessageEntity : IMessageEntity
     /// Finds the message of a lock token and checks that it can be settled in this way. The first step of a settlement, and
     /// <see cref="Apply"/> is the second. Called under the lock.
     /// </summary>
-    private BrokerError Validate(Guid lockToken, SettlementKind kind, long now, out long number, out ExhaustedMessage? exhausted)
+    private BrokerError Validate(Guid lockToken, in Settlement settlement, long now, ref FollowUp followUp, out long number)
     {
-        var error = ValidateLock(lockToken, now, out number, out exhausted);
+        var error = ValidateLock(lockToken, settlement.SessionId, now, ref followUp, out number);
 
-        return error.IsSuccess && kind == SettlementKind.DeadLetter && DeadLetterQueue is null
+        return error.IsSuccess && settlement.Kind == SettlementKind.DeadLetter && DeadLetterQueue is null
             ? new BrokerError(BrokerErrorCode.NotAllowed, "A message in a subqueue cannot be dead-lettered.")
             : error;
     }
@@ -605,13 +774,17 @@ internal sealed class MessageEntity : IMessageEntity
     /// Finds the message of a lock token. A lock whose time is over ends here if the timer has not rung yet, so the result does
     /// not depend on the timer. Called under the lock.
     /// </summary>
-    private BrokerError ValidateLock(Guid lockToken, long now, out long number, out ExhaustedMessage? exhausted)
+    private BrokerError ValidateLock(Guid lockToken, string? sessionId, long now, ref FollowUp followUp, out long number)
     {
-        exhausted = null;
         if (_isDeleted)
         {
             number = 0;
             return EntityErrors.NotFound(Path);
+        }
+
+        if (_sessions is not null)
+        {
+            return _sessions.Validate(lockToken, sessionId, now, ref followUp, out number);
         }
 
         if (_locks.TryGet(lockToken, out var found))
@@ -623,7 +796,7 @@ internal sealed class MessageEntity : IMessageEntity
             }
 
             _locks.Remove(lockToken);
-            exhausted = CountFailedDelivery(number);
+            CountFailedDelivery(number, now, ref followUp);
             DispatchAndMarkAccessed(now);
         }
 
@@ -631,27 +804,32 @@ internal sealed class MessageEntity : IMessageEntity
         return new BrokerError(BrokerErrorCode.MessageLockLost);
     }
 
-    /// <summary>
-    /// Settles a message whose lock is valid. Called under the lock. Returns the message when the caller has to dead-letter it
-    /// with <see cref="FinishSettlement"/>.
-    /// </summary>
-    private ExhaustedMessage? Apply(Guid lockToken, long number, SettlementKind kind, EncodedMessage? changed, long now)
+    /// <summary>Settles a message whose lock is valid. Called under the lock.</summary>
+    private void Apply(Guid lockToken, long number, SettlementKind kind, EncodedMessage? changed, long now, ref FollowUp followUp)
     {
-        _locks.Remove(lockToken);
+        if (_sessions is null)
+        {
+            _locks.Remove(lockToken);
+        }
+        else
+        {
+            _sessions.EndDelivery(lockToken);
+        }
+
         switch (kind)
         {
             case SettlementKind.Complete:
-                _store.Remove(number);
-                return null;
+                RemoveMessage(number);
+                break;
 
             case SettlementKind.DeadLetter:
                 MoveToDeadLetterQueue(number, changed ?? _store[number].Message, now);
-                return null;
+                break;
 
             case SettlementKind.Release:
-                _store.SetState(number, StoredState.Ready);
+                MakeReady(number, now);
                 DispatchAndMarkAccessed(now);
-                return null;
+                break;
 
             case SettlementKind.Abandon:
                 if (changed is not null)
@@ -659,47 +837,30 @@ internal sealed class MessageEntity : IMessageEntity
                     _store.Replace(number, changed);
                 }
 
-                var exhausted = CountFailedDelivery(number);
+                CountFailedDelivery(number, now, ref followUp);
                 DispatchAndMarkAccessed(now);
-                return exhausted;
+                break;
 
             default:
                 throw new ArgumentOutOfRangeException(nameof(kind), kind, null);
         }
     }
 
-    /// <summary>
-    /// Makes a message without a lock available again after a failed delivery. When it failed too often, it keeps its state
-    /// instead, so that nobody receives it, and the caller dead-letters it after releasing the lock. Called under the lock.
-    /// </summary>
-    private ExhaustedMessage? CountFailedDelivery(long number)
+    /// <summary>Stores a message that is available at once, and returns its number. The caller dispatches. Called under the lock.</summary>
+    private long AddReady(EncodedMessage message, string? sessionId, long now)
     {
-        ref var stored = ref _store[number];
-        stored.DeliveryCount++;
-        var maximum = Settings.MaxDeliveryCount;
-        if (DeadLetterQueue is not null && stored.DeliveryCount >= maximum)
-        {
-            return new ExhaustedMessage(number, stored.Message, maximum);
-        }
+        var number = _store.Add(message, EntityTimes.ToMilliseconds(now), StoredState.Ready);
+        _sessions?.Add(number, sessionId!, now);
 
-        _store.SetState(number, StoredState.Ready);
-        return null;
+        return number;
     }
 
-    /// <summary>Does what a settlement leaves for after the lock.</summary>
-    private void FinishSettlement(ExhaustedMessage? exhausted)
+    /// <summary>Removes a message in any state. Called under the lock.</summary>
+    private void RemoveMessage(long number)
     {
-        if (exhausted is { } message)
-        {
-            DeadLetterExhausted(message);
-        }
-
-        UpdateTimers();
+        _store.Remove(number);
+        _sessions?.Remove(number);
     }
-
-    private void DeadLetterExhausted(in ExhaustedMessage message) => DeadLetter(
-        message.SequenceNumber, message.Message,
-        DeadLettering.MaxDeliveryCountExceeded, DeadLettering.DescribeMaxDeliveryCount(message.MaxDeliveryCount));
 
     /// <summary>
     /// Moves a message under both locks, so that it is always in exactly one of the two entities. Called under the lock of the
@@ -718,7 +879,7 @@ internal sealed class MessageEntity : IMessageEntity
         lock (target._lock)
         {
             target._store.Add(moved, StoredState.Ready);
-            _store.Remove(number);
+            RemoveMessage(number);
             target.DispatchAndMarkAccessed(now);
         }
     }
@@ -730,16 +891,20 @@ internal sealed class MessageEntity : IMessageEntity
         do
         {
             var now = GetNow();
-            List<ExhaustedMessage>? exhausted = null;
+            var followUp = default(FollowUp);
             lock (_lock)
             {
                 var count = 0;
                 while (count < ExpiryGroupSize && _locks.TryTakeEnded(now, out var number))
                 {
                     count++;
-                    if (CountFailedDelivery(number) is { } message)
+                    if (_sessions is null)
                     {
-                        (exhausted ??= []).Add(message);
+                        CountFailedDelivery(number, now, ref followUp);
+                    }
+                    else
+                    {
+                        _sessions.Expire(number, now, ref followUp);
                     }
                 }
 
@@ -751,17 +916,9 @@ internal sealed class MessageEntity : IMessageEntity
                 }
             }
 
-            if (exhausted is not null)
-            {
-                foreach (var message in exhausted)
-                {
-                    DeadLetterExhausted(message);
-                }
-            }
+            Finish(followUp);
         }
         while (hasMore);
-
-        _locks.UpdateTimer();
     }
 
     private void SetCredit(Consumer consumer, uint credit)
@@ -786,8 +943,20 @@ internal sealed class MessageEntity : IMessageEntity
     private bool Dispatch(long now)
     {
         var isDelivered = false;
-        while (_waiting.First is { } consumer && _store.TryFindReady(out var number))
+        while (_waiting.First is { } consumer)
         {
+            if (!TryFindReady(consumer, now, out var number))
+            {
+                if (_sessions is null)
+                {
+                    break;
+                }
+
+                // Its session has nothing for it. A new message in the session resumes it.
+                _waiting.Remove(consumer);
+                continue;
+            }
+
             if (!TryHandOver(consumer, number, now))
             {
                 consumer.IsBlocked = true;
@@ -808,6 +977,9 @@ internal sealed class MessageEntity : IMessageEntity
 
         return isDelivered;
     }
+
+    private bool TryFindReady(Consumer consumer, long now, out long number) =>
+        _sessions is null ? _store.TryFindReady(out number) : SessionManager.TryFindReady(consumer, now, out number);
 
     /// <summary>
     /// Dispatches after messages were stored. That is an access, except for a subscription: the .NET SDK documents that only
@@ -844,19 +1016,28 @@ internal sealed class MessageEntity : IMessageEntity
                 return false;
             }
 
-            _store.Remove(number);
+            RemoveMessage(number);
             return true;
         }
 
-        var token = Guid.NewGuid();
-        var end = now + Settings.LockDuration.Ticks;
+        var sessionLock = consumer.SessionLock;
+        var token = sessionLock is null ? Guid.NewGuid() : _sessions!.CreateToken(consumer);
+        var end = sessionLock?.EndTicks ?? now + Settings.LockDuration.Ticks;
         if (!consumer.Sink.TryDeliver(delivery with { LockToken = token, LockedUntil = new DateTimeOffset(end, TimeSpan.Zero) }))
         {
             return false;
         }
 
         _store.SetState(number, StoredState.Locked);
-        _locks.Add(token, new MessageLock(number, end));
+        if (sessionLock is null)
+        {
+            _locks.Add(token, new MessageLock(number, end));
+        }
+        else
+        {
+            _sessions!.OnDelivered(consumer, token);
+        }
+
         return true;
     }
 }

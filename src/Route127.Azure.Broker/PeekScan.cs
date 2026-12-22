@@ -20,11 +20,18 @@ internal static class PeekScan
         var count = 0;
         while (count < limit && store.TryFindNext(fromSequenceNumber, out var number))
         {
-            store.TryGetState(number, out var state);
-            destination[count++] = store[number].ToDelivery(number, state);
+            destination[count++] = Read(store, number);
             fromSequenceNumber = number + 1;
         }
 
         return count;
+    }
+
+    /// <summary>Copies one message that exists. Called under the entity lock.</summary>
+    public static OutgoingDelivery Read(MessageStore store, long sequenceNumber)
+    {
+        store.TryGetState(sequenceNumber, out var state);
+
+        return store[sequenceNumber].ToDelivery(sequenceNumber, state);
     }
 }

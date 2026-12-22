@@ -1,0 +1,302 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
+
+namespace Route127.Azure.Broker;
+
+/// <summary>
+/// The sessions of one entity with their messages and locks. Holds the data and keeps it consistent; <see cref="SessionManager"/>
+/// decides what happens. Not thread-safe: every member is called under the entity lock.
+/// </summary>
+internal sealed class SessionTable
+{
+    // Memory for this many entries is never given back, so that common use does not allocate it again and again.
+    private const int KeptEntries = 256;
+
+    // Session ids that differ only in case are different sessions.
+    private readonly Dictionary<string, Session> _sessions = new(StringComparer.Ordinal);
+    private readonly Dictionary<long, SessionMessage> _messages = [];
+    private readonly Dictionary<Guid, SessionMessage> _delivered = [];
+    private readonly Dictionary<long, SessionLock> _locks = [];
+    private LinkedItems<Session, Session.Available> _available;
+
+    // A token is the number of the lock, and this value plus the number of the delivery. The random start makes tokens differ
+    // between entities.
+    private readonly long _tokenStart = BinaryPrimitives.ReadInt64LittleEndian(Guid.NewGuid().ToByteArray());
+    private long _lastDelivery;
+    private long _lastLock;
+
+    /// <summary>The number of sessions in memory.</summary>
+    public int Count => _sessions.Count;
+
+    /// <summary>The number of locked sessions, with those whose lock is over but has not been ended.</summary>
+    public int LockCount => _locks.Count;
+
+    /// <summary>The number of entries that fit without new memory, for tests.</summary>
+    internal int Capacity => _sessions.Capacity + _messages.Capacity + _delivered.Capacity + _locks.Capacity;
+
+    /// <summary>The session that has been available longest, or null.</summary>
+    public Session? FirstAvailable => _available.First;
+
+    public IReadOnlyCollection<Session> Sessions => _sessions.Values;
+
+    public Session? Find(string id) => _sessions.GetValueOrDefault(id);
+
+    public Session GetOrAdd(string id)
+    {
+        ref var session = ref CollectionsMarshal.GetValueRefOrAddDefault(_sessions, id, out _);
+
+        return session ??= new Session(id);
+    }
+
+    /// <summary>
+    /// Adds a message that the store just added, so its number is the highest. It cannot be delivered before
+    /// <see cref="MakeReady"/>.
+    /// </summary>
+    public void Add(long number, string sessionId, bool isScheduled = false)
+    {
+        var session = GetOrAdd(sessionId);
+        var message = new SessionMessage(number, session, isScheduled);
+        _messages.Add(number, message);
+        session.Messages.AddLast(message);
+        session.MessageCount++;
+        session.ScheduledCount += isScheduled ? 1 : 0;
+    }
+
+    /// <summary>Puts a message in its place among those that can be delivered, and returns its session.</summary>
+    public Session MakeReady(long number)
+    {
+        var message = _messages[number];
+        LeaveGroup(message);
+        if (message.IsScheduled)
+        {
+            message.IsScheduled = false;
+            message.Session.ScheduledCount--;
+        }
+
+        Insert(ref message.Session.Ready, message, SessionMessageGroup.Ready);
+        return message.Session;
+    }
+
+    /// <summary>Marks the first ready message of a locked session as delivered.</summary>
+    /// <param name="sessionLock">The lock of the session.</param>
+    /// <param name="token">A token from <see cref="CreateToken"/>.</param>
+    public void Deliver(SessionLock sessionLock, Guid token)
+    {
+        var message = sessionLock.Session!.Ready.First!;
+        LeaveGroup(message);
+        message.Token = token;
+        _delivered.Add(token, message);
+        Insert(ref sessionLock.Delivered, message, SessionMessageGroup.Delivered);
+    }
+
+    /// <summary>Ends the lock token of a message. The message then is in no group.</summary>
+    public void EndDelivery(SessionMessage message) => LeaveGroup(message);
+
+    /// <summary>
+    /// Removes a message in any state. Does nothing for one that never had a session: see <see cref="MessageEntity.EnqueueCopy"/>.
+    /// </summary>
+    public void Remove(long number)
+    {
+        if (!_messages.Remove(number, out var message))
+        {
+            return;
+        }
+
+        LeaveGroup(message);
+        var session = message.Session;
+        session.Messages.Remove(message);
+        session.MessageCount--;
+        session.ScheduledCount -= message.IsScheduled ? 1 : 0;
+        LimitMemory(_messages);
+        RemoveIfUnused(session);
+        if (session.Ready.First is null)
+        {
+            MakeUnavailable(session);
+        }
+    }
+
+    /// <summary>Adds a session that is not locked and has a ready message to the end of the available ones.</summary>
+    public void MakeAvailable(Session session)
+    {
+        if (!session.IsAvailable)
+        {
+            _available.AddLast(session);
+        }
+    }
+
+    /// <summary>Locks a session that is not locked.</summary>
+    public SessionLock Lock(Session session, SessionManager manager, long endTicks)
+    {
+        MakeUnavailable(session);
+        var added = new SessionLock(manager, session, ++_lastLock, endTicks);
+        session.Lock = added;
+        _locks.Add(added.Id, added);
+
+        return added;
+    }
+
+    /// <summary>Ends a lock whose delivered messages have been returned.</summary>
+    public void Unlock(SessionLock ended)
+    {
+        var session = ended.Session!;
+        ended.Session = null;
+        ended.Consumer = null;
+        session.Lock = null;
+        _locks.Remove(ended.Id);
+        LimitMemory(_locks);
+        RemoveIfUnused(session);
+    }
+
+    public SessionLock? FindLock(long id) => _locks.GetValueOrDefault(id);
+
+    /// <summary>Finds the message of a token that was issued and not used.</summary>
+    public bool TryGetDelivered(Guid token, [NotNullWhen(true)] out SessionMessage? message) => _delivered.TryGetValue(token, out message);
+
+    /// <summary>Creates a token for one delivery.</summary>
+    public Guid CreateToken(SessionLock sessionLock) => Encode(sessionLock, unchecked(_tokenStart + ++_lastDelivery));
+
+    /// <summary>The key of a lock in the <see cref="LockTracker"/>. Never equals the token of a delivery.</summary>
+    public Guid GetTrackerKey(SessionLock sessionLock) => Encode(sessionLock, _tokenStart);
+
+    /// <summary>
+    /// Returns the lock under which a token was issued, while it is held, or null. The token itself tells, so that nothing has to be
+    /// remembered about settled messages.
+    /// </summary>
+    public SessionLock? FindLockOf(Guid token)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        token.TryWriteBytes(bytes);
+        var delivery = unchecked((ulong)(BinaryPrimitives.ReadInt64LittleEndian(bytes[8..]) - _tokenStart));
+
+        return delivery - 1 < (ulong)_lastDelivery ? FindLock(BinaryPrimitives.ReadInt64LittleEndian(bytes)) : null;
+    }
+
+    /// <summary>
+    /// Finds the first message of a session whose number is not below a given one. Reading page after page does not start from the
+    /// beginning each time, as long as the last message of the page before is still there.
+    /// </summary>
+    public SessionMessage? FindMessage(Session session, long fromNumber)
+    {
+        if (_messages.TryGetValue(fromNumber - 1, out var before) && ReferenceEquals(before.Session, session))
+        {
+            return before.Next;
+        }
+
+        var message = session.Messages.First;
+        while (message is not null && message.Number < fromNumber)
+        {
+            message = message.Next;
+        }
+
+        return message;
+    }
+
+    /// <summary>Removes everything and ends every lock.</summary>
+    public void Clear()
+    {
+        foreach (var held in _locks.Values)
+        {
+            held.Session = null;
+            held.Consumer = null;
+            held.Delivered = default;
+        }
+
+        _locks.Clear();
+        _sessions.Clear();
+        _messages.Clear();
+        _delivered.Clear();
+        _available = default;
+        LimitMemory(_locks);
+        LimitMemory(_sessions);
+        LimitMemory(_messages);
+        LimitMemory(_delivered);
+    }
+
+    private static Guid Encode(SessionLock sessionLock, long delivery)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        BinaryPrimitives.WriteInt64LittleEndian(bytes, sessionLock.Id);
+        BinaryPrimitives.WriteInt64LittleEndian(bytes[8..], delivery);
+
+        return new Guid(bytes);
+    }
+
+    /// <summary>Puts a message in a group in the order of the numbers.</summary>
+    /// <remarks>
+    /// A new message goes to the end and a returned one normally to the start. In between, the nearest message of the group is
+    /// searched in both directions. There is one on each side, so the search ends.
+    /// </remarks>
+    private static void Insert(
+        ref LinkedItems<SessionMessage, SessionMessage.InGroup> list, SessionMessage message, SessionMessageGroup group)
+    {
+        message.Group = group;
+        if (list.Last is null || message.Number > list.Last.Number)
+        {
+            list.AddLast(message);
+            return;
+        }
+
+        if (message.Number < list.First!.Number)
+        {
+            list.InsertBefore(list.First, message);
+            return;
+        }
+
+        var before = message.Previous!;
+        var after = message.Next!;
+        while (before.Group != group && after.Group != group)
+        {
+            before = before.Previous!;
+            after = after.Next!;
+            Debug.Assert(before is not null && after is not null, "The message is not between two of its group.");
+        }
+
+        list.InsertBefore(after.Group == group ? after : before.NextInGroup, message);
+    }
+
+    /// <summary>Gives memory back after a peak.</summary>
+    private static void LimitMemory<TKey, TValue>(Dictionary<TKey, TValue> entries)
+        where TKey : notnull
+    {
+        var enough = Math.Max(entries.Count, KeptEntries);
+        if (entries.Capacity > 8 * enough)
+        {
+            entries.TrimExcess(2 * enough);
+        }
+    }
+
+    private void LeaveGroup(SessionMessage message)
+    {
+        if (message.Group == SessionMessageGroup.Ready)
+        {
+            message.Session.Ready.Remove(message);
+        }
+        else if (message.Group == SessionMessageGroup.Delivered)
+        {
+            message.Session.Lock!.Delivered.Remove(message);
+            _delivered.Remove(message.Token);
+            LimitMemory(_delivered);
+        }
+
+        message.Group = SessionMessageGroup.None;
+    }
+
+    private void MakeUnavailable(Session session)
+    {
+        if (session.IsAvailable)
+        {
+            _available.Remove(session);
+        }
+    }
+
+    private void RemoveIfUnused(Session session)
+    {
+        if (session.MessageCount == 0 && session.State is null && session.Lock is null)
+        {
+            _sessions.Remove(session.Id);
+            LimitMemory(_sessions);
+        }
+    }
+}

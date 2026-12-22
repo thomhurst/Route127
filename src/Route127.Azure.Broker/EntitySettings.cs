@@ -20,6 +20,14 @@ internal sealed class EntitySettings
             LockDuration = lockDuration;
             MaxDeliveryCount = maxDeliveryCount;
         }
+
+        RequiresSession = description is ReceivableDescription { RequiresSession: true };
+        MaxMessageSizeInBytes = 1024 * description switch
+        {
+            QueueDescription queue => queue.MaxMessageSizeInKilobytes ?? 0,
+            TopicDescription topic => topic.MaxMessageSizeInKilobytes ?? 0,
+            _ => 0,
+        };
     }
 
     /// <summary>The description, with every value set.</summary>
@@ -38,5 +46,8 @@ internal sealed class EntitySettings
     public int MaxDeliveryCount { get; }
 
     /// <summary>Whether consumers need the lock of a session.</summary>
-    public bool RequiresSession => Description is ReceivableDescription { RequiresSession: true };
+    public bool RequiresSession { get; }
+
+    /// <summary>The size limit of one message. Zero for a subscription, whose topic has it.</summary>
+    public long MaxMessageSizeInBytes { get; }
 }

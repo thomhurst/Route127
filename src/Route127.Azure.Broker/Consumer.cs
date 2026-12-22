@@ -15,6 +15,9 @@ internal sealed class Consumer(MessageEntity entity, IDeliverySink sink, Receive
 
     public bool IsClosed { get; set; }
 
+    /// <summary>The lock of the session to receive from. Null for an entity that does not require sessions, and after closing.</summary>
+    public SessionLock? SessionLock { get; set; }
+
     /// <summary>The neighbours in <see cref="WaitingConsumers"/>, which alone uses these three members.</summary>
     public Consumer? Previous { get; set; }
 

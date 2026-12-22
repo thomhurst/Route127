@@ -24,6 +24,13 @@ internal static class DeadLettering
     /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-dead-letter-queues</remarks>
     public const string MaxDeliveryCountExceeded = "MaxDeliveryCountExceeded";
 
+    /// <summary>The reason for a message without a session id in a subscription that requires sessions.</summary>
+    /// <remarks>This and the description: https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-dead-letter-queues</remarks>
+    public const string SessionIdIsNull = "Session ID is null";
+
+    /// <summary>The description for a message without a session id in a subscription that requires sessions.</summary>
+    public const string SessionIdIsNullDescription = "Session enabled entity doesn't allow a message whose session identifier is null.";
+
     /// <summary>The description for a message that failed too often.</summary>
     /// <remarks>https://learn.microsoft.com/en-us/archive/blogs/servicebus/cross-post-abandon-with-reason</remarks>
     public static string DescribeMaxDeliveryCount(int maxDeliveryCount) =>

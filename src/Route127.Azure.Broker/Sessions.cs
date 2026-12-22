@@ -15,10 +15,14 @@ public interface ISessionManager
     /// <remarks>
     /// Called on any thread and never blocks it. Only a call for the next available session waits. The wait holds no lock
     /// and can end on any thread. Cancellation removes the caller, and a session never stays locked by a cancelled call.
+    /// The number of callers that wait and the number of locked sessions are limited. Above either, the result is
+    /// <see cref="BrokerErrorCode.ServerBusy"/> at once.
     /// </remarks>
     /// <param name="sessionId">The session, or null for the next available one.</param>
     /// <param name="timeout">
     /// The longest wait, on <see cref="BrokerClocks.Connection"/>. The result is then <see cref="BrokerErrorCode.Timeout"/>.
+    /// Zero does not wait, and <see cref="Timeout.InfiniteTimeSpan"/> waits without an end. Any other negative time throws an
+    /// <see cref="ArgumentOutOfRangeException"/>.
     /// </param>
     /// <param name="ct">Cancelled when the caller no longer wants a session.</param>
     ValueTask<BrokerResult<ISessionLock>> AcceptAsync(string? sessionId, TimeSpan timeout, CancellationToken ct);
