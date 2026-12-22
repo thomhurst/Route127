@@ -34,11 +34,11 @@
   --ifm-font-family-base: 'Overpass', system-ui, sans-serif;
   --ifm-font-family-monospace: 'Overpass Mono', 'Cascadia Code', Consolas, ui-monospace, monospace;
   --ifm-heading-font-weight: 750;
-  --ifm-font-size-base: 17px;
+  --ifm-font-size-base: 16px;
   --ifm-line-height-base: 1.65;
   --ifm-code-font-size: 88%;
   --ifm-code-background: var(--bus-sunken);
-  --ifm-navbar-height: 3.75rem;
+  --ifm-navbar-height: 3.5rem;
   --ifm-navbar-background-color: var(--bus-paper);
   --ifm-navbar-shadow: none;
   --ifm-menu-color: var(--bus-ink-soft);
@@ -71,7 +71,12 @@ html[data-theme='dark'] {
 
 .navbar { border-bottom: 1px solid var(--bus-rule); }
 .navbar__title { font-size: 1.15rem; font-weight: 800; letter-spacing: -0.01em; }
-.navbar__link { font-size: 0.96rem; font-weight: 600; }
+.navbar__link { font-size: 0.96rem; font-weight: 600; white-space: nowrap; }
+
+/* The footer repeats these links, so drop them before the navbar runs out of room. */
+@media (max-width: 1200px) {
+  .navbar__items--right > a.navbar__item { display: none; }
+}
 
 /* The active page is a stop on the route. */
 .theme-doc-sidebar-container { border-right-color: var(--bus-rule) !important; }
@@ -92,9 +97,9 @@ html[data-theme='dark'] {
 }
 
 .theme-doc-markdown { max-width: 48rem; }
-.theme-doc-markdown h1 { font-size: clamp(2rem, 3.5vw, 2.6rem); font-weight: 850; letter-spacing: -0.02em; line-height: 1.12; }
-.theme-doc-markdown h2 { margin-top: 2.5rem; font-size: 1.6rem; }
-.theme-doc-markdown h3 { font-size: 1.2rem; }
+.theme-doc-markdown h1 { font-size: clamp(1.8rem, 3vw, 2.2rem); font-weight: 850; letter-spacing: -0.02em; line-height: 1.12; }
+.theme-doc-markdown h2 { margin-top: 2rem; font-size: 1.4rem; }
+.theme-doc-markdown h3 { font-size: 1.12rem; }
 .theme-doc-markdown a:not(.hash-link) { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
 
 .theme-code-block { border: 1px solid var(--bus-rule); box-shadow: none !important; }
@@ -105,7 +110,7 @@ html[data-theme='dark'] {
 .theme-doc-markdown th { text-align: left; }
 .theme-doc-markdown th, .theme-doc-markdown td { padding: 0.6rem 0.75rem; border: 0; }
 
-.footer--dark { --ifm-footer-background-color: #17324d; }
+.footer--dark { --ifm-footer-background-color: #17324d; --ifm-footer-padding-vertical: 1.5rem; }
 [data-theme='dark'] .footer--dark { --ifm-footer-background-color: #0c141c; }
 .footer__copyright { color: #b9c8d3; font-size: 0.88rem; }
 

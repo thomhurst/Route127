@@ -17,6 +17,17 @@ Route127.Azure is planned in two forms, both using the same broker and protocol 
 - **Docker image:** works with any language. It is designed as a drop-in replacement for Microsoft's Service Bus emulator, with the same `Config.json`, ports and connection string.
 - **NuGet package:** runs inside a .NET application's own process, mainly for tests. Tests can control its clock through `TimeProvider`.
 
+### Planned for the first release
+
+- Queues, topics and subscriptions
+- Peek-lock and receive-and-delete, lock renewal, dead-lettering and message time-to-live
+- SQL and correlation filters
+- Sessions, including session state
+- Scheduled messages, deferral, duplicate detection and auto-forwarding
+- Transactions, including across entities
+- The management API used by `ServiceBusAdministrationClient`
+- AMQP over WebSockets
+
 The main compatibility target is the .NET SDK, `Azure.Messaging.ServiceBus`. The Java SDK will also be tested, and Python, JavaScript and Go are planned.
 
 ## What it is not for

@@ -112,6 +112,7 @@ const config = {
               {label: 'GitHub', href: repository},
               {label: 'Progress', href: `${repository}/issues/1`},
               {label: 'MIT licence', href: `${repository}/blob/main/LICENSE`},
+              {label: 'Sponsor', href: 'https://github.com/sponsors/thomhurst'},
             ],
           },
           {
