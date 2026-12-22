@@ -70,6 +70,14 @@ One lock per entity was chosen over a mailbox or channel per entity because it w
 - **Waiting attaches.** A connection does not finish before the resolver has answered every attach, because an endpoint that arrives late must still be released. A resolver that ignores its cancellation token keeps the connection from finishing. An attach counts until the resolver has answered, also when its link has ended before that. A connection has at most 10,000 of them, and the next attach ends its session.
 - **Unsettled deliveries.** They are in a dictionary, not in a ring buffer over their ids. A client can leave a message unsettled for ever, for example when its lock has expired, and a ring buffer would then grow with every later delivery. One AMQP session has at most 65,536 of them in each direction. At the limit, a link of a client that sends is detached, and unsettled deliveries to a client are refused, as with a full outbox, until it settles one.
 
+## WebSockets
+
+`WebSocketPipe` in `Route127.Azure` gives the engine an open WebSocket as an `IDuplexPipe`, so the engine has no code for WebSockets.
+
+- **Receiving.** A pump fills a pipe, because cancelling a receive aborts the WebSocket and the engine cancels reads to wake its read loop. The pump stops while 64 KB wait that the engine has not looked at.
+- **Sending.** Each flush is one binary message in one WebSocket frame, because the Java client ignores continuation frames. A flush of more than one 4 KB segment is copied together first.
+- **Closing.** Only `DisposeAsync` sends a close message, after the engine has stopped and the last send has ended. It aborts the WebSocket after 2 seconds on the connection clock.
+
 ## Clocks
 
 Everything that reads the time takes a `TimeProvider`. The `Now`, `UtcNow` and `Today` properties of `DateTime` and `DateTimeOffset` are not allowed in `src/`. There are two clocks, held by `BrokerClocks`, and each use belongs to exactly one:
