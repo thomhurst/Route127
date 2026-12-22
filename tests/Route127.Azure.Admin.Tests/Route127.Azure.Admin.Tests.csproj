@@ -4,4 +4,8 @@
     <ProjectReference Include="../../src/Route127.Azure.Admin/Route127.Azure.Admin.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Microsoft/Config.json" LogicalName="Microsoft.Config.json" />
+  </ItemGroup>
+
 </Project>
