@@ -3,7 +3,7 @@ title: Run from source
 description: Build and run Route127.Azure from its source code.
 ---
 
-No image or package has been published yet, so the only way to run Route127.Azure is to build it. It reads a `Config.json`, starts and reports its health, but it closes every AMQP connection for now.
+No image or package has been published yet, so the only way to run Route127.Azure is to build it. For now, clients can send single messages to queues, and receive, complete, abandon and dead-letter them.
 
 ## Docker image
 
@@ -18,6 +18,12 @@ Then check that the server is ready:
 
 ```shell
 curl http://localhost:5300/health
+```
+
+Clients connect with this string, where `SAS_KEY_VALUE` is literal text:
+
+```text
+Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 ```
 
 | Port | Use |

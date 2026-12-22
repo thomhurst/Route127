@@ -78,9 +78,7 @@ public class MessageDecoderTests
         await Assert.That(item.Options.SessionId).IsEqualTo("session");
         await Assert.That(item.Options.PartitionKey).IsEqualTo("session");
         await Assert.That(item.Options.TimeToLive).IsEqualTo(TimeSpan.FromMilliseconds(5));
-
-        // The issue for scheduling fills this.
-        await Assert.That(item.Options.ScheduledEnqueueTime).IsNull();
+        await Assert.That(item.Options.ScheduledEnqueueTime).IsEqualTo(DateTimeOffset.UnixEpoch.AddMilliseconds(1));
     }
 
     [Test]

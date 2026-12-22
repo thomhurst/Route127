@@ -11,7 +11,7 @@ Lightweight, in-memory service bus emulators for development and testing.
 The first is **Route127.Azure**, which emulates Azure Service Bus. The aim is for an application using an official Azure Service Bus SDK to work against it by changing only the connection string.
 
 > [!IMPORTANT]
-> **Route127 is not usable yet.** The server and its Docker image read a `Config.json`, start and report their health, but the emulator does not send or receive messages, and no Docker image or NuGet package has been published. Follow [the tracking issue](https://github.com/thomhurst/Route127/issues/1) for progress.
+> **Route127 is at an early stage.** Clients can send single messages to queues, and receive, complete, abandon and dead-letter them. The other features below do not work yet, and no Docker image or NuGet package has been published. Follow [the tracking issue](https://github.com/thomhurst/Route127/issues/1) for progress.
 
 ## What it will do
 
@@ -57,7 +57,11 @@ docker build -f docker/Dockerfile -t route127-azure:local .
 docker run --rm --name route127 -p 5672:5672 -p 5300:5300 route127-azure:local
 ```
 
-`curl http://localhost:5300/health` then reports whether the server is ready. The AMQP port, 5672, closes every connection for now.
+`curl http://localhost:5300/health` then reports whether the server is ready. Clients connect with this string, where `SAS_KEY_VALUE` is literal text:
+
+```text
+Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
+```
 
 | Port | Use |
 |---|---|

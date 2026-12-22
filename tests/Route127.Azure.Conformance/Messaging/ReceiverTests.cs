@@ -1,0 +1,170 @@
+// Adapted from Azure/azure-sdk-for-net at 49790d3ee99e4327abe31819607cb6e2b62c3093
+//   sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs
+//   (ReceiverDrainsOnClosing, ReceiveMessagesWhenQueueEmpty, CancelingDoesNotLoseMessages, ReceiveMessagesInPeekLockMode,
+//   ReceiveMessagesInReceiveAndDeleteMode, MaxWaitTimeRespected)
+// Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+
+using System.Diagnostics;
+using Azure.Messaging.ServiceBus;
+using Route127.Azure.Conformance.Harness;
+
+namespace Route127.Azure.Conformance.Messaging;
+
+// The originals send batches and look at the queue with a peek. These send single messages and receive instead, until
+// https://github.com/thomhurst/Route127/issues/17 and https://github.com/thomhurst/Route127/issues/18.
+[ClassDataSource<Route127Session>(Shared = SharedType.PerTestSession)]
+public sealed class ReceiverTests(Route127Session broker)
+{
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L440-L475
+    [Test]
+    public async Task ReceiveMessagesInPeekLockMode(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.MinimalLockQueue, ct);
+        await using var client = broker.CreateClient();
+        var sent = await client.CreateSender(scope["queue"]).SendManyAsync(10, ct);
+        await using var receiver = client.CreateReceiver(scope["queue"]);
+
+        var received = await receiver.ReceiveManyAsync(10, ct);
+
+        await MessagingExtensions.AssertSameAsync(received, sent);
+        await Assert.That(received.All(message => message.DeliveryCount == 1)).IsTrue();
+
+        // Nothing was completed, so all messages come again when their locks have expired.
+        var again = await receiver.ReceiveManyAsync(10, ct);
+        await Assert.That(again.Select(message => message.MessageId)).IsEquivalentTo(sent.Select(message => message.MessageId));
+        await Assert.That(again.All(message => message.DeliveryCount == 2)).IsTrue();
+    }
+
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L969-L1004
+    [Test]
+    public async Task ReceiveMessagesInReceiveAndDeleteMode(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
+        await using var client = broker.CreateClient();
+        var sent = await client.CreateSender(scope["queue"]).SendManyAsync(10, ct);
+        await using var receiver = client.CreateReceiver(
+            scope["queue"], new ServiceBusReceiverOptions { ReceiveMode = ServiceBusReceiveMode.ReceiveAndDelete });
+
+        await MessagingExtensions.AssertSameAsync(await receiver.ReceiveManyAsync(10, ct), sent);
+
+        await Assert.That(await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(1), ct)).IsNull();
+    }
+
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L330-L365
+    [Test]
+    public async Task ReceiveMessagesWhenQueueEmpty(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
+        await using var client = broker.CreateClient(new ServiceBusClientOptions { RetryOptions = { TryTimeout = TimeSpan.FromSeconds(120) } });
+        await client.CreateSender(scope["queue"]).SendManyAsync(2, ct);
+        await using var receiver = client.CreateReceiver(scope["queue"]);
+        foreach (var message in await receiver.ReceiveManyAsync(2, ct))
+        {
+            await receiver.CompleteMessageAsync(message, ct);
+        }
+
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cancellation.CancelAfter(TimeSpan.FromSeconds(3));
+        var watch = Stopwatch.StartNew();
+
+        await Assert.That(async () => await receiver.ReceiveMessagesAsync(1, cancellationToken: cancellation.Token)).Throws<TaskCanceledException>();
+        await Assert.That(watch.Elapsed).IsLessThan(TimeSpan.FromSeconds(8));
+    }
+
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L1081-L1114
+    [Test]
+    public async Task MaxWaitTimeRespected(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
+        await using var client = broker.CreateClient(new ServiceBusClientOptions
+        {
+            RetryOptions = new ServiceBusRetryOptions { TryTimeout = TimeSpan.FromSeconds(20), MaxRetries = 0 },
+        });
+        await using var receiver = client.CreateReceiver(scope["queue"]);
+        var watch = Stopwatch.StartNew();
+
+        await Assert.That(await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct)).IsNull();
+        await Assert.That(watch.Elapsed).IsLessThan(TimeSpan.FromSeconds(10));
+
+        // Without a wait time, the client waits for its try timeout.
+        watch.Restart();
+        await Assert.That(await receiver.ReceiveMessageAsync(cancellationToken: ct)).IsNull();
+        await Assert.That(watch.Elapsed).IsGreaterThan(TimeSpan.FromSeconds(10));
+    }
+
+    // A client drains its link when it closes. A message that arrives during that must not wait for its lock to expire.
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L77-L122
+    [Test]
+    public async Task ReceiverDrainsOnClosing(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.ShortLockQueue, ct);
+        await using var client = broker.CreateClient();
+        using var end = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        end.CancelAfter(TimeSpan.FromSeconds(30));
+        var received = 0;
+
+        await Task.WhenAll([SendAsync(), .. Enumerable.Range(0, 100).Select(_ => ReceiveAsync())]);
+
+        await Assert.That(received).IsGreaterThan(0);
+
+        async Task ReceiveAsync()
+        {
+            while (!end.IsCancellationRequested)
+            {
+                await using var receiver = client.CreateReceiver(scope["queue"]);
+                var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(2), ct);
+                if (message is not null)
+                {
+                    await Assert.That(message.DeliveryCount).IsEqualTo(1);
+                    await receiver.CompleteMessageAsync(message, ct);
+                    Interlocked.Increment(ref received);
+                }
+            }
+        }
+
+        async Task SendAsync()
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
+            while (!end.IsCancellationRequested && await timer.WaitForNextTickAsync(ct))
+            {
+                await using var sender = client.CreateSender(scope["queue"]);
+                await sender.SendMessageAsync(new ServiceBusMessage(), ct);
+            }
+        }
+    }
+
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L367-L411
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task CancelingDoesNotLoseMessages(bool prefetch, CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
+        await using var client = broker.CreateClient();
+        var sent = await client.CreateSender(scope["queue"]).SendManyAsync(10, ct);
+        await using var receiver = client.CreateReceiver(scope["queue"], new ServiceBusReceiverOptions
+        {
+            ReceiveMode = ServiceBusReceiveMode.ReceiveAndDelete, PrefetchCount = prefetch ? 10 : 0,
+        });
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cancellation.CancelAfter(500);
+        var received = new List<ServiceBusReceivedMessage>();
+
+        try
+        {
+            while (received.Count < 10)
+            {
+                received.Add(await receiver.ReceiveMessageAsync(cancellationToken: cancellation.Token));
+                // As in the original, so that the cancellation comes before the last message.
+                await Task.Delay(100, ct);
+            }
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+        }
+
+        await Assert.That(received.Count).IsLessThan(10);
+        received.AddRange(await receiver.ReceiveManyAsync(10 - received.Count, ct));
+        await MessagingExtensions.AssertSameAsync(received, sent);
+    }
+}

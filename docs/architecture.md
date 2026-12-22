@@ -79,6 +79,15 @@ One lock per entity was chosen over a mailbox or channel per entity because it w
 - **Sending.** Each flush is one binary message in one WebSocket frame, because the Java client ignores continuation frames. A flush of more than one 4 KB segment is copied together first.
 - **Closing.** Only `DisposeAsync` sends a close message, after the engine has stopped and the last send has ended. It aborts the WebSocket after 2 seconds on the connection clock.
 
+## Entity links
+
+`ServiceBusLinkResolver` asks its nodes in order, and `EntityLinkResolver` is the last one because it answers every address. A feature with an address or a filter of its own puts an `ILinkNode` before it.
+
+- **Unsupported features.** `UnsupportedNode` refuses `$management` and the transaction coordinator, and the links refuse batches, transactions and deferral. Each gives `amqp:not-implemented`. The issue that adds the feature removes the refusal.
+- **Credit.** `OutgoingEntityLink` passes the credit of each flow to its consumer. A delivery between the flow and that call uses credit of the link that the consumer then still counts, so the link can refuse the next delivery. The engine does not call `OnWritable` for a lack of credit, so the next flow also wakes a consumer that was refused.
+- **End of a link.** It closes the consumer and settles nothing. The locks of its messages end in their own time.
+- **End of a connection.** The host calls `ServiceBusLinkResolver.OnConnectionEnded`, which frees what nodes keep for the connection, such as its tokens.
+
 ## Clocks
 
 Everything that reads the time takes a `TimeProvider`. The `Now`, `UtcNow` and `Today` properties of `DateTime` and `DateTimeOffset` are not allowed in `src/`. There are two clocks, held by `BrokerClocks`, and each use belongs to exactly one:

@@ -1,4 +1,4 @@
-using System.Runtime.CompilerServices;
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -32,9 +32,9 @@ internal sealed partial class CbsNode : ILinkNode, IRequestHandler
     private readonly RequestResponseNode _requests;
 
     // Go closes its links after each token, so the tokens belong to the connection and not to a link. There is one
-    // ConnectionInfo for each connection, and this table compares by reference and does not keep it alive.
-    private readonly ConditionalWeakTable<ConnectionInfo, ConnectionTokens> _tokens = [];
-    private readonly ConditionalWeakTable<ConnectionInfo, ConnectionTokens>.CreateValueCallback _createTokens;
+    // ConnectionInfo for each connection, and OnConnectionEnded removes it.
+    private readonly ConcurrentDictionary<ConnectionInfo, ConnectionTokens> _tokens = new(ReferenceEqualityComparer.Instance);
+    private readonly Func<ConnectionInfo, ConnectionTokens> _createTokens;
 
     public CbsNode(TimeProvider connectionClock, ILogger logger)
     {
@@ -45,6 +45,9 @@ internal sealed partial class CbsNode : ILinkNode, IRequestHandler
 
     /// <summary>The number of AMQP sessions that have an open link to the node.</summary>
     internal int SessionCount => _requests.GroupCount;
+
+    /// <summary>The number of connections that have sent a token and not ended.</summary>
+    internal int ConnectionCount => _tokens.Count;
 
     /// <inheritdoc/>
     public bool TryAttach(AttachContext context, CancellationToken ct, out ValueTask<LinkAttachResult> result)
@@ -74,7 +77,16 @@ internal sealed partial class CbsNode : ILinkNode, IRequestHandler
     }
 
     /// <summary>Returns the tokens of a connection.</summary>
-    internal ConnectionTokens GetTokens(ConnectionInfo connection) => _tokens.GetValue(connection, _createTokens);
+    internal ConnectionTokens GetTokens(ConnectionInfo connection) => _tokens.GetOrAdd(connection, _createTokens);
+
+    /// <summary>Forgets the tokens of a connection. Called after its last link has ended.</summary>
+    internal void OnConnectionEnded(ConnectionInfo connection)
+    {
+        if (_tokens.TryRemove(connection, out var tokens))
+        {
+            tokens.Dispose();
+        }
+    }
 
     /// <summary>Decides whether a token is valid for an audience. Accepts everything: checks can be added here.</summary>
     internal static bool Validate(ReadOnlySpan<byte> token, string audience) => true;

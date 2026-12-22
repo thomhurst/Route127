@@ -4,7 +4,7 @@ Route127 is a family of lightweight, in-memory service bus emulators. The first 
 
 This file holds the project's requirements and working rules. Read it before starting an issue. If an issue conflicts with it, raise the conflict on the issue instead of picking one silently.
 
-**Status:** early development. The solution, build settings, CI, server host and Docker image exist, but there is no protocol or broker behaviour yet. The work is scoped into GitHub issues, which hold the detailed protocol and behaviour specifications. Start with the tracking issue, #1.
+**Status:** early development. A client can send single messages to a queue, and receive, complete, abandon and dead-letter them. Most other features are missing, and return `amqp:not-implemented`. The work is scoped into GitHub issues, which hold the detailed protocol and behaviour specifications. Start with the tracking issue, #1.
 
 ## Goal
 
@@ -81,6 +81,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Test the Docker image | `docker/test.sh` |
 | Measure the Docker image | `dotnet run --project bench/Footprint -c Release -- measure --image route127-azure:local --output results/footprint.json` |
 | Run the conformance tests, after building the image | `dotnet run --project tests/Route127.Azure.Conformance -c Release` |
+| Run the Java smoke test, after building the image | `tests/interop/java/smoke/run.sh` |
 | Build the documentation site, with Node.js 24 | `npm --prefix website ci`, then `npm --prefix website run build` |
 | Build the Java SDK suite | `docker build -t route127-java-suite tests/interop/java` |
 | Test the Java suite's tooling | `tests/interop/java/test.sh` |

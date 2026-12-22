@@ -137,6 +137,12 @@ internal sealed class MessageEntity : IMessageEntity
         get { lock (_lock) { return _store.SegmentCount; } }
     }
 
+    /// <summary>The number of consumers that are not closed, for tests.</summary>
+    internal int ConsumerCount
+    {
+        get { lock (_lock) { return _consumers.Count; } }
+    }
+
     /// <summary>The number of locked messages and of entries for the ends of their locks, for tests.</summary>
     internal (int Locks, int Entries) LockCounts
     {
@@ -146,8 +152,8 @@ internal sealed class MessageEntity : IMessageEntity
     public SendResult Enqueue(EncodedMessage message, in SendOptions options, IBrokerTransaction? transaction = null)
     {
         ArgumentNullException.ThrowIfNull(message);
-        var error = CheckSend(options, transaction);
         var now = GetNow();
+        var error = CheckSend(options, transaction, now);
         long number;
         lock (_lock)
         {
@@ -171,17 +177,17 @@ internal sealed class MessageEntity : IMessageEntity
         ArgumentOutOfRangeException.ThrowIfLessThan(sequenceNumbers.Length, items.Length);
 
         // Check everything first, so that a refused batch stores nothing and uses no sequence number.
+        var now = GetNow();
         var error = default(BrokerError);
         foreach (ref readonly var item in items)
         {
             ArgumentNullException.ThrowIfNull(item.Message, nameof(items));
             if (error.IsSuccess)
             {
-                error = CheckSend(item.Options, transaction);
+                error = CheckSend(item.Options, transaction, now);
             }
         }
 
-        var now = GetNow();
         lock (_lock)
         {
             var stateError = CheckCanSend();
@@ -433,8 +439,8 @@ internal sealed class MessageEntity : IMessageEntity
             return Enqueue(message, options);
         }
 
-        var error = CheckSendOptions(options, transaction: null);
         var now = GetNow();
+        var error = CheckSendOptions(options, transaction: null, now);
         long number;
         lock (_lock)
         {
@@ -660,21 +666,22 @@ internal sealed class MessageEntity : IMessageEntity
         _ => null,
     };
 
-    private BrokerError CheckSend(in SendOptions options, IBrokerTransaction? transaction)
+    private BrokerError CheckSend(in SendOptions options, IBrokerTransaction? transaction, long now)
     {
         var error = _sessions is null ? default : SessionManager.CheckSend(options.SessionId);
 
-        return error.IsSuccess ? CheckSendOptions(options, transaction) : error;
+        return error.IsSuccess ? CheckSendOptions(options, transaction, now) : error;
     }
 
-    private static BrokerError CheckSendOptions(in SendOptions options, IBrokerTransaction? transaction)
+    private static BrokerError CheckSendOptions(in SendOptions options, IBrokerTransaction? transaction, long now)
     {
         if (transaction is not null)
         {
             return NotSupported("Sending in a transaction");
         }
 
-        if (options.ScheduledEnqueueTime is not null)
+        // A time that has passed schedules nothing, for example when a message is received and sent again.
+        if (options.ScheduledEnqueueTime is { } scheduled && scheduled.UtcTicks > now)
         {
             return NotSupported("Scheduling messages");
         }

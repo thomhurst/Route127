@@ -8,7 +8,7 @@ Route127 is a family of lightweight, in-memory service bus emulators for develop
 
 The aim is for an application using an official Azure Service Bus SDK to work against it by changing only the connection string.
 
-> **Route127 is not usable yet.** The server and its Docker image read a `Config.json`, start and report their health, but the emulator does not send or receive messages, and no Docker image or NuGet package has been published. Follow [the tracking issue](https://github.com/thomhurst/Route127/issues/1) for progress.
+> **Route127 is at an early stage.** Clients can send single messages to queues, and receive, complete, abandon and dead-letter them. The other features below do not work yet, and no Docker image or NuGet package has been published. Follow [the tracking issue](https://github.com/thomhurst/Route127/issues/1) for progress.
 
 ## What it will do
 

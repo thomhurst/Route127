@@ -36,9 +36,10 @@ internal static class ServerCommand
         using var logQueue = new LogQueue(Console.Out, TimeProvider.System, LogFlushLimit);
         using var loggerFactory = ConsoleLog.CreateFactory(logQueue, TimeProvider.System, logLevel);
 
+        EmulatorServer server;
         try
         {
-            await using var server = await EmulatorServer.StartAsync(
+            server = await EmulatorServer.StartAsync(
                 new EmulatorServerOptions
                 {
                     ListenAddress = IPAddress.IPv6Any,
@@ -48,7 +49,15 @@ internal static class ServerCommand
                     LoggerFactory = loggerFactory,
                 },
                 shutdown.Token);
+        }
+        catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
+        {
+            // A signal arrived before the server was ready.
+            return 0;
+        }
 
+        await using (server)
+        {
             // Tools read the log as soon as they see the readiness line, so what the server logged before it comes first.
             logQueue.Flush(ReadyFlushLimit);
 
@@ -57,10 +66,6 @@ internal static class ServerCommand
 
             await Task.Delay(Timeout.Infinite, shutdown.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             await server.StopAsync(ShutdownLimit);
-        }
-        catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
-        {
-            // A signal arrived before the server was ready.
         }
 
         return 0;
