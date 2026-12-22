@@ -46,7 +46,7 @@ internal static class Config
     {
         var result = ConfigFileReader.Read(json);
 
-        await Assert.That(result.Errors.Select(error => error.Path)).IsEquivalentTo([path]);
+        await Assert.That(result.Errors.Select(error => error.Path)).IsEquivalentTo([path], StringComparer.Ordinal);
         foreach (var text in texts)
         {
             await Assert.That(result.Errors[0].Message).Contains(text);

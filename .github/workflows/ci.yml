@@ -78,6 +78,12 @@ jobs:
       - name: Run the filter tests
         run: ./artifacts/filter-tests/Route127.Azure.Filters.Tests
 
+      - name: Publish the Admin tests
+        run: dotnet publish tests/Route127.Azure.Admin.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true -p:TrimmerSingleWarn=false -o artifacts/admin-tests
+
+      - name: Run the Admin tests
+        run: ./artifacts/admin-tests/Route127.Azure.Admin.Tests
+
   image:
     # Native AOT does not cross-compile between architectures here, so each one builds on its own runner.
     strategy:
