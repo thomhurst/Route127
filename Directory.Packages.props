@@ -7,7 +7,9 @@
   <ItemGroup>
     <!-- For tests only. The server has its own AMQP code. -->
     <PackageVersion Include="AMQPNetLite.Core" Version="2.5.5" />
+    <PackageVersion Include="Azure.Messaging.ServiceBus" Version="7.21.0" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
+    <PackageVersion Include="Testcontainers" Version="4.17.0" />
     <!-- Released almost daily. The exact pin makes each upgrade deliberate. -->
     <PackageVersion Include="TUnit" Version="[1.95.10]" />
   </ItemGroup>
