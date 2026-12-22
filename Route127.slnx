@@ -1,4 +1,10 @@
 <Solution>
+  <Folder Name="/bench/">
+    <Project Path="bench/Common/Route127.Bench.Common.csproj" />
+    <Project Path="bench/Footprint/Route127.Bench.Footprint.csproj" />
+    <Project Path="bench/Load/Route127.Bench.Load.csproj" />
+    <Project Path="bench/Micro/Route127.Bench.Micro.csproj" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/Route127.Amqp/Route127.Amqp.csproj" />
     <Project Path="src/Route127.Amqp.Server/Route127.Amqp.Server.csproj" />
@@ -20,5 +26,7 @@
     <Project Path="tests/Route127.Azure.Filters.Tests/Route127.Azure.Filters.Tests.csproj" />
     <Project Path="tests/Route127.Azure.Protocol.Tests/Route127.Azure.Protocol.Tests.csproj" />
     <Project Path="tests/Route127.Azure.Server.Tests/Route127.Azure.Server.Tests.csproj" />
+    <Project Path="tests/Route127.Bench.SampleServer/Route127.Bench.SampleServer.csproj" />
+    <Project Path="tests/Route127.Bench.Tests/Route127.Bench.Tests.csproj" />
   </Folder>
 </Solution>

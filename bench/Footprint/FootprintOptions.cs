@@ -1,0 +1,26 @@
+namespace Route127.Bench.Footprint;
+
+/// <summary>What one footprint run measures. The defaults are the reference settings.</summary>
+internal sealed record FootprintOptions
+{
+    public const int MinimumProcessRuns = 30;
+    public const int MinimumContainerRuns = 12;
+
+    public int ProcessRuns { get; init; } = MinimumProcessRuns;
+
+    public int ContainerRuns { get; init; } = MinimumContainerRuns;
+
+    public int Connections { get; init; } = 1_000;
+
+    public int Messages { get; init; } = 100_000;
+
+    public int MessageBytes { get; init; } = 1_024;
+
+    public string Queue { get; init; } = "bench-queue";
+
+    /// <summary>How long the server is left alone before each reading.</summary>
+    public TimeSpan Settle { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>How long the server is left alone after the last message is settled.</summary>
+    public TimeSpan DrainSettle { get; init; } = TimeSpan.FromSeconds(30);
+}

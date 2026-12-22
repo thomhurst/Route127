@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "tool": "load",
+  "scenario": "throughput/peek-lock-complete",
+  "serverMode": "container-jit",
+  "startedAt": "2026-12-22T18:23:00.6068175+00:00",
+  "failure": null,
+  "environment": {
+    "commit": "d718b5d2c6c63f50ea3a7767b0c57767accbaba6",
+    "uncommittedChanges": true,
+    "runner": "local machine",
+    "image": "route127-bench-sample:local",
+    "imageDigest": "sha256:d97b4378a3da118cb85c48d99549e47487ef0659d8bfb6473a26898b35e02749",
+    "serverDotnetVersion": "11.0.1",
+    "serverGcMode": "workstation, concurrent",
+    "serverEnvironment": null,
+    "toolDotnetVersion": "11.0.1",
+    "toolGcMode": "server, concurrent",
+    "cpuModel": "Apple M5 Pro",
+    "cpuCount": 18,
+    "architecture": "arm64",
+    "kernel": "7.0.14-linuxkit",
+    "dockerVersion": "29.10.1",
+    "transparentHugePages": "always",
+    "containerLimits": {
+      "cpus": 4,
+      "memory": "512m"
+    },
+    "loadAverageAtStart": [
+      2.89,
+      1.54,
+      0.89
+    ]
+  },
+  "parameters": {
+    "client": "sdk",
+    "clients": "1",
+    "durationSeconds": "2",
+    "entity": "bench-queue",
+    "inFlight": "16",
+    "messageBytes": "1024",
+    "warmUpSeconds": "1"
+  },
+  "metrics": [
+    {
+      "name": "throughput",
+      "unit": "messages/s",
+      "value": 7050.52561938283,
+      "better": "higher",
+      "note": null
+    },
+    {
+      "name": "messages",
+      "unit": "messages",
+      "value": 14123,
+      "better": "neither",
+      "note": null
+    },
+    {
+      "name": "tool-cpu",
+      "unit": "CPUs",
+      "value": 3.565829311830829,
+      "better": "neither",
+      "note": null
+    },
+    {
+      "name": "server-cpu",
+      "unit": "CPUs",
+      "value": 1.2840030358428196,
+      "better": "neither",
+      "note": null
+    },
+    {
+      "name": "messages-under-way",
+      "unit": "messages",
+      "value": 994.9282171201814,
+      "better": "neither",
+      "note": "The mean number sent and not yet received. Near zero, the senders are the slow part and the result measures them."
+    }
+  ],
+  "memorySamples": null
+}

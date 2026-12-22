@@ -79,13 +79,14 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Publish the AMQP tests with Native AOT | `dotnet publish tests/Route127.Amqp.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true` |
 | Build the Docker image | `docker build -f docker/Dockerfile -t route127-azure:local .` |
 | Test the Docker image | `docker/test.sh` |
-| Measure the Docker image, on Linux | `docker/measure.sh` |
+| Measure the Docker image | `dotnet run --project bench/Footprint -c Release -- measure --image route127-azure:local --output results/footprint.json` |
 | Run the conformance tests, after building the image | `dotnet run --project tests/Route127.Azure.Conformance -c Release` |
 | Build the documentation site, with Node.js 24 | `npm --prefix website ci`, then `npm --prefix website run build` |
 | Build the Java SDK suite | `docker build -t route127-java-suite tests/interop/java` |
 | Test the Java suite's tooling | `tests/interop/java/test.sh` |
 
 - The conformance tests need Docker, so they are not in `Route127.slnx`. [tests/README.md](tests/README.md) explains how to write one, and what a feature needs to be done.
+- The benchmark and measurement tools are in `bench/`. [bench/README.md](bench/README.md) has a command for each.
 - Native AOT cannot cross-compile between operating systems. Replace `linux-x64` with the identifier of your own system, for example `osx-arm64`.
 - Warnings are errors, including trimming and AOT warnings.
 - Package versions live only in `Directory.Packages.props`.

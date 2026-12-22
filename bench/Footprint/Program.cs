@@ -1,0 +1,134 @@
+using System.CommandLine;
+using System.Globalization;
+using System.Text.Json;
+using Route127.Bench.Common;
+
+namespace Route127.Bench.Footprint;
+
+internal static class Program
+{
+    internal static async Task<int> Main(string[] arguments)
+    {
+        var root = new RootCommand("Measures the size, start time and memory use of the Route127 server image.")
+        {
+            CreateMeasureCommand(),
+            CreateProbeCommand(),
+        };
+
+        try
+        {
+            return await root.Parse(arguments).InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false });
+        }
+        catch (Exception exception) when (exception is DockerException or InvalidOperationException or InvalidDataException or TimeoutException)
+        {
+            await Console.Error.WriteLineAsync(exception.Message);
+            return 1;
+        }
+    }
+
+    private static Command CreateMeasureCommand()
+    {
+        var defaults = new FootprintOptions();
+        var image = new Option<string>("--image") { Description = "The server image, which must exist locally.", Required = true };
+        var output = new Option<string>("--output") { Description = "Where to write the JSON result.", Required = true };
+        var processRuns = CreateCount("--process-runs", "How often to start the process.", defaults.ProcessRuns);
+        var containerRuns = CreateCount("--container-runs", "How often to start the container.", defaults.ContainerRuns);
+        var connections = CreateCount("--connections", "How many idle connections to open.", defaults.Connections);
+        var messages = CreateCount("--messages", "How many messages to hold.", defaults.Messages);
+        var messageBytes = CreateCount("--size", "The body size of each held message, in bytes.", defaults.MessageBytes);
+        var queue = new Option<string>("--entity") { Description = "The queue to use.", DefaultValueFactory = _ => defaults.Queue };
+        var settle = CreateSeconds("--settle", "Seconds to wait before a memory reading.", defaults.Settle);
+        var drainSettle = CreateSeconds("--drain-settle", "Seconds to wait after the last message is settled.", defaults.DrainSettle);
+        var server = new ServerContainerOptions();
+
+        var command = new Command("measure", "Measures every row and writes one result file.")
+        {
+            image, output, processRuns, containerRuns, connections, messages, messageBytes, queue, settle, drainSettle,
+        };
+        server.AddTo(command);
+        command.SetAction(async (arguments, cancellationToken) =>
+        {
+            var result = await FootprintRun.MeasureAsync(
+                await server.ReadAsync(arguments, arguments.GetValue(image)!, cancellationToken),
+                new FootprintOptions
+                {
+                    ProcessRuns = arguments.GetValue(processRuns),
+                    ContainerRuns = arguments.GetValue(containerRuns),
+                    Connections = arguments.GetValue(connections),
+                    Messages = arguments.GetValue(messages),
+                    MessageBytes = arguments.GetValue(messageBytes),
+                    Queue = arguments.GetValue(queue)!,
+                    Settle = TimeSpan.FromSeconds(arguments.GetValue(settle)),
+                    DrainSettle = TimeSpan.FromSeconds(arguments.GetValue(drainSettle)),
+                },
+                Console.Error.WriteLine,
+                cancellationToken);
+            result.Write(arguments.GetValue(output)!);
+            Console.Write(ResultTable.Format(result));
+            return 0;
+        });
+        return command;
+    }
+
+    /// <summary>These commands run inside containers that the measure command starts.</summary>
+    private static Command CreateProbeCommand()
+    {
+        var environment = new Command("environment", "Prints the facts of this machine.");
+        environment.SetAction(_ => Console.WriteLine(JsonSerializer.Serialize(EnvironmentFacts.ReadLocal(), BenchJson.Default.EnvironmentFacts)));
+
+        var program = new Option<string>("--command") { Required = true };
+        var runs = new Option<int>("--runs") { Required = true };
+        var start = new Command("start", "Times servers that start in this process namespace.") { program, runs };
+        start.SetAction((arguments, cancellationToken) =>
+        {
+            StartProbe.Run(arguments.GetValue(program)!, arguments.GetValue(runs), Console.Out, cancellationToken);
+            return Task.CompletedTask;
+        });
+
+        var phase = new Option<MemoryPhase>("--phase") { Required = true };
+        var options = new Option<string>("--options") { Required = true };
+        var memory = new Command("memory", "Reads the memory of the server in this process namespace.") { phase, options };
+        memory.SetAction(async (arguments, cancellationToken) =>
+        {
+            var rows = await MemoryProbe.RunAsync(
+                arguments.GetValue(phase),
+                JsonSerializer.Deserialize(arguments.GetValue(options)!, FootprintJson.Default.FootprintOptions)!,
+                cancellationToken);
+            Console.WriteLine(JsonSerializer.Serialize(rows, FootprintJson.Default.ListMemoryRow));
+        });
+
+        return new Command("probe", "Used by the tool itself.") { environment, start, memory }.Hide();
+    }
+
+    private static Command Hide(this Command command)
+    {
+        command.Hidden = true;
+        return command;
+    }
+
+    private static Option<int> CreateCount(string name, string description, int defaultValue)
+    {
+        var option = new Option<int>(name) { Description = description, DefaultValueFactory = _ => defaultValue };
+        option.Validators.Add(result =>
+        {
+            if (result.GetValueOrDefault<int>() < 1)
+            {
+                result.AddError($"{name} must be at least 1.");
+            }
+        });
+        return option;
+    }
+
+    private static Option<double> CreateSeconds(string name, string description, TimeSpan defaultValue)
+    {
+        var option = new Option<double>(name) { Description = description, DefaultValueFactory = _ => defaultValue.TotalSeconds };
+        option.Validators.Add(result =>
+        {
+            if (result.GetValueOrDefault<double>() is < 0 or double.NaN)
+            {
+                result.AddError(string.Create(CultureInfo.InvariantCulture, $"{name} must not be negative."));
+            }
+        });
+        return option;
+    }
+}

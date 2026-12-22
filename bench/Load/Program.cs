@@ -1,0 +1,173 @@
+using System.CommandLine;
+using System.Text.Json;
+using Route127.Bench.Common;
+
+namespace Route127.Bench.Load;
+
+internal static class Program
+{
+    private const int FailedExitCode = 1;
+
+    internal static async Task<int> Main(string[] arguments)
+    {
+        var root = new RootCommand("Measures the throughput and latency of Route127.Azure, and compares results.")
+        {
+            CreateRunCommand(LoadMode.Throughput, "Closed loop: keeps a fixed number of operations in flight and reports messages per second."),
+            CreateRunCommand(LoadMode.Latency, "Open loop: sends at a fixed rate and reports latency percentiles."),
+            CreateRunCommand(LoadMode.Soak, "A long closed loop that samples memory every 10 seconds."),
+            CreateCompareCommand(),
+            CreateClientCommand(),
+        };
+
+        try
+        {
+            return await root.Parse(arguments).InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false });
+        }
+        catch (UnsupportedTargetException exception)
+        {
+            await Console.Error.WriteLineAsync(exception.Message);
+            return ContainerSetup.UnsupportedExitCode;
+        }
+        catch (Exception exception) when (exception is DockerException or InvalidOperationException or InvalidDataException or IOException or TimeoutException)
+        {
+            await Console.Error.WriteLineAsync(exception.Message);
+            return FailedExitCode;
+        }
+    }
+
+    private static Command CreateRunCommand(LoadMode mode, string description)
+    {
+        var image = new Option<string?>("--image") { Description = "Start this server image with the limits below, and the client in a second container." };
+        var target = new Option<string?>("--target") { Description = "The connection string of a Route127 server that is running already." };
+        var inProcess = new Option<bool>("--in-process") { Description = "Run the engine in this process, over in-memory pipes." };
+        var client = new Option<string>("--client") { Description = "sdk is the official .NET SDK. raw is a small AMQP generator.", DefaultValueFactory = _ => "sdk" };
+        client.AcceptOnlyFromAmong("sdk", "raw");
+        var preset = new Option<string>("--preset") { Description = "The scenario.", Required = true };
+        preset.AcceptOnlyFromAmong([.. Preset.All.Select(item => item.Name)]);
+        var entity = new Option<string?>("--entity") { Description = "The queue or topic. Each preset has a default, see bench/README.md." };
+        var size = CreateNumber("--size", "The size of each message body in bytes.", 1_024, MessageBody.MinimumBytes);
+        var messages = new Option<long?>("--messages") { Description = "Measure this many messages, instead of a duration." };
+        messages.Validators.Add(result =>
+        {
+            if (result.GetValueOrDefault<long?>() < 1)
+            {
+                result.AddError("--messages must be at least 1.");
+            }
+        });
+        var duration = CreateNumber("--duration", "Seconds to measure.", mode == LoadMode.Soak ? 600.0 : 30.0, 0.1);
+        var warmUp = CreateNumber("--warm-up", "Seconds to run before the measurement.", 5.0, 0.0);
+        var clients = CreateNumber("--clients", "Connections. Each has its own senders and receivers.", 1, 1);
+        var inFlight = CreateNumber("--in-flight", "Operations in flight for each client.", 16, 1);
+        var rate = CreateNumber("--rate", "Messages per second over all clients.", 1_000.0, 0.001);
+        var output = new Option<string>("--output") { Description = "Where to write the JSON result.", Required = true };
+        var server = new ServerContainerOptions();
+
+        var command = new Command(mode.ToString().ToLowerInvariant(), description)
+        {
+            image, target, inProcess, client, preset, entity, size, messages, duration, warmUp, clients, inFlight, output,
+        };
+        if (mode == LoadMode.Latency)
+        {
+            command.Add(rate);
+        }
+
+        server.AddTo(command);
+        command.Validators.Add(result =>
+        {
+            var targets = (result.GetValue(image) is null ? 0 : 1) + (result.GetValue(target) is null ? 0 : 1) + (result.GetValue(inProcess) ? 1 : 0);
+            if (targets != 1)
+            {
+                result.AddError("Give exactly one of --image, --target and --in-process.");
+            }
+        });
+
+        command.SetAction(async (arguments, cancellationToken) =>
+        {
+            if (arguments.GetValue(inProcess))
+            {
+                throw new UnsupportedTargetException("--in-process needs the AMQP engine and the broker, which do not exist yet. Issue #25 adds this client.");
+            }
+
+            if (arguments.GetValue(client) == "raw")
+            {
+                throw new UnsupportedTargetException("--client raw needs the AMQP codec and engine, which do not exist yet. Issue #25 adds this client.");
+            }
+
+            var options = new LoadOptions
+            {
+                Mode = mode,
+                Preset = arguments.GetValue(preset)!,
+                Entity = arguments.GetValue(entity) ?? Preset.All.Single(item => item.Name == arguments.GetValue(preset)).DefaultEntity,
+                MessageBytes = arguments.GetValue(size),
+                Messages = arguments.GetValue(messages),
+                Duration = TimeSpan.FromSeconds(arguments.GetValue(duration)),
+                WarmUp = TimeSpan.FromSeconds(arguments.GetValue(warmUp)),
+                Clients = arguments.GetValue(clients),
+                InFlight = arguments.GetValue(inFlight),
+                Rate = mode == LoadMode.Latency ? arguments.GetValue(rate) : 0,
+            };
+
+            var result = arguments.GetValue(image) is { } reference
+                ? await ContainerSetup.RunAsync(await server.ReadAsync(arguments, reference, cancellationToken), options, cancellationToken)
+                : await LoadResult.RunAsync(
+                    new SdkTarget(arguments.GetValue(target)!),
+                    options,
+                    ServerModes.External,
+                    await EnvironmentFacts.ReadHostAsync(cancellationToken),
+                    () => null,
+                    cancellationToken);
+
+            result.Write(arguments.GetValue(output)!);
+            Console.Write(ResultTable.Format(result));
+            return result.Failure is null ? 0 : FailedExitCode;
+        });
+        return command;
+    }
+
+    private static Command CreateCompareCommand()
+    {
+        var baseRuns = new Argument<string>("base") { Description = "A result file, or a directory with the result files of several runs." };
+        var candidateRuns = new Argument<string>("candidate") { Description = "The same for the changed version." };
+        var command = new Command("compare", "Compares results of any of the tools and prints a Markdown table.") { baseRuns, candidateRuns };
+        command.SetAction(arguments => Console.Write(ResultComparer.Compare(
+            ResultComparer.ReadAll(arguments.GetValue(baseRuns)!),
+            ResultComparer.ReadAll(arguments.GetValue(candidateRuns)!))));
+        return command;
+    }
+
+    /// <summary>Runs in the client container that --image starts.</summary>
+    private static Command CreateClientCommand()
+    {
+        var host = new Option<string>("--host") { Required = true };
+        var serverMode = new Option<string>("--server-mode") { Required = true };
+        var options = new Option<string>("--options") { Required = true };
+        var facts = new Option<string>("--facts") { Required = true };
+        var command = new Command("client", "Used by the tool itself.") { host, serverMode, options, facts };
+        command.Hidden = true;
+        command.SetAction(async (arguments, cancellationToken) =>
+        {
+            var result = await ContainerSetup.RunClientAsync(
+                arguments.GetValue(host)!,
+                arguments.GetValue(serverMode)!,
+                JsonSerializer.Deserialize(arguments.GetValue(options)!, LoadJson.Default.LoadOptions)!,
+                JsonSerializer.Deserialize(arguments.GetValue(facts)!, BenchJson.Default.EnvironmentFacts)!,
+                cancellationToken);
+            Console.WriteLine(JsonSerializer.Serialize(result, BenchJson.Default.BenchResult));
+        });
+        return command;
+    }
+
+    private static Option<T> CreateNumber<T>(string name, string description, T defaultValue, T minimum)
+        where T : struct, IComparable<T>
+    {
+        var option = new Option<T>(name) { Description = description, DefaultValueFactory = _ => defaultValue };
+        option.Validators.Add(result =>
+        {
+            if (result.GetValueOrDefault<T>().CompareTo(minimum) < 0)
+            {
+                result.AddError($"{name} must be at least {minimum}.");
+            }
+        });
+        return option;
+    }
+}

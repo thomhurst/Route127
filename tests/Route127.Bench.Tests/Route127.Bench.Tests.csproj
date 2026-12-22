@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Replaces the library frameworks from Directory.Build.props. -->
+    <TargetFrameworks />
+    <TargetFramework>net11.0</TargetFramework>
+    <LibraryUnderTestName>Route127.Bench.Load</LibraryUnderTestName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../bench/Common/Route127.Bench.Common.csproj" />
+    <ProjectReference Include="../../bench/Footprint/Route127.Bench.Footprint.csproj" />
+    <ProjectReference Include="../../bench/Load/Route127.Bench.Load.csproj" />
+    <ProjectReference Include="../../bench/Micro/Route127.Bench.Micro.csproj" />
+    <ProjectReference Include="../Route127.Bench.SampleServer/Route127.Bench.SampleServer.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="Samples/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

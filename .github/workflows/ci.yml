@@ -85,27 +85,35 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
       - name: Build the image
-        run: docker build -f docker/Dockerfile -t route127-azure:local .
+        run: docker/build.sh route127-azure:local
 
       - name: Test the image
         run: docker/test.sh route127-azure:local
 
-      # Shared runners are noisy, so the results are reported and never fail the build.
+      # Shared runners are noisy, so no measurement fails the build. Only a tool or a server that does not work does.
       - name: Measure the image
         run: |
+          set -o pipefail
+          dotnet build bench/Footprint -c Release
+          measure() {
+            dotnet run --project bench/Footprint -c Release --no-build -- measure \
+              --image route127-azure:local --server-config bench/Config.json "$@"
+          }
           {
             echo "## Image on ${{ matrix.runner }}"
             echo
-            echo "Transparent huge pages: $(cat /sys/kernel/mm/transparent_hugepage/enabled)"
-            echo
             echo "### With GLIBC_TUNABLES (the default)"
             echo
-            docker/measure.sh route127-azure:local
+            measure --output results/footprint.json
             echo
             echo "### Without GLIBC_TUNABLES"
             echo
-            docker/measure.sh route127-azure:local -e GLIBC_TUNABLES=
+            measure --server-env GLIBC_TUNABLES= --output results/footprint-without-tunables.json
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
   conformance:

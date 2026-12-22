@@ -1,0 +1,140 @@
+# Benchmarks
+
+Tools that measure the speed, start time, memory and size of Route127. They measure Route127 only.
+
+| Project | What it does |
+|---|---|
+| `Micro` | BenchmarkDotNet benchmarks for small pieces of code, on the normal runtime and on Native AOT |
+| `Load` | Throughput, latency and long runs through a real client. Also compares result files |
+| `Footprint` | Binary size, image size, start time and memory |
+| `Common` | The result format, the comparison and the Docker code that the tools share |
+
+You need the .NET SDK from `global.json`. `Load --image` and `Footprint` also need Docker, on Linux or macOS. Run every command from the repository root. Build the server image first:
+
+```shell
+docker/build.sh route127-azure:local
+```
+
+> [!NOTE]
+> Route127 has no broker yet. Until it does, `Footprint` gives `null` for the rows that need AMQP, and `Load` ends with exit code 3. To try them, build the sample image:
+>
+> ```shell
+> dotnet build tests/Route127.Bench.SampleServer -c Release
+> docker build -t route127-bench-sample:local tests/Route127.Bench.SampleServer/bin/Release/net11.0
+> ```
+>
+> It is a small fake that only tests the tools, and is not a benchmark target. It supports every preset except `sessions`. Use it as `--image route127-bench-sample:local`.
+
+## Micro benchmarks
+
+```shell
+dotnet run --project bench/Micro -c Release -- --filter '*'
+```
+
+The arguments are those of BenchmarkDotNet, for example `--list flat` or `--filter '*Histogram*'`. Native AOT needs the [platform tools](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites). The result files are `BenchmarkDotNet.Artifacts/micro-*.json`, one for each runtime. `--artifacts <directory>` puts them in another directory.
+
+The Native AOT code is compiled for the default instruction set, as the server is, and not for the processor of your machine.
+
+To add a benchmark, create a class in the folder of its component, for example `Micro/Codec/FrameDecodeBenchmarks.cs`. Benchmark only code that exists.
+
+## Load
+
+Each command starts the server with 4 CPUs and 512 MB, and the client in a second container on the same Docker network.
+
+| Preset | What is measured | Command |
+|---|---|---|
+| `send-single` | Sending one message at a time | `dotnet run --project bench/Load -c Release -- throughput --image route127-azure:local --server-config bench/Config.json --preset send-single --output results/send-single.json` |
+| `send-batch` | Sending up to 100 messages, or 200 KB, at a time | `dotnet run --project bench/Load -c Release -- throughput --image route127-azure:local --server-config bench/Config.json --preset send-batch --output results/send-batch.json` |
+| `receive-and-delete` | Receiving without a lock | `dotnet run --project bench/Load -c Release -- throughput --image route127-azure:local --server-config bench/Config.json --preset receive-and-delete --output results/receive-and-delete.json` |
+| `peek-lock-complete` | Receiving with a lock, and completing | `dotnet run --project bench/Load -c Release -- throughput --image route127-azure:local --server-config bench/Config.json --preset peek-lock-complete --output results/peek-lock-complete.json` |
+| `processor` | The same through `ServiceBusProcessor` | `dotnet run --project bench/Load -c Release -- throughput --image route127-azure:local --server-config bench/Config.json --preset processor --output results/processor.json` |
+| `sessions` | The same through `ServiceBusSessionProcessor` | `dotnet run --project bench/Load -c Release -- throughput --image route127-azure:local --server-config bench/Config.json --preset sessions --output results/sessions.json` |
+| `fan-out-10` | One topic with ten subscriptions, until a message is completed on all ten | `dotnet run --project bench/Load -c Release -- throughput --image route127-azure:local --server-config bench/Config.json --preset fan-out-10 --output results/fan-out-10.json` |
+
+`bench/Config.json` declares the queues, the topic and the subscriptions that the presets use. `--entity` uses another queue or topic. A topic needs subscriptions named `sub-0` to `sub-9`.
+
+Every preset works in three modes:
+
+- `throughput` is a closed loop. Each client keeps a fixed number of operations in flight.
+- `latency` is an open loop. It sends at a fixed `--rate`, and measures each message from the time it was *meant* to be sent. When the server stalls, every message that had to wait shows the wait. `late-sends` counts the sends that started more than 1 ms late. `throughput` covers the time until the last measured message finished, so it is below the rate when the server falls behind. To send on time, the client busy-waits for up to 2 ms before each send. At high rates `tool-cpu` therefore includes up to one CPU of waiting, and says little about the cost of the client.
+- `soak` is a closed loop of 10 minutes that also samples memory every 10 seconds.
+
+```shell
+dotnet run --project bench/Load -c Release -- latency --image route127-azure:local --server-config bench/Config.json --preset peek-lock-complete --rate 5000 --output results/latency.json
+dotnet run --project bench/Load -c Release -- soak --image route127-azure:local --server-config bench/Config.json --preset peek-lock-complete --output results/soak.json
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--size` | 1024 | Body size in bytes. The standard sizes are 256, 1024, 65536 and 204800 |
+| `--clients` | 1 | Connections. The standard numbers are 1, 8 and 64 |
+| `--in-flight` | 16 | Operations in flight for each client |
+| `--duration`, `--messages` | 30 seconds | When the measurement ends |
+| `--warm-up` | 5 seconds | Time before the measurement, which is not in the results |
+| `--target` | | A connection string, instead of `--image`, for a server that is running already |
+
+With 64 clients and large messages, lower `--in-flight`. Up to twice `clients × in-flight` messages can wait in the server, and its memory limit is 512 MB.
+
+`--client raw` and `--in-process` are reserved for a small AMQP generator and for the engine without sockets. They need code that does not exist yet, so they end with a message. Issue #25 adds them.
+
+### When a run fails
+
+Every run receives everything it sends, also when it measures only sending. The exit code is 1 when an accepted message is lost or arrives twice, when an operation fails, or when the run ends before it measured the number of `--messages`. The result file then has a `failure`, and `compare` refuses it. The exit code is 3 when the server does not speak AMQP, does not support the preset or does not have its queue or topic.
+
+A message that comes back after its lock expires is only noticed while the run lasts. To check that completed messages stay completed, run for longer than the lock duration, which is one minute in `Config.json`.
+
+## Footprint
+
+```shell
+dotnet run --project bench/Footprint -c Release -- measure --image route127-azure:local --server-config bench/Config.json --output results/footprint.json
+```
+
+| Metric | How it is measured |
+|---|---|
+| `binary-size` | Bytes of the executable that the image starts. Null when it is not stripped |
+| `image-size-*` | The layers in the image manifest, compressed and uncompressed. When Docker stores images uncompressed, the compressed size is that of the layers after gzip, and the result says so |
+| `process-start-*` | From the start of the executable to the first `200` from `/health`, 30 times. The start is known to within 1 ms. A start that the probe saw later than that is discarded and repeated |
+| `container-start-*` | From `docker run` to the first `200` through a published port, 12 times |
+| `memory-idle-*` | 10 seconds after the server is ready |
+| `memory-connections-*` | With 1,000 idle connections, each with one link |
+| `memory-messages-*` | Holding 100,000 messages of 1 KB |
+| `memory-drained-*` | 30 seconds after the last message is settled |
+
+`-rss` is `VmRSS` of the process. `-cgroup` is `memory.current` of its cgroup. A value that needs a feature the server lacks is `null`, and its note names the reason. Any other error ends the run.
+
+Start time is measured to `/health` because the server does not speak AMQP yet. The parameter `ready` in the result says which was used.
+
+## Results
+
+Each run writes one JSON file, with a `schemaVersion`. Keep the files out of the repository.
+
+`serverMode` says how the measured code ran: `container-native-aot`, `container-jit`, `in-process-jit`, `in-process-native-aot` or `external`. `environment` describes the machine, the image and the limits. A fact that could not be found is `null`. These two cannot be read from a Native AOT executable, so they come from a label of the image or an option of the command. `docker/build.sh` sets both labels. A plain `docker build` leaves the .NET version empty, which gives `null`:
+
+| Fact | Image label | Option |
+|---|---|---|
+| .NET version of the server | `route127.dotnet-version` | `--server-dotnet-version` |
+| Garbage collector mode of the server | `route127.gc-mode` | `--server-gc` |
+
+Look at `transparentHugePages` before you compare memory. It can change the idle memory of the same program from 18 MB to 45 MB.
+
+## Comparing
+
+Put the result files of several runs of each version in two directories:
+
+```shell
+dotnet run --project bench/Load -c Release -- compare results/base results/candidate
+```
+
+This works for the results of all tools. It prints the medians, the change and a confidence interval of at least 95%, and says "no clear difference" when the interval includes zero. It needs at least 4 runs of each version. Run the two versions in turns, not one after the other, so that a change in the machine's load affects both.
+
+Only runs with the same tool, scenario, server mode and parameters are compared. A difference in the environment, or another image name, gives a warning.
+
+## In CI
+
+The [Benchmarks workflow](../.github/workflows/bench.yml) runs the tools on amd64 and arm64 and uploads the JSON files. Start it by hand:
+
+```shell
+gh workflow run bench.yml -f presets='send-single peek-lock-complete'
+```
+
+Hosted runners are shared, so do not trust their absolute numbers. The results are labelled with the runner.

@@ -1,0 +1,90 @@
+name: Benchmarks
+
+# Runs the tools in bench/ by hand. The results are for reading, not for passing or failing a change.
+on:
+  workflow_dispatch:
+    inputs:
+      presets:
+        description: Load presets, separated by spaces
+        default: send-single receive-and-delete peek-lock-complete
+      duration:
+        description: Seconds to measure each load preset
+        default: '30'
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  measure:
+    name: measure (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      # One architecture is still useful when the other fails.
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      PRESETS: ${{ inputs.presets }}
+      DURATION: ${{ inputs.duration }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Build the tools
+        run: |
+          for project in bench/Micro bench/Load bench/Footprint; do
+            dotnet build "$project" -c Release
+          done
+
+      - name: Build the server image
+        run: docker/build.sh route127-azure:local
+
+      - name: Micro benchmarks
+        # A benchmark process that hangs must not cost the results of the later steps, or use a processor while they
+        # measure. A step limit leaves it running until the job ends, so `timeout` kills the whole process group. That
+        # needs GNU timeout, which ubuntu-24.04 has. The one in Ubuntu 26.04 left the benchmark running in a test.
+        run: timeout --signal=KILL 20m dotnet run --project bench/Micro -c Release --no-build -- --filter '*' --artifacts results/micro
+
+      - name: Footprint
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          dotnet run --project bench/Footprint -c Release --no-build -- measure \
+            --image route127-azure:local --server-config bench/Config.json --output results/footprint.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Load
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          failed=0
+          read -ra presets <<< "$PRESETS"
+          for preset in "${presets[@]}"; do
+            code=0
+            dotnet run --project bench/Load -c Release --no-build -- throughput \
+              --image route127-azure:local --server-config bench/Config.json --preset "$preset" --duration "$DURATION" \
+              --output "results/throughput-$preset.json" | tee -a "$GITHUB_STEP_SUMMARY" || code=$?
+            if [ "$code" -eq 3 ]; then
+              echo "::warning::The server does not support the preset $preset yet."
+            elif [ "$code" -ne 0 ]; then
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-${{ matrix.runner }}
+          path: results/**/*.json
+          if-no-files-found: error

@@ -1,0 +1,75 @@
+using System.Collections.Concurrent;
+using System.Threading.Channels;
+using Route127.Bench.Load;
+
+namespace Route127.Bench.Tests;
+
+/// <summary>A target without a server, for testing the load tool itself.</summary>
+internal sealed class InMemoryTarget : ILoadTarget
+{
+    private readonly ConcurrentDictionary<string, Channel<ReadOnlyMemory<byte>>> _entities = new();
+    private int _sent;
+
+    public string ClientType => "in-memory";
+
+    /// <summary>Says for the number of a message whether to accept it and then lose it.</summary>
+    public Func<int, bool> Drop { get; init; } = _ => false;
+
+    /// <summary>Ends receiving with this error when it is cancelled.</summary>
+    public Exception? ErrorOnStop { get; init; }
+
+    /// <summary>The number of the message to deliver twice.</summary>
+    public int? Duplicate { get; init; }
+
+    /// <summary>Runs before each send.</summary>
+    public Func<Task> BeforeSend { get; init; } = () => Task.CompletedTask;
+
+    public Task<ILoadConnection> ConnectAsync(CancellationToken cancellationToken) => Task.FromResult<ILoadConnection>(new Connection(this));
+
+    public bool IsUnsupported(Exception exception) => exception is NotSupportedException;
+
+    private Channel<ReadOnlyMemory<byte>> EntityOf(string? subscription) =>
+        _entities.GetOrAdd(subscription ?? "", _ => Channel.CreateUnbounded<ReadOnlyMemory<byte>>());
+
+    private sealed class Connection(InMemoryTarget target) : ILoadConnection
+    {
+        public async Task SendAsync(string entity, IReadOnlyList<LoadMessage> messages, CancellationToken cancellationToken)
+        {
+            await target.BeforeSend();
+            var subscriptions = Preset.All.First(preset => preset.DefaultEntity == entity).Subscriptions;
+            string?[] destinations = subscriptions == 0 ? [null] : [.. Enumerable.Range(0, subscriptions).Select(Preset.SubscriptionName)];
+            foreach (var message in messages)
+            {
+                var number = Interlocked.Increment(ref target._sent);
+                var copies = target.Drop(number) ? 0 : number == target.Duplicate ? 2 : 1;
+                foreach (var destination in destinations)
+                {
+                    for (var copy = 0; copy < copies; copy++)
+                    {
+                        target.EntityOf(destination).Writer.TryWrite(message.Body);
+                    }
+                }
+            }
+        }
+
+        public async Task ReceiveAsync(ReceiveRequest request, Action<ReadOnlyMemory<byte>> onReceived, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await foreach (var body in target.EntityOf(request.Subscription).Reader.ReadAllAsync(cancellationToken))
+                {
+                    onReceived(body);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                if (target.ErrorOnStop is not null)
+                {
+                    throw target.ErrorOnStop;
+                }
+            }
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+}
