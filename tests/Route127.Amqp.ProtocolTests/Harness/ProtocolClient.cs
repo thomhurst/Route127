@@ -123,13 +123,21 @@ internal sealed class ProtocolClient(IDuplexPipe transport, TimeProvider? clock 
     /// <summary>
     /// Checks that the server has answered everything before this, that nothing else has arrived, and that the session still works.
     /// </summary>
+    /// <remarks>
+    /// One echo is not enough. The server writes control frames before the transfers that wait, so the first answer can overtake
+    /// them. But it takes that answer and the next waiting transfers in one step, so a transfer that was overtaken arrives before
+    /// the second answer.
+    /// </remarks>
     public async Task ExpectNothingElseAsync(ushort channel = 0)
     {
-        await SendAsync(Frames.SessionFlow(echo: true, channel: channel));
-        var flow = await ExpectAsync<Flow>();
-        if (flow.Handle is not null || flow.Channel != channel)
+        for (var i = 0; i < 2; i++)
         {
-            throw Fail($"Expected the flow of the session but received {flow}.");
+            await SendAsync(Frames.SessionFlow(echo: true, channel: channel));
+            var flow = await ExpectAsync<Flow>();
+            if (flow.Handle is not null || flow.Channel != channel)
+            {
+                throw Fail($"Expected the flow of the session but received {flow}.");
+            }
         }
     }
 

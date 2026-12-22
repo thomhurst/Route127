@@ -69,4 +69,18 @@ public class ProtocolClientTests
         await Assert.That(async () => await client.ExpectClosedTransportAsync()).ThrowsExactly<ProtocolException>()
             .WithMessage("Expected a closed transport but 8 more bytes arrived. Received before: no frames.");
     }
+
+    // The server writes control frames before the transfers that wait, so the answer to an echo can overtake a transfer.
+    [Test]
+    public async Task Fails_when_a_transfer_arrives_behind_the_answer_to_an_echo()
+    {
+        var pair = new DuplexPipePair();
+        var client = new ProtocolClient(pair.Client);
+        await pair.Server.Output.WriteAsync(Frames.SessionFlow());
+        await pair.Server.Output.WriteAsync(Frames.Transfer(0, 0, "t", Frames.Message("extra")));
+        await pair.Server.Output.WriteAsync(Frames.SessionFlow());
+
+        await Assert.That(async () => await client.ExpectNothingElseAsync()).ThrowsExactly<ProtocolException>()
+            .WithMessage("Expected Flow but received Transfer. Received before: Flow, Transfer.");
+    }
 }
