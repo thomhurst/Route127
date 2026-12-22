@@ -105,12 +105,31 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 
 ## Working on issues
 
-- Work on one issue per branch and pull request. Keep to the issue's scope, and open a new issue for anything else you find.
+- Work on one issue per branch and pull request, except for [documentation and comment changes](#documentation-and-comment-changes). Keep to the issue's scope, and handle anything else you find as [Continuous self-improvement](#continuous-self-improvement) describes.
 - Check that the issues it depends on are finished before starting.
 - Do not guess protocol details. Confirm them from the AMQP 1.0 specification, SDK source or Microsoft's documentation, and cite the source in the pull request.
 - Say what you tested and what you did not. Report failures plainly.
 - If a requirement is unclear, ask on the issue before building on an assumption.
 - Update this file when a decision here changes.
+
+## Documentation and comment changes
+
+Changes that only edit documentation (including this file and the agent skills), code comments, or both can go straight to `main`, with no pull request, review or CI run.
+
+- Read the full diff first. Every changed line must be documentation text or a comment. If anything else changed, use a pull request for the whole change.
+- These do not qualify: comments that tools act on (such as `#pragma` or `// ReSharper disable`), workflow files, configuration and dependencies.
+- Compile the project after editing XML documentation comments, because warnings are errors.
+- Rebase on the latest `origin/main`, then push. Never force-push `main`.
+- Put `[skip ci]` in the commit message. Without it, a push that touches the loop skill or `scripts/` starts `agent-tooling.yml`.
+
+## Continuous self-improvement
+
+Treat every problem you notice as work to act on, whether you find it while testing, developing, reading code or reviewing. Examples are bugs, flaky tests, incorrect docs, misleading comments, broken tooling, and gaps in these instructions.
+
+- **Trivial and low-risk:** fix it as part of the current work and mention it in the pull request description. If it is only documentation or comments, you can push it straight to `main` instead.
+- **Anything larger:** open an issue when you discover it. Say what you saw, where (file and line, command or CI run), how to reproduce it, and what you expected. Search existing issues first, and add to a matching one instead of opening a duplicate.
+- **Instructions:** when guidance here or in a skill is wrong, missing or unclear, or a mistake is likely to be repeated, update the guidance so the next agent does not hit it. Keep it short, and correct or remove outdated rules instead of adding exceptions. Requirements and technical decisions are the maintainer's: propose changes to those in an issue.
+- Do not ignore a problem because it existed before your change or is unrelated to it.
 
 ## Agent loop and pull request reviews
 
