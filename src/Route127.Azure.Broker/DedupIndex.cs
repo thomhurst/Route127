@@ -1,0 +1,279 @@
+using System.Runtime.InteropServices;
+
+namespace Route127.Azure.Broker;
+
+/// <summary>The answer of <see cref="DedupIndex.Add"/>.</summary>
+internal enum DedupResult
+{
+    /// <summary>The id was not known, and is now.</summary>
+    Added,
+
+    /// <summary>The id was added before, and its window has not ended.</summary>
+    Duplicate,
+
+    /// <summary>The id is not known, and there is no room to remember it.</summary>
+    NoRoom,
+}
+
+/// <summary>
+/// The message ids that one entity has seen within its duplicate detection window. Not thread-safe: every member is called
+/// under the entity lock. Times are UTC ticks of the broker clock.
+/// </summary>
+/// <remarks>
+/// <para>
+/// A dictionary finds an id, and a circular buffer holds the ids in the order in which they expire. The window is the same
+/// for every entry, so that is the order in which they were added.
+/// </para>
+/// <para>
+/// Late removal never gives a wrong answer, because every lookup compares times. The caller removes expired entries with
+/// <see cref="RemoveExpired"/>, in steps that are short enough for the entity lock.
+/// </para>
+/// </remarks>
+internal sealed class DedupIndex
+{
+    /// <summary>
+    /// The charge for an entry besides the characters of its id: the string object, and its share of the dictionary and the
+    /// buffer just after they have doubled. While a history shrinks, it can use slightly more than this for each entry that is
+    /// left, but never more than it was charged for at its peak.
+    /// </summary>
+    internal const int EntryOverhead = 128;
+
+    // A power of two, so that a mask can wrap a position.
+    private const int MinimumCapacity = 4;
+
+    private readonly long _maximumBytes;
+
+    // From an id to the position of its entry. Every entry in the buffer is in here, and the other way round.
+    private readonly Dictionary<string, long> _positions = new(MinimumCapacity, StringComparer.Ordinal);
+
+    // The entry at a position is in the slot that the mask gives. Positions only go up, except when Undo returns some.
+    private Entry[] _entries = new Entry[MinimumCapacity];
+    private long _head;
+    private long _tail;
+
+    private long _windowTicks;
+
+    // Entries added at this time or before have expired, whatever the window is now. They are always the first ones.
+    private long _forgottenTicks = long.MinValue;
+
+    /// <summary>Creates an empty history.</summary>
+    /// <param name="window">How long an id is remembered.</param>
+    /// <param name="maximumBytes">The highest value that <see cref="SizeInBytes"/> can reach.</param>
+    public DedupIndex(TimeSpan window, long maximumBytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(window, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfNegative(maximumBytes);
+        _windowTicks = window.Ticks;
+        _maximumBytes = maximumBytes;
+    }
+
+    /// <summary>The number of stored entries, with the expired ones that are not removed yet.</summary>
+    public int Count => _positions.Count;
+
+    /// <summary>The bytes charged for the stored entries.</summary>
+    public long SizeInBytes { get; private set; }
+
+    /// <summary>The position of the next id to be added. Read it before adding, to be able to <see cref="Undo"/>.</summary>
+    public long NextPosition => _tail;
+
+    /// <summary>
+    /// When the next entry expires, or null when there is none. In the past when an expired entry is still stored.
+    /// </summary>
+    public long? NextExpiryTicks
+    {
+        get
+        {
+            if (_head == _tail)
+            {
+                return null;
+            }
+
+            var addedTicks = Slot(_head).AddedTicks;
+            return addedTicks <= _forgottenTicks ? _forgottenTicks : addedTicks + _windowTicks;
+        }
+    }
+
+    /// <summary>The number of entries that fit without a new buffer, for tests.</summary>
+    internal int Capacity => _entries.Length;
+
+    /// <summary>The number of ids that fit without a new dictionary, for tests.</summary>
+    internal int LookupCapacity => _positions.Capacity;
+
+    /// <summary>Looks an id up, and remembers it from now on when it is not known.</summary>
+    /// <remarks>
+    /// Removes expired entries only when it needs their room. An id has at most 128 characters, so a few of them are enough.
+    /// </remarks>
+    public DedupResult Add(string id, long nowTicks)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+        var charge = ChargeOf(id);
+        while (charge > _maximumBytes - SizeInBytes)
+        {
+            if (!IsFirstExpired(nowTicks))
+            {
+                // Nothing is expired, so a stored id is a duplicate.
+                return _positions.ContainsKey(id) ? DedupResult.Duplicate : DedupResult.NoRoom;
+            }
+
+            RemoveFirst();
+        }
+
+        if (_tail - _head == _entries.Length)
+        {
+            Resize(_entries.Length * 2);
+        }
+
+        ref var position = ref CollectionsMarshal.GetValueRefOrAddDefault(_positions, id, out var exists);
+        if (!exists)
+        {
+            position = _tail;
+        }
+        else if (IsExpired(Slot(position).AddedTicks, nowTicks))
+        {
+            ReleaseExpired(position);
+
+            // Not through the reference, which is not valid after other changes to the dictionary.
+            _positions[id] = _tail;
+        }
+        else
+        {
+            return DedupResult.Duplicate;
+        }
+
+        // A clock that was set back must not break the order. The entry then stays a little longer.
+        var addedTicks = _head == _tail ? nowTicks : Math.Max(nowTicks, Slot(_tail - 1).AddedTicks);
+        Slot(_tail++) = new Entry(id, addedTicks);
+        SizeInBytes += charge;
+        return DedupResult.Added;
+    }
+
+    /// <summary>Forgets every id that was added since <see cref="NextPosition"/> had the given value.</summary>
+    /// <remarks>For a send or batch that is refused after its ids were added. Entries from before are not touched.</remarks>
+    public void Undo(long position)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(position, _tail);
+        while (_tail > position && _tail > _head)
+        {
+            ref var last = ref Slot(--_tail);
+            Forget(last.Id);
+            last = default;
+        }
+
+        Shrink();
+    }
+
+    /// <summary>Removes entries that have expired, the oldest first, and returns how many.</summary>
+    /// <param name="nowTicks">The current time.</param>
+    /// <param name="maximumCount">The most entries to remove in this call.</param>
+    public int RemoveExpired(long nowTicks, int maximumCount)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(maximumCount);
+        var removed = 0;
+        while (removed < maximumCount && IsFirstExpired(nowTicks))
+        {
+            RemoveFirst();
+            removed++;
+        }
+
+        return removed;
+    }
+
+    /// <summary>
+    /// Changes the window for the stored entries too. The ids that a shorter window no longer covers are free at once, and a
+    /// longer window does not bring an expired one back.
+    /// </summary>
+    /// <remarks>
+    /// Takes the same short time for any number of entries, because it only moves the time up to which they are forgotten.
+    /// <see cref="RemoveExpired"/> then removes them in steps, and <see cref="NextExpiryTicks"/> says that they are due.
+    /// </remarks>
+    public void SetWindow(TimeSpan window, long nowTicks)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(window, TimeSpan.Zero);
+        var shortest = Math.Min(_windowTicks, window.Ticks);
+        _forgottenTicks = Math.Max(_forgottenTicks, nowTicks - shortest);
+        _windowTicks = window.Ticks;
+    }
+
+    private static long ChargeOf(string id) => ((long)id.Length * sizeof(char)) + EntryOverhead;
+
+    private ref Entry Slot(long position) => ref _entries[(int)position & (_entries.Length - 1)];
+
+    private bool IsExpired(long addedTicks, long nowTicks) =>
+        addedTicks <= _forgottenTicks || addedTicks <= nowTicks - _windowTicks;
+
+    private bool IsFirstExpired(long nowTicks) => _head < _tail && IsExpired(Slot(_head).AddedTicks, nowTicks);
+
+    private void RemoveFirst()
+    {
+        ref var first = ref Slot(_head++);
+        Forget(first.Id);
+        first = default;
+        Shrink();
+    }
+
+    private void Forget(string id)
+    {
+        _positions.Remove(id);
+        SizeInBytes -= ChargeOf(id);
+    }
+
+    /// <summary>Frees the place of an expired entry whose id is about to be added again.</summary>
+    /// <remarks>
+    /// The first entry takes its place, so that the buffer has no gap. The entries before an expired one have expired too, so
+    /// their order no longer matters once all of them count as forgotten.
+    /// </remarks>
+    private void ReleaseExpired(long position)
+    {
+        ref var expired = ref Slot(position);
+        ref var first = ref Slot(_head);
+        _forgottenTicks = Math.Max(_forgottenTicks, expired.AddedTicks);
+        SizeInBytes -= ChargeOf(expired.Id);
+        if (position != _head)
+        {
+            expired = first;
+            _positions[first.Id] = position;
+        }
+
+        first = default;
+        _head++;
+    }
+
+    /// <summary>Gives memory back when most of it is free.</summary>
+    private void Shrink()
+    {
+        // Halving at a quarter leaves room in both directions, so a count that goes up and down does not resize every time.
+        var capacity = _entries.Length;
+        while (capacity > MinimumCapacity && _tail - _head <= capacity / 4)
+        {
+            capacity /= 2;
+        }
+
+        if (capacity < _entries.Length)
+        {
+            Resize(capacity);
+        }
+    }
+
+    private void Resize(int capacity)
+    {
+        var entries = new Entry[capacity];
+        for (var position = _head; position < _tail; position++)
+        {
+            entries[(int)position & (capacity - 1)] = Slot(position);
+        }
+
+        // Together, so that the dictionary does not double on its own at another count, and gives its memory back as well.
+        if (capacity > _entries.Length)
+        {
+            _positions.EnsureCapacity(capacity);
+        }
+        else
+        {
+            _positions.TrimExcess(capacity);
+        }
+
+        _entries = entries;
+    }
+
+    private readonly record struct Entry(string Id, long AddedTicks);
+}
