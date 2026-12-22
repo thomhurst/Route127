@@ -17,22 +17,34 @@ internal static class MessageEncoder
 
     // The fields of the header before the delivery count: durable, priority, ttl and first-acquirer.
     private const int HeaderFieldsFromSender = 4;
+    private const int TimeToLiveField = 2;
+
+    // The fields of the properties up to the creation time. The two times are the last of them.
+    private const int PropertiesFieldsToCreationTime = 10;
+    private const int AbsoluteExpiryTimeField = 8;
 
     // Two descriptors and two containers with sizes of four bytes, four null fields, a delivery count, and four annotations
     // with a value of nine bytes and a key with a prefix of two bytes. The keys add their own lengths.
     private const int MaxFixedLength = (2 * (3 + 9)) + HeaderFieldsFromSender + 5 + (4 * (9 + 2));
 
-    /// <summary>Returns a size that is enough for the prefix of any delivery of a message.</summary>
-    public static int GetMaxPrefixLength(EncodedMessage message) =>
+    // A ttl in the header, and the properties: a descriptor, a container with sizes of four bytes, two timestamps and null
+    // for the other fields up to the creation time.
+    private const int MaxExpiryLength = 5 + (3 + 9) + (2 * 9) + AbsoluteExpiryTimeField;
+
+    /// <summary>Returns a size that is enough for the prefix of a delivery.</summary>
+    public static int GetMaxPrefixLength(in OutgoingDelivery delivery) =>
         MaxFixedLength
         + MessageAnnotationNames.SequenceNumber.Length
         + MessageAnnotationNames.EnqueueSequenceNumber.Length
         + MessageAnnotationNames.EnqueuedTime.Length
         + MessageAnnotationNames.LockedUntil.Length
-        + message.Sections.Header.Length
-        + message.Sections.MessageAnnotations.Length;
+        + delivery.Message.Sections.Header.Length
+        + delivery.Message.Sections.MessageAnnotations.Length
+        + (delivery.ExpiresAt is null ? 0 : MaxExpiryLength + delivery.Message.Sections.Properties.Length);
 
-    /// <summary>Writes a new header and new message annotations.</summary>
+    /// <summary>
+    /// Writes a new header and new message annotations. For a message that expires, also writes new properties.
+    /// </summary>
     /// <param name="delivery">The delivery.</param>
     /// <param name="destination">Receives the bytes. <see cref="GetMaxPrefixLength"/> gives a sufficient size.</param>
     /// <returns>The number of bytes that were written.</returns>
@@ -40,14 +52,34 @@ internal static class MessageEncoder
     public static int WritePrefix(in OutgoingDelivery delivery, Span<byte> destination)
     {
         var writer = new AmqpWriter(destination);
-        WriteHeader(ref writer, delivery);
-        WriteAnnotations(ref writer, delivery);
+        if (delivery.ExpiresAt is { } expiresAt)
+        {
+            // Some SDKs use the ttl and others the two times, so all three come from the same values in whole milliseconds.
+            var creationTime = AmqpTimestamp.FromDateTime(delivery.EnqueuedTime.UtcDateTime);
+            var absoluteExpiryTime = Math.Max(creationTime, AmqpTimestamp.FromDateTime(expiresAt.UtcDateTime));
+            WriteHeader(ref writer, delivery, (uint)Math.Min(uint.MaxValue, absoluteExpiryTime - creationTime));
+            WriteAnnotations(ref writer, delivery);
+            WriteProperties(ref writer, delivery.Message, creationTime, absoluteExpiryTime);
+        }
+        else
+        {
+            WriteHeader(ref writer, delivery, timeToLive: null);
+            WriteAnnotations(ref writer, delivery);
+        }
+
         return (int)writer.BytesWritten;
     }
 
-    /// <summary>Returns the stored bytes from the properties to the footer.</summary>
-    public static ReadOnlyMemory<byte> GetPayload(EncodedMessage message) =>
-        message.Bytes[(message.Sections.Header.Length + message.Sections.MessageAnnotations.Length)..];
+    /// <summary>
+    /// Returns the stored bytes from the properties to the footer. For a message that expires, the properties are in the
+    /// prefix, so the payload starts after them.
+    /// </summary>
+    public static ReadOnlyMemory<byte> GetPayload(in OutgoingDelivery delivery)
+    {
+        var sections = delivery.Message.Sections;
+        var start = sections.Header.Length + sections.MessageAnnotations.Length;
+        return delivery.Message.Bytes[(delivery.ExpiresAt is null ? start : start + sections.Properties.Length)..];
+    }
 
     /// <summary>
     /// Writes the delivery tag. It is the lock token, or a value that is unique in the entity for a delivery without a lock.
@@ -72,32 +104,89 @@ internal static class MessageEncoder
 
     private static bool IsLocked(in OutgoingDelivery delivery) => delivery.LockToken != Guid.Empty;
 
-    private static void WriteHeader(ref AmqpWriter writer, in OutgoingDelivery delivery)
+    private static void WriteHeader(ref AmqpWriter writer, in OutgoingDelivery delivery, uint? timeToLive)
     {
         writer.WriteDescriptor(AmqpDescriptor.Header);
         var list = writer.BeginList();
 
         // Copying the encoded fields keeps the difference between a default value and one that the sender did not set.
-        var copied = 0;
-        var section = delivery.Message.GetSection(delivery.Message.Sections.Header);
-        if (!section.IsEmpty)
+        var fields = OpenFields(delivery.Message.GetSection(delivery.Message.Sections.Header));
+        for (var i = 0; i < HeaderFieldsFromSender; i++)
         {
-            var reader = new AmqpReader(section);
-            reader.ReadDescriptor();
-            var fields = reader.ReadList(out var count);
-            for (; copied < Math.Min(count, HeaderFieldsFromSender); copied++)
+            if (i == TimeToLiveField && timeToLive is { } milliseconds)
             {
-                writer.WriteEncoded(fields.ReadEncodedValue());
+                writer.WriteUInt32(milliseconds);
+                SkipField(ref fields);
             }
-        }
-
-        for (; copied < HeaderFieldsFromSender; copied++)
-        {
-            writer.WriteNull();
+            else
+            {
+                CopyField(ref writer, ref fields);
+            }
         }
 
         writer.WriteUInt32((uint)delivery.DeliveryCount);
         writer.EndList(list, HeaderFieldsFromSender + 1);
+    }
+
+    private static void WriteProperties(
+        ref AmqpWriter writer, EncodedMessage message, long creationTime, long absoluteExpiryTime)
+    {
+        writer.WriteDescriptor(AmqpDescriptor.Properties);
+        var list = writer.BeginList();
+
+        // Copying the encoded fields keeps the types of the message id and the correlation id.
+        var fields = OpenFields(message.GetSection(message.Sections.Properties));
+        for (var i = 0; i < AbsoluteExpiryTimeField; i++)
+        {
+            CopyField(ref writer, ref fields);
+        }
+
+        writer.WriteTimestamp(absoluteExpiryTime);
+        SkipField(ref fields);
+        writer.WriteTimestamp(creationTime);
+        SkipField(ref fields);
+
+        var count = PropertiesFieldsToCreationTime;
+        for (; !fields.AtEnd; count++)
+        {
+            CopyField(ref writer, ref fields);
+        }
+
+        writer.EndList(list, count);
+    }
+
+    /// <summary>Returns a reader for the fields of a section. It is at its end when the message does not have the section.</summary>
+    private static AmqpReader OpenFields(ReadOnlySpan<byte> section)
+    {
+        if (section.IsEmpty)
+        {
+            return default;
+        }
+
+        var reader = new AmqpReader(section);
+        reader.ReadDescriptor();
+        return reader.ReadList(out _);
+    }
+
+    /// <summary>Copies the next field, or writes null when the sender left it out.</summary>
+    private static void CopyField(ref AmqpWriter writer, ref AmqpReader fields)
+    {
+        if (fields.AtEnd)
+        {
+            writer.WriteNull();
+        }
+        else
+        {
+            writer.WriteEncoded(fields.ReadEncodedValue());
+        }
+    }
+
+    private static void SkipField(ref AmqpReader fields)
+    {
+        if (!fields.AtEnd)
+        {
+            fields.Skip();
+        }
     }
 
     private static void WriteAnnotations(ref AmqpWriter writer, in OutgoingDelivery delivery)
