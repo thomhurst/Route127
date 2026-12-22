@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
 using Microsoft.Azure.Amqp;
 using Microsoft.Azure.Amqp.Encoding;
 using Microsoft.Azure.Amqp.Framing;
@@ -22,7 +24,16 @@ internal sealed class FakeServiceBus : IRuntimeProvider, IDisposable
     public const string Queue = "bench-queue";
     public const string Topic = "bench-topic";
 
+    /// <summary>How many ports <see cref="StartOnFreePort"/> tries.</summary>
+    public const int MaxPortAttempts = 10;
+
     private const string Cbs = "$cbs";
+
+    /// <summary>
+    /// Held from the choice of a port until the server listens on it. The library lets sockets share a port, so without
+    /// this two servers that choose the same port would both start, and each would get some of the connections.
+    /// </summary>
+    private static readonly Lock PortChoice = new();
 
     /// <summary>The message format that the SDK gives to a batch. Each data section of it is one encoded message.</summary>
     private const uint BatchFormat = 0x80013700;
@@ -37,6 +48,7 @@ internal sealed class FakeServiceBus : IRuntimeProvider, IDisposable
     /// <param name="refusal">The error condition for every link, or null to accept links.</param>
     public FakeServiceBus(int port, string? refusal = null)
     {
+        Port = port;
         _refusal = refusal;
         var queue = new FakeEntity();
         var subscriptions = Enumerable.Range(0, 10).ToDictionary(index => $"{Topic}/Subscriptions/sub-{index}", _ => new FakeEntity());
@@ -54,7 +66,49 @@ internal sealed class FakeServiceBus : IRuntimeProvider, IDisposable
         // container without a network.
         _listener = new AmqpConnectionListener(
             [$"amqp://localhost:{port}"], settings, new AmqpConnectionSettings { ContainerId = nameof(FakeServiceBus) });
-        _listener.Open();
+        try
+        {
+            _listener.Open();
+        }
+        catch
+        {
+            // The library binds IPv4 first, and keeps that socket when IPv6 fails.
+            _listener.Close();
+            throw;
+        }
+    }
+
+    public int Port { get; }
+
+    /// <summary>Starts a server on a port that nothing uses, and tries another port when one is taken in the meantime.</summary>
+    /// <remarks>The library cannot report a port that the operating system assigns to it.</remarks>
+    /// <param name="refusal">The error condition for every link, or null to accept links.</param>
+    /// <param name="choosePort">Replaces the choice of a port in the tests of this method.</param>
+    public static FakeServiceBus StartOnFreePort(string? refusal = null, Func<int>? choosePort = null)
+    {
+        choosePort ??= FindFreePort;
+        lock (PortChoice)
+        {
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    return new FakeServiceBus(choosePort(), refusal);
+                }
+                catch (SocketException exception) when (
+                    exception.SocketErrorCode == SocketError.AddressAlreadyInUse && attempt < MaxPortAttempts)
+                {
+                }
+            }
+        }
+    }
+
+    /// <summary>Looks on every IPv4 address, like the server. A port can be free on one address and taken on another.</summary>
+    private static int FindFreePort()
+    {
+        using var listener = new TcpListener(IPAddress.Any, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
     public void Dispose() => _listener.Close();

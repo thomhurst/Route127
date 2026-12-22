@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
 using Azure.Messaging.ServiceBus;
-using Route127.Bench.Common;
 using Route127.Bench.Footprint;
 using Route127.Bench.SampleServer;
 
@@ -13,24 +12,28 @@ public class AmqpCheckTests
     [Test]
     public async Task A_server_with_the_queue_lacks_nothing()
     {
-        var port = Docker.FindFreePort();
-        using var server = new FakeServiceBus(port);
+        using var server = FakeServiceBus.StartOnFreePort();
 
-        await Assert.That(await CheckAsync(port)).IsNull();
+        await Assert.That(await CheckAsync(server.Port)).IsNull();
     }
 
     [Test]
     public async Task A_missing_queue_is_a_missing_feature()
     {
-        var port = Docker.FindFreePort();
-        using var server = new FakeServiceBus(port);
+        using var server = FakeServiceBus.StartOnFreePort();
 
-        await Assert.That(await CheckAsync(port, "another-queue")).Contains("the queue another-queue");
+        await Assert.That(await CheckAsync(server.Port, "another-queue")).Contains("the queue another-queue");
     }
 
     [Test]
-    public async Task A_port_that_nothing_listens_on_is_a_missing_feature() =>
-        await Assert.That(await CheckAsync(Docker.FindFreePort())).StartsWith("Needs AMQP");
+    public async Task A_port_that_nothing_listens_on_is_a_missing_feature()
+    {
+        // Keeps the port, so that no other process can listen on it, but does not listen.
+        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+
+        await Assert.That(await CheckAsync(((IPEndPoint)socket.LocalEndPoint!).Port)).StartsWith("Needs AMQP");
+    }
 
     [Test]
     public async Task A_server_that_closes_the_connection_is_a_missing_feature()
@@ -46,19 +49,17 @@ public class AmqpCheckTests
     [Test]
     public async Task A_server_that_denies_access_ends_the_run()
     {
-        var port = Docker.FindFreePort();
-        using var server = new FakeServiceBus(port, "amqp:unauthorized-access");
+        using var server = FakeServiceBus.StartOnFreePort("amqp:unauthorized-access");
 
-        await Assert.That(() => CheckAsync(port)).Throws<UnauthorizedAccessException>();
+        await Assert.That(() => CheckAsync(server.Port)).Throws<UnauthorizedAccessException>();
     }
 
     [Test]
     public async Task A_busy_server_ends_the_run()
     {
-        var port = Docker.FindFreePort();
-        using var server = new FakeServiceBus(port, "com.microsoft:server-busy");
+        using var server = FakeServiceBus.StartOnFreePort("com.microsoft:server-busy");
 
-        var exception = await Assert.That(() => CheckAsync(port)).Throws<ServiceBusException>();
+        var exception = await Assert.That(() => CheckAsync(server.Port)).Throws<ServiceBusException>();
         await Assert.That(exception!.Reason).IsEqualTo(ServiceBusFailureReason.ServiceBusy);
     }
 
