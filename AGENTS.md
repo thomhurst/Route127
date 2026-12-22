@@ -133,8 +133,8 @@ Changes that only edit documentation (including this file and the agent skills),
 - These do not qualify: comments that tools act on (such as `#pragma` or `// ReSharper disable`), workflow files, configuration and dependencies.
 - Compile the project after editing XML documentation comments, because warnings are errors.
 - Build the documentation site after editing `docs/`, because a broken link stops it from being published. In `docs/`, link to files outside that folder with full GitHub URLs.
-- Rebase on the latest `origin/main`, then push. Never force-push `main`.
-- An open pull request that qualifies does not need to wait for a missing review. Under its lock, address any findings, merge its head into an up-to-date `main` with `git merge --no-ff`, and push. GitHub then marks it as merged. This is the only exception to merging with `scripts/Merge-Pr.ps1`.
+- Rebase on the latest `origin/main`, then push. Never force-push `main`. GitHub reports that the push bypassed the required `CI Passed` check, which is expected here.
+- An open pull request that qualifies does not need to wait for a missing review. Under its lock, address any findings, merge its head into an up-to-date `main` with `git merge --no-ff`, and push. GitHub then marks it as merged. This is the only exception to merging with `scripts/Enable-AutoMerge.ps1` or `scripts/Merge-Pr.ps1`.
 
 ## Continuous self-improvement
 
@@ -149,7 +149,7 @@ Treat every problem you notice as work to act on, whether you find it while test
 
 - The [issue-pr-loop skill](.claude/skills/issue-pr-loop/SKILL.md) works the issue and pull request queue. Its [repository guidance](.claude/skills/issue-pr-loop/references/repository.md) holds the review, merge, worktree and output-location rules for this repository. `SKILL.md` is shared with other repositories, so put Route127 rules in the repository guidance.
 - Open agent-created pull requests as drafts. Claude Code Review reviews every push, drafts included, and posts a comment that ends in a `CLEAR` or `BLOCKING` verdict for that commit. CI runs only on ready pull requests, so run the tests locally before you push.
-- Reply to every review finding with a fix or a reason before merging. Merge with `scripts/Merge-Pr.ps1`, not `gh pr merge`: `main` has no required checks, so only the script stops a merge while CI is skipped, pending or failing.
+- Reply to every review finding with a fix or a reason. When the reviewers have approved the current commit, mark the PR ready and arm auto-merge with `scripts/Enable-AutoMerge.ps1`. GitHub merges it when the required `CI Passed` check passes. Never call `gh pr merge` directly: GitHub does not check the reviews, and an administrator can bypass the required check.
 - `scripts/` holds this tooling, not product code. Test it with the `scripts/Test-*.ps1` scripts, which need PowerShell 7, and Docker for the lock tests.
 
 ## Security

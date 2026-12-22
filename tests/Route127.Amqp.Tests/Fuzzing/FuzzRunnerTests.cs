@@ -1,0 +1,137 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using Route127.Tests.Shared.Fuzzing;
+
+namespace Route127.Amqp.Tests.Fuzzing;
+
+/// <summary>Tests of the runner in <c>tests/Shared/Fuzzing</c>.</summary>
+public class FuzzRunnerTests
+{
+    private static readonly FuzzInput Input = new("list", Wire.Bytes("c0 07 03 41 a1 01 61 54 05"));
+
+    [Test]
+    public async Task The_same_seed_gives_the_same_mutations_on_every_platform()
+    {
+        // Change the hash together with the mutator. A different hash without such a change means that the mutations depend
+        // on the platform or the version of .NET, so that a failure in CI could not be repeated elsewhere.
+        await Assert.That(HashMutations(seed: 109)).IsEqualTo("6d978b88af1a79d50547d64bae0efcd4089d201d4e79b98f90fa1992eded271b");
+        await Assert.That(HashMutations(seed: 110)).IsNotEqualTo(HashMutations(seed: 109));
+    }
+
+    [Test]
+    public async Task A_mutation_does_not_change_the_inputs_and_has_a_limited_size()
+    {
+        byte[][] inputs = [Input.Bytes, [], new byte[Mutator.MaxLength]];
+        var before = inputs.Select(Convert.ToHexString).ToArray();
+
+        var longest = 0;
+        for (var number = 0; number < 2_000; number++)
+        {
+            longest = Math.Max(longest, Mutator.Mutate(inputs, seed: 1, number).Length);
+        }
+
+        await Assert.That(longest).IsEqualTo(Mutator.MaxLength);
+        await Assert.That(inputs.Select(Convert.ToHexString).SequenceEqual(before)).IsTrue();
+    }
+
+    [Test]
+    public async Task Runs_every_input_and_then_the_mutations()
+    {
+        var inputs = new List<string>();
+        await new FuzzRunner(bytes => inputs.Add(Convert.ToHexString(bytes))).RunAsync([Input, new("null", [0x40])], seed: 5, mutations: 3);
+
+        byte[][] bytes = [Input.Bytes, [0x40]];
+        string[] expected =
+        [
+            Convert.ToHexString(Input.Bytes),
+            "40",
+            Convert.ToHexString(Mutator.Mutate(bytes, 5, 0)),
+            Convert.ToHexString(Mutator.Mutate(bytes, 5, 1)),
+            Convert.ToHexString(Mutator.Mutate(bytes, 5, 2)),
+        ];
+        await Assert.That(string.Join('\n', inputs)).IsEqualTo(string.Join('\n', expected));
+    }
+
+    [Test]
+    public async Task Another_exception_fails_the_run_with_the_seed_and_the_input()
+    {
+        var calls = 0;
+        byte[] failed = [];
+        var runner = new FuzzRunner(bytes =>
+        {
+            // The input itself is the first call, so this is the mutation with the number 6.
+            if (++calls == 8)
+            {
+                failed = bytes;
+                throw new IndexOutOfRangeException("Broken on purpose.");
+            }
+        });
+
+        var exception = await Assert.That(() => runner.RunAsync([Input], seed: 127, mutations: 100)).Throws<FuzzFailureException>();
+
+        await Assert.That(calls).IsEqualTo(8);
+        await Assert.That(exception!.Message).IsEqualTo(
+            "Mutation 6 with seed 127 gave IndexOutOfRangeException: Broken on purpose.\n"
+            + $"Input ({failed.Length} bytes): {Convert.ToHexStringLower(failed)}");
+        await Assert.That(exception.InnerException).IsTypeOf<IndexOutOfRangeException>();
+
+        // What the report says is enough to get the input again.
+        await Assert.That(Mutator.Mutate([Input.Bytes], 127, 6).SequenceEqual(failed)).IsTrue();
+    }
+
+    [Test]
+    public async Task A_failure_of_an_input_names_it()
+    {
+        var runner = new FuzzRunner(static _ => throw new InvalidOperationException("Broken on purpose."));
+
+        await Assert.That(() => runner.RunAsync([Input], seed: 1, mutations: 0)).Throws<FuzzFailureException>()
+            .WithMessage("Input 'list' with seed 1 gave InvalidOperationException: Broken on purpose.\nInput (9 bytes): c0070341a101615405");
+    }
+
+    [Test]
+    public async Task Too_much_memory_fails_the_run()
+    {
+        var runner = new FuzzRunner(static _ => GC.KeepAlive(new byte[2_000_000])) { AllocationLimit = 1_000_000 };
+
+        await Assert.That(() => runner.RunAsync([Input], seed: 1, mutations: 0)).Throws<FuzzFailureException>()
+            .WithMessageMatching("Input 'list' with seed 1 allocated 2*");
+    }
+
+    [Test]
+    public async Task Too_much_time_fails_the_run_when_it_happens_again()
+    {
+        var calls = 0;
+        var runner = new FuzzRunner(_ => calls++) { TimeLimit = TimeSpan.FromTicks(-1) };
+
+        await Assert.That(() => runner.RunAsync([Input], seed: 1, mutations: 0)).Throws<FuzzFailureException>()
+            .WithMessageMatching("Input 'list' with seed 1 took *");
+        await Assert.That(calls).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task An_input_that_never_ends_fails_the_run()
+    {
+        using var release = new ManualResetEventSlim();
+        var runner = new FuzzRunner(_ => release.Wait()) { HangTimeout = TimeSpan.FromMilliseconds(50) };
+
+        await Assert.That(() => runner.RunAsync([Input], seed: 1, mutations: 0)).Throws<FuzzFailureException>()
+            .WithMessageMatching("Input 'list' with seed 1 did not end within*");
+        release.Set();
+    }
+
+    private static string HashMutations(ulong seed)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[][] inputs = [.. FuzzInputs.Composites().Select(input => input.Bytes)];
+        var length = new byte[4];
+        for (var number = 0; number < 1_000; number++)
+        {
+            var bytes = Mutator.Mutate(inputs, seed, number);
+            BinaryPrimitives.WriteInt32BigEndian(length, bytes.Length);
+            hash.AppendData(length);
+            hash.AppendData(bytes);
+        }
+
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
+}

@@ -20,7 +20,7 @@ These rules win over `SKILL.md` and the other references:
 
 - **One issue per PR.** `AGENTS.md` § Working on issues allows one issue per branch and pull request, so § Issue groups and small-fix bundles does not apply, including where the driver's prompt asks for overlapping work. Still search for related issues and open PRs before branching. When a change also delivers part of another issue, comment on that issue with what shipped instead of widening the PR.
 - **Other problems.** Fix a trivial, low-risk problem in the current PR and mention it in the PR body. Open an issue for anything larger, as `AGENTS.md` § Continuous self-improvement describes.
-- **No auto-merge.** There is no `scripts/Enable-AutoMerge.ps1`. The repository does not allow auto-merge and `main` has no required checks, so `gh pr merge --auto` could merge without waiting for CI. Never use it. See [Draft review lifecycle](#draft-review-lifecycle) for promotion and [Merge protocol](#merge-protocol) for merging.
+- **Auto-merge only through the script.** Arm it with `scripts/Enable-AutoMerge.ps1`, never with `gh pr merge --auto`. See [Merge protocol](#merge-protocol).
 - **Docs-only and comment-only changes go straight to `main`.** `AGENTS.md` § Documentation and comment changes allows this without a PR, review or CI run, and says what qualifies. Follow `SKILL.md` § Implement and ship. Everything else uses a PR.
 - **Never wait on results.** Do not sleep, poll, or watch for CI or reviews. Push or record what you have, release the item, and take another one.
 
@@ -115,11 +115,9 @@ Run under the PR lock.
 - Draft CI: the pull request workflows skip every job on a draft, so skipped checks there are expected and prove nothing. Marking a PR ready starts `ci.yml` (jobs `build-test`, `aot`, `image` on amd64 and arm64, and `conformance`) and any interop or documentation workflow whose paths changed. Validate locally before each draft push, as [Validation](#validation) describes. Converting a PR back to a draft cancels its run.
 - The Claude review runs from `workflow_run`, so its own check does not appear on the PR head. The review comment is the evidence. When a head has none after the run finished or failed, dispatch it once: `gh workflow run claude-code-review.yml -f pr_number=<N>`.
 - Claude does not review Dependabot PRs automatically. Dispatch the review as above before merging one.
-- Promotion replaces steps 4 and 5 of `draft-review.md`. When both reviewers approve the current head and every finding is dispositioned:
-  1. Run `pwsh scripts/Read-PrFeedback.ps1 -Pr <N>` again. Stop if the snapshot differs from the feedback you dispositioned.
-  2. Run `gh pr ready <N>`, then re-read `headRefOid`. If the head changed, run `gh pr ready <N> --undo` and review the new head.
-  3. CI starts now. Do not wait for it: release the PR and take another item.
-  4. On a later visit, merge per [Merge protocol](#merge-protocol) once CI has passed. If it failed, follow [Fixing a ready PR](#fixing-a-ready-pr).
+- Promotion follows steps 4 and 5 of `draft-review.md`: `Enable-AutoMerge.ps1` with `-ReviewedSnapshot` marks the PR ready and arms auto-merge. CI starts then. Do not wait for it: release the PR and take another item.
+- Auto-merge: the ruleset on `main` requires one check, `CI Passed`, from the `ci-passed` job in `ci.yml`. It needs every other `ci.yml` job, and waits for the other pull request workflows on the head (`scripts/workflows/PrWorkflowGate.py`). Its name is an expression, because a skipped job with a fixed name would satisfy the requirement on a draft. `scripts/workflows/CiPassedPolicyTests.py` checks this and the `needs` list. `disarm-auto-merge.yml` turns auto-merge off on every push to a PR in this repository. For a PR from a fork, run `gh pr merge <N> --disable-auto` before you push to its branch.
+- Administrators bypass the ruleset, so that documentation can go straight to `main`. Never use that to merge a pull request (`gh pr merge --admin`).
 
 Automated review rounds (rework budget): every Claude Code Review comment plus every review and PR conversation comment from Codex (`chatgpt-codex-connector[bot]`):
 
@@ -130,15 +128,16 @@ Automated review rounds (rework budget): every Claude Code Review comment plus e
 
 ### Fixing a ready PR
 
-To push a fix to a ready PR, for example after a CI failure or a late review, first run `gh pr ready <N> --undo`. The fix then goes through the lifecycle again: review and promotion of the new head, then CI.
+To push a fix to a ready PR, for example after a CI failure or a late review, first run `gh pr ready <N> --undo`. The fix then goes through the lifecycle again: review, promotion, and a new `Enable-AutoMerge.ps1` call for the new head.
 
 ## Merge protocol
 
-- `Merge-Pr.ps1` is the only way to merge, except for a docs-only or comment-only PR, which can land as `AGENTS.md` § Documentation and comment changes describes. A ready PR is a merge candidate once every check has passed.
-- The gate requires `build-test`, `aot`, both `image` jobs and `conformance` to have succeeded on the head, so the skipped checks of a draft never pass it. It cannot know that a path-filtered check, such as interop, is missing. Confirm those yourself.
+- Auto-merge is the usual way a PR merges. `pwsh scripts/Enable-AutoMerge.ps1 -Pr <N>` runs `Assert-PrGreen.ps1 -ForAutoMerge`, which lets CI be pending but refuses a draft, conflicts, a failed check, unresolved threads, and a missing or unanswered Claude review of the current head. It then arms a squash merge of that head. When it refuses, fix the reason or arm on a later visit.
+- A ready PR without auto-merge is a merge candidate: arm it. When every check has already passed, you may merge now with `Merge-Pr.ps1` instead, on the conditions below.
+- A docs-only or comment-only PR can also land as `AGENTS.md` § Documentation and comment changes describes.
 - Merging requires an open, ready-for-review PR; `MERGEABLE` and `CLEAN`; every applicable check present, terminal, and passing (`SUCCESS`, `SKIPPED`, or `NEUTRAL`, with successful legacy commit statuses); no unresolved threads, unaddressed comments, or outstanding review-body concerns; approval when required; positive verdicts from every required reviewer on the current head; and a bot review/CI cycle after the last fix push. Missing expected checks and nonterminal checks block merging. Reassess if the head changes.
 - `Merge-Pr.ps1` calls `Assert-PrGreen.ps1`, merges on a passing mechanical gate, and cleans up. Judge review dispositions and approval yourself.
-- Never bypass the wrapper with a direct `gh pr merge` or `gh pr merge --auto`.
+- Never bypass the scripts with a direct `gh pr merge`, with or without `--auto` or `--admin`.
 
 ## Issue relationships
 
