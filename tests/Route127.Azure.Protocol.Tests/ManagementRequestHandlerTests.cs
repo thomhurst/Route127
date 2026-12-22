@@ -177,35 +177,7 @@ public class ManagementRequestHandlerTests
                     ("deadletter-reason", Text("r")),
                     ("properties-to-modify", Map(("a", "54 01"), ("b", "74 22 50 00 01"))))),
         ];
-        var random = new Random(106);
-
-        var sent = 0;
-        foreach (var request in requests)
-        {
-            for (var length = 0; length < request.Length; length++, sent++)
-            {
-                _fixture.Sender.Send(request[..length]);
-            }
-
-            for (var i = 0; i < 5000; i++, sent++)
-            {
-                var changed = request.ToArray();
-                for (var changes = random.Next(1, 4); changes > 0; changes--)
-                {
-                    changed[random.Next(changed.Length)] = (byte)random.Next(256);
-                }
-
-                _fixture.Sender.Send(changed);
-            }
-        }
-
-        // Each request is rejected or answered. An exception would give status 500 and an error in the log.
-        await Assert.That(_fixture.Sender.Outcomes.Length).IsEqualTo(sent);
-        await Assert.That(_fixture.Responses.Length).IsEqualTo(_fixture.Sender.Outcomes.Count(outcome => outcome == "Accepted"));
-        await Assert.That(_fixture.Responses.Length).IsGreaterThan(1000);
-        await Assert.That(_fixture.Responses.Count(response => response.Properties.StartsWith("statusCode=71 00 00 01 f4", StringComparison.Ordinal)))
-            .IsEqualTo(0);
-        await Assert.That(_fixture.Logger.GetTexts(LogLevel.Error)).IsEmpty();
+        await AssertNeverThrows(_fixture, requests, seed: 106);
     }
 
     /// <summary>The operation that #18 asks for as a proof: one class, and one line where it is registered.</summary>

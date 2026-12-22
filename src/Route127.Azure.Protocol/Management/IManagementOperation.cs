@@ -53,6 +53,9 @@ internal readonly record struct ManagementResult
     /// <summary>The reason of a failure. The other properties are then ignored.</summary>
     public BrokerError Error { get; private init; }
 
+    /// <summary>The path that the text of the error names, or null for the entity of the request.</summary>
+    public string? ErrorPath { get; private init; }
+
     /// <summary>Whether the operation succeeded but found nothing.</summary>
     public bool IsNothingFound { get; private init; }
 
@@ -61,6 +64,9 @@ internal readonly record struct ManagementResult
 
     /// <summary>Creates a success with content. The writer must write a map.</summary>
     public static ManagementResult Ok(ResponseBodyWriter writeBody) => new() { WriteBody = writeBody };
+
+    /// <summary>Creates a failure that is about something inside the entity of the request, such as a rule.</summary>
+    public static ManagementResult Failed(BrokerError error, string path) => new() { Error = error, ErrorPath = path };
 
     /// <summary>Uses the result of the broker. Without an error, it is a success without content.</summary>
     public static implicit operator ManagementResult(BrokerError error) => new() { Error = error };

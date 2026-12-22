@@ -1,6 +1,8 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Amqp;
 using Route127.Amqp.Tests;
+using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Management;
 using Route127.Azure.Protocol.RequestResponse;
 using Route127.Testing;
@@ -8,7 +10,7 @@ using static Route127.Azure.Protocol.Tests.TestMessage;
 
 namespace Route127.Azure.Protocol.Tests;
 
-/// <summary>A client with a request link and a reply link to the management node of the queue "orders".</summary>
+/// <summary>A client with a request link and a reply link to the management node of an entity, normally the queue "orders".</summary>
 internal sealed class ManagementFixture
 {
     public const string Ok = "statusCode=71 00 00 00 c8;statusDescription=a1 02 4f 4b";
@@ -18,12 +20,25 @@ internal sealed class ManagementFixture
     private readonly TestReceiver _receiver;
 
     public ManagementFixture(params IManagementOperation[] furtherOperations)
+        : this(new FakeBroker(), new FakeMessageEntity("orders"), furtherOperations)
     {
-        Entity = Broker.Add(new FakeMessageEntity("orders"));
+    }
+
+    public ManagementFixture(FakeBroker broker, FakeMessageEntity entity, params IManagementOperation[] furtherOperations)
+        : this(broker, entity.Path, furtherOperations)
+    {
+        Broker = broker;
+        Entity = broker.Add(entity);
+    }
+
+    /// <summary>Uses any broker, so <see cref="Broker"/> and <see cref="Entity"/> are not those of the requests.</summary>
+    public ManagementFixture(IBroker broker, string path, params IManagementOperation[] furtherOperations)
+    {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
-        var handler = new ManagementRequestHandler(Broker, clock, Logger, [.. ManagementOperations.CreateAll(), .. furtherOperations]);
+        var handler = new ManagementRequestHandler(
+            broker, clock, Logger, [.. ManagementOperations.CreateAll(broker.Namespace), .. furtherOperations]);
         var node = new RequestResponseNode(handler, new RequestResponseOptions("statusCode", "statusDescription", 1 << 20), Logger);
-        Client = new TestClient(context => node.Attach(context, "orders"));
+        Client = new TestClient(context => node.Attach(context, path));
         var session = new object();
         Sender = Client.OpenSender(session);
         _receiver = Client.OpenReceiver(session, credit: 100_000);
@@ -31,7 +46,7 @@ internal sealed class ManagementFixture
 
     public FakeBroker Broker { get; } = new();
 
-    public FakeMessageEntity Entity { get; }
+    public FakeMessageEntity Entity { get; } = new("unused");
 
     public RecordingLogger Logger { get; } = new();
 
@@ -77,6 +92,43 @@ internal sealed class ManagementFixture
         await Assert.That(values["error-condition"]).IsEqualTo(symbol);
         await Assert.That(ReadText(values["statusDescription"])).Contains(text);
         await Assert.That(response.Body).IsEqualTo(EmptyMap);
+    }
+
+    /// <summary>
+    /// Sends every truncated form of the requests, and each with random changes. Checks that each one is rejected or answered,
+    /// and never with status 500.
+    /// </summary>
+    public static async Task AssertNeverThrows(ManagementFixture fixture, byte[][] requests, int seed)
+    {
+        var random = new Random(seed);
+
+        var sent = 0;
+        foreach (var request in requests)
+        {
+            for (var length = 0; length < request.Length; length++, sent++)
+            {
+                fixture.Sender.Send(request[..length]);
+            }
+
+            for (var i = 0; i < 5000; i++, sent++)
+            {
+                var changed = request.ToArray();
+                for (var changes = random.Next(1, 4); changes > 0; changes--)
+                {
+                    changed[random.Next(changed.Length)] = (byte)random.Next(256);
+                }
+
+                fixture.Sender.Send(changed);
+            }
+        }
+
+        // Each request is rejected or answered. An exception would give status 500 and an error in the log.
+        await Assert.That(fixture.Sender.Outcomes.Length).IsEqualTo(sent);
+        await Assert.That(fixture.Responses.Length).IsEqualTo(fixture.Sender.Outcomes.Count(outcome => outcome == "Accepted"));
+        await Assert.That(fixture.Responses.Length).IsGreaterThan(1000);
+        await Assert.That(fixture.Responses.Count(response => response.Properties.StartsWith("statusCode=71 00 00 01 f4", StringComparison.Ordinal)))
+            .IsEqualTo(0);
+        await Assert.That(fixture.Logger.GetTexts(LogLevel.Error)).IsEmpty();
     }
 
     public static Dictionary<string, string> ReadProperties(TestResponse response) =>

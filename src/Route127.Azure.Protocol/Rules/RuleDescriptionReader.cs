@@ -43,6 +43,17 @@ internal static class RuleDescriptionReader
             : new BrokerResult<RuleDescription>(new BrokerError(BrokerErrorCode.InvalidArgument, error), null);
     }
 
+    /// <summary>Returns the reason why no rule can have a name, or null. The broker checks the characters of a new name.</summary>
+    public static string? CheckName(string? name)
+    {
+        if (string.IsNullOrEmpty(name))
+        {
+            return "The name of the rule is missing or empty.";
+        }
+
+        return name.Length > MaxNameLength ? Invariant($"The name of the rule has more than {MaxNameLength} characters.") : null;
+    }
+
     // This method and those below return the reason of a refusal, or null.
     private static string? ReadRule(ReadOnlySpan<byte> name, ReadOnlySpan<byte> description, out RuleDescription? rule)
     {
@@ -57,14 +68,9 @@ internal static class RuleDescriptionReader
             return nameError;
         }
 
-        if (string.IsNullOrEmpty(ruleName))
+        if (CheckName(ruleName) is { } invalidName)
         {
-            return "The name of the rule is missing or empty.";
-        }
-
-        if (ruleName.Length > MaxNameLength)
-        {
-            return Invariant($"The name of the rule has more than {MaxNameLength} characters.");
+            return invalidName;
         }
 
         if (!description.IsEmpty)
@@ -97,7 +103,7 @@ internal static class RuleDescriptionReader
             action = new RuleAction(expression);
         }
 
-        rule = new RuleDescription(ruleName, filter!, action);
+        rule = new RuleDescription(ruleName!, filter!, action);
         return null;
     }
 

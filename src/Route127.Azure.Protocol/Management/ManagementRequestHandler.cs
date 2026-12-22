@@ -162,7 +162,7 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
 
         var error = ErrorMapper.Map(
             result.Error,
-            new ErrorContext { EntityPath = context.EntityPath, EntityKind = context.EntityKind },
+            new ErrorContext { EntityPath = result.ErrorPath ?? context.EntityPath, EntityKind = context.EntityKind },
             _connectionClock.GetUtcNow());
         LogRefused(_logger, context.ConnectionId, context.EntityPath, error.StatusCode, error.Error.Condition, error.Error.Description);
         return new NodeResponse(error.StatusCode, error.Error.Description ?? "")
