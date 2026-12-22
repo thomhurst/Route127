@@ -66,6 +66,12 @@ jobs:
       - name: Run the AMQP tests
         run: ./artifacts/amqp-tests/Route127.Amqp.Tests
 
+      - name: Publish the AMQP engine tests
+        run: dotnet publish tests/Route127.Amqp.Server.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true -p:TrimmerSingleWarn=false -o artifacts/amqp-server-tests
+
+      - name: Run the AMQP engine tests
+        run: ./artifacts/amqp-server-tests/Route127.Amqp.Server.Tests
+
       - name: Publish the filter tests
         run: dotnet publish tests/Route127.Azure.Filters.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true -p:TrimmerSingleWarn=false -o artifacts/filter-tests
 

@@ -96,6 +96,25 @@ public class ConnectionTests
         await connection.Received.ReadAsync(AmqpDescriptor.Close);
     }
 
+    // The transport may hold less than one frame: a pipe counts bytes as read once they are examined, so the client can go on.
+    [Test]
+    [Arguments(65_536)]
+    [Arguments(1_024)]
+    public async Task Receives_a_frame_that_is_larger_than_the_transport_holds(int pauseThreshold)
+    {
+        var connection = await TestConnection.BeginAsync(
+            pipeOptions: new(pauseWriterThreshold: pauseThreshold, resumeWriterThreshold: pauseThreshold / 2));
+        var frame = Frames.Raw(new byte[AmqpConnection.MaxFrameSize - 8]);
+
+        foreach (var part in frame.Chunk(1_000))
+        {
+            await connection.SendAsync(part);
+        }
+
+        // The body is not a performative, so the answer proves that the whole frame arrived.
+        await connection.ExpectCloseAsync("amqp:decode-error");
+    }
+
     // Same scenario as openWithMaxFrameOfMinimum in Qpid/connection/OpenTest.java#L205, ConnectionMaxFrameSizeTest in
     // AMQPNetLite/ProtocolTests.cs#L61, and TestConnSmallFrames in
     // https://github.com/Azure/go-amqp/blob/99c560aeb8f6de0796d00a32490ee551bee22dfd/conn_test.go#L1162.
@@ -259,6 +278,18 @@ public class ConnectionTests
         await Assert.That(await connection.Received.ReadToEndAsync()).IsEqualTo(0);
         await connection.WaitForCompletionAsync();
         await Assert.That(string.Join(' ', handler!.Links.Select(link => link.EndCalls))).IsEqualTo("1 1");
+    }
+
+    // Part 2, section 2.4.3: "A close frame MAY be received on any channel up to the maximum channel number".
+    [Test]
+    public async Task Answers_a_close_on_another_channel()
+    {
+        var connection = await TestConnection.OpenAsync();
+
+        await connection.SendAsync(Frames.Close(channel: 5));
+
+        await Assert.That((await connection.Received.ReadAsync(AmqpDescriptor.Close)).Condition).IsNull();
+        await connection.WaitForCompletionAsync();
     }
 
     [Test]

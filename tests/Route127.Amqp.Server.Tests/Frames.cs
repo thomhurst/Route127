@@ -107,5 +107,5 @@ internal static class Frames
 
     public static byte[] End(ushort channel = 0) => Encode(default(AmqpEnd), channel);
 
-    public static byte[] Close() => Encode(default(AmqpClose));
+    public static byte[] Close(ushort channel = 0) => Encode(default(AmqpClose), channel);
 }
