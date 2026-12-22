@@ -290,8 +290,9 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
 
         if (!isSent)
         {
-            EndSessionForFrameSize();
+            // The session does not know the link yet when the resolver has answered at once.
             Release();
+            EndSessionForFrameSize();
         }
         else if (IsAttached)
         {
@@ -310,13 +311,13 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
         if (_request.TrySendRefusal(Owner, Handle))
         {
             Outbox.SendDetach(this, error);
+            Release();
         }
         else
         {
+            Release();
             EndSessionForFrameSize();
         }
-
-        Release();
     }
 
     // Without an answer to the attach, the client could only wait.

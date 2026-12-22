@@ -89,7 +89,7 @@ internal sealed class ConnectionOutbox
 
     /// <summary>
     /// The lock of the outbox. A link takes it to check its own state and send in one step, which works because the same
-    /// thread can take it again. Do not call <see cref="Discard"/> or <see cref="EndSession"/> with it: they wake the read loop.
+    /// thread can take it again. Do not call <see cref="Discard"/> or <see cref="StopSession"/> with it: they wake the read loop.
     /// </summary>
     public Lock Lock => _lock;
 
@@ -374,8 +374,10 @@ internal sealed class ConnectionOutbox
         _writerSignal.Set();
     }
 
-    /// <summary>Drops the transfers of a session and queues its end frame. Nothing is sent for the session after that.</summary>
-    public void EndSession(SessionWindow session, AmqpErrorInfo? error)
+    /// <summary>
+    /// Drops the transfers of a session. Nothing is sent for it after that, except for the end frame of <see cref="SendEnd"/>.
+    /// </summary>
+    public void StopSession(SessionWindow session)
     {
         bool wake;
         lock (_lock)
@@ -388,22 +390,19 @@ internal sealed class ConnectionOutbox
             session.IsEnded = true;
             DropSession(session);
             wake = LeaveHighWaterMark();
-            if (!_isSealed)
-            {
-                AppendError(session.Channel, new ErrorFrame(AmqpDescriptor.End, error));
-                UpdateControlFull();
-            }
         }
 
-        _writerSignal.Set();
         if (wake)
         {
             _wakeReadLoop();
         }
     }
 
-    /// <summary>Drops all transfers and queues the close frame, which is the last frame of the connection.</summary>
-    public void Close(AmqpErrorInfo? error)
+    /// <summary>
+    /// Queues the end frame of a session. Call it once, after <see cref="StopSession"/> and after the links have been released.
+    /// Does nothing when the connection closes.
+    /// </summary>
+    public void SendEnd(SessionWindow session, AmqpErrorInfo? error)
     {
         lock (_lock)
         {
@@ -412,9 +411,39 @@ internal sealed class ConnectionOutbox
                 return;
             }
 
+            AppendError(session.Channel, new ErrorFrame(AmqpDescriptor.End, error));
+            UpdateControlFull();
+        }
+
+        _writerSignal.Set();
+    }
+
+    /// <summary>
+    /// Drops all transfers. Nothing is queued for the connection after that, except for the close frame of <see cref="SendClose"/>.
+    /// </summary>
+    public void Stop()
+    {
+        lock (_lock)
+        {
             DropAll();
-            AppendError(channel: 0, new ErrorFrame(AmqpDescriptor.Close, error));
             _isSealed = true;
+        }
+    }
+
+    /// <summary>
+    /// Queues the close frame, which is the last frame of the connection. Call it once, after <see cref="Stop"/> and after the
+    /// links have been released.
+    /// </summary>
+    public void SendClose(AmqpErrorInfo? error)
+    {
+        lock (_lock)
+        {
+            if (_isCompleted)
+            {
+                return;
+            }
+
+            AppendError(channel: 0, new ErrorFrame(AmqpDescriptor.Close, error));
         }
 
         _writerSignal.Set();

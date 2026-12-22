@@ -220,8 +220,7 @@ internal sealed partial class AmqpConnection
         LogClosedWithError(Info.ConnectionId, condition, description);
         _phase = Phase.Closing;
         StartCloseLimit();
-        Outbox.Close(new AmqpErrorInfo(condition, description));
-        EndSessions();
+        EndSessionsAndClose(new AmqpErrorInfo(condition, description));
     }
 
     public void OnSessionEnded(ushort channel, AmqpErrorInfo? error)
@@ -575,8 +574,7 @@ internal sealed partial class AmqpConnection
         AmqpClose.Decode(body);
         LogClosedByClient(Info.ConnectionId);
         _phase = Phase.Ended;
-        Outbox.Close(error: null);
-        EndSessions();
+        EndSessionsAndClose(error: null);
     }
 
     private void ProcessBegin(ushort channel, ReadOnlySpan<byte> body)
@@ -593,6 +591,15 @@ internal sealed partial class AmqpConnection
             HandleMax = session.HandleMax,
         });
         LogSessionBegun(Info.ConnectionId, channel);
+    }
+
+    // The links are released first. A client that has seen the close frame can then use at once what they held, on another
+    // connection.
+    private void EndSessionsAndClose(AmqpErrorInfo? error)
+    {
+        Outbox.Stop();
+        EndSessions();
+        Outbox.SendClose(error);
     }
 
     private void EndSessions()
