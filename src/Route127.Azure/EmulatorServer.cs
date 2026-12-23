@@ -158,7 +158,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
             {
                 amqpListener = listener;
                 listener.Protocols = HttpProtocols.Http1;
-                listener.UseRoute127ProtocolDetection(amqp.RunAsync, configured.Clocks.Connection);
+                listener.UseRoute127ProtocolDetection(amqp.RunAsync, configured.Clocks.Connection, options.ProtocolDetectionLimit);
             });
 
             Listen(kestrel, options.ListenAddress, options.HttpPort, listener =>
@@ -180,7 +180,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
                         loggerFactory.CreateLogger<TlsConnectionLimit>()).Use(listener);
                     // Before the detection, which must see the decrypted bytes.
                     listener.UseRoute127Tls(certificate);
-                    listener.UseRoute127ProtocolDetection(amqp.RunAsync, configured.Clocks.Connection);
+                    listener.UseRoute127ProtocolDetection(amqp.RunAsync, configured.Clocks.Connection, options.ProtocolDetectionLimit);
                 });
             }
         });

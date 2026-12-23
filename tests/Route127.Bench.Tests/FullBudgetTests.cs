@@ -17,6 +17,8 @@ public class FullBudgetTests
         await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions
         {
             MemoryBudgetInBytes = 4 * 1024 * 1024,
+            // The clients do not retry, so a connection that the server closes on a busy machine would end the test.
+            ProtocolDetectionLimit = TimeSpan.FromMinutes(5),
             ConfigJson = $$"""
                 { "UserConfig": { "Namespaces": [ { "Name": "sbemulatorns", "Queues": [ { "Name": "bench-queue" } ],
                   "Topics": [ { "Name": "bench-topic", "Subscriptions": [ {{subscriptions}} ] } ] } ] } }

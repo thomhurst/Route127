@@ -407,7 +407,7 @@ public class ProtocolDetectionTests
             // Only configures the endpoint. Nothing listens on it.
             new KestrelServerOptions { ApplicationServices = services }.Listen(IPAddress.Loopback, 0, listener =>
             {
-                listener.UseRoute127ProtocolDetection(amqp ?? (_ => HandleAsync("amqp")), Time);
+                listener.UseRoute127ProtocolDetection(amqp ?? (_ => HandleAsync("amqp")), Time, ProtocolDetection.DefaultTimeLimit);
                 listener.Run(_ => HandleAsync("http"));
                 pipeline = ((IConnectionBuilder)listener).Build();
             });
@@ -490,7 +490,7 @@ public class ProtocolDetectionTests
             {
                 endpoint = listener;
                 listener.Protocols = HttpProtocols.Http1;
-                listener.UseRoute127ProtocolDetection(EchoAsync, time);
+                listener.UseRoute127ProtocolDetection(EchoAsync, time, ProtocolDetection.DefaultTimeLimit);
             }));
 
             var app = builder.Build();

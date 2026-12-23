@@ -25,8 +25,8 @@ internal sealed class RawConnection : ILoadConnection
     private const uint SenderHandle = 0;
     private const uint ReceiverHandle = 1;
 
-    /// <summary>How long opening and closing can take.</summary>
-    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
+    /// <summary>How long opening and closing can take. Only to end a run that hangs, because a busy machine can be slow.</summary>
+    private static readonly TimeSpan Limit = TimeSpan.FromMinutes(5);
 
     private readonly RawTransport _transport;
     private readonly FrameOutput _output;

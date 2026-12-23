@@ -63,6 +63,9 @@ internal sealed class FullBudgetProbe
     /// <summary>A server without a budget would take messages until this time. Only to end a run that cannot give a result.</summary>
     private static readonly TimeSpan FillLimit = TimeSpan.FromMinutes(5);
 
+    /// <summary>For one operation of a client. Only to end a run that hangs.</summary>
+    private static readonly TimeSpan OperationLimit = TimeSpan.FromMinutes(5);
+
     private readonly FullBudgetLoad _load;
 
     // Set by each refusal. The receivers reset it when they have taken their part.
@@ -232,8 +235,10 @@ internal sealed class FullBudgetProbe
         }
     }
 
+    // Without retries, a limit that passes ends the run. A busy machine must not reach one.
     private static ServiceBusClient CreateClient(string connectionString) => new(connectionString, new ServiceBusClientOptions
     {
-        RetryOptions = { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(60) },
+        ConnectionIdleTimeout = OperationLimit,
+        RetryOptions = { MaxRetries = 0, TryTimeout = OperationLimit },
     });
 }
