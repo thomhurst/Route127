@@ -40,7 +40,7 @@ public sealed class ClientTests(Route127Session broker)
         await client.CreateSender(scope["queue"]).SendMessageAsync(new ServiceBusMessage(), ct);
     }
 
-    // The original peeks the subscription, which needs https://github.com/thomhurst/Route127/issues/18.
+    // Also sends. The original peeks the subscription, whose management link then has to be refused.
     // https://github.com/Azure/azure-sdk-for-go/blob/534275c0903d028c52e654a4208bd4b8eadc3b21/sdk/messaging/azservicebus/client_test.go#L168-L196
     [Test]
     public async Task NewReceiverNotFound(CancellationToken ct)
@@ -49,7 +49,7 @@ public sealed class ClientTests(Route127Session broker)
         var watch = Stopwatch.StartNew();
 
         await AssertNotFoundAsync(client.CreateReceiver("non-existent-queue").ReceiveMessageAsync(cancellationToken: ct));
-        await AssertNotFoundAsync(client.CreateReceiver("non-existent-topic", "non-existent-subscription").ReceiveMessageAsync(cancellationToken: ct));
+        await AssertNotFoundAsync(client.CreateReceiver("non-existent-topic", "non-existent-subscription").PeekMessageAsync(cancellationToken: ct));
         await AssertNotFoundAsync(client.CreateSender("non-existent-queue").SendMessageAsync(new ServiceBusMessage(), ct));
 
         // Shorter than one try timeout, so the client neither waited nor tried again.

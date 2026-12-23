@@ -4,10 +4,11 @@
     <LibraryUnderTestName>Route127.Amqp.Server</LibraryUnderTestName>
   </PropertyGroup>
 
-  <!-- Only public members of the engine are visible here, so the tests see what a client sees. -->
+  <!-- Only public members are visible here, so the tests see what a client sees. The Azure project is for Management/. -->
   <ItemGroup>
     <ProjectReference Include="../../src/Route127.Amqp/Route127.Amqp.csproj" />
     <ProjectReference Include="../../src/Route127.Amqp.Server/Route127.Amqp.Server.csproj" />
+    <ProjectReference Include="../../src/Route127.Azure.Protocol/Route127.Azure.Protocol.csproj" />
     <ProjectReference Include="../Route127.Testing/Route127.Testing.csproj" />
   </ItemGroup>
 

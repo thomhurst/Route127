@@ -3,7 +3,7 @@ title: Run from source
 description: Build and run Route127.Azure from its source code.
 ---
 
-No image or package has been published yet, so the only way to run Route127.Azure is to build it. For now, clients can send single messages to queues, and receive, complete, abandon and dead-letter them.
+No image or package has been published yet, so the only way to run Route127.Azure is to build it. For now, clients can send messages to queues, one at a time or in a batch, and peek, receive, complete, abandon and dead-letter them, and renew their locks.
 
 ## Docker image
 

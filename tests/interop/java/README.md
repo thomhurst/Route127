@@ -41,7 +41,7 @@ Skipped tests do not count as run. The minimum is 256, which is every case that 
 
 ## Smoke test
 
-[`smoke`](smoke) is a small program of our own, apart from the suite. It sends, receives, completes, abandons and dead-letters messages with the published Java SDK, and checks what arrives. CI runs it against each image:
+[`smoke`](smoke) is a small program of our own, apart from the suite. It sends, peeks, receives, completes, abandons and dead-letters messages, and renews a lock, with the published Java SDK, and checks what arrives. CI runs it against each image:
 
 ```bash
 tests/interop/java/smoke/run.sh route127-azure:local

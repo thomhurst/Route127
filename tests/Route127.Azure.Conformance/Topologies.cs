@@ -9,11 +9,11 @@ namespace Route127.Azure.Conformance;
 /// </summary>
 public static class Topologies
 {
-    /// <summary>One queue with the default options.</summary>
+    /// <summary>One queue with the default options. Most tests use it, so it has more copies.</summary>
     public static Topology Queue { get; } = new()
     {
+        Copies = 100,
         Queues = [new("queue")],
-        Copies = 64,
     };
 
     /// <summary>One queue for a test that must wait for a lock to expire.</summary>

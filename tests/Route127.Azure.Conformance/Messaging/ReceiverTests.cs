@@ -10,7 +10,6 @@ using Route127.Azure.Conformance.Harness;
 
 namespace Route127.Azure.Conformance.Messaging;
 
-// The originals look at the queue with a peek. These receive instead, until https://github.com/thomhurst/Route127/issues/18.
 [ClassDataSource<Route127Session>(Shared = SharedType.PerTestSession)]
 public sealed class ReceiverTests(Route127Session broker)
 {
@@ -18,7 +17,7 @@ public sealed class ReceiverTests(Route127Session broker)
     [Test]
     public async Task ReceiveMessagesInPeekLockMode(CancellationToken ct)
     {
-        await using var scope = await broker.CreateAsync(Topologies.MinimalLockQueue, ct);
+        await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
         await using var client = broker.CreateClient();
         var sent = await client.CreateSender(scope["queue"]).SendManyAsync(10, ct);
         await using var receiver = client.CreateReceiver(scope["queue"]);
@@ -28,10 +27,8 @@ public sealed class ReceiverTests(Route127Session broker)
         await MessagingExtensions.AssertSameAsync(received, sent);
         await Assert.That(received.All(message => message.DeliveryCount == 1)).IsTrue();
 
-        // Nothing was completed, so all messages come again when their locks have expired.
-        var again = await receiver.ReceiveManyAsync(10, ct);
-        await Assert.That(again.Select(message => message.MessageId)).IsEquivalentTo(sent.Select(message => message.MessageId));
-        await Assert.That(again.All(message => message.DeliveryCount == 2)).IsTrue();
+        // Nothing was completed, so all messages are still there.
+        await MessagingExtensions.AssertSameAsync(await receiver.PeekMessagesAsync(10, fromSequenceNumber: 1, ct), sent);
     }
 
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L969-L1004
@@ -46,7 +43,7 @@ public sealed class ReceiverTests(Route127Session broker)
 
         await MessagingExtensions.AssertSameAsync(await receiver.ReceiveManyAsync(10, ct), sent);
 
-        await Assert.That(await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(1), ct)).IsNull();
+        await Assert.That(await receiver.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
     }
 
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L330-L365

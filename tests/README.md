@@ -70,7 +70,7 @@ public static Topology ForwardingQueue { get; } = new()
 ```
 
 - Entities refer to each other by local name.
-- The server reads `Config.json` only when it starts, so the shared container starts with a pool of 32 copies of each topology. Each call to `CreateAsync` uses one, including each case of a data-driven test, and none is used twice. If a run needs more, set `Copies`.
+- The server reads `Config.json` only when it starts, so the shared container starts with a pool of copies of each topology, 32 by default. Each call to `CreateAsync` uses one, including each case of a data-driven test, and none is used twice. If a run needs more, set `Copies`.
 - Options that you leave out have the defaults of the management API. Those of `Config.json` differ: for example, `MaxDeliveryCount` is 10 here and 3 there.
 - `Config.json` cannot express some options, such as `AutoDeleteOnIdle` and `Status`. Using one throws an exception, and the test has to wait for [#36](https://github.com/thomhurst/Route127/issues/36).
 

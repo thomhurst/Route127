@@ -83,7 +83,7 @@ One lock per entity was chosen over a mailbox or channel per entity because it w
 
 `ServiceBusLinkResolver` asks its nodes in order, and `EntityLinkResolver` is the last one because it answers every address. A feature with an address or a filter of its own puts an `ILinkNode` before it.
 
-- **Unsupported features.** `UnsupportedNode` refuses `$management` and the transaction coordinator, and the links refuse transactions and deferral. Each gives `amqp:not-implemented`. The issue that adds the feature removes the refusal.
+- **Unsupported features.** `UnsupportedNode` refuses the transaction coordinator, and the links refuse transactions and deferral. Each gives `amqp:not-implemented`. The issue that adds the feature removes the refusal.
 - **Credit.** `OutgoingEntityLink` passes the credit of each flow to its consumer. A delivery between the flow and that call uses credit of the link that the consumer then still counts, so the link can refuse the next delivery. The engine does not call `OnWritable` for a lack of credit, so the next flow also wakes a consumer that was refused.
 - **End of a link.** It closes the consumer and settles nothing. The locks of its messages end in their own time.
 - **End of a connection.** The host calls `ServiceBusLinkResolver.OnConnectionEnded`, which frees what nodes keep for the connection, such as its tokens.
@@ -132,7 +132,7 @@ Only links to the same node count. When several links match a rule, the most rec
 
 `RequestResponseNode` in `Route127.Azure.Protocol` does this for every node that answers requests. It also decodes requests, keeps responses until the link has credit, and cancels slow operations when the response link ends. A new node implements `IRequestHandler` and registers an `ILinkNode` with `ServiceBusLinkResolver`.
 
-`ManagementRequestHandler` is the handler for `$management`. Each operation is a class that implements `IManagementOperation`, with one line in `ManagementOperations`. An operation gets the bytes of the request in a `ref struct`, so the compiler stops it from keeping them after it returns. It answers with a `BrokerError` or a writer for the body, and the handler writes the status and the error conditions. The session operations ask an `ISessionLinkFinder` for the lock of the link that a request names, so that a receiver without its session cannot change the session of the next one.
+`ManagementNode` accepts the links to `<entity>/$management` for every kind of entity, and `ManagementRequestHandler` answers their requests. Each operation is a class that implements `IManagementOperation`, with one line in `ManagementOperations`. An operation gets the bytes of the request in a `ref struct`, so the compiler stops it from keeping them after it returns. It answers with a `BrokerError` or a writer for the body, and the handler writes the status and the error conditions. The session operations ask an `ISessionLinkFinder` for the lock of the link that a request names, so that a receiver without its session cannot change the session of the next one.
 
 ## Errors
 

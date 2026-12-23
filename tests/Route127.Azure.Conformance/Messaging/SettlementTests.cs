@@ -12,18 +12,14 @@ using Route127.Azure.Conformance.Harness;
 
 namespace Route127.Azure.Conformance.Messaging;
 
-// The originals look at the queue with a peek. These receive instead, until https://github.com/thomhurst/Route127/issues/18.
 [ClassDataSource<Route127Session>(Shared = SharedType.PerTestSession)]
 public sealed class SettlementTests(Route127Session broker)
 {
-    // Longer than the lock of the queue, so that a message that was not completed would come again.
-    private static readonly TimeSpan AfterLock = TimeSpan.FromSeconds(7);
-
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L477-L510
     [Test]
     public async Task CompleteMessages(CancellationToken ct)
     {
-        await using var scope = await broker.CreateAsync(Topologies.MinimalLockQueue, ct);
+        await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
         await using var client = broker.CreateClient();
         var sent = await client.CreateSender(scope["queue"]).SendManyAsync(10, ct);
         await using var receiver = client.CreateReceiver(scope["queue"]);
@@ -35,7 +31,7 @@ public sealed class SettlementTests(Route127Session broker)
             await receiver.CompleteMessageAsync(message, ct);
         }
 
-        await Assert.That(await receiver.ReceiveMessageAsync(AfterLock, ct)).IsNull();
+        await Assert.That(await receiver.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
     }
 
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L586-L635
@@ -54,6 +50,8 @@ public sealed class SettlementTests(Route127Session broker)
             await receiver.AbandonMessageAsync(message, new Dictionary<string, object> { ["changed"] = 5 }, ct);
         }
 
+        await MessagingExtensions.AssertSameAsync(await receiver.PeekMessagesAsync(10, fromSequenceNumber: 1, ct), sent);
+
         // The default lock is one minute, so only the abandon can bring the messages back in the time of this test.
         var again = await receiver.ReceiveManyAsync(10, ct);
         await MessagingExtensions.AssertSameAsync(again, sent);
@@ -65,7 +63,7 @@ public sealed class SettlementTests(Route127Session broker)
     [Test]
     public async Task DeadLetterMessages(CancellationToken ct)
     {
-        await using var scope = await broker.CreateAsync(Topologies.MinimalLockQueue, ct);
+        await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
         await using var client = broker.CreateClient();
         var sent = await client.CreateSender(scope["queue"]).SendManyAsync(10, ct);
         await using var receiver = client.CreateReceiver(scope["queue"], new ServiceBusReceiverOptions { PrefetchCount = 10 });
@@ -79,6 +77,7 @@ public sealed class SettlementTests(Route127Session broker)
             await receiver.DeadLetterMessageAsync(message, cancellationToken: ct);
         }
 
+        await Assert.That(await receiver.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
         var deadLettered = await deadLetterReceiver.ReceiveManyAsync(10, ct);
         await MessagingExtensions.AssertSameAsync(deadLettered, sent);
         foreach (var message in deadLettered)
@@ -86,8 +85,7 @@ public sealed class SettlementTests(Route127Session broker)
             await deadLetterReceiver.CompleteMessageAsync(message, ct);
         }
 
-        var left = await Task.WhenAll(receiver.ReceiveMessageAsync(AfterLock, ct), deadLetterReceiver.ReceiveMessageAsync(AfterLock, ct));
-        await Assert.That(left.All(message => message is null)).IsTrue();
+        await Assert.That(await deadLetterReceiver.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
     }
 
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L695-L779
