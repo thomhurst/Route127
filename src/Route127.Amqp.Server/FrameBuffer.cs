@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using Route127.Buffers;
 
 namespace Route127.Amqp.Server;
 
@@ -89,7 +90,8 @@ internal sealed class FrameBuffer : IBufferWriter<byte>
             return;
         }
 
-        var larger = ArrayPool<byte>.Shared.Rent(Math.Max(MinSize, Math.Max(required, (int)Math.Min(2L * _array.Length, Array.MaxLength))));
+        // A message of several frames is collected here, so this can be as large as a message.
+        var larger = ContentAllocator.Rent(Math.Max(MinSize, Math.Max(required, (int)Math.Min(2L * _array.Length, Array.MaxLength))));
         _array.AsSpan(0, Length).CopyTo(larger);
         if (_array.Length > 0)
         {

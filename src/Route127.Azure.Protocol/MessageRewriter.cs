@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Runtime.CompilerServices;
 using Route127.Amqp;
 using Route127.Azure.Broker;
+using Route127.Buffers;
 
 namespace Route127.Azure.Protocol;
 

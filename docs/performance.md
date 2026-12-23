@@ -110,7 +110,7 @@ The hosted machines do not all have the same processor, and a budget comes from 
 - **Latency rises early.** At 30% of the peak, the raw client has a p99 of 4 to 5 ms. At 60%, the .NET SDK client has a p99 of about 1 second, and at 90% a queue builds up with both clients. The server and the client together use about 3.5 of the 4 CPUs in these runs, so this can be the machine and not the server.
 - **More CPUs give little more throughput on one queue.** Peek-lock and complete reaches 136,000 messages/s on amd64 with 1 CPU for the server, and 173,000 with 4. On arm64 it is 80,000 and 85,000. The shared machine has a part in this too, because the client needs about 2 CPUs. But [with CPUs of its own](#cpus-for-the-server-alone), each message also costs the server over 50% more CPU time with 2 CPUs than with 1. [#325](https://github.com/thomhurst/Route127/issues/325)
 - **The sockets use much of the CPU time.** See [the profiles](#where-the-cpu-time-goes).
-- **The server can run out of memory** when clients keep a full budget busy. It is rare since the server [limits the number of heaps](#the-number-of-heaps), and more likely with a larger budget than [the default](#the-default-memory-budget).
+- **The server can run out of memory** when clients keep a full budget busy. It is more likely with a larger budget than [the default](#the-default-memory-budget). In runs on a laptop, [a limit for the number of heaps](#the-number-of-heaps) made it rare. Runs on GitHub have not confirmed that yet.
 - **Expiry costs memory.** A message in a queue with a time-to-live needs about 70 bytes more. [#304](https://github.com/thomhurst/Route127/issues/304)
 
 ## Many clients on one queue
@@ -525,7 +525,7 @@ The image keeps the setting on both architectures, because it costs nothing on a
 
 ## The number of heaps
 
-**Decision:** the collector uses at most two heaps (`System.GC.MaxHeapCount`), and the server tries again when it has no memory for the content of a message. `DOTNET_GCMaxHeapCount`, a hexadecimal number, sets another limit, and 0 removes it.
+**Provisional decision:** the collector uses at most two heaps (`System.GC.MaxHeapCount`), and the server tries again when it has no memory for the content of a message, or for the buffer that collects a message of several frames. The failures below are from a laptop, and the speed and the idle memory are still to be measured on GitHub. `DOTNET_GCMaxHeapCount`, a hexadecimal number, sets another limit, and 0 removes it.
 
 Without the limit, the Server collector can use a heap for each CPU. The server then ran out of memory while the messages needed only 60% of the heap limit, because of how .NET 11 handles that limit:
 
@@ -548,14 +548,13 @@ Failed runs of 20 seconds with batches of 1 KB messages and a budget of 60%, on 
 - **Three or four heaps** still failed with 4 CPUs.
 - **Other settings** did not help: a lower `GCHighMemPercent` and a lower `GCGen0MaxBudget` both had failures.
 - `GCHeapCount` also limits the heaps, but turns adaptation off.
-
-- **Speed:** not decided yet. On the laptop, the same setting varied by more than the settings differed, with 4 and with 10 CPUs.
+- **Speed:** not known yet. On the laptop, the same setting varied by more than the settings differed, with 4 and with 10 CPUs. Two heaps could be slower with 4 CPUs.
 
 ## The default memory budget
 
 **Decision:** clients can use 40% of the memory that .NET gives the server, which is 75% of the limit of the container. That is 76 MB in a container of 256 MB, and 153 MB in one of 512 MB. `ROUTE127_MEMORY_BUDGET_MB` sets another value.
 
-The measurements below are from before the server [limited the number of heaps](#the-number-of-heaps). Without that limit, more than half of the runs with 60% in a container of 256 MB failed.
+The measurements below are from before the server [limited the number of heaps](#the-number-of-heaps), and have not been repeated with that limit yet. Without that limit, more than half of the runs with 60% in a container of 256 MB failed.
 
 [A tool](https://github.com/thomhurst/Route127/blob/main/bench/README.md#full-memory-budget) kept the budget full for a minute, while 8 clients sent without a pause and others received. A run fails when a client gets another error than a refusal. In all failed runs but two, the server reported an `OutOfMemoryException` and closed a connection, or refused a link. In the other two, one with 50% and one with 60%, the server process ended, which loses all messages.
 

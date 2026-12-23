@@ -238,7 +238,8 @@ wait_healthy
   || fail "a container with 512 MB has another memory budget"
 pass "a container with 512 MB has a memory budget of 153 MB"
 
-# The collector has a thread for each heap. With more heaps, the server runs out of memory while much of it is free (#320).
+# With more heaps, the server runs out of memory while much of it is free (#320). The Server collector has a thread for each
+# heap, which .NET 11 names ".NET Server GC". If a later version finds 0 heaps here, look for another name first.
 start -m 512m --cpus 4
 wait_healthy
 heaps=$(docker top "$container" -T -o pid,comm | grep -c '\.NET Server GC' || true)
