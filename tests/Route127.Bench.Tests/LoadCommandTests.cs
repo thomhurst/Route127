@@ -66,7 +66,33 @@ public class LoadCommandTests
         await Assert.That(() => ResultComparer.Compare([sdk], [raw])).Throws<InvalidDataException>().WithMessageContaining("no runs in common");
     }
 
-    private static BenchResult ResultWith(string client) => new()
+    [Test]
+    [Arguments(0.7, 1)]
+    [Arguments(1.0, 0)]
+    public async Task Compare_fails_when_the_candidate_is_slower_than_the_limit(double factor, int expected)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string[] sides = [Path.Combine(directory.FullName, "base"), Path.Combine(directory.FullName, "candidate")];
+            for (var round = 0; round < 5; round++)
+            {
+                ResultWith("raw", 100 + round).Write(Path.Combine(sides[0], $"{round}.json"));
+                ResultWith("raw", (100 + round) * factor).Write(Path.Combine(sides[1], $"{round}.json"));
+            }
+
+            await Assert.That(await Load.Program.Main(["compare", .. sides, "--fail-above", "10"])).IsEqualTo(expected);
+
+            // Without a limit the command only reports.
+            await Assert.That(await Load.Program.Main(["compare", .. sides])).IsEqualTo(0);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static BenchResult ResultWith(string client, double throughput = 1) => new()
     {
         SchemaVersion = BenchResult.CurrentSchemaVersion,
         Tool = "load",
@@ -76,7 +102,7 @@ public class LoadCommandTests
         Failure = null,
         Environment = new EnvironmentFacts(),
         Parameters = new(StringComparer.Ordinal) { ["client"] = client },
-        Metrics = [new Metric("throughput", "messages/s", 1, Better.Higher)],
+        Metrics = [new Metric("throughput", "messages/s", throughput, Better.Higher)],
     };
 
     private static Task<int> RunAsync(params string[] arguments) => Load.Program.Main(["throughput", .. arguments]);

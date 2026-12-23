@@ -92,6 +92,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 
 - The conformance tests need Docker, so they are not in `Route127.slnx`. [tests/README.md](tests/README.md) explains how to write one, and what a feature needs to be done.
 - The benchmark and measurement tools are in `bench/`. [bench/README.md](bench/README.md) has a command for each.
+- Add the label `performance` to a pull request that can change the speed of the server, before you mark it ready. CI then compares it with its base, as [bench/README.md](bench/README.md#pull-requests) explains.
 - Native AOT cannot cross-compile between operating systems. Replace `linux-x64` with the identifier of your own system, for example `osx-arm64`.
 - Warnings are errors, including trimming and AOT warnings.
 - Package versions live only in `Directory.Packages.props`.

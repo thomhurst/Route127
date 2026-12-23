@@ -193,7 +193,17 @@ dotnet run --project bench/Load -c Release -- compare results/base results/candi
 
 This works for the results of all tools. It prints the medians, the change and a confidence interval of at least 95%, and says "no clear difference" when the interval includes zero. It needs at least 4 runs of each version. Run the two versions in turns, not one after the other, so that a change in the machine's load affects both.
 
+`--fail-above 10` also ends with exit code 1 when a throughput, or a latency up to p99, is clearly more than 10% worse. Clearly means that the whole interval is beyond the limit, so a noisy result passes. A run that exists on one side only, or too few runs, fails.
+
 Only runs with the same tool, scenario, server mode and parameters are compared. A difference in the environment, or another image name, gives a warning.
+
+To measure and compare two images in one step, give an output directory that has no results yet:
+
+```shell
+bench/compare.sh route127-azure:base route127-azure:candidate results/comparison
+```
+
+It runs three throughput presets and one latency preset with the raw client, in 5 rounds, and applies the limit of 10%. This takes about 12 minutes. `ROUNDS`, `DURATION` and `LIMIT` change it.
 
 ## Garbage collector settings
 
@@ -213,7 +223,26 @@ bench/collector.sh summary results/collector-load
 
 ## In CI
 
-The [Benchmarks workflow](../.github/workflows/bench.yml) runs the tools on amd64 and arm64 and uploads the JSON files. Start it by hand:
+### Pull requests
+
+Add the label `performance` to a pull request that can change the speed of the server. The [Performance workflow](../.github/workflows/performance.yml) then builds the base and the change on one amd64 runner, and runs `bench/compare.sh`. The run fails when the change is clearly more than 10% slower, and `CI Passed` fails with it. The summary of the run has the table, and the artifact `performance` has the JSON files.
+
+- Drafts are not measured. Add the label before you mark the pull request ready, so that auto-merge waits for the result.
+- Absolute numbers are never checked, because hosted runners are shared.
+- To accept a slower change, explain why in the pull request, remove the label and push again. A failed run counts until the next push.
+
+### Every night
+
+The [Benchmarks workflow](../.github/workflows/bench.yml) runs all tools on amd64 and arm64, and uploads the JSON files as `bench-<runner>`. GitHub keeps them for 90 days. No number fails the run. It fails only when a tool or the server does not work, for example when a message is lost.
+
+To see a trend, download several nights before and after a date into two directories, and [compare](#comparing) them. Look at the warnings about the environment first, because the nights can run on different machines:
+
+```shell
+gh run list --workflow bench.yml --event schedule
+gh run download <run id> --name bench-ubuntu-24.04 --dir results/before/<run id>
+```
+
+You can also start it by hand:
 
 ```shell
 gh workflow run bench.yml -f presets='send-single peek-lock-complete' -f clients='sdk raw'

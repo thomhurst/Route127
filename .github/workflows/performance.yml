@@ -1,0 +1,63 @@
+name: Performance
+
+# Compares the speed of a pull request that has the label `performance` with its base. bench/README.md explains the check.
+# It uses no secrets, so it also works for pull requests from forks.
+on:
+  pull_request:
+    # Drafts skip every job. Marking a PR ready runs them, and converting it back to a draft cancels the run.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  # One group for each pull request, so a new push replaces the run in progress. Adding another label starts a run that
+  # skips its job. That run has a group of its own, because it must not cancel a comparison.
+  group: performance-${{ github.event.action == 'labeled' && github.event.label.name != 'performance' && github.run_id || github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  compare:
+    if: >-
+      github.event.pull_request.draft == false
+      && contains(github.event.pull_request.labels.*.name, 'performance')
+      && (github.event.action != 'labeled' || github.event.label.name == 'performance')
+    runs-on: ubuntu-24.04
+    # `CI Passed` waits 30 minutes for this workflow after its own jobs.
+    timeout-minutes: 35
+    steps:
+      # The checkout is the merge of the pull request into its base, so its first parent is the base without the change.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Build the image of the base
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^1
+          "$RUNNER_TEMP/base/docker/build.sh" route127-azure:base
+
+      - name: Build the image of the change
+        run: docker/build.sh route127-azure:candidate
+
+      # The tools of the change measure both images, so a change to the tools does not look like a change to the server.
+      - name: Compare
+        run: |
+          set -o pipefail
+          bench/compare.sh route127-azure:base route127-azure:candidate results | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: performance
+          path: results/**/*.json
+          if-no-files-found: ignore
