@@ -88,6 +88,12 @@ public static class Topologies
         ],
     };
 
+    /// <summary>One topic with two subscriptions that require sessions.</summary>
+    public static Topology SessionTopic { get; } = new()
+    {
+        Topics = [new("topic") { Subscriptions = [new("first") { RequiresSession = true }, new("second") { RequiresSession = true }] }],
+    };
+
     /// <summary>One queue that requires sessions, for a test that must see the lock of a session expire.</summary>
     public static Topology MinimalLockSessionQueue { get; } = new()
     {
