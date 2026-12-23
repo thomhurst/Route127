@@ -82,16 +82,17 @@ internal static class Program
                 result.AddError("Give exactly one of --image, --target and --in-process.");
             }
 
+            if (result.GetValue(held) > 0 && result.GetValue(image) is null)
+            {
+                // Nothing removes the held messages, so a second run against the same server would hold more than it reports.
+                result.AddError("--held needs --image, which starts a new server for each run.");
+            }
+
             if (result.GetValue(inProcess))
             {
                 if (result.GetValue(client) == ClientTypes.Sdk)
                 {
                     result.AddError("--in-process works only with the raw client, because the SDK needs a socket.");
-                }
-
-                if (result.GetValue(held) > 0)
-                {
-                    result.AddError($"--held needs the queue {LoadOptions.HeldEntity}, which --in-process does not create.");
                 }
 
                 foreach (var name in server.FindGiven(result))

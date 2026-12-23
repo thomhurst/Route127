@@ -20,6 +20,13 @@ settings=(
 )
 
 if [ -n "${SETTINGS:-}" ]; then
+  names=" ${settings[*]%% *} "
+  for name in $SETTINGS; do
+    case "$names" in
+      *" $name "*) ;;
+      *) echo "Unknown setting: $name. The settings are:$names" >&2; exit 2 ;;
+    esac
+  done
   selected=()
   for setting in "${settings[@]}"; do
     case " $SETTINGS " in *" ${setting%% *} "*) selected+=("$setting") ;; esac

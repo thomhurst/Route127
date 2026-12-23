@@ -72,6 +72,7 @@ internal sealed class LoadRun
         using var stopSending = CancellationTokenSource.CreateLinkedTokenSource(abort.Token);
         using var stopReceiving = CancellationTokenSource.CreateLinkedTokenSource(abort.Token);
         var connections = new List<ILoadConnection>();
+        var entity = _options.Entity;
         try
         {
             for (var client = 0; client < _options.Clients; client++)
@@ -79,12 +80,15 @@ internal sealed class LoadRun
                 connections.Add(await _target.ConnectAsync(cancellationToken));
             }
 
+            Task Guard(Task task) => AbortOnErrorAsync(task, abort);
+
             if (_options.Held > 0)
             {
-                await HoldMessagesAsync(cancellationToken);
+                entity = LoadOptions.HeldEntity;
+                await Guard(HoldMessagesAsync(abort.Token));
+                abort.Token.ThrowIfCancellationRequested();
+                entity = _options.Entity;
             }
-
-            Task Guard(Task task) => AbortOnErrorAsync(task, abort);
 
             var receivers = StartReceivers(connections, stopReceiving.Token).Select(Guard).ToArray();
             var measurement = await MeasureAsync(connections, stopSending, Guard, abort.Token);
@@ -99,7 +103,7 @@ internal sealed class LoadRun
         {
             return _tracker.Received == 0 && _target.IsUnsupported(_error)
                 ? throw new UnsupportedTargetException(
-                    $"The target cannot run the preset {_preset.Name} on {_options.Entity}. Its first operation failed: {_error.Message}", _error)
+                    $"The target cannot run the preset {_preset.Name} on {entity}. Its first operation failed: {_error.Message}", _error)
                 : new LoadOutcome($"An operation failed: {_error.GetType().Name}: {_error.Message}", [], null);
         }
         finally

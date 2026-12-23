@@ -9,13 +9,13 @@ How the performance settings of the Docker image were chosen, with the measureme
 Native AOT fixes the collector when it links, so this cannot be changed when the container starts. The settings were compared in this order: the memory budget, then p99 latency, then throughput.
 
 1. **Memory budget:** no collector setting is ruled out. The budgets are still provisional ([#25](https://github.com/thomhurst/Route127/issues/25)). Every setting is within 35 MB when idle and 170 MB when holding 100,000 messages. None is within 60 MB after the drain, which needs [#24](https://github.com/thomhurst/Route127/issues/24).
-2. **p99 latency:** no setting is reliably better. In the first run, non-concurrent collection with the Server collector had a 7% lower p99 on amd64 with 4 CPUs. A second run with 12 rounds did not confirm it: the change was 0% on amd64 and +3% on arm64, with no clear difference. With a backlog and 1 CPU, the results of the Workstation collector without concurrent collection pointed in opposite directions: 10% better on arm64, and 17% worse on amd64.
+2. **p99 latency:** no setting is reliably better. In the first run, non-concurrent collection with the Server collector had a 7% lower p99 on amd64 with 4 CPUs. [A second run with 12 rounds](#12-rounds-of-the-two-adaptive-settings) did not confirm it: the change was 0% on amd64 and +3% on arm64, with no clear difference. With a backlog and 1 CPU, the results of the Workstation collector without concurrent collection pointed in opposite directions: 10% better on arm64, and 17% worse on amd64.
 3. **Throughput:** no clear difference.
 
 That leaves a tie, and two other results decide it:
 
 - **Memory under load, with 4 CPUs:** the default peaks at 36 to 37 MB, and so does its non-concurrent version. Both Workstation settings need 64 MB, and the Server collector without adaptation needs 77 to 96 MB.
-- **Pauses with a backlog:** with 1 CPU on amd64, both non-concurrent settings had runs with a p99.9 of 18 ms or more. The highest p99.9 of the default was 3.4 ms. This did not happen on arm64 or with 4 CPUs. On arm64 with 1 CPU, their p99.9 was 13% to 15% lower than that of the default. The long pauses on amd64 weigh more here, because they are several times the normal p99.9.
+- **Pauses with a backlog:** with 1 CPU on amd64, both non-concurrent settings had runs with [a p99.9 of 18 ms or more](#p999-with-a-backlog). The highest p99.9 of the default was 3.4 ms. This did not happen on arm64 or with 4 CPUs. On arm64 with 1 CPU, their p99.9 was 13% to 15% lower than that of the default. The long pauses on amd64 weigh more here, because they are several times the normal p99.9.
 
 With 1 CPU, .NET uses the Workstation collector even when the Server collector is linked, so the three Server settings differ only in concurrent collection.
 
@@ -108,5 +108,39 @@ With 4 CPUs, the client was the limit: the server used about 1.5 of its 4 CPUs. 
 | 4 | Workstation, concurrent | 20.9 (19.0 to 21.7) | 141 (141 to 143) | 142 (142 to 144) | 11.5 |
 | 4 | Workstation, non-concurrent | 19.0 (19.0 to 20.9) | 141 (141 to 143) | 142 (142 to 144) | 11.5 |
 | 4 | Default, without `arena_max` | 54.1 (52.1 to 54.2) | 181 (179 to 181) | 182 (180 to 182) | 11.8 |
+
+### p99.9 with a backlog
+
+The same runs as the p99 with a backlog: 6 rounds, in milliseconds.
+
+| CPUs | Setting | amd64 | arm64 |
+|---:|---|---:|---:|
+| 1 | Server, adaptive (default) | 2.8 (2.7 to 3.4) | 4.0 (3.6 to 4.3) |
+| 1 | Server, adaptive, non-concurrent | 9.6 (2.5 to 21.6) | 3.5 (3.0 to 3.7) |
+| 1 | Server, adaptation off | 2.8 (2.3 to 3.3) | 3.8 (3.4 to 4.0) |
+| 1 | Workstation, concurrent | 2.7 (2.4 to 3.6) | 3.8 (3.7 to 4.1) |
+| 1 | Workstation, non-concurrent | 15.0 (2.3 to 18.0) | 3.5 (3.1 to 3.6) |
+| 1 | Default, without `arena_max` | 3.0 (2.5 to 4.8) | 4.1 (3.7 to 4.3) |
+| 4 | Server, adaptive (default) | 3.8 (3.3 to 5.4) | 4.1 (3.9 to 4.2) |
+| 4 | Server, adaptive, non-concurrent | 3.6 (3.4 to 4.2) | 4.1 (4.0 to 4.3) |
+| 4 | Server, adaptation off | 3.9 (3.5 to 4.6) | 4.1 (3.9 to 4.3) |
+| 4 | Workstation, concurrent | 3.7 (3.4 to 4.1) | 3.9 (3.7 to 4.1) |
+| 4 | Workstation, non-concurrent | 3.4 (3.2 to 4.2) | 4.0 (3.6 to 4.1) |
+| 4 | Default, without `arena_max` | 3.7 (3.5 to 4.2) | 3.9 (3.8 to 4.3) |
+
+### 12 rounds of the two adaptive settings
+
+The repeat of the load runs, without a backlog. The changes given above come from the `compare` command. It uses the median of all ratios between single runs, so they can differ from the ratio of two medians here.
+
+| Architecture | CPUs | Setting | Thousand messages/s | p99, ms | p99.9, ms |
+|---|---:|---|---:|---:|---:|
+| amd64 | 1 | Server, adaptive (default) | 92 (89 to 94) | 1.41 (1.18 to 1.64) | 3.2 (2.6 to 4.8) |
+| amd64 | 1 | Server, adaptive, non-concurrent | 92 (89 to 93) | 1.29 (1.18 to 1.68) | 2.9 (2.4 to 4.5) |
+| amd64 | 4 | Server, adaptive (default) | 73 (72 to 74) | 2.11 (2.00 to 2.37) | 3.6 (3.2 to 4.6) |
+| amd64 | 4 | Server, adaptive, non-concurrent | 72 (71 to 74) | 2.10 (1.93 to 2.30) | 3.5 (3.0 to 5.2) |
+| arm64 | 1 | Server, adaptive (default) | 98 (95 to 102) | 0.33 (0.28 to 0.73) | 2.3 (1.6 to 2.7) |
+| arm64 | 1 | Server, adaptive, non-concurrent | 98 (95 to 101) | 0.32 (0.28 to 0.48) | 2.3 (1.5 to 2.8) |
+| arm64 | 4 | Server, adaptive (default) | 98 (96 to 100) | 2.31 (2.20 to 2.55) | 3.6 (3.5 to 4.0) |
+| arm64 | 4 | Server, adaptive, non-concurrent | 99 (96 to 100) | 2.40 (1.93 to 2.60) | 3.7 (3.2 to 4.0) |
 
 The raw results are in the artifacts of the workflow runs, until GitHub deletes them: [all settings](https://github.com/thomhurst/Route127/actions/runs/51211839409), [with a backlog](https://github.com/thomhurst/Route127/actions/runs/51220411414), and [12 rounds of the two adaptive settings](https://github.com/thomhurst/Route127/actions/runs/51220415475).

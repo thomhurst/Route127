@@ -73,6 +73,20 @@ public class RawClientTests
     }
 
     [Test]
+    public async Task A_connection_refuses_a_second_queue_through_the_task()
+    {
+        await using var connection = await new InProcessTarget(Queue).ConnectAsync(CancellationToken.None);
+        LoadMessage[] message = [new(new byte[1], null)];
+        await connection.SendAsync(Queue, message, CancellationToken.None);
+
+        // An exception from the call itself, instead of from the task, would end the test here.
+        var refused = connection.SendAsync("another-queue", message, CancellationToken.None);
+
+        await Assert.That(() => refused).Throws<NotSupportedException>().WithMessageContaining(Queue);
+        await connection.SendAsync(Queue, message, CancellationToken.None);
+    }
+
+    [Test]
     public async Task A_message_that_another_receiver_takes_is_reported_as_lost()
     {
         var target = new InProcessTarget(Queue);

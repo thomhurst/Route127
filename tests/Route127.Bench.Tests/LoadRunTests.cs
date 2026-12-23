@@ -49,6 +49,26 @@ public class LoadRunTests
     }
 
     [Test]
+    public async Task A_target_without_the_queue_for_held_messages_is_unsupported()
+    {
+        var target = new InMemoryTarget { BeforeHeldSend = () => throw new NotSupportedException("no such queue") };
+
+        await Assert.That(() => RunAsync(target, CreateOptions("peek-lock-complete") with { Messages = 1, Held = 200 }))
+            .Throws<UnsupportedTargetException>()
+            .WithMessageContaining("on bench-held-queue").And.WithMessageContaining("no such queue");
+    }
+
+    [Test]
+    public async Task Another_error_while_sending_the_held_messages_fails_the_run()
+    {
+        var target = new InMemoryTarget { BeforeHeldSend = () => throw new IOException("connection reset") };
+
+        var outcome = await RunAsync(target, CreateOptions("peek-lock-complete") with { Messages = 1, Held = 200 });
+
+        await Assert.That(outcome.Failure!).Contains("connection reset");
+    }
+
+    [Test]
     public async Task Losing_one_message_fails_the_run()
     {
         var outcome = await RunAsync(

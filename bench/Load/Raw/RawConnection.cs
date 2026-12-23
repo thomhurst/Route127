@@ -80,7 +80,7 @@ internal sealed class RawConnection : ILoadConnection
     public Task SendAsync(string entity, IReadOnlyList<LoadMessage> messages, CancellationToken cancellationToken) =>
         messages is [{ SessionId: null } message]
             ? _sender.SendAsync(entity, message.Body).WaitAsync(cancellationToken)
-            : throw new NotSupportedException("The raw client sends neither batches nor messages for sessions.");
+            : Task.FromException(new NotSupportedException("The raw client sends neither batches nor messages for sessions."));
 
     /// <summary>
     /// Receives with one link. The memory that <paramref name="onReceived"/> gets is only valid during the call. The calls

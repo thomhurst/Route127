@@ -42,6 +42,14 @@ public class LoadCommandTests
 
     [Test]
     [Arguments("--in-process")]
+    [Arguments("--target", "Endpoint=sb://localhost")]
+    public async Task Held_messages_need_a_new_server(params string[] options)
+    {
+        await Assert.That(await RunAsync(["--preset", "send-single", "--output", "unused.json", "--held", "1", .. options])).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("--in-process")]
     [Arguments("--image", "unused", "--client", "raw")]
     public async Task The_raw_client_refuses_a_preset_that_it_does_not_have(params string[] options)
     {

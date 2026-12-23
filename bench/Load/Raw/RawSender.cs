@@ -39,7 +39,8 @@ internal sealed class RawSender(FrameOutput output, RawSession session, uint han
             }
             else if (_address != address)
             {
-                throw new NotSupportedException($"This connection sends to {_address} already, and the raw client has one sending link.");
+                return Task.FromException(new NotSupportedException(
+                    $"This connection sends to {_address} already, and the raw client has one sending link."));
             }
 
             _waiting.Enqueue(send);

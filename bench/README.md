@@ -84,7 +84,7 @@ dotnet run --project bench/Load -c Release -- soak --image route127-azure:local 
 | `--clients` | 1 | Connections. The standard numbers are 1, 8 and 64 |
 | `--in-flight` | 16 | Operations in flight for each client |
 | `--duration`, `--messages` | 30 seconds | When the measurement ends |
-| `--held` | 0 | Messages that wait in `bench-held-queue` during the run, so that the server has a large heap |
+| `--held` | 0 | Messages that wait in `bench-held-queue` during the run, so that the server has a large heap. Needs `--image` |
 | `--warm-up` | 5 seconds | Time before the measurement, which is not in the results |
 | `--target` | | A connection string, instead of `--image`, for a server that is running already |
 
