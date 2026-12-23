@@ -568,7 +568,7 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
             followUp.NotifyClosed(consumer);
         }
 
-        while (held.Delivered.First is { } message)
+        while ((held.Delivered.First ?? held.Fetched.First) is { } message)
         {
             _table.EndDelivery(message);
             if (countFailures)

@@ -9,7 +9,7 @@ internal sealed class SessionFixture
     public static readonly TimeSpan LockDuration = TimeSpan.FromMinutes(1);
     public static readonly TimeSpan Wait = TimeSpan.FromSeconds(30);
 
-    public SessionFixture(int maxDeliveryCount = 10, TimeProvider? clock = null)
+    public SessionFixture(int maxDeliveryCount = 10, TimeProvider? clock = null, IMessageRewriter? rewriter = null)
     {
         Timers = new RecordingTimers(clock ?? Clock);
         ConnectionTimers = new RecordingTimers(ConnectionClock);
@@ -21,7 +21,7 @@ internal sealed class SessionFixture
         };
         Entity = new MessageEntity(
             id: 1, "queue", EntityKind.Queue, new EntitySettings(EntityDefaults.Fill(description, maxMessageSizeInKilobytes: 256)),
-            new BrokerClocks(Timers, ConnectionTimers), new FakeMessageRewriter(Properties), EntityTimes.GetTicks(Timers));
+            new BrokerClocks(Timers, ConnectionTimers), rewriter ?? new FakeMessageRewriter(Properties), EntityTimes.GetTicks(Timers));
     }
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));

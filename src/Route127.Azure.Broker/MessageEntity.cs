@@ -368,11 +368,12 @@ internal sealed class MessageEntity : IMessageEntity
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(destination.Length, sequenceNumbers.Length);
 
-        var now = GetNow();
         var error = default(BrokerError);
         bool hasMore;
         do
         {
+            // Read again for every group: finishing one takes time, in which the lock of the session can end.
+            var now = GetNow();
             var followUp = default(FollowUp);
             lock (_lock)
             {

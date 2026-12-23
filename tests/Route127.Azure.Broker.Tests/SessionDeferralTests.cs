@@ -100,6 +100,58 @@ public class SessionDeferralTests
         await Assert.That(fixture.Sessions.Count).IsEqualTo(0);
     }
 
+    [Test]
+    [Arguments(ReceiveMode.PeekLock)]
+    [Arguments(ReceiveMode.ReceiveAndDelete)]
+    public async Task Session_lock_that_ends_while_other_locks_are_handled_is_lost(ReceiveMode mode)
+    {
+        // A full group of locks ends before the timer rings. Dead-lettering their messages then takes until the last lock ends.
+        const int GroupSize = 64;
+        var clock = new SilentClock();
+        var rewriter = new CallbackRewriter();
+        var fixture = new SessionFixture(maxDeliveryCount: 1, clock, rewriter);
+        Defer(fixture, count: 1).Release();
+        for (var i = 0; i < GroupSize; i++)
+        {
+            fixture.Send($"other-{i}");
+            fixture.Receive(fixture.Accept($"other-{i}"), credit: 1);
+        }
+
+        clock.Now += SessionFixture.LockDuration / 2;
+        var held = fixture.Accept();
+        clock.Now += SessionFixture.LockDuration / 2;
+        rewriter.OnApply = () => clock.Now = held.LockedUntil;
+
+        var result = fixture.Entity.ReceiveBySequenceNumber([1], mode, "session", new OutgoingDelivery[1]);
+
+        await Assert.That(rewriter.Calls).IsEqualTo(GroupSize);
+        await Assert.That(result.Error.Code).IsEqualTo(BrokerErrorCode.SessionLockLost);
+        await Assert.That(fixture.Peek("session").Single().State).IsEqualTo(MessageState.Deferred);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Ending_a_session_lock_returns_normal_and_fetched_messages_to_their_own_state(bool release)
+    {
+        var fixture = new SessionFixture();
+        var held = Defer(fixture, count: 3);
+        fixture.SendMany(2);
+        fixture.Receive(held, credit: 2);
+        Fetch(fixture, 3, 1, 2);
+        if (release)
+        {
+            held.Release();
+        }
+        else
+        {
+            fixture.Clock.Advance(SessionFixture.LockDuration);
+        }
+
+        await Assert.That(string.Join(',', fixture.Receive(fixture.Accept(), credit: 5).Sink.Numbers())).IsEqualTo("4,5");
+        await Assert.That(string.Join(',', Fetch(fixture, 1, 2, 3).Numbers())).IsEqualTo("1,2,3");
+    }
+
     /// <summary>Sends messages to an empty queue, defers them, and returns the lock of their session.</summary>
     private static ISessionLock Defer(SessionFixture fixture, int count)
     {

@@ -11,6 +11,9 @@ internal enum SessionMessageGroup : byte
 
     /// <summary><see cref="SessionLock.Delivered"/>.</summary>
     Delivered,
+
+    /// <summary><see cref="SessionLock.Fetched"/>.</summary>
+    Fetched,
 }
 
 /// <summary>What a session knows about one of its messages. The message itself is in the <see cref="MessageStore"/>.</summary>
@@ -24,7 +27,7 @@ internal sealed class SessionMessage(long number, Session session, bool isSchedu
 
     public Session Session { get; } = session;
 
-    /// <summary>The lock token while the message is in <see cref="SessionMessageGroup.Delivered"/>.</summary>
+    /// <summary>The lock token while the message is in <see cref="SessionMessageGroup.Delivered"/> or <see cref="SessionMessageGroup.Fetched"/>.</summary>
     public Guid Token { get; set; }
 
     public SessionMessageGroup Group { get; set; }
@@ -46,7 +49,10 @@ internal sealed class SessionMessage(long number, Session session, bool isSchedu
         public static ref Links<SessionMessage> Of(SessionMessage item) => ref item._inSession;
     }
 
-    /// <summary>The links in <see cref="Session.Ready"/> or <see cref="SessionLock.Delivered"/>. A message is never in both.</summary>
+    /// <summary>
+    /// The links in <see cref="Session.Ready"/>, <see cref="SessionLock.Delivered"/> or <see cref="SessionLock.Fetched"/>. A message
+    /// is never in two of them.
+    /// </summary>
     internal readonly struct InGroup : ILinks<SessionMessage>
     {
         public static ref Links<SessionMessage> Of(SessionMessage item) => ref item._inGroup;

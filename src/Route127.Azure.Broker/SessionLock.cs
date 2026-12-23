@@ -9,6 +9,12 @@ internal sealed class SessionLock(SessionManager manager, Session session, long 
     /// <summary>The messages that were delivered under this lock and not settled, in ascending sequence number.</summary>
     public LinkedItems<SessionMessage, SessionMessage.InGroup> Delivered;
 
+    /// <summary>
+    /// The deferred messages that were received by number under this lock and not settled, in the order of the requests. They are
+    /// deferred again when the lock ends, so they need no order, and adding one never searches the session.
+    /// </summary>
+    public LinkedItems<SessionMessage, SessionMessage.InGroup> Fetched;
+
     private long _endTicks = endTicks;
 
     public string SessionId { get; } = session.Id;

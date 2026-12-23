@@ -134,7 +134,8 @@ public interface IMessageEntity
     /// locks of the messages end with the lock of the session.
     /// </param>
     /// <param name="destination">
-    /// Receives the messages in the order of <paramref name="sequenceNumbers"/>. Must be at least as long.
+    /// Receives the messages in the order of <paramref name="sequenceNumbers"/>. Must be at least as long, or the call
+    /// throws an <see cref="ArgumentOutOfRangeException"/>.
     /// </param>
     /// <returns>The number of messages written, which is the number of <paramref name="sequenceNumbers"/>.</returns>
     BrokerResult<int> ReceiveBySequenceNumber(ReadOnlySpan<long> sequenceNumbers, ReceiveMode mode, string? sessionId, Span<OutgoingDelivery> destination);
