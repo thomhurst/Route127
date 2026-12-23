@@ -56,12 +56,32 @@ Measure the budgets again before each release, and after a change that moves one
 
 ## Known weak points
 
-- **Many clients on one queue are slower than a few.** With 1 KB messages and the raw client, 64 clients send 71,000 messages/s on amd64 and 23,000 on arm64. 8 clients send 158,000 and 118,000. The .NET SDK client does not show this. The cause is not known.
 - **Latency rises early.** At 30% of the peak, p99 is 3 to 5 ms. At 60%, the .NET SDK client has a p99 of about 1 second, and at 90% a queue builds up with both clients. The server and the client together use 3 to 4 of the 4 CPUs in these runs, so this can be the machine and not the server.
 - **More CPUs give little more throughput on one queue.** Peek-lock and complete reaches 94,000 messages/s on amd64 with 1 CPU for the server, and 101,000 with 4. On arm64 it is 73,000 and 72,000. The shared machine has a part in this too, because the client needs about 2 CPUs.
 - **Idle threads use CPU time.** In a CPU profile of peek-lock and complete, 17% to 19% of the server's samples are thread pool threads that wait for work, most of them spinning. Sending on the sockets is 15% to 19%, and receiving is 14% to 16%.
 
 [#41](https://github.com/thomhurst/Route127/issues/41) works on the largest costs.
+
+## Many clients on one queue
+
+64 clients on one queue are faster than 8. Until [#245](https://github.com/thomhurst/Route127/issues/245) the measurements showed the opposite, because the load tool was the limit and not the server. For each measured message, the tool read the count of a `ConcurrentDictionary`, which takes all the locks of the dictionary. It has more locks the more messages are under way, so 64 clients suffered most. The tool now keeps a counter of its own.
+
+The old and the new tool measured the same server image in turns, on one machine for each row, in [one workflow run](https://github.com/thomhurst/Route127/actions/runs/51291803241). Messages are 1 KB, and the values are the median of 5 rounds in thousand messages/s, with the lowest and highest round in brackets:
+
+| Machine | Client | Operation | 8 clients, old tool | 8 clients | 64 clients, old tool | 64 clients | 64 clients on 64 queues |
+|---|---|---|---:|---:|---:|---:|---:|
+| amd64 | Raw | Send | 185.8 (181.3 to 209.5) | 202.3 (195.7 to 226.0) | 71.3 (67.9 to 73.9) | 239.4 (233.1 to 259.8) | 249.8 (246.0 to 277.6) |
+| amd64 | Raw | Receive and delete | 108.3 (107.7 to 108.5) | 112.5 (111.7 to 113.9) | 50.5 (49.1 to 56.0) | 126.8 (123.8 to 127.2) | 130.8 (130.4 to 132.3) |
+| amd64 | Raw | Peek-lock and complete | 97.0 (94.6 to 99.6) | 109.9 (107.5 to 115.7) | 90.3 (89.1 to 92.2) | 127.7 (123.9 to 130.4) | 134.6 (132.6 to 137.6) |
+| amd64 | .NET SDK | Peek-lock and complete | 34.6 (32.1 to 36.4) | 36.4 (29.3 to 36.8) | 30.7 (28.1 to 31.1) | 36.9 (34.0 to 38.4) | 35.9 (30.2 to 38.2) |
+| arm64 | Raw | Send | 185.8 (183.7 to 189.4) | 201.0 (199.9 to 205.1) | 33.2 (30.3 to 35.7) | 269.5 (267.2 to 271.5) | 291.8 (282.0 to 296.3) |
+| arm64 | Raw | Receive and delete | 108.3 (105.9 to 110.0) | 115.5 (110.2 to 117.6) | 45.6 (35.3 to 52.5) | 149.9 (148.0 to 150.5) | 158.4 (152.9 to 159.8) |
+| arm64 | Raw | Peek-lock and complete | 67.8 (66.1 to 68.5) | 78.6 (78.3 to 80.1) | 27.5 (25.5 to 30.8) | 107.4 (106.0 to 111.0) | 109.6 (109.0 to 110.1) |
+| arm64 | .NET SDK | Peek-lock and complete | 10.6 (10.5 to 11.1) | 11.3 (10.8 to 11.7) | 10.5 (10.0 to 10.9) | 12.0 (11.9 to 12.4) | 13.0 (12.8 to 13.6) |
+
+With the raw client, one shared queue is 2% to 8% slower than a queue for each client. Do not compare rows, because they come from different machines.
+
+The budgets and all other throughput and latency results on this page were measured with the old tool. They are too low, most of all with 64 clients and small messages. [#41](https://github.com/thomhurst/Route127/issues/41) measures them again.
 
 ## The cost of TLS
 
