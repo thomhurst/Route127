@@ -251,6 +251,33 @@ public class DuplicateDetectionTests
         await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(ChargeOf("new"));
     }
 
+    // The message fits, but its id does not until the send removes the expired one. So both cannot be reserved in one step.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task New_id_takes_the_room_of_an_expired_one(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic, memoryBudgetInBytes: 50_000);
+        BrokerFixture.Receive(fixture.Store, credit: uint.MaxValue);
+        var expired = new string('x', 20_000);
+        var added = new string('y', 10_000);
+        fixture.Send("a");
+        var gap = TimeSpan.FromMilliseconds(500);
+        fixture.Clock.Advance(gap);
+        fixture.Send(expired);
+
+        // The timer removes the first id on time, and then waits a second before it removes the next one.
+        fixture.Clock.Advance(Window - gap);
+        fixture.Clock.Advance(gap);
+        await Assert.That(fixture.Detector.SizeInBytes).IsEqualTo(ChargeOf(expired));
+
+        fixture.Send(added);
+
+        await Assert.That(fixture.Detector.SizeInBytes).IsEqualTo(ChargeOf(added));
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(ChargeOf(added));
+        await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(0);
+    }
+
     [Test]
     [Arguments(false)]
     [Arguments(true)]
