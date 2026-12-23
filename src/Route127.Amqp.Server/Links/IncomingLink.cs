@@ -12,6 +12,9 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
     /// </summary>
     public const int PartialOverhead = 512 + 128;
 
+    /// <summary>The most bytes in the id of a transaction, from section 4.5.4 of part 4 of AMQP 1.0. Longer ones are not refused here.</summary>
+    public const int MaxTransactionIdLength = 32;
+
     private IIncomingLink? _endpoint;
     private int _maxMessageSize;
 
@@ -138,7 +141,7 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
     protected override void SetEndpoint(LinkAttachResult result)
     {
         if (result.Incoming is null || result.Outgoing is not null || result.MaxMessageSize is 0 or > int.MaxValue
-            || result.MaxBlockSize is <= 0 or > LinkAttachResult.LargestMaxBlockSize)
+            || result.MaxBlockSize is < LinkAttachResult.SmallestMaxBlockSize or > LinkAttachResult.LargestMaxBlockSize)
         {
             throw new InvalidOperationException("The resolver returned an invalid result for an incoming link.");
         }

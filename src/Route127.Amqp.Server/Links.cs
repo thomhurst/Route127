@@ -103,6 +103,12 @@ public sealed class LinkAttachResult
     /// <summary>The value of <see cref="MaxBlockSize"/> when it is not set.</summary>
     public const int DefaultMaxBlockSize = 1024 * 1024;
 
+    /// <summary>
+    /// The lowest value of <see cref="MaxBlockSize"/>, which is the size of the largest frame. A message in one frame therefore always
+    /// arrives in one block.
+    /// </summary>
+    public const int SmallestMaxBlockSize = AmqpConnection.MaxFrameSize;
+
     /// <summary>The highest value of <see cref="MaxBlockSize"/>. Every connection has room for one such message.</summary>
     public const int LargestMaxBlockSize = 2 * 1024 * 1024;
 
@@ -123,7 +129,7 @@ public sealed class LinkAttachResult
 
     /// <summary>
     /// The largest message in bytes that an incoming link gets in one block. A larger one, if <see cref="MaxMessageSize"/> allows it,
-    /// comes in <see cref="IncomingDelivery.Chunks"/>. At most <see cref="LargestMaxBlockSize"/>.
+    /// comes in <see cref="IncomingDelivery.Chunks"/>. From <see cref="SmallestMaxBlockSize"/> to <see cref="LargestMaxBlockSize"/>.
     /// </summary>
     public int MaxBlockSize { get; init; } = DefaultMaxBlockSize;
 

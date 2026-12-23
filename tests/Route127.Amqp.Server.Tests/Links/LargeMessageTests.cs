@@ -17,6 +17,9 @@ public class LargeMessageTests
     // An array of this size is on the large object heap.
     private const int LargeArray = 85_000;
 
+    // A transactional state with an id of 32 bytes, the most that AMQP 1.0 allows (part 4, section 4.5.4).
+    private static readonly byte[] LongestTransactionId = [0x00, 0x53, 0x34, 0xc0, 0x23, 0x01, 0xa0, 0x20, .. new byte[32]];
+
     [Test]
     [Arguments(MaxBlockSize, false)]
     [Arguments(MaxBlockSize + 1, true)]
@@ -226,6 +229,56 @@ public class LargeMessageTests
         await SendAsync(server, 0, 1, new byte[2 * Megabyte + 1], isComplete: true);
         await ExpectRefusalAsync(server, 1, MemoryLimit.WholeBudget);
         await Assert.That(server.Memory.Used).IsEqualTo(0);
+    }
+
+    // The limit of the connection has its lowest value in this budget. A message has to fit there until it is larger than a block.
+    [Test]
+    [Arguments(2 * Megabyte, false)]
+    [Arguments(2 * Megabyte + 1, true)]
+    [Arguments(5 * Megabyte, true)]
+    public async Task A_message_reaches_the_size_of_the_largest_block_in_a_small_budget(int length, bool isInChunks)
+    {
+        var (server, endpoint) = await StartAsync(budget: 16 * Megabyte, maxBlockSize: LinkAttachResult.LargestMaxBlockSize);
+
+        // With these frames, the message has exactly the size of a block before it becomes larger.
+        await server.SendAsync(Frames.Transfer(0, 0, "t", [], more: true, state: LongestTransactionId));
+        foreach (var part in new byte[length].Chunk(ChunkBuffer.ChunkSize))
+        {
+            await server.SendAsync(Frames.Transfer(0, null, null, part, more: true));
+        }
+
+        await SendNextAsync(server, 0, [], isComplete: true);
+        await server.Received.ReadAsync(AmqpDescriptor.Disposition);
+
+        await Assert.That(server.Memory.Refusals).IsEmpty();
+        await Assert.That(endpoint.Lengths.Single()).IsEqualTo(length);
+        await Assert.That(endpoint.Chunks.Single() is not null).IsEqualTo(isInChunks);
+        await Assert.That(server.Memory.Used).IsEqualTo(0);
+    }
+
+    // A message in one frame always arrives in one block, so a block cannot be smaller than a frame.
+    [Test]
+    [Arguments(0, false)]
+    [Arguments(32_768, false)]
+    [Arguments(LinkAttachResult.SmallestMaxBlockSize - 1, false)]
+    [Arguments(LinkAttachResult.SmallestMaxBlockSize, true)]
+    [Arguments(LinkAttachResult.LargestMaxBlockSize, true)]
+    [Arguments(LinkAttachResult.LargestMaxBlockSize + 1, false)]
+    public async Task The_size_of_a_block_has_limits(int maxBlockSize, bool isValid)
+    {
+        var server = await new LinkServer
+        {
+            Answer = (context, _) => new(Accept(context, new Endpoint(), 100 * Megabyte, maxBlockSize, ignoresBudget: false, observer: null)),
+        }.BeginAsync();
+
+        await server.SendAsync(Frames.Attach(0));
+        await server.Received.ReadAsync(AmqpDescriptor.Attach);
+        if (!isValid)
+        {
+            await server.Received.ReadAsync(AmqpDescriptor.Detach);
+        }
+
+        await server.ExpectNothingElseAsync();
     }
 
     // What the thread allocates besides the chunks is less than the smallest array of the large object heap, so there is no such array.

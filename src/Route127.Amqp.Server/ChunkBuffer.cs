@@ -12,8 +12,8 @@ internal sealed class ChunkBuffer
     /// <summary>The size of a chunk. An array of 85,000 bytes or more would be on the large object heap.</summary>
     public const int ChunkSize = 64 * 1024;
 
-    // The header of the array, and its segment.
-    private const int ChunkOverhead = 24 + 56;
+    /// <summary>What a chunk costs besides its bytes: the header of the array, and its segment.</summary>
+    public const int ChunkOverhead = 24 + 56;
 
     private readonly List<byte[]> _chunks = [];
 

@@ -208,7 +208,7 @@ public class PartialMessageMemoryTests
     }
 
     [Test]
-    [Arguments(1, 2 * Megabyte)]
+    [Arguments(1, ConnectionMemory.LowestMaxPartialBytes)]
     [Arguments(32, 4 * Megabyte)]
     [Arguments(64, 8 * Megabyte)]
     [Arguments(1_000, 8 * Megabyte)]
@@ -233,7 +233,7 @@ public class PartialMessageMemoryTests
         await Assert.That(second.AddPartial(8 * Megabyte, ignoresBudget: false)).IsNull();
 
         // Room for the largest message.
-        await Assert.That(third.AddPartial(2 * Megabyte, ignoresBudget: false)).IsNull();
+        await Assert.That(third.AddPartial(ConnectionMemory.LowestMaxPartialBytes, ignoresBudget: false)).IsNull();
         await Assert.That(third.AddPartial(1, ignoresBudget: false)).IsEqualTo(MemoryLimit.Connection);
 
         first.ReleasePartial(3 * Megabyte);
@@ -241,7 +241,7 @@ public class PartialMessageMemoryTests
 
         first.ReleasePartial(5 * Megabyte);
         second.ReleasePartial(8 * Megabyte);
-        third.ReleasePartial((2 * Megabyte) + 1);
+        third.ReleasePartial(ConnectionMemory.LowestMaxPartialBytes + 1);
         await Assert.That((budget.Used, shared.IsFull)).IsEqualTo((0L, false));
     }
 

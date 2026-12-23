@@ -1,3 +1,5 @@
+using Route127.Amqp.Server.Links;
+
 namespace Route127.Amqp.Server;
 
 /// <summary>Counts what one connection makes the engine keep, for its own limits and for the budget of the server.</summary>
@@ -12,10 +14,13 @@ internal sealed class ConnectionMemory(SharedConnectionMemory shared)
 
     /// <summary>
     /// The lowest value of <see cref="MaxPartialBytes"/>, because each message has to fit that is not one of the
-    /// <see cref="LargeMessages"/>. The largest of these messages has 1 MB, or 2 MB when it is a request. A connection can also keep
-    /// this much when <see cref="SharedConnectionMemory"/> is full.
+    /// <see cref="LargeMessages"/>. The largest of these messages has 1 MB, or 2 MB when it is a request. It is counted
+    /// with its chunks and its overhead, because it would otherwise be dropped before it can become a large message. A connection can
+    /// also keep this much when <see cref="SharedConnectionMemory"/> is full.
     /// </summary>
-    public const int LowestMaxPartialBytes = 2 * 1024 * 1024;
+    public const int LowestMaxPartialBytes =
+        (LinkAttachResult.LargestMaxBlockSize / ChunkBuffer.ChunkSize * (ChunkBuffer.ChunkSize + ChunkBuffer.ChunkOverhead))
+        + IncomingLink.PartialOverhead + IncomingLink.MaxTransactionIdLength;
 
     /// <summary>The part of the budget that the partly received messages of one connection can use: one in this number.</summary>
     public const int PartialBudgetShare = 8;
