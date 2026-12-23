@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Pipelines;
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Amqp.ProtocolTests.Fuzzing;
 
@@ -14,6 +15,9 @@ internal sealed class ConnectionTarget
     // Continues on the same thread where the pipe allows it. The engine still uses others, so the order of its work can vary.
     private static readonly PipeOptions Inline =
         new(readerScheduler: PipeScheduler.Inline, writerScheduler: PipeScheduler.Inline, useSynchronizationContext: false);
+
+    // How long before the end of the fuzz run the target gives up. It must be first, because it then stops the engine.
+    private static readonly TimeSpan StopMargin = TimeSpan.FromSeconds(10);
 
     // A mutation can repeat an outcome thousands of times for a message that waits in the engine for ever.
     private const int MaxExpiredWaits = 3;
@@ -46,15 +50,16 @@ internal sealed class ConnectionTarget
         var completion = server.RunAsync(new ObservedTransport(transport.Server, answers), stop.Token);
         var received = answers.ReadAsync(transport.Client.Input);
         var sent = SendAsync(transport.Client.Output, conversation, answers);
+        var limit = TestWait.GetLimitBefore(StopMargin);
         try
         {
-            Task.WhenAll(sent, received, completion).WaitAsync(ProtocolClient.Limit).GetAwaiter().GetResult();
+            Task.WhenAll(sent, received, completion).WaitAsync(limit).GetAwaiter().GetResult();
         }
-        catch (TimeoutException)
+        catch (TimeoutException exception)
         {
             // Otherwise the engine could go on, and its work would count for the inputs of later tests.
             stop.Cancel();
-            throw;
+            throw new TimeoutException($"The connection did not end within {limit.TotalSeconds:F1} seconds.", exception);
         }
 
         if (server.InternalErrors.FirstOrDefault() is { } error)

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 
 namespace Route127.Tests.Shared.Fuzzing;
@@ -14,12 +15,15 @@ internal sealed class FuzzRunner(Action<byte[]> target)
 {
     /// <summary>
     /// The processor time that one input can take. Real time also grows when other work keeps the machine busy, so an input that
-    /// is not slow could fail. An input that waits instead of working has only <see cref="HangTimeout"/>.
+    /// is not slow could fail. An input that waits instead of working has only <see cref="RunLimit"/>.
     /// </summary>
     public TimeSpan TimeLimit { get; init; } = TimeSpan.FromSeconds(1);
 
-    /// <summary>After this real time, an input counts as one that never ends. The run then stops without waiting for it.</summary>
-    public TimeSpan HangTimeout { get; init; } = TimeSpan.FromSeconds(30);
+    /// <summary>
+    /// The real time that the whole run can take, or null for almost all that the test has left. The run then fails with the input
+    /// that it is at, without waiting for it. A shorter limit for each input could end one that is only slow on a busy machine.
+    /// </summary>
+    public TimeSpan? RunLimit { get; init; }
 
     /// <summary>The bytes that one input can allocate.</summary>
     public long AllocationLimit { get; init; } = 16 * 1024 * 1024;
@@ -74,6 +78,7 @@ internal sealed class FuzzRunner(Action<byte[]> target)
         var mutations = 0;
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Case? current = null;
+        var isAbandoned = false;
 
         // A thread of its own can be left behind when an input hangs, and its allocations are only those of the target.
         var thread = new Thread(() =>
@@ -82,11 +87,16 @@ internal sealed class FuzzRunner(Action<byte[]> target)
             {
                 foreach (var input in inputs)
                 {
+                    if (Volatile.Read(ref isAbandoned))
+                    {
+                        return;
+                    }
+
                     Run(new Case($"Input '{input.Name}'", seed, input.Bytes));
                 }
 
                 byte[][] bytes = [.. inputs.Select(input => input.Bytes)];
-                for (; hasMutation(mutations); mutations++)
+                for (; !Volatile.Read(ref isAbandoned) && hasMutation(mutations); mutations++)
                 {
                     Run(new Case($"Mutation {mutations}", seed, Mutate(bytes, seed, mutations)));
                 }
@@ -108,22 +118,25 @@ internal sealed class FuzzRunner(Action<byte[]> target)
             IsBackground = true,
             Name = "Fuzz target",
         };
+        var limit = RunLimit ?? TestWait.Limit;
         thread.Start();
 
         while (true)
         {
-            var before = Volatile.Read(ref current);
             try
             {
-                await completion.Task.WaitAsync(HangTimeout);
+                await completion.Task.WaitAsync(limit);
                 return mutations;
             }
             catch (TimeoutException)
             {
-                // The run can also have ended just now, or be busy with a later input. Then the next wait decides.
-                if (!completion.Task.IsCompleted && before is not null && ReferenceEquals(before, Volatile.Read(ref current)))
+                // The run can also have ended just now, or not have started. Then the next wait decides.
+                if (!completion.Task.IsCompleted && Volatile.Read(ref current) is { } last)
                 {
-                    throw before.Fail($"did not end within {HangTimeout.TotalSeconds} seconds");
+                    // Otherwise a run that is only slow would go on, and its work would count for later tests.
+                    Volatile.Write(ref isAbandoned, true);
+                    throw last.Fail(
+                        $"had not ended after {last.Elapsed.TotalSeconds:F1} seconds, when the {limit.TotalSeconds:F1} seconds of the run were over");
                 }
             }
         }
@@ -172,6 +185,11 @@ internal sealed class FuzzRunner(Action<byte[]> target)
 
     private sealed record Case(string Name, ulong Seed, byte[] Bytes)
     {
+        private readonly long _start = Stopwatch.GetTimestamp();
+
+        /// <summary>The real time since the input started.</summary>
+        public TimeSpan Elapsed => Stopwatch.GetElapsedTime(_start);
+
         public FuzzFailureException Fail(string problem, Exception? cause = null) =>
             new($"{Name} with seed {Seed} {problem}\nInput ({Bytes.Length} bytes): {Convert.ToHexStringLower(Bytes)}", Bytes, cause);
     }

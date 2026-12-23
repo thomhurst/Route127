@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Amqp.Server;
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Amqp.ProtocolTests;
 
@@ -75,5 +76,5 @@ internal sealed class ProtocolServer
 internal sealed record ServerConnection(ProtocolClient Client, Task Completion)
 {
     /// <summary>Waits until the engine has finished with the connection. Fails when it throws.</summary>
-    public Task WaitForEndAsync() => Completion.WaitAsync(ProtocolClient.Limit);
+    public Task WaitForEndAsync() => Completion.WaitAsync(TestWait.Limit);
 }

@@ -199,11 +199,34 @@ public class FuzzRunnerTests
     public async Task An_input_that_never_ends_fails_the_run()
     {
         using var release = new ManualResetEventSlim();
-        var runner = new FuzzRunner(_ => release.Wait()) { HangTimeout = TimeSpan.FromMilliseconds(50) };
+        var runner = new FuzzRunner(_ => release.Wait()) { RunLimit = TimeSpan.FromMilliseconds(50) };
 
         await Assert.That(() => runner.RunAsync([Input], seed: 1, mutations: 0)).Throws<FuzzFailureException>()
-            .WithMessageMatching("Input 'list' with seed 1 did not end within*");
+            .WithMessageMatching("Input 'list' with seed 1 had not ended after * seconds*");
         release.Set();
+    }
+
+    [Test]
+    public async Task A_run_that_failed_does_not_go_on_with_the_next_input()
+    {
+        using var release = new ManualResetEventSlim();
+        Thread? thread = null;
+        var calls = 0;
+        var runner = new FuzzRunner(_ =>
+        {
+            thread = Thread.CurrentThread;
+            calls++;
+            release.Wait();
+        })
+        {
+            RunLimit = TimeSpan.FromMilliseconds(50),
+        };
+        await Assert.That(() => runner.RunAsync([Input, new("null", [0x40])], seed: 1, mutations: 10)).Throws<FuzzFailureException>();
+
+        release.Set();
+        thread!.Join();
+
+        await Assert.That(calls).IsEqualTo(1);
     }
 
     private static string HashMutations(ulong seed)

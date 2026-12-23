@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using Route127.Tests.Shared;
 
 namespace Route127.Amqp.ProtocolTests.Smoke;
 
@@ -24,7 +25,7 @@ internal sealed class TcpServer : IAsyncDisposable
     public async Task<ProtocolClient> ConnectAsync()
     {
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        await socket.ConnectAsync(_listener.LocalEndPoint!).WaitAsync(ProtocolClient.Limit);
+        await socket.ConnectAsync(_listener.LocalEndPoint!).WaitAsync(TestWait.Limit);
         var transport = new TcpTransport(socket);
         _clients.Add(transport);
         return new ProtocolClient(transport);
@@ -41,7 +42,7 @@ internal sealed class TcpServer : IAsyncDisposable
         }
 
         await _shutdown.CancelAsync();
-        await _accepting.WaitAsync(ProtocolClient.Limit);
+        await _accepting.WaitAsync(TestWait.Limit);
         _listener.Dispose();
         await Assert.That(_server.InternalErrors).IsEmpty();
     }

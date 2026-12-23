@@ -15,6 +15,7 @@ namespace Route127.Azure.Conformance.Protocol;
 /// https://docs.oasis-open.org/amqp/core/v1.0/os/amqp-core-security-v1.0-os.html
 /// </remarks>
 [ClassDataSource<Route127Session>(Shared = SharedType.PerTestSession)]
+[Timeout(HangingTest.Limit)]
 public sealed class RawProtocolTests(Route127Session broker) : IDisposable
 {
     // No other client announces this idle timeout, so it finds the connection in the log of the server. The SDK clients

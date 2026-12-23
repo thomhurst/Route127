@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Pipelines;
+using Route127.Tests.Shared;
 
 namespace Route127.Amqp.ProtocolTests;
 
@@ -9,19 +10,13 @@ public sealed class ProtocolException(string message, Exception? inner = null) :
 
 /// <summary>A client that sends and receives raw frames on any transport.</summary>
 /// <remarks>
-/// Every wait has a limit of <see cref="Limit"/>, so that a server that hangs makes the test fail. The message of a failure
+/// Every wait has the limit of <see cref="TestWait.Limit"/>, so that a server that hangs makes the test fail. The message of a failure
 /// has the frames that arrived before.
 /// </remarks>
 /// <param name="transport">The bytes from and to the server.</param>
 /// <param name="clock">Measures the limit. Only the tests of this class use another one than the system clock.</param>
 internal sealed class ProtocolClient(IDuplexPipe transport, TimeProvider? clock = null)
 {
-    /// <summary>
-    /// Only ends a test that hangs, so it is generous: a busy machine can pause any thread for seconds. It is shorter than the
-    /// limit of a whole test, because its failure says more. Do not use it to find slow code.
-    /// </summary>
-    public static readonly TimeSpan Limit = TimeSpan.FromSeconds(60);
-
     private const int FrameHeaderSize = 8;
     private const int MaxHistory = 20;
 
@@ -233,13 +228,14 @@ internal sealed class ProtocolClient(IDuplexPipe transport, TimeProvider? clock 
 
     private async Task<T> WaitAsync<T>(Task<T> task, string expected)
     {
+        var limit = TestWait.Limit;
         try
         {
-            return await task.WaitAsync(Limit, _clock);
+            return await task.WaitAsync(limit, _clock);
         }
         catch (TimeoutException exception)
         {
-            throw Fail($"Waited {Limit.TotalSeconds} seconds for {expected}.", exception);
+            throw Fail($"Waited {limit.TotalSeconds:F0} seconds for {expected}.", exception);
         }
     }
 

@@ -1,5 +1,6 @@
 using Route127.Azure.Broker;
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Amqp.ProtocolTests.Management;
 
@@ -69,7 +70,7 @@ public class SlowReaderTests
 
         // The writer stops at some point. More than half of the mark is left then, because the outbox is filled again at half.
         var memory = harness.Server.Memory;
-        using var limit = new CancellationTokenSource(ProtocolClient.Limit);
+        using var limit = new CancellationTokenSource(TestWait.Limit);
         while (memory.Used < OutboxBytes / 2)
         {
             await Task.Delay(1, limit.Token);
