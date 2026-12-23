@@ -394,6 +394,51 @@ public class ForwardingTests
         await Assert.That(ForwardingFixture.Peek(target).Single().DeliveryCount).IsEqualTo(0);
     }
 
+    // Unconfirmed, see docs/compatibility.md
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Deferred_message_stays_deferred_and_can_be_received_when_forwarding_ends(bool deferAfterForwardingStarts)
+    {
+        var fixture = new ForwardingFixture();
+        var target = fixture.CreateQueue("target");
+        var source = fixture.CreateQueue("source");
+        fixture.Send("source", "deferred");
+        var (sink, consumer) = BrokerFixture.Receive(source, credit: 1, ReceiveMode.PeekLock);
+        consumer.Close();
+        if (deferAfterForwardingStarts)
+        {
+            StartForwarding();
+            Defer();
+        }
+        else
+        {
+            Defer();
+            StartForwarding();
+        }
+
+        fixture.Send("source", "ready");
+        fixture.Forward();
+
+        await Assert.That(ForwardingFixture.PeekBodies(target)).IsEquivalentTo(["ready"]);
+        var kept = ForwardingFixture.Peek(source).Single();
+        await Assert.That(kept.State).IsEqualTo(MessageState.Deferred);
+        var destination = new OutgoingDelivery[1];
+        await Assert.That(source.ReceiveBySequenceNumber([kept.SequenceNumber], ReceiveMode.PeekLock, null, destination).Error.Code)
+            .IsEqualTo(BrokerErrorCode.NotAllowed);
+
+        fixture.Update("source", queue => queue with { ForwardTo = "" });
+
+        BrokerFixture.Require(source.ReceiveBySequenceNumber([kept.SequenceNumber], ReceiveMode.PeekLock, null, destination).Error);
+        BrokerFixture.Require(source.Settle(destination[0].LockToken, new Settlement(SettlementKind.Complete)));
+        await Assert.That(source.SizeInBytes).IsEqualTo(0);
+
+        void StartForwarding() => fixture.Update("source", queue => queue with { ForwardTo = "target" });
+
+        void Defer() => BrokerFixture.Require(
+            source.Settle(sink.Deliveries.Single().LockToken, new Settlement(SettlementKind.Defer)));
+    }
+
     [Test]
     public async Task Messages_that_have_not_moved_are_available_when_the_setting_is_removed()
     {
