@@ -11,12 +11,16 @@ internal sealed class InMemoryTarget : ILoadTarget
     private int _sent;
     private int _held;
     private int _delivered;
+    private int _enqueued;
 
     /// <summary>How many messages the queue for held messages got.</summary>
     public int Held => _held;
 
     /// <summary>How many messages the receivers have processed.</summary>
     public int Delivered => Volatile.Read(ref _delivered);
+
+    /// <summary>How many messages the receivers have to process: every copy for every destination, without the lost ones.</summary>
+    public int Enqueued => Volatile.Read(ref _enqueued);
 
     public string ClientType => "in-memory";
 
@@ -68,6 +72,7 @@ internal sealed class InMemoryTarget : ILoadTarget
                 {
                     for (var copy = 0; copy < copies; copy++)
                     {
+                        Interlocked.Increment(ref target._enqueued);
                         target.EntityOf(entity, destination).Writer.TryWrite(message.Body);
                     }
                 }

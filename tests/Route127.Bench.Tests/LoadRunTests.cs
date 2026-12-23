@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Time.Testing;
 using Route127.Bench.Load;
+using Route127.Tests.Shared;
 
 namespace Route127.Bench.Tests;
 
@@ -102,19 +103,13 @@ public class LoadRunTests
             Mode = LoadMode.Latency,
             Rate = 100,
             Duration = TimeSpan.FromSeconds(2),
-            DrainLimit = TimeSpan.FromDays(1),
+            DrainLimit = FakeClockRun.FarLimit,
         };
-        var load = new LoadRun(target, options, time, (timestamp, token) => WaitAsync(time, timestamp, token), () => null);
-        var run = load.RunAsync(CancellationToken.None);
 
-        while (!run.IsCompleted)
-        {
-            var onlyLossIsLeft = load.IsDraining && target.Delivered == Sent - 1;
-            time.Advance(onlyLossIsLeft ? TimeSpan.FromMinutes(5) : TimeSpan.FromMilliseconds(5));
-            await Task.Delay(1);
-        }
+        var outcome = await FakeClockRun.RunAsync(target, options, time, load =>
+            load.IsDraining && target.Delivered == Sent - 1 ? FakeClockRun.LargeStep : FakeClockRun.SmallStep);
 
-        await Assert.That((await run).Failure).IsEqualTo($"1 of {Sent} accepted messages were lost");
+        await Assert.That(outcome.Failure).IsEqualTo($"1 of {Sent} accepted messages were lost");
     }
 
     /// <summary>The machine can stop the tool and the server together. The server could not deliver anything in that time.</summary>
@@ -142,7 +137,7 @@ public class LoadRunTests
             Duration = TimeSpan.FromSeconds(1),
             DrainLimit = TimeSpan.FromDays(1),
         };
-        var run = new LoadRun(target, options, time, (timestamp, token) => WaitAsync(time, timestamp, token), () => null)
+        var run = new LoadRun(target, options, time, (timestamp, token) => FakeClockRun.WaitAsync(time, timestamp, token), () => null)
             .RunAsync(ct);
         await isSending.Task.WaitAsync(ct);
         if (!whileMeasuring)
@@ -202,7 +197,7 @@ public class LoadRunTests
             Mode = LoadMode.Latency,
             Rate = 1_000,
             Duration = TimeSpan.FromHours(1),
-        }).WaitAsync(TimeSpan.FromSeconds(30));
+        }).WaitAsync(TestWait.Limit);
 
         await Assert.That(outcome.Failure!).Contains("broken");
     }
@@ -210,7 +205,17 @@ public class LoadRunTests
     [Test]
     public async Task Receiving_one_message_twice_fails_the_run()
     {
-        var outcome = await RunAsync(new InMemoryTarget { Duplicate = 100 }, CreateOptions("receive-and-delete") with { Messages = 1_000 });
+        // The quiet period passes only after the receivers have processed every copy.
+        var target = new InMemoryTarget { Duplicate = 100 };
+        var options = CreateOptions("receive-and-delete") with
+        {
+            Messages = 1_000,
+            DrainLimit = FakeClockRun.FarLimit,
+            QuietPeriod = FakeClockRun.FarLimit,
+        };
+
+        var outcome = await FakeClockRun.RunAsync(target, options, new FakeTimeProvider(), load =>
+            load.IsDraining && target.Delivered == target.Enqueued ? FakeClockRun.LargeStep : FakeClockRun.SmallStep);
 
         await Assert.That(outcome.Failure).IsEqualTo("1 messages were received more than once");
     }
@@ -252,8 +257,9 @@ public class LoadRunTests
     [Test]
     public async Task Latency_includes_the_wait_behind_a_stalled_server()
     {
-        // The server stops answering one second into the measurement, and continues two seconds later.
-        var outcome = await RunOnFakeClockAsync(
+        // The server stops answering one second into the measurement, and continues two seconds later. When the machine stops
+        // the sends for a while too, they only get later, and each assertion is a lower bound.
+        var (outcome, _) = await RunWithStallAsync(
             CreateOptions("send-single") with
             {
                 Mode = LoadMode.Latency,
@@ -277,7 +283,7 @@ public class LoadRunTests
     [Arguments("receive-and-delete")]
     public async Task Throughput_of_an_open_loop_includes_what_finishes_after_the_duration(string preset)
     {
-        var outcome = await RunOnFakeClockAsync(
+        var (outcome, end) = await RunWithStallAsync(
             CreateOptions(preset) with
             {
                 Mode = LoadMode.Latency,
@@ -288,10 +294,10 @@ public class LoadRunTests
             stallFrom: TimeSpan.FromSeconds(1),
             stallUntil: TimeSpan.FromSeconds(5));
 
-        // All 200 messages count, and the last ones finished after five seconds or a little later.
+        // All 200 messages count. The last ones finished after five seconds at the earliest, and before the end of the run.
         await Assert.That(outcome.Failure).IsNull();
         await Assert.That(ValueOf(outcome, "messages")).IsEqualTo(200);
-        await Assert.That(ValueOf(outcome, "throughput")).IsGreaterThan(20).And.IsLessThanOrEqualTo(40);
+        await Assert.That(ValueOf(outcome, "throughput")).IsGreaterThanOrEqualTo(200 / end.TotalSeconds).And.IsLessThanOrEqualTo(40);
     }
 
     [Test]
@@ -299,32 +305,81 @@ public class LoadRunTests
     [Arguments(true)]
     public async Task A_stall_that_ends_the_measurement_early_fails_the_run(bool openLoop)
     {
-        // The server continues after the tool gave up, so every accepted message still arrives.
-        var outcome = await RunOnFakeClockAsync(
-            CreateOptions("receive-and-delete") with
-            {
-                Mode = openLoop ? LoadMode.Latency : LoadMode.Throughput,
-                Rate = 100,
-                Messages = 1_000_000_000,
-                DrainLimit = TimeSpan.FromSeconds(1),
-            },
-            stallFrom: TimeSpan.FromSeconds(1),
-            stallUntil: TimeSpan.FromSeconds(5));
+        // The server stalls after some messages were measured. It continues after the tool gave up, so every accepted message
+        // still arrives.
+        var time = new TimerSignalTimeProvider();
+        var stall = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var isStalled = false;
+        var readings = 0;
+        int? deliveredBefore = null;
+        var target = new InMemoryTarget { BeforeSend = () => Volatile.Read(ref isStalled) ? stall.Task : Task.CompletedTask };
+        var options = CreateOptions("receive-and-delete") with
+        {
+            Mode = openLoop ? LoadMode.Latency : LoadMode.Throughput,
+            Rate = 100,
+            Messages = 1_000_000_000,
+            DrainLimit = FakeClockRun.FarLimit,
+        };
+
+        var outcome = await FakeClockRun.RunAsync(target, options, time, NextStep, () =>
+        {
+            Interlocked.Increment(ref readings);
+            return null;
+        });
 
         await Assert.That(outcome.Failure!).StartsWith("only ").And.EndsWith(" of 1000000000 requested messages were measured");
+
+        TimeSpan NextStep(LoadRun load)
+        {
+            // The second reading is at the end of the measurement.
+            if (Volatile.Read(ref readings) == 2)
+            {
+                stall.TrySetResult();
+                return FakeClockRun.SmallStep;
+            }
+
+            if (isStalled)
+            {
+                return FakeClockRun.LargeStep;
+            }
+
+            // The run waits for the clock only after the start of the measurement. More of these messages than there are
+            // receivers were therefore measured.
+            if (time.CreatedTimers > 0)
+            {
+                deliveredBefore ??= target.Delivered;
+                Volatile.Write(ref isStalled, target.Delivered >= deliveredBefore + 100);
+            }
+
+            return FakeClockRun.SmallStep;
+        }
     }
 
     [Test]
     public async Task Time_between_the_sends_of_a_slow_rate_is_not_a_stall()
     {
-        // A batch of 100 messages every two seconds. That is longer than each time limit of the run.
-        var outcome = await RunOnFakeClockAsync(CreateOptions("send-batch") with
+        // A batch of 100 messages every four hours. That is longer than each time limit of the run. The clock moves fast only
+        // between the batches, when every message that was due has arrived.
+        const int Batch = 100;
+        const int Messages = 3 * Batch;
+        var interval = TimeSpan.FromHours(4);
+        var time = new FakeTimeProvider();
+        var start = time.GetTimestamp();
+        var target = new InMemoryTarget();
+        var options = CreateOptions("send-batch") with
         {
             Mode = LoadMode.Latency,
-            Rate = 50,
-            Messages = 300,
+            Rate = Batch / interval.TotalSeconds,
+            Messages = Messages,
             Duration = TimeSpan.FromMilliseconds(100),
-            DrainLimit = TimeSpan.FromMilliseconds(500),
+            DrainLimit = TimeSpan.FromHours(2),
+        };
+
+        var outcome = await FakeClockRun.RunAsync(target, options, time, load =>
+        {
+            var due = ((int)(time.GetElapsedTime(start) / interval) + 1) * Batch;
+            var isBetweenBatches = due < Messages && target.Delivered == due && load.UnderWay == 0;
+            return isBetweenBatches ? FakeClockRun.LargeStep : FakeClockRun.SmallStep;
         });
 
         await Assert.That(outcome.Failure).IsNull();
@@ -334,16 +389,52 @@ public class LoadRunTests
     [Test]
     public async Task A_soak_samples_the_memory()
     {
-        var outcome = await RunAsync(new InMemoryTarget(), CreateOptions("receive-and-delete") with
+        // The clock reaches the end of the measurement only after a sample that is later than the first measured messages. An
+        // hour is far away for small steps, and the timer of the samples does not fire too often in one large step.
+        var time = new TimerSignalTimeProvider();
+        var target = new InMemoryTarget();
+        var readings = 0;
+        int? deliveredBefore = null;
+        int? readingsBefore = null;
+        var hasEnded = false;
+        var options = CreateOptions("receive-and-delete") with
         {
             Mode = LoadMode.Soak,
-            Duration = TimeSpan.FromSeconds(1),
+            Duration = TimeSpan.FromHours(1),
             SampleInterval = TimeSpan.FromMilliseconds(100),
+            DrainLimit = FakeClockRun.FarLimit,
+        };
+
+        var outcome = await FakeClockRun.RunAsync(target, options, time, NextStep, () =>
+        {
+            Interlocked.Increment(ref readings);
+            return null;
         });
 
         await Assert.That(outcome.MemorySamples!.Count).IsGreaterThan(1);
         await Assert.That(outcome.MemorySamples![^1].Messages).IsGreaterThan(0);
         await Assert.That(outcome.MemorySamples!.All(sample => sample.ToolWorkingSetBytes > 0)).IsTrue();
+
+        TimeSpan NextStep(LoadRun load)
+        {
+            // The first reading is before the measurement, and the second one is the first sample.
+            var read = Volatile.Read(ref readings);
+            if (read < 2 || hasEnded)
+            {
+                return FakeClockRun.SmallStep;
+            }
+
+            // More of these messages than there are receivers were measured.
+            deliveredBefore ??= target.Delivered;
+            if (target.Delivered >= deliveredBefore + 100)
+            {
+                readingsBefore ??= Volatile.Read(ref readings);
+            }
+
+            // One timer is for the samples, and one for the end. Another large step could pass the limit of the sends.
+            hasEnded = read > readingsBefore && time.CreatedTimers >= 2;
+            return hasEnded ? options.Duration : FakeClockRun.SmallStep;
+        }
     }
 
     [Test]
@@ -380,45 +471,39 @@ public class LoadRunTests
     private static Task<LoadOutcome> RunAsync(ILoadTarget target, LoadOptions options) =>
         new LoadRun(target, options, TimeProvider.System, OpenLoop.WaitPreciselyAsync, () => null).RunAsync(CancellationToken.None);
 
-    /// <summary>Runs on a fake clock. The server can stall: it then answers no send between two moments of the run.</summary>
-    private static async Task<LoadOutcome> RunOnFakeClockAsync(LoadOptions options, TimeSpan? stallFrom = null, TimeSpan? stallUntil = null)
+    /// <summary>
+    /// Runs on a fake clock with a server that answers no send between two moments of the run. Also returns how long the run
+    /// took on that clock.
+    /// </summary>
+    private static async Task<(LoadOutcome Outcome, TimeSpan End)> RunWithStallAsync(LoadOptions options, TimeSpan stallFrom, TimeSpan stallUntil)
     {
         var time = new FakeTimeProvider();
-        var stall = new TaskCompletionSource();
+        var stall = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var start = time.GetTimestamp();
         var target = new InMemoryTarget
         {
             BeforeSend = () => time.GetElapsedTime(start) >= stallFrom ? stall.Task : Task.CompletedTask,
         };
-        var run = new LoadRun(target, options, time, (timestamp, token) => WaitAsync(time, timestamp, token), () => null).RunAsync(CancellationToken.None);
 
-        while (!run.IsCompleted)
+        var outcome = await FakeClockRun.RunAsync(target, options with { DrainLimit = FakeClockRun.FarLimit }, time, _ =>
         {
-            time.Advance(TimeSpan.FromMilliseconds(5));
             if (time.GetElapsedTime(start) >= stallUntil)
             {
                 stall.TrySetResult();
             }
 
-            // Gives the sends time to run between two steps of the clock.
-            await Task.Delay(1);
-        }
-
-        return await run;
-    }
-
-    private static async ValueTask WaitAsync(FakeTimeProvider time, long timestamp, CancellationToken cancellationToken)
-    {
-        if (time.GetElapsedTime(time.GetTimestamp(), timestamp) is { Ticks: > 0 } remaining)
-        {
-            await Task.Delay(remaining, time, cancellationToken);
-        }
+            return FakeClockRun.SmallStep;
+        });
+        return (outcome, time.GetElapsedTime(start));
     }
 
     /// <summary>A controlled clock that tells when the run has started to wait for it.</summary>
     private sealed class TimerSignalTimeProvider : FakeTimeProvider
     {
         private readonly SemaphoreSlim _created = new(0);
+
+        /// <summary>How many timers there were, without those that <see cref="WaitForNextTimerAsync"/> has waited for.</summary>
+        public int CreatedTimers => _created.CurrentCount;
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {

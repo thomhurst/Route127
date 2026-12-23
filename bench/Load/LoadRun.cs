@@ -72,6 +72,9 @@ internal sealed class LoadRun
     /// <summary>Whether every send has finished, and the run only waits for the messages that have not arrived.</summary>
     public bool IsDraining => _isDraining;
 
+    /// <summary>The number of messages that were sent and have not arrived everywhere.</summary>
+    public int UnderWay => _tracker.UnderWay;
+
     /// <exception cref="UnsupportedTargetException">The first operation failed because the target lacks a feature or an entity.</exception>
     public async Task<LoadOutcome> RunAsync(CancellationToken cancellationToken)
     {

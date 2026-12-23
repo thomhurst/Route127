@@ -1,6 +1,8 @@
+using Microsoft.Extensions.Time.Testing;
 using Route127.Azure;
 using Route127.Bench.Load;
 using Route127.Bench.Load.Raw;
+using Route127.Tests.Shared;
 
 namespace Route127.Bench.Tests;
 
@@ -117,11 +119,16 @@ public class RawClientTests
             }
         });
 
-        var outcome = await RunAsync(target, LoadRunTests.CreateOptions("receive-and-delete") with
+        // The quiet period passes only after the run has received the copy.
+        var counting = new CountingTarget(target);
+        var options = LoadRunTests.CreateOptions("receive-and-delete") with
         {
             Messages = 500,
-            QuietPeriod = TimeSpan.FromSeconds(1),
-        });
+            DrainLimit = FakeClockRun.FarLimit,
+            QuietPeriod = FakeClockRun.FarLimit,
+        };
+        var outcome = await FakeClockRun.RunAsync(counting, options, new FakeTimeProvider(), load =>
+            load.IsDraining && counting.Received == counting.Sent + 1 ? FakeClockRun.LargeStep : FakeClockRun.SmallStep);
 
         await Assert.That(outcome.Failure).IsEqualTo("1 messages were received more than once");
     }
@@ -177,7 +184,7 @@ public class RawClientTests
 
         await server.StopAsync(TimeSpan.FromSeconds(10));
 
-        await Assert.That(() => receiving.WaitAsync(TimeSpan.FromSeconds(30))).Throws<RawAmqpException>();
+        await Assert.That(() => receiving.WaitAsync(TestWait.Limit)).Throws<RawAmqpException>();
     }
 
     [Test]
@@ -224,7 +231,7 @@ public class RawClientTests
             },
             CancellationToken.None).ContinueWith(static task => _ = task.Exception, TaskScheduler.Default);
         await connection.SendAsync(Queue, [new LoadMessage(new byte[1], null)], CancellationToken.None);
-        await isReceiving.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await isReceiving.Task.WaitAsync(TestWait.Limit);
         return connection;
     }
 
@@ -237,4 +244,46 @@ public class RawClientTests
 
     private static Task<LoadOutcome> RunAsync(ILoadTarget target, LoadOptions options) =>
         new LoadRun(target, options, TimeProvider.System, OpenLoop.WaitPreciselyAsync, () => null).RunAsync(CancellationToken.None);
+
+    /// <summary>Counts what a run sends and receives through another target.</summary>
+    private sealed class CountingTarget(ILoadTarget inner) : ILoadTarget
+    {
+        private int _sent;
+        private int _received;
+
+        public int Sent => Volatile.Read(ref _sent);
+
+        /// <summary>How many messages the run has processed, with the duplicates.</summary>
+        public int Received => Volatile.Read(ref _received);
+
+        public string ClientType => inner.ClientType;
+
+        public bool ContainsServer => inner.ContainsServer;
+
+        public async Task<ILoadConnection> ConnectAsync(CancellationToken cancellationToken) =>
+            new Connection(this, await inner.ConnectAsync(cancellationToken));
+
+        public bool IsUnsupported(Exception exception) => inner.IsUnsupported(exception);
+
+        private sealed class Connection(CountingTarget target, ILoadConnection inner) : ILoadConnection
+        {
+            public Task SendAsync(string entity, IReadOnlyList<LoadMessage> messages, CancellationToken cancellationToken)
+            {
+                Interlocked.Add(ref target._sent, messages.Count);
+                return inner.SendAsync(entity, messages, cancellationToken);
+            }
+
+            public Task ReceiveAsync(ReceiveRequest request, Action<ReadOnlyMemory<byte>> onReceived, CancellationToken cancellationToken) =>
+                inner.ReceiveAsync(
+                    request,
+                    body =>
+                    {
+                        onReceived(body);
+                        Interlocked.Increment(ref target._received);
+                    },
+                    cancellationToken);
+
+            public ValueTask DisposeAsync() => inner.DisposeAsync();
+        }
+    }
 }

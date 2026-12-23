@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Time.Testing;
 using Route127.Bench.Load;
+using Route127.Tests.Shared;
 
 namespace Route127.Bench.Tests;
 
@@ -51,7 +52,7 @@ public class OpenLoopTests
         var start = time.GetTimestamp();
         var loop = new OpenLoop(time, slots: 1, _ => Task.CompletedTask, (_, _) =>
         {
-            sawCaller = callerContinued.Wait(TimeSpan.FromSeconds(30));
+            sawCaller = callerContinued.Wait(TestWait.Limit);
             return ValueTask.CompletedTask;
         });
 
