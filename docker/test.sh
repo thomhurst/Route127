@@ -80,7 +80,7 @@ expect_log_format() {
   [[ -z $other ]] || fail "unexpected standard output: $other"
 }
 
-# Until clients can list entities, the log is the only place that shows them.
+# Users see in the log which entities the server has created.
 expect_entities() {
   [[ $(docker logs "$container" 2>&1) == *"Created namespace $1 from Config.json."* ]] || fail "the log does not have: $1"
 }

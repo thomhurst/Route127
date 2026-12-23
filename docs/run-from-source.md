@@ -3,7 +3,7 @@ title: Run from source
 description: Build and run Route127.Azure from its source code.
 ---
 
-No image or package has been published yet, so the only way to run Route127.Azure is to build it. For now, clients can send messages to queues, one at a time or in a batch, and peek, receive, complete, abandon and dead-letter them, and renew their locks.
+No image or package has been published yet, so the only way to run Route127.Azure is to build it. For now, clients can send messages to queues, one at a time or in a batch, and peek, receive, complete, abandon and dead-letter them, and renew their locks. They can also manage queues and topics.
 
 ## Docker image
 
@@ -26,10 +26,12 @@ Clients connect with this string, where `SAS_KEY_VALUE` is literal text:
 Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 ```
 
+`ServiceBusAdministrationClient` uses the HTTP port, so it needs `Endpoint=sb://localhost:5300;` with the same other parts.
+
 | Port | Use |
 |---|---|
 | 5672 | AMQP without TLS |
-| 5300 | HTTP. Set `EMULATOR_HTTP_PORT` to change it |
+| 5300 | HTTP: the management API and `/health`. Set `EMULATOR_HTTP_PORT` to change it |
 
 To use your own entities, mount a `Config.json` for Microsoft's emulator:
 

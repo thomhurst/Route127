@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -170,17 +169,6 @@ public class EmulatorServerTests
 
         await Assert.That(server.Readiness.IsReady).IsFalse();
         await stop;
-    }
-
-    [Test]
-    public async Task Other_paths_return_404()
-    {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
-        using var client = new HttpClient();
-
-        using var response = await client.GetAsync($"http://127.0.0.1:{server.HttpPort}/other");
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
     }
 
     // A connection that only exchanged headers has nothing to finish, so the stop does not wait for the limit.
@@ -361,30 +349,5 @@ public class EmulatorServerTests
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         return ((IPEndPoint)listener.LocalEndpoint).Port;
-    }
-
-    private sealed class RecordingLoggerFactory : ILoggerFactory
-    {
-        public ConcurrentQueue<string> Entries { get; } = new();
-
-        public bool IsDisposed { get; private set; }
-
-        public ILogger CreateLogger(string categoryName) => new Logger(categoryName, Entries);
-
-        public void AddProvider(ILoggerProvider provider)
-        {
-        }
-
-        public void Dispose() => IsDisposed = true;
-
-        private sealed class Logger(string category, ConcurrentQueue<string> entries) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-                entries.Enqueue($"{logLevel} {category} {formatter(state, exception)}");
-        }
     }
 }

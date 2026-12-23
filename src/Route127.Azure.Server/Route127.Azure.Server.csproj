@@ -13,6 +13,8 @@
     <!-- Keeps dotnet-counters and dotnet-trace usable. -->
     <EventSourceSupport>true</EventSourceSupport>
     <StackTraceSupport>true</StackTraceSupport>
+    <!-- XML is never loaded from a URL. Without this, the XML reader keeps the HTTP client in the executable. -->
+    <XmlResolverIsNetworkingEnabledByDefault>false</XmlResolverIsNetworkingEnabledByDefault>
     <!-- Lists each trimming warning instead of one summary per assembly. -->
     <TrimmerSingleWarn>false</TrimmerSingleWarn>
   </PropertyGroup>

@@ -8,9 +8,10 @@ namespace Route127.Azure;
 
 /// <summary>A broker with the entities of a <c>Config.json</c>.</summary>
 /// <param name="Broker">The broker.</param>
+/// <param name="Clocks">The clocks of the broker.</param>
 /// <param name="NamespaceName">The name of the namespace.</param>
 /// <param name="Logging">Where the file asks for the log.</param>
-internal sealed record ConfiguredBroker(IBroker Broker, string NamespaceName, ConfigFileLogging Logging);
+internal sealed record ConfiguredBroker(IBroker Broker, BrokerClocks Clocks, string NamespaceName, ConfigFileLogging Logging);
 
 /// <summary>Creates a broker from the configuration in the options.</summary>
 internal static partial class ConfigLoader
@@ -30,14 +31,14 @@ internal static partial class ConfigLoader
         }
 
         var ruleCompiler = new RuleCompiler();
-        var broker = new Broker.Broker(
-            new BrokerClocks(TimeProvider.System, TimeProvider.System), new MessageRewriter(), ruleCompiler);
+        var clocks = new BrokerClocks(TimeProvider.System, TimeProvider.System);
+        var broker = new Broker.Broker(clocks, new MessageRewriter(), ruleCompiler);
         var json = options.ConfigPath is { } path
             ? await ReadFileAsync(path, cancellationToken).ConfigureAwait(false)
             : options.ConfigJson;
         if (json is null)
         {
-            return new ConfiguredBroker(broker, DefaultNamespaceName, ConfigFileLogging.Console);
+            return new ConfiguredBroker(broker, clocks, DefaultNamespaceName, ConfigFileLogging.Console);
         }
 
         var logger = loggerFactory.CreateLogger(typeof(ConfigLoader));
@@ -62,7 +63,7 @@ internal static partial class ConfigLoader
 
         LogLoaded(logger, file.NamespaceName, file.Queues.Count, file.Topics.Count, file.Subscriptions.Count);
 
-        return new ConfiguredBroker(broker, file.NamespaceName, file.Logging);
+        return new ConfiguredBroker(broker, clocks, file.NamespaceName, file.Logging);
     }
 
     private static async Task<string> ReadFileAsync(string path, CancellationToken cancellationToken)
