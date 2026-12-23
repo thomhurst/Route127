@@ -20,6 +20,8 @@ internal sealed class TransactionManager : ITransactionManager
     /// </summary>
     internal const int MaxActive = 5_000;
 
+    private const string LostSettlement = "The transaction was rolled back. A message that was settled in it could not be settled.";
+
     private readonly System.Collections.Concurrent.ConcurrentDictionary<object, Transactions> _owners =
         new(concurrencyLevel: 1, capacity: 1, ReferenceEqualityComparer.Instance);
 
@@ -123,14 +125,24 @@ internal sealed class TransactionManager : ITransactionManager
         }
 
         Remove(known);
-        if (!fail)
+        if (!fail && !known.IsCommitRefused)
         {
             return known.Commit(_clock);
         }
 
         known.Rollback(now);
 
-        return default;
+        return fail ? default : new BrokerError(BrokerErrorCode.TransactionRolledBack, LostSettlement);
+    }
+
+    public void RefuseCommit(IBrokerTransaction transaction)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        if (transaction is BrokerTransaction known && known.IsFrom(this))
+        {
+            known.RefuseCommit(GetNow());
+            UpdateTimer();
+        }
     }
 
     public void RollbackAll(object owner)

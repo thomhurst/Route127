@@ -83,7 +83,7 @@ public class DeliveryTests
         await session.EndAsync();
     }
 
-    // The budget for all partial deliveries together belongs to issue #24. Until then, each link has its own limit.
+    // Together they stay below the limit of the connection for partial messages, which PartialMessageMemoryTests covers.
     [Test]
     [NotInParallel]
     public async Task A_hundred_links_can_each_have_a_partial_delivery()

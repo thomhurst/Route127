@@ -181,7 +181,18 @@ internal sealed partial class OutgoingEntityLink(
             }
         }
 
-        return error.IsSuccess ? null : Map(error);
+        if (error.IsSuccess)
+        {
+            return null;
+        }
+
+        if (outcome.IsSettled && transaction is not null)
+        {
+            // The client cannot get the answer, and would take the success of a commit for that of the settlement.
+            transactions.RefuseCommit(transaction);
+        }
+
+        return Map(error);
     }
 
     private AmqpErrorInfo Map(in BrokerError error) => ErrorMapper.Map(

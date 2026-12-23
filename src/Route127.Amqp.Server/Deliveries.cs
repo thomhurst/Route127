@@ -42,6 +42,12 @@ public readonly ref struct DeliveryOutcome
 
     /// <summary>The transaction that the outcome belongs to, or empty.</summary>
     public ReadOnlySpan<byte> TransactionId { get; init; }
+
+    /// <summary>
+    /// Whether the client has settled the delivery together with its outcome, so that no answer can reach it. Only for
+    /// <see cref="IOutgoingLink.OnDisposition"/>.
+    /// </summary>
+    public bool IsSettled { get; init; }
 }
 
 /// <summary>

@@ -38,6 +38,9 @@ internal sealed class LinkServer : ILinkEndpointResolver
     /// <summary>The sessions in the order in which they began.</summary>
     public ConcurrentQueue<AmqpSession> Sessions { get; } = new();
 
+    /// <summary>The transaction ids of the settlements that no endpoint got, in hexadecimal.</summary>
+    public ConcurrentQueue<string> LostSettlements { get; } = new();
+
     public AttachContext[] Attaches => [.. _attaches];
 
     public TestConnection Connection { get; private set; } = null!;
@@ -122,6 +125,9 @@ internal sealed class LinkServer : ILinkEndpointResolver
         return Answer?.Invoke(context, ct) ?? new(Accept(context));
     }
 
+    public void OnSettlementLost(ConnectionInfo connection, ReadOnlySpan<byte> transactionId) =>
+        LostSettlements.Enqueue(Convert.ToHexString(transactionId));
+
     private LinkRegistry CreateHandler(AmqpSession session)
     {
         Sessions.Enqueue(session);
@@ -179,6 +185,9 @@ internal sealed class Feed(IAmqpLink link) : IOutgoingLink
     /// <summary>Runs during each flow.</summary>
     public Action? Flowing { get; set; }
 
+    /// <summary>Runs during each disposition, before the answer.</summary>
+    public Action? Disposing { get; set; }
+
     /// <summary>Runs when the link has ended.</summary>
     public Action? Detached { get; set; }
 
@@ -228,6 +237,7 @@ internal sealed class Feed(IAmqpLink link) : IOutgoingLink
     public void OnDisposition(uint deliveryId, ReadOnlySpan<byte> deliveryTag, in DeliveryOutcome outcome)
     {
         _recording.OnDisposition(deliveryId, deliveryTag, outcome);
+        Disposing?.Invoke();
         if (SettlesAtOnce)
         {
             Link.Settle(deliveryId, new DeliveryOutcome { Kind = outcome.Kind, TransactionId = outcome.TransactionId });

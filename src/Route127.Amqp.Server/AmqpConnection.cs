@@ -678,6 +678,11 @@ internal sealed partial class AmqpConnection
         if (session is null or { IsEnded: true })
         {
             // The client sent it before it saw our end frame.
+            if (descriptor == AmqpDescriptor.Disposition)
+            {
+                session?.OnDispositionAfterEnd(body);
+            }
+
             return;
         }
 

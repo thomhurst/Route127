@@ -84,10 +84,23 @@ public sealed class FakeTransactionManager : ITransactionManager
                 return new BrokerError(BrokerErrorCode.TransactionUnknown);
             }
 
-            var error = fail ? default : CommitError;
+            var error = fail ? default
+                : known.IsCommitRefused ? new BrokerError(BrokerErrorCode.TransactionRolledBack)
+                : CommitError;
             _discharges.Add(new RecordedDischarge(transaction, fail || !error.IsSuccess));
 
             return error;
+        }
+    }
+
+    public void RefuseCommit(IBrokerTransaction transaction)
+    {
+        lock (_lock)
+        {
+            if (transaction is FakeBrokerTransaction known && _active.Contains(known))
+            {
+                known.IsCommitRefused = true;
+            }
         }
     }
 
@@ -121,6 +134,9 @@ public sealed class FakeTransactionManager : ITransactionManager
 public sealed class FakeBrokerTransaction(object owner) : IBrokerTransaction
 {
     public object Owner { get; } = owner;
+
+    /// <summary>Whether <see cref="ITransactionManager.RefuseCommit"/> was called for it.</summary>
+    public bool IsCommitRefused { get; internal set; }
 
     public ReadOnlyMemory<byte> Id { get; } = Guid.NewGuid().ToByteArray();
 }

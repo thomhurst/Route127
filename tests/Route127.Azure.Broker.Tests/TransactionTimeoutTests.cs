@@ -69,6 +69,22 @@ public class TransactionTimeoutTests
     }
 
     [Test]
+    public async Task Time_starts_when_the_commit_is_refused_ahead()
+    {
+        var fixture = new TransactionFixture();
+        var transaction = fixture.Begin();
+        fixture.Advance(TimeSpan.FromMinutes(10));
+
+        fixture.Transactions.RefuseCommit(transaction);
+        fixture.Advance(JustBefore);
+        await Assert.That(fixture.Transactions.Counts).IsEqualTo((1, 1));
+        fixture.Advance(TimeSpan.FromSeconds(1));
+
+        await Assert.That(fixture.Transactions.Counts).IsEqualTo((0, 0));
+        await Assert.That(fixture.Commit(transaction)).IsEqualTo(BrokerErrorCode.TransactionTimeout);
+    }
+
+    [Test]
     [Arguments(0)]
     [Arguments(1)]
     [Arguments(2)]

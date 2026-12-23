@@ -30,6 +30,10 @@ internal sealed class RecordingHandler(AmqpSession session) : ISessionHandler
         Disposing?.Invoke();
         Dispositions.Enqueue(disposition.First);
     }
+
+    public void OnDispositionAfterEnd(in AmqpDisposition disposition)
+    {
+    }
 }
 
 internal sealed class RecordingLink(AmqpSession session, uint handle) : TransferQueue(session.Window, handle), ILinkHandler

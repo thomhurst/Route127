@@ -82,6 +82,14 @@ public sealed class ServiceBusLinkResolver : ILinkEndpointResolver
         throw new InvalidOperationException("The last node answers every address.");
     }
 
+    /// <inheritdoc/>
+    public void OnSettlementLost(ConnectionInfo connection, ReadOnlySpan<byte> transactionId)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        _coordinator.OnSettlementLost(connection, transactionId);
+    }
+
     /// <summary>
     /// Releases what belongs to a connection and not to one of its links. The host calls it once, after
     /// <see cref="IAmqpConnectionHost.RunAsync"/> has completed.

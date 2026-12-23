@@ -56,6 +56,12 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
     // The part of UnsettledTotal.SparseCapacity that belongs to this table: its size, or zero.
     private int _sparseCapacity;
 
+    // The ids of the deliveries whose link ended before they had an outcome are in this range. Ids in between can have been
+    // settled, so it can only be too wide. One range and not a list, so that closed links cost no memory.
+    private bool _hasLost;
+    private uint _firstLost;
+    private uint _lastLost;
+
     public int Count => _deliveries.Count;
 
     /// <summary>The number of deliveries for which there is memory.</summary>
@@ -139,6 +145,7 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
         {
             if (delivery.Link == link)
             {
+                NoteLost(id, delivery);
                 _deliveries.Remove(id);
             }
         }
@@ -158,9 +165,80 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
     public void Clear()
     {
         var count = _deliveries.Count;
+        foreach (var (id, delivery) in _deliveries)
+        {
+            NoteLost(id, delivery);
+        }
+
         _deliveries.Clear();
         total.Change(-count);
         Reset();
+    }
+
+    /// <summary>Notes that nobody can handle an outcome for a delivery, because its link has ended.</summary>
+    public void NoteLost(uint id)
+    {
+        // Ids wrap around, so only their difference tells which one is older.
+        if (!_hasLost || unchecked((int)(id - _firstLost)) < 0)
+        {
+            _firstLost = id;
+        }
+
+        if (!_hasLost || unchecked((int)(id - _lastLost)) > 0)
+        {
+            _lastLost = id;
+        }
+
+        _hasLost = true;
+    }
+
+    /// <summary>
+    /// Whether an outcome for the deliveries from <paramref name="first"/> to <paramref name="first"/> + <paramref name="distance"/>
+    /// is lost for one of them, because its link has ended. Never false when one is lost. Can be true for a delivery that was settled,
+    /// when older and newer ones were lost.
+    /// </summary>
+    public bool IsAnyLost(uint first, uint distance)
+    {
+        if (!_hasLost)
+        {
+            return false;
+        }
+
+        // The part that both ranges have.
+        var lost = unchecked(_lastLost - _firstLost);
+        var skipped = unchecked(first - _firstLost);
+        if (skipped <= lost)
+        {
+            lost -= skipped;
+        }
+        else
+        {
+            skipped = unchecked(_firstLost - first);
+            if (skipped > distance)
+            {
+                return false;
+            }
+
+            first = _firstLost;
+            distance -= skipped;
+        }
+
+        distance = Math.Min(distance, lost);
+        if (distance >= (uint)_deliveries.Count)
+        {
+            // More ids than there are deliveries.
+            return true;
+        }
+
+        for (var offset = 0u; offset <= distance; offset++)
+        {
+            if (!_deliveries.ContainsKey(unchecked(first + offset)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -182,6 +260,15 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
         }
 
         return new ArraySegment<uint>(found, 0, count);
+    }
+
+    private void NoteLost(uint id, in TrackedDelivery delivery)
+    {
+        // The endpoint already has the outcome of the others.
+        if (!delivery.HasOutcome)
+        {
+            NoteLost(id);
+        }
     }
 
     /// <summary>Forgets the table, which is empty. Not for each message, because the next delivery needs a new one.</summary>
