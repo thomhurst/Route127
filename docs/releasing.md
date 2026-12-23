@@ -10,7 +10,7 @@ For maintainers. Publishing a release on GitHub publishes, with the version from
 
 ## Set up once
 
-1. On nuget.org, open **Trusted Publishing** and add a policy for the owner `thomhurst`, the repository `Route127`, the workflow file `release.yml` and the environment `release`. No API key is needed.
+1. On nuget.org, open **Trusted Publishing** and add a policy for the owner `thomhurst`, the repository `Route127`, the workflow file `release.yml` and the environment `release`. Let it publish new packages, and give it a glob pattern that matches every package of the release, such as `Route127.Azure*`. Otherwise a release can stop after it has published only some of them. No API key is needed.
 2. On Docker Hub, create the public repository `route127-azure`, and an access token that can read and write.
 3. In **Settings > Environments**, create `release`, and allow only tags that match `v*`. Add:
    - the variable `NUGET_USER`, with the name of the nuget.org profile
