@@ -234,17 +234,58 @@ public class TlsListenerTests
     }
 
     [Test]
-    // The memory for the heap is 75% of the limit of a container.
-    [Arguments(64, 100)]
-    [Arguments(128, 102)]
-    [Arguments(256, 512)]
-    [Arguments(512, 1331)]
-    [Arguments(1024, 2969)]
-    [Arguments(2048, 5000)]
-    [Arguments(1024 * 1024, 5000)]
-    public async Task Default_limit_depends_on_the_memory(int containerMegabytes, int expected)
+    public async Task Refused_connections_do_not_use_up_the_limit()
     {
-        await Assert.That(TlsConnectionLimit.GetDefault(containerMegabytes * 1024L * 1024 / 4 * 3, maximum: 5000)).IsEqualTo(expected);
+        var limit = new TlsConnectionLimit(1, new FakeTimeProvider(), NullLogger.Instance);
+        var accepted = 0;
+        var firstEnds = new TaskCompletionSource();
+        var builder = new ConnectionBuilder(EmptyServiceProvider.Instance);
+        limit.Use(builder);
+        builder.Run(_ => ++accepted == 1 ? firstEnds.Task : Task.CompletedTask);
+        var run = builder.Build();
+        var first = run(new DefaultConnectionContext());
+
+        // While the server refuses the second connection, the first one ends and a third one arrives.
+        await run(new AbortCallbackContext(() =>
+        {
+            firstEnds.SetResult();
+            first.GetAwaiter().GetResult();
+            run(new DefaultConnectionContext()).GetAwaiter().GetResult();
+        }));
+
+        await Assert.That(accepted).IsEqualTo(2);
+    }
+
+    [Test]
+    // By default, the heap can use 75% of the memory of a container.
+    [Arguments(64, 48, 100)]
+    [Arguments(128, 96, 102)]
+    [Arguments(256, 192, 512)]
+    [Arguments(512, 384, 1331)]
+    [Arguments(1024, 768, 2969)]
+    [Arguments(2048, 1536, 5000)]
+    // Other limits for the heap leave more or less memory.
+    [Arguments(512, 128, 4608)]
+    [Arguments(512, 448, 512)]
+    // No limit for the heap.
+    [Arguments(512, 512, 1331)]
+    [Arguments(1024 * 1024, 1024 * 1024, 5000)]
+    public async Task Default_limit_depends_on_the_memory_outside_the_heap(int memoryMegabytes, int heapMegabytes, int expected)
+    {
+        await Assert.That(TlsConnectionLimit.GetFitting(memoryMegabytes * 1024L * 1024, heapMegabytes * 1024L * 1024, maximum: 5000))
+            .IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments(256, 90)]
+    [Arguments(512, 90)]
+    [Arguments(512, 80)]
+    [Arguments(1024, 97)]
+    public async Task Memory_is_calculated_from_the_threshold_of_a_high_load(int megabytes, int percentage)
+    {
+        var bytes = megabytes * 1024L * 1024;
+
+        await Assert.That(TlsConnectionLimit.GetMemoryBytes(bytes * percentage / 100, percentage)).IsEqualTo(bytes);
     }
 
     [Test]
@@ -449,6 +490,19 @@ public class TlsListenerTests
         {
             return false;
         }
+    }
+
+    /// <summary>A connection that calls back while the server aborts it.</summary>
+    private sealed class AbortCallbackContext(Action aborted) : DefaultConnectionContext
+    {
+        public override void Abort(ConnectionAbortedException abortReason) => aborted();
+    }
+
+    private sealed class EmptyServiceProvider : IServiceProvider
+    {
+        public static readonly EmptyServiceProvider Instance = new();
+
+        public object? GetService(Type serviceType) => null;
     }
 
     private static async Task UpgradeAsync(SslStream client, CancellationToken cancellationToken)

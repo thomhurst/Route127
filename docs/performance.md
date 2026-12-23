@@ -249,11 +249,13 @@ Most of the difference is memory of OpenSSL. A small C program with OpenSSL 3.5.
 
 ### The limit for TLS connections
 
-The memory of OpenSSL is not part of the .NET heap, which can use 75% of the container. Garbage can fill the heap to that limit while the message budget is full, so the TLS connections have to fit in the rest. The server therefore accepts as many as fit in that rest, with 80 KB for each and 24 MB for everything else, but at least 100 and at most 5,000 (sizes in units of 1,024):
+The memory of OpenSSL is not part of the .NET heap, which can use 75% of the container by default. Garbage can fill the heap to that limit while the message budget is full, so the TLS connections have to fit in the rest. The server therefore accepts as many as fit in that rest, with 80 KB for each and 24 MB for everything else, but at least 100 and at most 5,000 (sizes in units of 1,024):
 
 | Memory of the container | 256 MB | 512 MB | 1 GB | 2 GB |
 |---|---:|---:|---:|---:|
 | TLS connections | 512 | 1,331 | 2,969 | 5,000 |
+
+The table is for the default heap limit. With another one, such as from `DOTNET_GCHeapHardLimit`, the server uses the memory that this leaves. Without a memory limit for the container, it allows for a quarter of the memory of the machine.
 
 One run for each row on an arm64 laptop, with 4 CPUs for the server. The connections were idle, while 8 clients sent batches of 1 KB messages over TCP for 25 seconds and one received, so that the budget stayed full. A hit is an attempt to use more than the container has, which makes the kernel take memory back or stop the server.
 

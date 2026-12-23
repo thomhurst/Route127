@@ -175,8 +175,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
                     listener.Protocols = HttpProtocols.Http1;
                     // Before the handshake, which is when a connection starts to need memory.
                     new TlsConnectionLimit(
-                        options.MaxTlsConnections ?? TlsConnectionLimit.GetDefault(
-                            GC.GetGCMemoryInfo().TotalAvailableMemoryBytes, options.MaxConnectionsPerListener),
+                        options.MaxTlsConnections ?? TlsConnectionLimit.GetDefault(options.MaxConnectionsPerListener),
                         configured.Clocks.Connection,
                         loggerFactory.CreateLogger<TlsConnectionLimit>()).Use(listener);
                     // Before the detection, which must see the decrypted bytes.

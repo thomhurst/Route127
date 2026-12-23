@@ -1,5 +1,4 @@
 using Microsoft.AspNetCore.Connections;
-using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Logging;
 using Route127.Logging;
 
@@ -25,8 +24,11 @@ internal sealed partial class TlsConnectionLimit
     /// <summary>What the process needs outside the .NET heap without any connection.</summary>
     private const long OtherNativeBytes = 24 * 1024 * 1024;
 
-    /// <summary>The least that <see cref="GetDefault"/> returns, so that TLS stays usable in a very small container.</summary>
+    /// <summary>The least that <see cref="GetFitting"/> returns, so that TLS stays usable in a very small container.</summary>
     private const int Minimum = 100;
+
+    // https://learn.microsoft.com/dotnet/core/runtime-config/garbage-collector#high-memory-percent
+    private const long DefaultHighMemoryPercentage = 90;
 
     // Our own choice, as for refused WebSockets.
     private const int WarningsPerMinute = 1;
@@ -49,44 +51,85 @@ internal sealed partial class TlsConnectionLimit
         _logger = logger;
     }
 
+    /// <summary>Returns how many connections fit beside a full .NET heap, with the memory and the heap limit of this process.</summary>
+    /// <param name="maximum">The most that this returns.</param>
+    public static int GetDefault(int maximum)
+    {
+        var memory = GC.GetGCMemoryInfo();
+        var percentage = GC.GetConfigurationVariables().TryGetValue("GCHighMemPercent", out var value) && value is long and > 0 and <= 100
+            ? (long)value
+            : DefaultHighMemoryPercentage;
+
+        return GetFitting(
+            GetMemoryBytes(memory.HighMemoryLoadThresholdBytes, percentage), memory.TotalAvailableMemoryBytes, maximum);
+    }
+
+    /// <summary>
+    /// Returns the memory of the container, or of the machine without a limit. .NET reports only the threshold of a high load, which
+    /// is a percentage of it, whatever the heap limit is.
+    /// </summary>
+    /// <param name="highLoadBytes">The threshold, which .NET rounds down.</param>
+    /// <param name="percentage">The percentage of the memory that the threshold is.</param>
+    public static long GetMemoryBytes(long highLoadBytes, long percentage) => (highLoadBytes * 100 + percentage - 1) / percentage;
+
     /// <summary>Returns how many connections fit beside a .NET heap that is full.</summary>
-    /// <param name="availableBytes">
-    /// The memory that is available to the heap. In a container with a memory limit that is 75% of the limit, so a third of it is
-    /// left for everything else:
+    /// <param name="memoryBytes">The memory of the container, or of the machine without a limit.</param>
+    /// <param name="heapBytes">
+    /// The most that the heap can use. By default that is 75% of the memory in a container with a limit, and all of it elsewhere:
     /// https://learn.microsoft.com/dotnet/core/runtime-config/garbage-collector#heap-limit-percent
     /// </param>
     /// <param name="maximum">The most that this returns.</param>
-    public static int GetDefault(long availableBytes, int maximum)
+    public static int GetFitting(long memoryBytes, long heapBytes, int maximum)
     {
-        var fitting = (availableBytes / 3 - OtherNativeBytes) / BytesPerConnection;
+        // Without a limit for the heap, this leaves the same part as in a container.
+        var outsideHeap = heapBytes < memoryBytes ? memoryBytes - heapBytes : memoryBytes / 4;
+        var fitting = (outsideHeap - OtherNativeBytes) / BytesPerConnection;
 
         return (int)Math.Min(Math.Max(fitting, Minimum), maximum);
     }
 
     /// <summary>Closes connections above the limit at once. Must come before the middleware that does the handshake.</summary>
-    public void Use(ListenOptions listener) => listener.Use(next => connection => RunAsync(connection, next));
+    public void Use(IConnectionBuilder listener) => listener.Use(next => connection => RunAsync(connection, next));
 
     private async Task RunAsync(ConnectionContext connection, ConnectionDelegate next)
     {
-        try
+        if (!TryTake())
         {
-            if (Interlocked.Increment(ref _connections) > _limit)
+            if (_warnings.TryTake(_connectionTime, out var unlogged))
             {
-                if (_warnings.TryTake(_connectionTime, out var unlogged))
-                {
-                    LogRefused(_logger, connection.ConnectionId, _limit, unlogged);
-                }
-
-                connection.Abort();
-                return;
+                LogRefused(_logger, connection.ConnectionId, _limit, unlogged);
             }
 
+            connection.Abort();
+            return;
+        }
+
+        try
+        {
             await next(connection).ConfigureAwait(false);
         }
         finally
         {
             Interlocked.Decrement(ref _connections);
         }
+    }
+
+    // Never counts a refused connection, which could make the server refuse another one although there is room for it.
+    private bool TryTake()
+    {
+        var current = Volatile.Read(ref _connections);
+        while (current < _limit)
+        {
+            var seen = Interlocked.CompareExchange(ref _connections, current + 1, current);
+            if (seen == current)
+            {
+                return true;
+            }
+
+            current = seen;
+        }
+
+        return false;
     }
 
     [LoggerMessage(EventId = 18, Level = LogLevel.Warning, Message = "Closed connection {ConnectionId}: there are already {Limit} connections with TLS, the most that fit in the memory of the server. Give the server more memory to allow more. Such warnings left out since the last one, at most one a minute: {UnloggedWarnings}.")]

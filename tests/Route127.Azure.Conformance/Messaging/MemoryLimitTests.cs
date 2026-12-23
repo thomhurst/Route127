@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using Route127.Azure.Conformance.Harness;
@@ -135,6 +136,7 @@ public sealed class MemoryLimitTests
     [Test]
     public async Task Most_tls_connections_fit_beside_a_full_budget(CancellationToken ct)
     {
+        // The default for 256 MB. Default_limit_depends_on_the_memory_outside_the_heap has the same number.
         const int ExpectedConnections = 512;
         const int Senders = 8;
         const int RefusalsPerSender = 100;
@@ -199,7 +201,7 @@ public sealed class MemoryLimitTests
 
             return stream;
         }
-        catch (Exception exception) when (exception is IOException or SocketException)
+        catch (Exception exception) when (exception is IOException or SocketException or AuthenticationException)
         {
             tcp.Dispose();
             return null;
