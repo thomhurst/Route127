@@ -141,6 +141,8 @@ public sealed class FaultProxy : IAsyncDisposable
         private readonly Socket _server = new(SocketType.Stream, ProtocolType.Tcp);
         private readonly TaskCompletionSource _isCut = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Lock _lock = new();
+        // Has no timer and no linked token, so it needs no disposal.
+        private readonly CancellationTokenSource _reset = new();
         private TaskCompletionSource? _pause;
         private long _chunkDelayTicks;
         private volatile bool _isCutRequested;
@@ -156,31 +158,32 @@ public sealed class FaultProxy : IAsyncDisposable
         {
             try
             {
-                await _server.ConnectAsync(target, stop);
-                client.NoDelay = _server.NoDelay = true;
-                onConnected();
-                await Task.WhenAll(CopyAsync(client, _server, frames: null, stop), CopyAsync(_server, client, new FrameCutter(), stop));
-                client.Close();
-                _server.Close();
+                using (stop.UnsafeRegister(static reset => ((CancellationTokenSource)reset!).Cancel(), _reset))
+                {
+                    await _server.ConnectAsync(target, _reset.Token);
+                    client.NoDelay = _server.NoDelay = true;
+                    onConnected();
+                    await Task.WhenAll(CopyAsync(client, _server, frames: null), CopyAsync(_server, client, new FrameCutter()));
+                }
             }
-            catch (Exception exception) when (exception is SocketException or OperationCanceledException or ObjectDisposedException)
+            catch (Exception exception) when (exception is SocketException or OperationCanceledException)
             {
                 // One side is gone, so the other one must not stay.
                 Reset();
             }
             finally
             {
+                CloseSockets();
                 _isCut.TrySetResult();
             }
         }
 
-        public void Reset()
-        {
-            // Without a time to linger, closing a socket resets the connection.
-            client.Close(timeout: 0);
-            _server.Close(timeout: 0);
-            Resume();
-        }
+        /// <summary>
+        /// Stops the copy loops. <see cref="RunAsync"/> resets the connection when both have ended. Closing a socket while a
+        /// call on it runs is not a reliable reset, because .NET then disconnects it first, which can end the stream cleanly:
+        /// https://github.com/dotnet/runtime/blob/main/src/libraries/System.Net.Sockets/src/System/Net/Sockets/SafeSocketHandle.Unix.cs
+        /// </summary>
+        public void Reset() => _reset.Cancel();
 
         public void Close()
         {
@@ -215,17 +218,32 @@ public sealed class FaultProxy : IAsyncDisposable
             return _isCut.Task;
         }
 
-        private async Task CopyAsync(Socket from, Socket to, FrameCutter? frames, CancellationToken stop)
+        private void CloseSockets()
+        {
+            if (_reset.IsCancellationRequested)
+            {
+                // Without a time to linger, closing a socket resets the connection.
+                client.Close(timeout: 0);
+                _server.Close(timeout: 0);
+            }
+            else
+            {
+                client.Close();
+                _server.Close();
+            }
+        }
+
+        private async Task CopyAsync(Socket from, Socket to, FrameCutter? frames)
         {
             try
             {
                 var buffer = new byte[16 * 1024];
                 int count;
-                while ((count = await from.ReceiveAsync(buffer)) > 0)
+                while ((count = await from.ReceiveAsync(buffer, _reset.Token)) > 0)
                 {
                     if (ChunkDelay is { Ticks: > 0 } delay)
                     {
-                        await Task.Delay(delay, stop);
+                        await Task.Delay(delay, _reset.Token);
                     }
 
                     await WaitWhilePausedAsync();
@@ -265,7 +283,7 @@ public sealed class FaultProxy : IAsyncDisposable
             {
                 while (bytes.Length > 0)
                 {
-                    bytes = bytes[await to.SendAsync(bytes)..];
+                    bytes = bytes[await to.SendAsync(bytes, _reset.Token)..];
                 }
             }
             catch (SocketException) when (_isClosing)
@@ -278,7 +296,7 @@ public sealed class FaultProxy : IAsyncDisposable
         {
             lock (_lock)
             {
-                return _pause?.Task ?? Task.CompletedTask;
+                return _pause?.Task.WaitAsync(_reset.Token) ?? Task.CompletedTask;
             }
         }
 

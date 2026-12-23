@@ -234,8 +234,23 @@ public sealed class FaultProxyTests
         var buffer = new byte[1_000];
         try
         {
-            while (await socket.ReceiveAsync(buffer, ct) is > 0 and var count)
+            while (true)
             {
+                var receive = socket.ReceiveAsync(buffer, ct).AsTask();
+                while (await Task.WhenAny(receive, Task.Delay(TimeSpan.FromSeconds(1), ct)) != receive)
+                {
+                    // macOS sometimes misses a reset, and reports it only when the client sends again. A clean close would
+                    // have ended the receive already, so this cannot turn one into a reset.
+                    ct.ThrowIfCancellationRequested();
+                    await socket.SendAsync(new byte[1], ct);
+                }
+
+                var count = await receive;
+                if (count == 0)
+                {
+                    break;
+                }
+
                 total += count;
             }
         }
