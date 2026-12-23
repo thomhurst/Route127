@@ -1,2 +1,3 @@
 # One line for each language: name | directory with the container build | SDK versions | scenarios that must report a result
 Python | python | 7.14.3 7.15.0 | 19
+JavaScript | js | 7.9.5 7.10.0 | 19
