@@ -65,7 +65,7 @@ test("13: session state and lock", async (t) => {
   await first.setSessionState(state);
   assert.deepEqual(await first.getSessionState(), state);
 
-  const renewed = await renewUntilLater(() => first.renewSessionLock(), first.sessionLockedUntilUtc);
+  const renewed = await renewUntilLater(t, () => first.renewSessionLock(), first.sessionLockedUntilUtc);
   assert.deepEqual(first.sessionLockedUntilUtc, renewed);
   await first.close();
 

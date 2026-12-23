@@ -185,7 +185,7 @@ test("8: renew a lock and peek", async (t) => {
   assert.deepEqual(bodies(received), [0, 1, 2, 3]);
   assert.ok(received.every((message) => message.deliveryCount === 0));
 
-  await renewUntilLater(() => receiver.renewMessageLock(received[0]), received[0].lockedUntilUtc);
+  await renewUntilLater(t, () => receiver.renewMessageLock(received[0]), received[0].lockedUntilUtc);
   await completeAll(receiver, received);
 });
 
