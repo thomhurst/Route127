@@ -113,6 +113,8 @@ All data is in memory. When messages and other data of clients have used the mem
 
 The budget is 60% of the memory that .NET gives the server, which is 75% of the memory limit of the container. For `docker run -m 512m` that is 230 MB. `ROUTE127_MEMORY_BUDGET_MB` sets another value, and the log shows it at start-up.
 
+After a load peak, when most messages are gone and none was sent or delivered for 10 to 20 seconds, the container gives the memory that it no longer needs back to the system.
+
 A queue or topic that has reached its own `MaxSizeInMegabytes` refuses messages with `amqp:resource-limit-exceeded` instead, which the SDKs do not try again.
 
 #### Log
