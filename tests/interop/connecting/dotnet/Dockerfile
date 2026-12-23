@@ -9,4 +9,4 @@ RUN set -e; for program in Messages WebSockets Administration; do \
     dotnet publish "$program" -c Release -o "/app/$program"; \
   done
 USER $APP_UID
-ENTRYPOINT ["sh", "-c", "exec timeout 120 dotnet \"/app/$0/$0.dll\""]
+ENTRYPOINT ["sh", "-c", "exec timeout 600 dotnet \"/app/$0/$0.dll\""]

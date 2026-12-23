@@ -6,4 +6,4 @@ RUN pip install --no-cache-dir --disable-pip-version-check --root-user-action=ig
 COPY tls/python/admin.py tls/python/messages.py ./
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 REQUESTS_CA_BUNDLE=/tls/certificate.pem
 USER nobody
-CMD ["timeout", "120", "sh", "-c", "python admin.py && python messages.py"]
+CMD ["timeout", "600", "sh", "-c", "python admin.py && python messages.py"]

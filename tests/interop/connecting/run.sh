@@ -6,6 +6,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)
+source "$root/../wait.sh"
 image=route127-azure:local
 if [[ ${1:-} == --image ]]; then
   image=${2:?usage: run.sh [--image IMAGE] [language...]}
@@ -78,10 +79,7 @@ run_language() {
 
   # A server for each language, because every administration program creates the same queue. Only Java uses TLS.
   docker run -d --name "$server" --network "$name" -e ROUTE127_TLS_SELF_SIGNED=true "$image" >/dev/null
-  for ((i = 0; i < 300; i++)); do
-    [[ $(docker inspect -f '{{.State.Health.Status}}' "$server") != healthy ]] || break
-    sleep 0.1
-  done
+  wait_healthy "$server" || fail "the server did not start"
 
   run_program "${programs[0]}" "Received: Hello from $title"
   run_program "${programs[1]}" "Received: Hello from $title"

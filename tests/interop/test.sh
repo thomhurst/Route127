@@ -7,7 +7,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")" && pwd)
 connection_string='Endpoint=sb://127.0.0.1:1;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;'
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+name=route127-interop-test-$$
+trap 'docker rm -f "$name-stopped" "$name-running" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 
 fail() {
   echo "FAILED: $*" >&2
@@ -181,3 +182,23 @@ for host in example.servicebus.windows.net Example.ServiceBus.Windows.Net:5672/ 
   expect_output 'must not name a host of Azure Service Bus'
 done
 echo "passed: connection strings that could reach a real namespace"
+
+# The wait of the scripts that start a server, with a container that has stopped and one that runs.
+source "$root/wait.sh"
+busybox=busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+docker run -d --name "$name-stopped" "$busybox" echo started >/dev/null
+docker run -d --name "$name-running" --health-cmd true --health-interval 1s "$busybox" sh -c 'echo started; exec sleep 86400' >/dev/null
+docker wait "$name-stopped" >/dev/null
+
+# Arguments: a wait that must fail
+expect_no_start() {
+  ! "$@" >"$work/out" 2>&1 || fail "the wait passed: $*"
+}
+wait_healthy "$name-running" || fail "the wait did not see a healthy container"
+wait_for_log "$name-running" started || fail "the wait did not see the log"
+expect_no_start wait_for_log "$name-stopped" missing
+expect_output "$name-stopped stopped before this was true: the log contains 'missing'"
+wait_limit=0
+expect_no_start wait_for_log "$name-running" missing
+expect_output "$name-running still runs, but after 0 seconds this is not true: the log contains 'missing'"
+echo "passed: the wait for the start of a container"

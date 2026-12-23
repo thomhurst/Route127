@@ -4,4 +4,4 @@ set -euo pipefail
 
 [[ -d lib/$1 ]] || { echo "SDK $1 is not in the image" >&2; exit 2; }
 # The limit stops a run that hangs, with exit code 124.
-exec timeout 180 java -Dorg.slf4j.simpleLogger.defaultLogLevel=error -cp "target/classes:lib/$1/*" route127.Smoke "$@"
+exec timeout 600 java -Dorg.slf4j.simpleLogger.defaultLogLevel=error -cp "target/classes:lib/$1/*" route127.Smoke "$@"

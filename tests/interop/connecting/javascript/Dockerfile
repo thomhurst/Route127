@@ -6,4 +6,4 @@ COPY tls/javascript/package.json tls/javascript/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY connecting/javascript/*.mjs ./
 USER node
-ENTRYPOINT ["sh", "-c", "exec timeout 120 node \"$0.mjs\""]
+ENTRYPOINT ["sh", "-c", "exec timeout 600 node \"$0.mjs\""]

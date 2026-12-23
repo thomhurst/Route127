@@ -5,6 +5,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)
+source "$root/../wait.sh"
 image=route127-azure:local
 if [[ ${1:-} == --image ]]; then
   image=${2:?usage: run.sh [--image IMAGE] [language...]}
@@ -36,7 +37,10 @@ trap cleanup EXIT
 
 fail() {
   echo "FAILED: $*" >&2
-  docker logs "$name-server" >&2 || true
+  for server in "$name-server" "$name-server-443"; do
+    echo "The log of $server:" >&2
+    docker logs "$server" >&2 || true
+  done
   exit 1
 }
 
@@ -44,10 +48,7 @@ fail() {
 start_server() {
   docker run -d --name "$name-$1" --network "$name" --network-alias "$2" --read-only --cap-drop ALL \
     -e ROUTE127_TLS_SELF_SIGNED=true -e "ROUTE127_TLS_SELF_SIGNED_HOSTS=$2" -e "ROUTE127_TLS_PORT=$3" "$image" >/dev/null
-  for ((i = 0; i < 300; i++)); do
-    [[ $(docker inspect -f '{{.State.Health.Status}}' "$name-$1") != healthy ]] || break
-    sleep 0.1
-  done
+  wait_healthy "$name-$1" || fail "the server $2 did not start"
   docker run --rm --network "$name" busybox:1.37.0 \
     wget -q -O - "http://$2:5300/.route127/certificate.pem" >"$work/$2.pem" || fail "cannot get the certificate of $2"
   chmod 644 "$work/$2.pem"
