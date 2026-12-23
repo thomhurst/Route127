@@ -98,6 +98,13 @@ case "${GROUP:-main}" in
     ;;
 esac
 
+# Two images would mix the cost of TLS with a change to the server.
+image_id() { docker image inspect --format '{{.Id}}' "$1"; }
+if [ ${#candidate_options[@]} -gt 0 ] && [ "$base" != "$candidate" ] && [ "$(image_id "$base")" != "$(image_id "$candidate")" ]; then
+  echo "The group $GROUP compares TLS with TCP, so give the same image twice." >&2
+  exit 2
+fi
+
 dotnet build bench/Load -c Release >&2
 if [ "${GROUP:-main}" = tls-connections ]; then dotnet build bench/Footprint -c Release >&2; fi
 
