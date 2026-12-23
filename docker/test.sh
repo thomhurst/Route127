@@ -168,7 +168,7 @@ fi
 [[ $(docker logs "$container" 2>&1) == *"$version_line"* ]] || fail "the log does not have: $version_line"
 pass "the log has the version"
 # User 1654 must be able to open the directory, so this looks at the modes.
-modes=$(docker export "$container" | tar -tvf - | awk '$NF ~ /^licenses\// { print $1, $NF }' | sort)
+modes=$(docker export "$container" | tar -tvf - | awk '$NF ~ /^licenses\// { print $1, $NF }' | LC_ALL=C sort)
 [[ $modes == "-rw-r--r-- licenses/LICENSE
 -rw-r--r-- licenses/THIRD-PARTY-NOTICES.md
 drwxr-xr-x licenses/" ]] || fail "unexpected licences: $modes"
