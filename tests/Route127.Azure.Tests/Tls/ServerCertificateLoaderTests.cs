@@ -141,6 +141,25 @@ public class ServerCertificateLoaderTests
     }
 
     [Test]
+    public async Task A_path_that_is_not_valid_is_refused()
+    {
+        using var files = new TestCertificates();
+        var certificate = files.Write("tls.crt", files.CertificatePem);
+
+        await AssertRefusedAsync(new TlsOptions { CertificatePath = "a\0b" }, TlsOption.CertificatePath, "The path is not valid.");
+        await AssertRefusedAsync(new TlsOptions { CertificatePath = certificate, KeyPath = "a\0b" }, TlsOption.KeyPath, "The path is not valid.");
+    }
+
+    [Test]
+    public async Task An_error_has_one_line_when_the_path_has_more()
+    {
+        using var files = new TestCertificates();
+        var missing = Path.Combine(files.DirectoryPath, "first\nsecond");
+
+        await AssertRefusedAsync(new TlsOptions { CertificatePath = missing }, TlsOption.CertificatePath, "first second cannot be read. The file does not exist.");
+    }
+
+    [Test]
     public async Task A_file_without_permission_is_refused()
     {
         using var files = new TestCertificates();

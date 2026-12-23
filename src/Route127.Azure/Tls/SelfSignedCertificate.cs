@@ -44,7 +44,10 @@ internal static class SelfSignedCertificate
         var builder = new SubjectAlternativeNameBuilder();
         var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var host in (string[])["localhost", "127.0.0.1", "::1", "host.docker.internal", "servicebus-emulator", machineName, .. extraHosts])
+        // The user did not set the machine name here, so it is no error when a certificate cannot have it.
+        string[] machineNames = TryParseAddress(machineName, out _) || IsDnsName(machineName) ? [machineName] : [];
+
+        foreach (var host in (string[])["localhost", "127.0.0.1", "::1", "host.docker.internal", "servicebus-emulator", .. machineNames, .. extraHosts])
         {
             if (TryParseAddress(host, out var address))
             {
@@ -60,7 +63,7 @@ internal static class SelfSignedCertificate
                     builder.AddDnsName(host);
                 }
             }
-            else if (!ReferenceEquals(host, machineName))
+            else
             {
                 throw new TlsOptionsException(TlsOption.SelfSignedHosts, $"'{host}' is neither a DNS name nor an IP address.");
             }

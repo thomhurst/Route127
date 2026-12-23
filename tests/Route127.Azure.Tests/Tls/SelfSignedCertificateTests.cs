@@ -116,6 +116,23 @@ public class SelfSignedCertificateTests
     }
 
     [Test]
+    public async Task An_error_has_one_line_when_the_host_has_more()
+    {
+        var exception = (await Assert.That(() => Create(["example.test\r\nother.test"], "container-1")).Throws<TlsOptionsException>())!;
+
+        await Assert.That(exception.Reason).Contains("'example.test other.test'");
+        await Assert.That(exception.Message).EndsWith(exception.Reason);
+    }
+
+    [Test]
+    public async Task An_extra_host_that_is_not_valid_is_refused_when_the_machine_has_the_same_name()
+    {
+        const string name = "Somebody's machine";
+
+        await Assert.That(() => Create([name], name)).Throws<TlsOptionsException>();
+    }
+
+    [Test]
     public async Task Long_names_have_the_limits_of_DNS()
     {
         var label = new string('a', 63);

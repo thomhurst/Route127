@@ -181,6 +181,14 @@ public class ConfigurationTests
     }
 
     [Test]
+    public async Task A_path_that_is_not_valid_gives_an_error_that_explains_it()
+    {
+        var exception = await StartWithFileAsync("a\0b");
+
+        await Assert.That(exception.Message).EndsWith("\n  The path is not valid.");
+    }
+
+    [Test]
     public async Task A_path_and_a_text_together_are_refused() =>
         await Assert.That(async () => await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigPath = "Config.json", ConfigJson = Json }))
             .Throws<ArgumentException>();
