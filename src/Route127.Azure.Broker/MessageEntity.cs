@@ -38,7 +38,9 @@ internal sealed class MessageEntity : IMessageEntity
     // The locks of the messages, or those of the sessions when the entity requires them.
     private readonly LockTracker _locks;
 
-    // Null until the first message is scheduled, because most entities never have one. Set once, under the lock.
+    // Null until the first message is scheduled, because most entities never have one. Set once, under the lock. The calls of
+    // UpdateTimer read it after the lock: a thread that changed the schedule saw the tracker under the lock, and any other
+    // thread has nothing to pass on.
     private ScheduleTracker? _schedule;
 
     // Null when the entity does not require sessions. Whether it does never changes.
