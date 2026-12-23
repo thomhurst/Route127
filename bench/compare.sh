@@ -24,6 +24,7 @@ fi
 # The raw client uses less CPU time than the SDK, so the server has a larger part in the result.
 config=bench/Config.json
 candidate_options=()
+both_options=()
 case "${GROUP:-main}" in
   # What performance.yml runs for a pull request.
   main)
@@ -82,6 +83,15 @@ case "${GROUP:-main}" in
       "latency peek-lock-complete --client raw --clients 1 --rate 500"
     )
     ;;
+  # Two images, both over TLS.
+  tls-images)
+    both_options=(--tls)
+    scenarios=(
+      "throughput send-single --client raw --clients 8"
+      "throughput peek-lock-complete --client raw --clients 8"
+      "latency peek-lock-complete --client raw --clients 8 --rate 5000"
+    )
+    ;;
   # The memory of idle connections. 5,000 is the most that a listener keeps, and over TLS only with 2 GB of memory.
   tls-connections)
     candidate_options=(--tls)
@@ -107,8 +117,8 @@ dotnet build bench/Load -c Release >&2
 if [ "${GROUP:-main}" = tls-connections ]; then dotnet build bench/Footprint -c Release >&2; fi
 
 measure() {
-  local side=$1 image=$2 round=$3 name=${4// --/-} mode preset options extra=()
-  if [ "$side" = candidate ]; then extra=(${candidate_options[@]+"${candidate_options[@]}"}); fi
+  local side=$1 image=$2 round=$3 name=${4// --/-} mode preset options extra=(${both_options[@]+"${both_options[@]}"})
+  if [ "$side" = candidate ]; then extra+=(${candidate_options[@]+"${candidate_options[@]}"}); fi
   if [[ $4 == footprint* ]]; then
     # Only the idle memory and the memory with connections matter here, so everything else runs once.
     # shellcheck disable=SC2086

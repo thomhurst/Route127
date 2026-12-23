@@ -1,56 +1,8 @@
 name: Benchmarks
 
-# Runs the tools in bench/ every night and by hand. The usual run fails when a tool or the server does not work, or when a
-# value is outside its budget and allowance. The other numbers are for reading. A soak run also fails when it finds a leak.
-# performance.yml compares a pull request with its base.
+# Only for the measurements of #56. This branch is never merged.
 on:
-  schedule:
-    - cron: '23 4 * * *'
   workflow_dispatch:
-    inputs:
-      presets:
-        description: Load presets, separated by spaces
-        default: send-single receive-and-delete peek-lock-complete
-      clients:
-        description: Load clients, separated by spaces
-        default: sdk raw
-      duration:
-        description: Seconds to measure each load preset
-        default: '30'
-      collector-rounds:
-        description: Compare the garbage collector settings instead, in this many rounds. 0 runs the usual benchmarks
-        default: '0'
-      collector-kinds:
-        description: What the comparison measures, as a JSON array
-        default: '["load", "backlog", "memory"]'
-      collector-settings:
-        description: The settings to compare, separated by spaces. Empty compares all
-      baseline-rounds:
-        description: Measure everything in docs/performance.md instead, once for each number in this JSON array, for example [1,2,3,4,5]
-        default: '[]'
-      compare-base:
-        description: Compare the chosen branch with this branch, tag or full commit SHA instead. Empty runs the usual benchmarks
-      compare-groups:
-        description: The groups of scenarios in bench/compare.sh to compare, as a JSON array. "micro" compares the micro benchmarks, and "tls", "tls-limits" and "tls-connections" compare TLS with TCP
-        default: '["main", "limits", "contention", "sdk"]'
-      compare-filter:
-        description: The micro benchmarks that the group "micro" compares
-        default: '*'
-      compare-rounds:
-        description: The rounds of the comparison. It needs at least 4
-        default: '5'
-      limits-rounds:
-        description: Find out what limits peek-lock and complete instead, once for each number in this JSON array, for example [1,2,3,4,5]
-        default: '[]'
-      soak-minutes:
-        description: Run the mixed soak for this many minutes instead, at most 90. The full run is 60. 0 runs the usual benchmarks
-        default: '0'
-      full-budget-rounds:
-        description: Measure the peak memory with a full memory budget instead, once for each number in this JSON array, for example [1,2,3,4,5]
-        default: '[]'
-      full-budget-percentages:
-        description: The budgets to compare, in percent of the available memory, separated by spaces. "default" is the one of the server
-        default: default
 
 permissions:
   contents: read
@@ -60,470 +12,169 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
 jobs:
-  measure:
-    name: measure (${{ matrix.runner }})
-    # A scheduled run has no inputs, so the event decides.
-    if: github.event_name == 'schedule' || (inputs.collector-rounds == '0' && inputs.baseline-rounds == '[]' && inputs.limits-rounds == '[]' && inputs.compare-base == '' && inputs.soak-minutes == 0 && inputs.full-budget-rounds == '[]')
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 100
-    strategy:
-      # One architecture is still useful when the other fails.
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    env:
-      # A scheduled run has no inputs, and measures every preset.
-      PRESETS: ${{ inputs.presets || 'send-single send-batch receive-and-delete peek-lock-complete processor sessions fan-out-10' }}
-      CLIENTS: ${{ inputs.clients || 'sdk raw' }}
-      DURATION: ${{ inputs.duration || '30' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
-
-      - name: Build the tools
-        run: |
-          for project in bench/Micro bench/Load bench/Footprint; do
-            dotnet build "$project" -c Release
-          done
-
-      - name: Build the server image
-        run: docker/build.sh route127-azure:local
-
-      - name: Micro benchmarks
-        # A benchmark process that hangs must not cost the results of the later steps, or use a processor while they
-        # measure. A step limit leaves it running until the job ends, so `timeout` kills the whole process group. That
-        # needs GNU timeout, which ubuntu-24.04 has. The one in Ubuntu 26.04 left the benchmark running in a test.
-        # The limit is only for a hang. In December 2026, a benchmark needed about 20 seconds, so all 84 need an estimated 28
-        # minutes. Raise it, and the limit of the job, before they need more than half of it.
-        run: timeout --signal=KILL 60m dotnet run --project bench/Micro -c Release --no-build -- --filter '*' --artifacts results/micro
-
-      - name: Footprint
-        if: ${{ !cancelled() }}
-        run: |
-          set -o pipefail
-          dotnet run --project bench/Footprint -c Release --no-build -- measure \
-            --image route127-azure:local --server-config bench/Config.json --output results/footprint.json | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Load
-        if: ${{ !cancelled() }}
-        run: |
-          set -o pipefail
-          failed=0
-          read -ra presets <<< "$PRESETS"
-          read -ra clients <<< "$CLIENTS"
-          measure() {
-            local mode=$1 client=$2 preset=$3 code=0
-            shift 3
-            dotnet run --project bench/Load -c Release --no-build -- "$mode" \
-              --image route127-azure:local --server-config bench/Config.json --client "$client" --preset "$preset" --duration "$DURATION" "$@" \
-              --output "results/$mode-$preset-$client.json" | tee -a "$GITHUB_STEP_SUMMARY" || code=$?
-            if [ "$code" -eq 3 ]; then
-              echo "::notice::The server or the client $client does not support the preset $preset yet."
-            elif [ "$code" -ne 0 ]; then
-              failed=1
-            fi
-          }
-          for client in "${clients[@]}"; do
-            for preset in "${presets[@]}"; do
-              measure throughput "$client" "$preset"
-            done
-            measure latency "$client" peek-lock-complete --rate 5000
-          done
-          exit "$failed"
-
-      # The loads above have other settings than the budgets.
-      - name: Load with the settings of the budgets
-        if: ${{ !cancelled() }}
-        run: bench/baseline.sh budgets route127-azure:local results/budgets
-
-      - name: Compare with the budgets
-        if: ${{ !cancelled() }}
-        run: |
-          set -o pipefail
-          dotnet run --project bench/Load -c Release --no-build -- check results/footprint.json results/budgets | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload the results
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: bench-${{ matrix.runner }}
-          path: results/**/*.json
-          if-no-files-found: error
-          # The longest time that GitHub allows, because these files are the trend.
-          retention-days: 90
-
-  # The measurements of one architecture use the same images, so they are built once.
-  collector-images:
-    name: collector images (${{ matrix.runner }})
-    if: github.event_name != 'schedule' && inputs.collector-rounds != '0'
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Build an image for each setting
-        run: bench/collector.sh build
-
-      - name: Save the images
-        run: docker images route127-collector --format '{{.Repository}}:{{.Tag}}' | xargs docker save | gzip > collector-images.tar.gz
-
-      - name: Upload the images
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: collector-images-${{ matrix.runner }}
-          path: collector-images.tar.gz
-          retention-days: 1
-          if-no-files-found: error
-
-  # Every setting that is compared runs on the same machine, in turns. Different measurements use different machines.
-  collector:
-    name: collector ${{ matrix.kind }}, ${{ matrix.cpus }} CPUs (${{ matrix.runner }})
-    needs: collector-images
-    if: ${{ !cancelled() && github.event_name != 'schedule' && inputs.collector-rounds != '0' }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        kind: ${{ fromJSON(inputs.collector-kinds) }}
-        cpus: [1, 4]
-    env:
-      KIND: ${{ matrix.kind }}
-      CPUS: ${{ matrix.cpus }}
-      ROUNDS: ${{ inputs.collector-rounds }}
-      SETTINGS: ${{ inputs.collector-settings }}
-      # Messages per second of the latency runs. Every setting can keep up with it.
-      RATE: ${{ matrix.cpus == 1 && '5000' || '10000' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
-
-      - name: Build the tools
-        run: |
-          for project in bench/Load bench/Footprint; do
-            dotnet build "$project" -c Release
-          done
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: collector-images-${{ matrix.runner }}
-
-      - name: Load the images
-        run: docker load --input collector-images.tar.gz
-
-      - name: Measure
-        run: bench/collector.sh "$KIND" "$CPUS" "$ROUNDS" results
-
-      - name: Summarise
-        if: ${{ !cancelled() }}
-        run: bench/collector.sh summary results | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload the results
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: collector-${{ matrix.kind }}-${{ matrix.cpus }}-${{ matrix.runner }}
-          path: results/**/*.json
-          if-no-files-found: error
-
-  # Both commits run on the same machine, in turns. Each group has a machine of its own.
-  compare:
-    name: compare ${{ matrix.group }} (${{ matrix.runner }})
-    if: github.event_name != 'schedule' && inputs.compare-base != ''
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        group: ${{ fromJSON(inputs.compare-groups) }}
-    env:
-      BASE: ${{ inputs.compare-base }}
-      GROUP: ${{ matrix.group }}
-      ROUNDS: ${{ inputs.compare-rounds }}
-      FILTER: ${{ inputs.compare-filter }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
-
-      - name: Check out the base
-        run: |
-          git fetch --depth 1 origin -- "$BASE"
-          git worktree add --detach "$RUNNER_TEMP/base" FETCH_HEAD
-          echo "$GROUP: $(git rev-parse HEAD) against $(git -C "$RUNNER_TEMP/base" rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Build the images
-        if: matrix.group != 'micro'
-        run: |
-          "$RUNNER_TEMP/base/docker/build.sh" route127-azure:base
-          docker/build.sh route127-azure:candidate
-
-      # The tools of the change measure both images, so a change to the tools does not look like a change to the server.
-      - name: Compare
-        if: matrix.group != 'micro'
-        run: |
-          set -o pipefail
-          bench/compare.sh route127-azure:base route127-azure:candidate results | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Compare the micro benchmarks
-        if: matrix.group == 'micro'
-        run: |
-          set -o pipefail
-          RUNTIME=native-aot bench/compare-micro.sh "$RUNNER_TEMP/base" results | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload the results
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: compare-${{ matrix.group }}-${{ matrix.runner }}
-          path: |
-            results/base/*.json
-            results/candidate/*.json
-          if-no-files-found: error
-
-  # Each round has a machine of its own, so the spread of the results includes the differences between machines.
-  baseline:
-    name: baseline ${{ matrix.round }} (${{ matrix.runner }})
-    if: github.event_name != 'schedule' && inputs.baseline-rounds != '[]'
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        round: ${{ fromJSON(inputs.baseline-rounds) }}
-    env:
-      ROUND: ${{ matrix.round }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
-
-      - name: Build the tools
-        run: |
-          for project in bench/Load bench/Footprint; do
-            dotnet build "$project" -c Release
-          done
-
-      - name: Build the server image
-        run: docker/build.sh route127-azure:local
-
-      - name: Measure
-        run: bench/baseline.sh measure route127-azure:local "$ROUND" results
-
-      - name: Summarise
-        if: ${{ !cancelled() }}
-        run: bench/baseline.sh summary results | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload the results
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: baseline-${{ matrix.round }}-${{ matrix.runner }}
-          path: results/**/*.json
-          if-no-files-found: error
-
-  profile:
-    name: profile ${{ matrix.preset }} (${{ matrix.runner }})
-    if: github.event_name != 'schedule' && inputs.baseline-rounds != '[]'
+  images:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        preset: [peek-lock-complete, send-batch, sessions, fan-out-10]
-    env:
-      PRESET: ${{ matrix.preset }}
-      # The raw client leaves more of the machine to the server, but supports only the simple presets.
-      CLIENT: ${{ matrix.preset == 'peek-lock-complete' && 'raw' || 'sdk' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: docker/build.sh route127-azure:base
+      - run: docker build --build-arg "SERVER_DOTNET_VERSION=11.0.1" -f docker/Dockerfile.static -t route127-azure:static .
+      - name: Inspect
+        run: |
+          id=$(docker create route127-azure:static)
+          docker cp "$id:/app/route127-azure" static-server
+          docker rm "$id"
+          {
+            file static-server
+            echo "Layers: $(docker image inspect route127-azure:static --format '{{len .RootFS.Layers}}')"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          file static-server | grep -E 'static-pie linked|statically linked'
+      - run: docker save route127-azure:base route127-azure:static | gzip > images.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: images-${{ matrix.runner }}
+          path: images.tar.gz
+          retention-days: 7
 
+  footprint:
+    needs: images
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        machine: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
-
-      - name: Profile
-        run: bench/profile.sh results --client "$CLIENT" --preset "$PRESET" --clients 8
-
-      - name: Upload the profile
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: profile-${{ matrix.preset }}-${{ matrix.runner }}
+          name: images-${{ matrix.runner }}
+      - run: docker load --input images.tar.gz && lscpu | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: dotnet build bench/Footprint -c Release && dotnet build bench/Load -c Release
+      - name: Measure in turns
+        run: |
+          measure() {
+            dotnet run --project bench/Footprint -c Release --no-build -- measure --image "route127-azure:$1" \
+              --server-config bench/Config.json --output "results/$1/footprint-$2.json"
+          }
+          for round in 1 2 3 4; do
+            if ((round % 2)); then measure base $round; measure static $round; else measure static $round; measure base $round; fi
+          done
+      - run: dotnet run --project bench/Load -c Release --no-build -- compare results/base results/static | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: footprint-${{ matrix.machine }}-${{ matrix.runner }}
           path: results
-          if-no-files-found: error
+          retention-days: 90
 
-  # Each round has a machine of its own, as in the baseline.
-  limits:
-    name: limits ${{ matrix.round }} (${{ matrix.runner }})
-    if: github.event_name != 'schedule' && inputs.limits-rounds != '[]'
+  load:
+    needs: images
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      # Leaves runners for the pull requests.
+      max-parallel: 4
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        group: [main, limits, sdk, contention, tls-images]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: images-${{ matrix.runner }}
+      - run: docker load --input images.tar.gz && lscpu | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Compare
+        env:
+          GROUP: ${{ matrix.group }}
+          ROUNDS: 8
+          # The table is judged by hand, so only a failed measurement fails the job.
+          LIMIT: 1000
+        run: |
+          set -o pipefail
+          bench/compare.sh route127-azure:base route127-azure:static results | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: load-${{ matrix.group }}-${{ matrix.runner }}
+          path: results
+          retention-days: 90
+
+  conformance:
+    needs: images
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        round: ${{ fromJSON(inputs.limits-rounds) }}
     env:
-      ROUND: ${{ matrix.round }}
+      ROUTE127_TEST_IMAGE: route127-azure:static
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
-
-      - name: Build the tool
-        run: dotnet build bench/Load -c Release
-
-      - name: Build the server image
-        run: docker/build.sh route127-azure:local
-
-      - name: Measure
-        run: bench/limits.sh measure route127-azure:local "$ROUND" results
-
-      - name: Name the wake-ups of the server
-        if: ${{ !cancelled() }}
-        run: bench/limits.sh wake-ups "$ROUND" results
-
-      - name: Summarise
-        if: ${{ !cancelled() }}
-        run: bench/limits.sh summary results | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload the results
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: limits-${{ matrix.round }}-${{ matrix.runner }}
-          path: |
-            results/**/*.json
-            results/**/lscpu.txt
-          if-no-files-found: error
-          retention-days: 90
+          name: images-${{ matrix.runner }}
+      - run: docker load --input images.tar.gz && lscpu | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: dotnet run --project tests/Route127.Azure.Conformance -c Release
+      - if: ${{ !cancelled() }}
+        run: dotnet run --project tests/Route127.Azure.Conformance -c Release -- --treenode-filter '/*/*/NetworkFaultTests/Silent_client_loses_its_connection'
 
-  # Fails when a message is lost or arrives twice without a reason, when memory grows, or when the server keeps something.
-  soak:
-    name: soak (${{ matrix.runner }})
-    if: github.event_name != 'schedule' && inputs.soak-minutes != 0
+  image-tests:
+    needs: images
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    env:
-      MINUTES: ${{ inputs.soak-minutes }}
-    steps:
-      # The limit leaves half an hour of timeout-minutes for the builds, the peak measurement and the drain.
-      # Bash would run a command inside a value that is not a number.
-      - name: Check the minutes
-        run: |
-          [[ $MINUTES =~ ^[1-9][0-9]?$ ]] && (( MINUTES <= 90 )) || { echo "::error::soak-minutes must be a whole number from 0 to 90."; exit 1; }
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
-
-      - name: Build the tool
-        run: dotnet build bench/Load -c Release
-
-      - name: Build the server image
-        run: docker/build.sh route127-azure:local
-
-      - name: Soak
-        run: |
-          set -o pipefail
-          dotnet run --project bench/Load -c Release --no-build -- mixed-soak \
-            --image route127-azure:local --server-config bench/Soak.json --duration "$((MINUTES * 60))" \
-            --output results/mixed-soak.json | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload the results
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: soak-${{ matrix.runner }}
-          path: results/**/*.json
-          if-no-files-found: error
-          retention-days: 90
-
-  # Shows how much memory a server needs while clients keep its memory budget full. Fails when a server does not survive that.
-  full-budget:
-    name: full budget ${{ matrix.round }}, ${{ matrix.limit }} MB (${{ matrix.runner }})
-    if: github.event_name != 'schedule' && inputs.full-budget-rounds != '[]'
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        limit: [256, 512]
-        round: ${{ fromJSON(inputs.full-budget-rounds) }}
-    env:
-      LIMITS: ${{ matrix.limit }}
-      ROUND: ${{ matrix.round }}
-      PERCENTAGES: ${{ inputs.full-budget-percentages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
-
-      - name: Build the tool
-        run: dotnet build bench/Footprint -c Release
-
-      - name: Build the server image
-        run: docker/build.sh route127-azure:local
-
-      - name: Measure
-        run: bench/full-budget.sh route127-azure:local "$ROUND" results
-
-      - name: Summarise
-        if: ${{ !cancelled() }}
-        run: bench/baseline.sh summary results | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload the results
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: full-budget-${{ matrix.round }}-${{ matrix.limit }}-${{ matrix.runner }}
-          path: results/**/*.json
-          if-no-files-found: error
+          name: images-${{ matrix.runner }}
+      - run: docker load --input images.tar.gz && lscpu | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: docker/test.sh route127-azure:static
+      - name: Run with 128 MB as user 1654
+        if: ${{ !cancelled() }}
+        run: |
+          id=$(docker run -d --read-only --cap-drop ALL --user 1654 -m 128m -e ROUTE127_TLS_SELF_SIGNED=true route127-azure:static)
+          for _ in $(seq 60); do
+            [[ $(docker inspect -f '{{.State.Health.Status}}' "$id") != healthy ]] || break
+            sleep 1
+          done
+          [[ $(docker inspect -f '{{.State.Health.Status}}' "$id") == healthy ]]
+          docker stop "$id"
+          [[ $(docker inspect -f '{{.State.ExitCode}}' "$id") == 0 ]]
+      - if: ${{ !cancelled() }}
+        run: tests/interop/tls/run.sh --image route127-azure:static
+      - if: ${{ !cancelled() }}
+        run: tests/interop/java/smoke/run.sh route127-azure:static
