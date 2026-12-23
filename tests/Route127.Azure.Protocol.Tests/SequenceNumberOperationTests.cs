@@ -89,7 +89,39 @@ public class SequenceNumberOperationTests
         await Assert.That(Pairs(layout.MessageAnnotations.Slice(message))).IsEqualTo(
             "x-opt-sequence-number=55 07;x-opt-enqueue-sequence-number=55 07;x-opt-enqueued-time=83 00 00 00 00 00 00 01 02;"
             + "x-opt-message-state=54 01;x-opt-locked-until=83 00 00 00 00 00 00 03 04");
+
+        // Go finds the token only here.
+        await Assert.That(Pairs(layout.DeliveryAnnotations.Slice(message))).IsEqualTo(
+            "x-opt-lock-token=98 00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff");
         await Assert.That(Wire.Hex(message)).EndsWith(Wire.Hex(Join(properties, Wire.Bytes(Data), Wire.Bytes(Footer))));
+    }
+
+    // A message can have only one section of delivery annotations.
+    [Test]
+    [Arguments("43", false)]
+    [Arguments(PeekLockMode, true)]
+    public async Task Delivery_annotations_of_the_sender_and_the_token_share_one_section(string mode, bool isLocked)
+    {
+        // The broker drops the old token of a message that is sent again.
+        var annotations = DeliveryAnnotations(
+            ("x-null", "40"), ("x-opt-lock-token", Wire.Write((ref AmqpWriter writer) => writer.WriteGuid(Guid.NewGuid()))), ("x-custom", Text(new string('a', 300))));
+        var stored = CreateDelivery(7, annotations, Wire.Bytes(Data)) with { State = MessageState.Deferred };
+        _fixture.Entity.StoredMessages = [isLocked ? stored with { LockToken = Token, LockedUntil = DateTimeOffset.UnixEpoch } : stored];
+
+        _fixture.Send(Receive, ("sequence-numbers", Numbers(7)), ("receiver-settle-mode", mode));
+
+        var (message, token) = ReadEntries(_fixture.LastReply).Single();
+        await Assert.That(token).IsEqualTo(isLocked ? Token : null);
+        var layout = SectionScanner.Scan(message);
+        var pairs = new List<string> { "x-null=40", $"x-custom={Text(new string('a', 300))}" };
+        if (isLocked)
+        {
+            pairs.Add("x-opt-lock-token=98 00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff");
+        }
+
+        await Assert.That(Pairs(layout.DeliveryAnnotations.Slice(message))).IsEqualTo(Join(pairs));
+        await Assert.That(layout.MessageAnnotations.Offset).IsEqualTo(layout.Header.Length + layout.DeliveryAnnotations.Length);
+        await Assert.That(Wire.Hex(layout.Body.Slice(message))).IsEqualTo(Data);
     }
 
     [Test]
@@ -182,7 +214,7 @@ public class SequenceNumberOperationTests
     [Arguments(PeekLockMode)]
     public async Task Messages_above_the_limit_of_the_link_are_refused_before_they_are_received(string mode)
     {
-        const int Limit = 10_000;
+        const int Limit = 10_500;
         _fixture.Entity.StoredMessages = [.. Enumerable.Range(1, 4).Select(number => CreateDelivery(number, CreateBody(3000)))];
         _fixture.LimitReplies(Limit);
 

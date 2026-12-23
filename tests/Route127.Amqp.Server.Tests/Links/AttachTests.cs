@@ -175,11 +175,11 @@ public class AttachTests
     }
 
     // The exchange is in https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-amqp-protocol-guide
-    // Same scenario as TestSenderAttachError in Go/sender_test.go#L330.
+    // Same scenario as TestSenderAttachError in Go/sender_test.go#L330. go-amqp 1.4.0 needs null on both sides.
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task Refuses_with_a_null_terminus_and_a_closing_detach(bool isReceiver)
+    public async Task Refuses_with_two_null_termini_and_a_closing_detach(bool isReceiver)
     {
         var server = await new LinkServer
         {
@@ -199,7 +199,7 @@ public class AttachTests
 
         var reply = (await server.Received.ReadAsync(AmqpDescriptor.Attach)).Attach();
         var detach = await server.Received.ReadAsync(AmqpDescriptor.Detach);
-        await Assert.That((reply.Handle, reply.Source.Length > 0, reply.Target.Length > 0)).IsEqualTo((4u, !isReceiver, isReceiver));
+        await Assert.That((reply.Handle, reply.Source.Length > 0, reply.Target.Length > 0)).IsEqualTo((4u, false, false));
         await Assert.That((detach.Condition, detach.Description, AmqpDetach.Decode(detach.Body).Closed)).IsEqualTo(("amqp:not-found", "gone", true));
 
         // Until the client detaches, its frames are ignored. A second detach is ignored too.

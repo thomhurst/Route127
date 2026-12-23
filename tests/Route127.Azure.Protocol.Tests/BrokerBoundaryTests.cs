@@ -172,6 +172,55 @@ public class BrokerBoundaryTests
         await Assert.That(next.Outcomes).IsEquivalentTo(["Accepted"]);
     }
 
+    // .NET sends the whole path of a subqueue as the audience of its token:
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/AmqpConnectionScope.cs#L386
+    [Test]
+    [Arguments("orders")]
+    [Arguments("orders/$DeadLetterQueue")]
+    [Arguments("orders/$DeadLetterQueue/$management")]
+    [Arguments("events")]
+    [Arguments("events/Subscriptions/all")]
+    [Arguments("events/Subscriptions/all/$DeadLetterQueue")]
+    public async Task A_token_for_an_entity_or_its_dead_letter_queue_is_accepted(string path)
+    {
+        CreateSubscription();
+
+        await Assert.That(SendToken(path)).StartsWith("status-code=71 00 00 00 ca;");
+    }
+
+    // The transfer subqueue does not exist until https://github.com/thomhurst/Route127/issues/33, for a token and for a link.
+    [Test]
+    [Arguments("orders/$DeadLetterQueue")]
+    [Arguments("orders/$Transfer/$DeadLetterQueue")]
+    [Arguments("events/Subscriptions/all/$Transfer/$DeadLetterQueue")]
+    [Arguments("missing/$DeadLetterQueue")]
+    public async Task A_token_is_refused_exactly_when_a_link_does_not_find_the_entity(string path)
+    {
+        CreateSubscription();
+
+        var isRefused = SendToken(path).StartsWith("status-code=71 00 00 01 94;", StringComparison.Ordinal);
+
+        var link = _client.Attach(new object(), new FakeAmqpLink(), "receiver", LinkDirection.Outgoing, path);
+        await Assert.That(isRefused).IsEqualTo(link.Refusal?.Condition == "amqp:not-found");
+    }
+
+    private void CreateSubscription()
+    {
+        _broker.Namespace.CreateTopic(new TopicDescription("events"));
+        _broker.Namespace.CreateSubscription(new SubscriptionDescription("events", "all"), defaultRule: null);
+    }
+
+    /// <summary>Sends a token for a path and returns the application properties of the response.</summary>
+    private string SendToken(string path)
+    {
+        var session = new object();
+        var sender = _client.OpenSender(session);
+        var receiver = _client.OpenReceiver(session);
+        sender.Send(CbsNodeTests.Request(audience: "sb://localhost/" + path));
+
+        return receiver.Responses.Single().Properties;
+    }
+
     private static byte[] CreateMessage(int number)
     {
         var text = number.ToString(CultureInfo.InvariantCulture);

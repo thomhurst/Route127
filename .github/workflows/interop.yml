@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [python, js]
+        language: [python, js, go]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

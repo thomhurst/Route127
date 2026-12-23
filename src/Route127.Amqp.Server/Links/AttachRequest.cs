@@ -117,6 +117,10 @@ internal sealed class AttachRequest
     /// Refuses the link: the terminus on our side is null, which tells the client to wait for the detach that has to follow
     /// (part 2, section 2.6.3). Returns false when the frame is larger than the client accepts.
     /// </summary>
+    /// <remarks>
+    /// The other terminus is null too. Up to 1.4.0, go-amqp takes the link for accepted when only one is:
+    /// https://github.com/Azure/go-amqp/blob/v1.4.0/link.go#L167-L178
+    /// </remarks>
     public bool TrySendRefusal(AmqpSession session, uint handle) => session.TrySend(new AmqpAttach
     {
         Name = _name,
@@ -124,8 +128,6 @@ internal sealed class AttachRequest
         IsReceiver = !IsOutgoing,
         SenderSettleMode = _senderSettleMode,
         ReceiverSettleMode = _receiverSettleMode,
-        Source = IsOutgoing ? default : _source,
-        Target = IsOutgoing ? _target : default,
         InitialDeliveryCount = IsOutgoing ? 0 : null,
     });
 

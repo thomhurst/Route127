@@ -203,13 +203,16 @@ public sealed class ProcessorTests(Route127Session broker)
     public async Task CanUpdateConcurrency(CancellationToken ct)
     {
         const int Count = 200;
+        const int Loops = 20;
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
         await using var client = broker.CreateClient();
         await client.CreateSender(scope["queue"]).SendManyAsync(Count, ct);
-        await using var processor = client.CreateProcessor(scope["queue"], new ServiceBusProcessorOptions { MaxConcurrentCalls = 20 });
+        await using var processor = client.CreateProcessor(scope["queue"], new ServiceBusProcessorOptions { MaxConcurrentCalls = Loops });
         var errors = new ProcessorErrors();
         var all = NewSignal();
+        var reduced = NewSignal();
         var five = NewSignal();
+        var loops = new ConcurrentQueue<CancellationToken>();
         var started = 0;
         var finished = 0;
         var active = 0;
@@ -218,10 +221,23 @@ public sealed class ProcessorTests(Route127Session broker)
         {
             var concurrent = Interlocked.Increment(ref active);
             var number = Interlocked.Increment(ref started);
-            if (number == 100)
+            if (number <= Loops)
             {
-                processor.UpdateConcurrency(1);
-                await Assert.That(processor.MaxConcurrentCalls).IsEqualTo(1);
+                // Every receive loop holds a message until the client has cancelled all loops but one. Otherwise this test can hang:
+                // - The client waits for the cancelled loops before it starts new ones, but their handlers can wait for five below.
+                //   https://github.com/Azure/azure-sdk-for-net/blob/Azure.Messaging.ServiceBus_7.21.0/sdk/servicebus/Azure.Messaging.ServiceBus/src/Processor/ServiceBusProcessor.cs#L1109-L1127
+                // - A receive that is cancelled while its message arrives loses the message, which stays locked.
+                loops.Enqueue(args.CancellationToken);
+                if (number == Loops)
+                {
+                    await RecoveryExtensions.UntilAsync(() => loops.Count == Loops, ct);
+                    processor.UpdateConcurrency(1);
+                    await Assert.That(processor.MaxConcurrentCalls).IsEqualTo(1);
+                    await RecoveryExtensions.UntilAsync(() => loops.Count(loop => loop.IsCancellationRequested) == Loops - 1, ct);
+                    reduced.SetResult();
+                }
+
+                await reduced.Task.WaitAsync(TimeSpan.FromSeconds(60), ct);
             }
             else if (number == 150)
             {

@@ -19,7 +19,7 @@ internal static class MessageEntryWriter
     /// <summary>Returns a size that is enough for the entry of a message, with or without a lock.</summary>
     /// <remarks>It always counts the lock token, so it is a little too large for a message without a lock.</remarks>
     public static long GetMaxLength(in OutgoingDelivery message) =>
-        (long)MaxOverhead + LockTokenLength + MessageEncoder.GetMaxPrefixLength(in message) + MessageEncoder.GetPayload(in message).Length;
+        (long)MaxOverhead + LockTokenLength + MessageEncoder.GetMaxPrefixLength(in message, withLockToken: true) + MessageEncoder.GetPayload(in message).Length;
 
     /// <summary>Writes one entry. It has the key <c>lock-token</c> only when the message is locked.</summary>
     /// <param name="writer">The writer, inside the list.</param>
@@ -34,7 +34,7 @@ internal static class MessageEntryWriter
         ref AmqpWriter writer, in OutgoingDelivery message, bool omitBody, long maxBytesWritten, scoped Span<byte> prefixBuffer)
     {
         byte[]? rented = null;
-        var maxPrefixLength = MessageEncoder.GetMaxPrefixLength(in message);
+        var maxPrefixLength = MessageEncoder.GetMaxPrefixLength(in message, withLockToken: true);
         if (maxPrefixLength > prefixBuffer.Length)
         {
             prefixBuffer = rented = ArrayPool<byte>.Shared.Rent(maxPrefixLength);
@@ -42,7 +42,9 @@ internal static class MessageEntryWriter
 
         try
         {
-            ReadOnlySpan<byte> prefix = prefixBuffer[..MessageEncoder.WritePrefix(in message, prefixBuffer)];
+            // Go reads the token only from the annotations of the message, and the other SDKs from the key "lock-token".
+            // https://github.com/Azure/azure-sdk-for-go/blob/534275c0903d028c52e654a4208bd4b8eadc3b21/sdk/messaging/azservicebus/message.go#L442-L446
+            ReadOnlySpan<byte> prefix = prefixBuffer[..MessageEncoder.WritePrefix(in message, prefixBuffer, withLockToken: true)];
 
             // The payload ends with the body and the footer.
             var start = MessageEncoder.GetPayload(in message).Span;

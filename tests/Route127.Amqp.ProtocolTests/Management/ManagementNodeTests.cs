@@ -267,10 +267,10 @@ public class ManagementNodeTests
 
         var reply = await client.SendAsync(ReceiveDeferred, NumbersBody(mode, 1));
 
-        // {"messages": [{"message": <binary>, "lock-token": <uuid>}]}, where c0 is a list.
+        // {"messages": [{"message": <binary>, "lock-token": <uuid>}]}, where d0 is a list with a size of four bytes.
         var body = Describe(reply).Split(" | ")[2];
         await Assert.That(Describe(reply)).Contains(Normalize(Ok200));
-        await Assert.That(body).Contains(String("messages") + "C0");
+        await Assert.That(body).Contains(String("messages") + "D0");
         var message = ReadMessages(reply).Single();
         var lockToken = ReadLockToken(reply);
         await Assert.That(lockToken).IsNotEqualTo(firstToken);

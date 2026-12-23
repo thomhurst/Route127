@@ -159,12 +159,12 @@ public class ConnectionTests
     {
         var connection = await TestConnection.OpenAsync(open: Frames.Open(maxFrameSize: 512));
 
-        // The answer repeats the name and the target of the client.
-        await connection.SendAsync(Frames.Begin(), Frames.Attach(0, isReceiver: true, name: new string('n', 200), address: new string('a', 200)));
+        // The answer repeats the name that the client gave the link.
+        await connection.SendAsync(Frames.Begin(), Frames.Attach(0, isReceiver: true, name: new string('n', 400)));
         await connection.Received.ReadAsync(AmqpDescriptor.Begin);
         var attach = await connection.Received.ReadAsync(AmqpDescriptor.Attach);
         await connection.Received.ReadAsync(AmqpDescriptor.Detach);
-        await connection.SendAsync(Frames.Attach(1, isReceiver: true, name: new string('n', 200), address: new string('a', 300)));
+        await connection.SendAsync(Frames.Attach(1, isReceiver: true, name: new string('n', 500)));
         var end = await connection.Received.ReadAsync(AmqpDescriptor.End);
 
         await Assert.That(attach.Size).IsLessThanOrEqualTo(512);
