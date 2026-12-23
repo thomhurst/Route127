@@ -65,7 +65,7 @@ jobs:
             if [[ $old == "$new" ]]; then
               echo "The base image \`$base\` has not changed since, so a new build may not have the fixes yet."
             else
-              echo "The base image \`$base\` has changed, from \`$old\` to \`$new\`. Merge the update from Dependabot first."
+              echo "The base image \`$base\` has changed, from \`$old\` to \`$new\`. Merge the update from Renovate first."
             fi
             echo
             echo "A maintainer decides whether to release a patch, as [docs/releasing.md]($GITHUB_SERVER_URL/$GH_REPO/blob/main/docs/releasing.md) describes."

@@ -106,6 +106,8 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 - The `aot` job in `build-test.yml` also publishes and runs test projects with Native AOT. After changing one of those, publish it locally too, because a normal build does not report every trimming warning. TUnit's `IsEquivalentTo` is one cause.
 - The build fails when the public API of `Route127.Azure` changes without its `PublicAPI.Unshipped.txt`. Update that file with the change.
 - Package versions live only in `Directory.Packages.props`.
+- Renovate proposes dependency updates, with the rules in `renovate.json`. When you hold a version on purpose, add a rule there, and say in a comment beside the version when to change it by hand.
+- After changing a package version by hand, run `dotnet restore tests/integrations/testcontainers-dotnet --force-evaluate` and commit the changed `packages.lock.json`. CI restores that project in locked mode, and fails with `NU1004` when the file is out of date. Renovate updates the file itself.
 - Shared settings live in the `Directory.Build.props` files in the root, `src/` and `tests/`. Do not repeat them in project files.
 - `website/` is the Docusaurus site. Its pages are the Markdown files in `docs/`, so do not copy them into `website/`. Add a new page to `website/sidebars.js`.
 - Record behaviour that you could not confirm in `docs/compatibility.md`, and the source of adapted tests in `THIRD-PARTY-NOTICES.md`.
