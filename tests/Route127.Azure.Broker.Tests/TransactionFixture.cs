@@ -1,12 +1,14 @@
+using Microsoft.Extensions.Logging;
 using Route127.Testing;
 
 namespace Route127.Azure.Broker.Tests;
 
 /// <summary>A broker with one client that uses transactions, and short forms of the calls that most tests make.</summary>
 internal sealed class TransactionFixture(
-    bool runForwarders = false, IRuleCompiler? ruleCompiler = null, long memoryBudgetInBytes = long.MaxValue)
+    bool runForwarders = false, IRuleCompiler? ruleCompiler = null, long memoryBudgetInBytes = long.MaxValue,
+    ILogger? logger = null)
 {
-    public ForwardingFixture Entities { get; } = new(runForwarders, ruleCompiler, memoryBudgetInBytes);
+    public ForwardingFixture Entities { get; } = new(runForwarders, ruleCompiler, memoryBudgetInBytes, logger: logger);
 
     public BrokerFixture Broker => Entities.Broker;
 

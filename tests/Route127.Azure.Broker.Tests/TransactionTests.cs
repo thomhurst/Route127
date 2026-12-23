@@ -537,6 +537,29 @@ public class TransactionTests
     }
 
     [Test]
+    [Arguments("queue", false)]
+    [Arguments("queue", true)]
+    [Arguments("topic", false)]
+    [Arguments("topic", true)]
+    public async Task Message_that_becomes_a_duplicate_before_the_commit_takes_no_memory(string path, bool isScheduled)
+    {
+        var (without, with) = (CreateDetectors(out _), CreateDetectors(out _));
+        var transaction = with.Begin();
+        with.Send(path, transaction, options: new SendOptions
+        {
+            MessageId = "a", ScheduledEnqueueTime = isScheduled ? with.Broker.Clock.GetUtcNow().AddMinutes(1) : null,
+        });
+        foreach (var fixture in new[] { without, with })
+        {
+            fixture.Send(path, null, options: new SendOptions { MessageId = "a" });
+        }
+
+        with.End(transaction, commits: true);
+
+        await Assert.That(with.Broker.Memory.UsedInBytes).IsEqualTo(without.Broker.Memory.UsedInBytes);
+    }
+
+    [Test]
     [Arguments("queue")]
     [Arguments("topic")]
     public async Task Rollback_forgets_the_message_ids(string path)

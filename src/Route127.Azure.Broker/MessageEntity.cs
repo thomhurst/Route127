@@ -632,8 +632,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         Finish(followUp);
         if (error.IsSuccess && settlement.Kind == SettlementKind.DeadLetter)
         {
-            // Without the reason of the client, which can contain anything.
-            BrokerLog.DeadLettered(_logger, number, Path, "a receiver asked for it");
+            LogDeadLetteredByReceiver(number);
         }
 
         return error;
@@ -1209,6 +1208,9 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         _expiry?.UpdateTimer();
         DeadLetterQueue!._locks.UpdateTimer();
     }
+
+    // Without the reason of the client, which can contain anything. Called without a lock.
+    private void LogDeadLetteredByReceiver(long number) => BrokerLog.DeadLettered(_logger, number, Path, "a receiver asked for it");
 
     /// <summary>Logs how many expired messages were removed. Called without a lock.</summary>
     internal void LogExpiredRemoved(int count) => BrokerLog.ExpiredRemoved(_logger, count, Path);

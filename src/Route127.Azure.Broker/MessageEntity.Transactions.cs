@@ -39,6 +39,8 @@ internal sealed partial class MessageEntity : ITransactionTarget
         return error;
     }
 
+    void ITransactionTarget.RecordRefusal(BrokerErrorCode code) => RecordRefusal(code);
+
     EncodedMessage ITransactionTarget.Prepare(EncodedMessage message, bool isScheduled) =>
         !isScheduled && DeadLettering.IsHeaderTooLarge(message)
             ? DeadLettering.AddReason(message, DeadLettering.HeaderSizeExceeded, DeadLettering.HeaderSizeExceededDescription, _rewriter, _reasonLog)
@@ -103,6 +105,7 @@ internal sealed partial class MessageEntity : ITransactionTarget
             if (copy.IsDeadLettered)
             {
                 DeadLetterQueue!._store.Add(record, StoredState.Ready);
+                commit[this].DeadLetteredCount++;
             }
             else
             {
@@ -112,6 +115,9 @@ internal sealed partial class MessageEntity : ITransactionTarget
 
         commit[this].HasSent = true;
     }
+
+    /// <summary>Logs the messages that a commit stored directly in the dead-letter subqueue. Called without any broker lock.</summary>
+    internal void LogStoredDeadLettered(int count) => BrokerLog.CopiesDeadLettered(_logger, count, Path);
 
     private SendResult EnqueueInTransaction(EncodedMessage message, in SendOptions options, IBrokerTransaction transaction)
     {
@@ -200,6 +206,7 @@ internal sealed partial class MessageEntity : ITransactionTarget
                     // It has its reason already. Its number is one of the queue, as if it had been there.
                     record.EnqueuedSequenceNumber = queue._store.SkipNumber();
                     queue.DeadLetterQueue!._store.Add(record, StoredState.Ready);
+                    commit[queue].DeadLetteredCount++;
                 }
                 else
                 {
@@ -269,6 +276,14 @@ internal sealed partial class MessageEntity : ITransactionTarget
             }
 
             ReleaseChanged();
+        }
+
+        public override void OnCommitted()
+        {
+            if (_kind == SettlementKind.DeadLetter)
+            {
+                _entity.LogDeadLetteredByReceiver(_number);
+            }
         }
 
         public override void Undo(long now)

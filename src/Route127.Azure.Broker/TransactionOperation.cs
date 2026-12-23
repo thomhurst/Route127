@@ -22,6 +22,11 @@ internal abstract class TransactionOperation
     /// <summary>Makes the change, without a dispatch. Cannot fail. Called under the locks of all entities.</summary>
     public abstract void Apply(TransactionCommit commit);
 
+    /// <summary>Logs what <see cref="Apply"/> did. Called after the commit, without any broker lock.</summary>
+    public virtual void OnCommitted()
+    {
+    }
+
     /// <summary>Returns everything to where it was. Called without any broker lock, also after the entity was deleted.</summary>
     /// <param name="now">The time in UTC ticks.</param>
     public abstract void Undo(long now);
@@ -113,6 +118,10 @@ internal sealed class TransactionCommit(long now)
         {
             participant.Entity?.Finish(participant.FollowUp);
             participant.Topic?.UpdateTimer();
+            if (participant.DeadLetteredCount > 0)
+            {
+                participant.Entity!.LogStoredDeadLettered(participant.DeadLetteredCount);
+            }
         }
     }
 
@@ -130,5 +139,8 @@ internal sealed class TransactionCommit(long now)
 
         /// <summary>Whether the entity got messages that were sent.</summary>
         public bool HasSent { get; set; }
+
+        /// <summary>How many of the messages that were sent went directly to the dead-letter subqueue of the entity.</summary>
+        public int DeadLetteredCount { get; set; }
     }
 }

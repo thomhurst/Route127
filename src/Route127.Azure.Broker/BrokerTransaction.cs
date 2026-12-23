@@ -58,6 +58,9 @@ internal sealed class BrokerTransaction : IBrokerTransaction
         TimedOut,
     }
 
+    /// <summary>The lock of the transaction. Only for tests that check what happens under it.</summary>
+    internal Lock SyncRoot => _lock;
+
     /// <summary>The object that the transaction belongs to.</summary>
     public object Owner { get; }
 
@@ -185,6 +188,10 @@ internal sealed class BrokerTransaction : IBrokerTransaction
         }
 
         commit.Finish();
+        foreach (var operation in operations)
+        {
+            operation.OnCommitted();
+        }
 
         return default;
     }

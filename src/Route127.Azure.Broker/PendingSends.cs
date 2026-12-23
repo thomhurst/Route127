@@ -23,6 +23,9 @@ internal interface ITransactionTarget
     /// <summary>Reserves room, or returns why there is none. Called without a lock.</summary>
     BrokerError TryReserve(long bytes, long overhead);
 
+    /// <summary>Counts and logs an operation that ends with an error of <see cref="TryReserve"/>. Called without any broker lock.</summary>
+    void RecordRefusal(BrokerErrorCode code);
+
     /// <summary>Returns the message as the entity will store it. Called without a lock.</summary>
     EncodedMessage Prepare(EncodedMessage message, bool isScheduled);
 
@@ -108,6 +111,7 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
         var isDuplicate = new bool[items.Length];
         var prepared = new EnqueueItem[items.Length];
         var reserved = default((long Bytes, long Overhead));
+        var refusal = default(BrokerError);
         if (error.IsSuccess)
         {
             // Before anything is reserved, because a duplicate needs no room.
@@ -119,7 +123,7 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
             }
 
             reserved = GetCharge(target, prepared, isDuplicate, now);
-            error = target.TryReserve(reserved.Bytes, reserved.Overhead);
+            error = refusal = target.TryReserve(reserved.Bytes, reserved.Overhead);
             if (!error.IsSuccess)
             {
                 reserved = default;
@@ -161,9 +165,24 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
             target.Size.Release(reserved.Bytes - used.Bytes, reserved.Overhead - used.Overhead);
         }
 
-        target.Size.Memory.RecordRefusal(error.Code);
+        RecordRefusal(target, error, refusal);
 
         return error;
+    }
+
+    /// <summary>
+    /// Records an operation that failed because there was no room. The limit of a transaction has the same code as a full entity, so
+    /// the code alone does not tell. Called without any broker lock.
+    /// </summary>
+    /// <param name="target">The queue or topic.</param>
+    /// <param name="error">The result of the operation.</param>
+    /// <param name="refusal">The result of the reservation.</param>
+    public static void RecordRefusal(ITransactionTarget target, BrokerError error, BrokerError refusal)
+    {
+        if (!refusal.IsSuccess && error == refusal)
+        {
+            target.RecordRefusal(refusal.Code);
+        }
     }
 
     /// <summary>Marks the messages whose ids an earlier message of the transaction has. Called under the lock of the transaction.</summary>
@@ -349,10 +368,11 @@ internal sealed class PendingTransfer : TransactionOperation
     {
         var error = forwarding.HasDestination(destination) ? default : EntityErrors.NotFound(destination);
         var overhead = MemoryOverhead.GetTransfer(options);
+        var refusal = default(BrokerError);
         var isReserved = false;
         if (error.IsSuccess)
         {
-            error = via.TryReserve(message.Bytes.Length, overhead);
+            error = refusal = via.TryReserve(message.Bytes.Length, overhead);
             isReserved = error.IsSuccess;
         }
 
@@ -381,7 +401,7 @@ internal sealed class PendingTransfer : TransactionOperation
             via.Size.Release(message.Bytes.Length, overhead);
         }
 
-        via.Size.Memory.RecordRefusal(error.Code);
+        PendingSends.RecordRefusal(via, error, refusal);
 
         return error;
     }
@@ -429,36 +449,40 @@ internal sealed class PendingCancel : TransactionOperation
     {
         var error = ScheduleTracker.CheckCancel(numbers);
         var distinct = new HashSet<long>();
-        using var entry = BrokerTransaction.Enter(transaction, target.TransactionGroup, messages: 0, now);
-        error = entry.Error.IsSuccess ? error : entry.Error;
-        lock (target.SyncRoot)
+        var refusal = default(BrokerError);
+        using (var entry = BrokerTransaction.Enter(transaction, target.TransactionGroup, messages: 0, now))
         {
-            var stateError = target.CheckCanSend();
-            error = stateError.IsSuccess ? error : stateError;
-            for (var i = 0; error.IsSuccess && i < numbers.Length; i++)
+            error = entry.Error.IsSuccess ? error : entry.Error;
+            lock (target.SyncRoot)
             {
-                if (!target.IsScheduled(numbers[i]) || entry.IsCancelled(numbers[i]))
+                var stateError = target.CheckCanSend();
+                error = stateError.IsSuccess ? error : stateError;
+                for (var i = 0; error.IsSuccess && i < numbers.Length; i++)
                 {
-                    error = new BrokerError(BrokerErrorCode.MessageNotFound);
-                }
+                    if (!target.IsScheduled(numbers[i]) || entry.IsCancelled(numbers[i]))
+                    {
+                        error = new BrokerError(BrokerErrorCode.MessageNotFound);
+                    }
 
-                distinct.Add(numbers[i]);
+                    distinct.Add(numbers[i]);
+                }
+            }
+
+            if (error.IsSuccess)
+            {
+                // The messages limit one transaction, but any number of transactions can cancel the same ones.
+                error = refusal = target.Size.TryReserve(0, MemoryOverhead.GetPendingCancel(distinct.Count), limit: 0);
+            }
+
+            if (error.IsSuccess)
+            {
+                var cancelled = distinct.ToArray();
+                entry.AddCancelled(cancelled);
+                entry.Add(new PendingCancel(target, cancelled));
             }
         }
 
-        if (error.IsSuccess)
-        {
-            // The messages limit one transaction, but any number of transactions can cancel the same ones.
-            error = target.Size.TryReserve(0, MemoryOverhead.GetPendingCancel(distinct.Count), limit: 0);
-            target.Size.Memory.RecordRefusal(error.Code);
-        }
-
-        if (error.IsSuccess)
-        {
-            var cancelled = distinct.ToArray();
-            entry.AddCancelled(cancelled);
-            entry.Add(new PendingCancel(target, cancelled));
-        }
+        PendingSends.RecordRefusal(target, error, refusal);
 
         return error;
     }
