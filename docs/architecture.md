@@ -94,6 +94,15 @@ One lock per entity was chosen over a mailbox or channel per entity because it w
 - **End of a link.** It closes the consumer and settles nothing. The locks of its messages end in their own time.
 - **End of a connection.** The host calls `ServiceBusLinkResolver.OnConnectionEnded`, which frees what nodes keep for the connection, such as its tokens.
 
+## Duplicate detection
+
+A queue or topic that requires it has a `DuplicateDetector`, which uses the lock of the entity and has a timer of its own. Other entities have none, and pay one null check for each send.
+
+- **When an id is recorded.** In the same lock as the acceptance of the message, and after everything else that can refuse it. A send that fails can therefore be repeated.
+- **Topics.** The topic checks before it evaluates rules, so that a duplicate costs no work and no space, but records nothing. It checks again when it accepts the messages, because the same id can arrive on another connection in between. The copies of such a message are dropped.
+- **Removal.** Each send removes up to 64 expired ids. The timer removes the rest, at most once a second, so an entity without traffic gives its memory back.
+- **Limit.** `DuplicateDetector.MaximumBytes`. A full history refuses new ids and never forgets one early.
+
 ## Clocks
 
 Everything that reads the time takes a `TimeProvider`. The `Now`, `UtcNow` and `Today` properties of `DateTime` and `DateTimeOffset` are not allowed in `src/`. There are two clocks, held by `BrokerClocks`, and each use belongs to exactly one:

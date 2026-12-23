@@ -35,6 +35,18 @@ public static class Topologies
         Queues = [new("queue") { RequiresSession = true }],
     };
 
+    /// <summary>One queue that detects duplicates.</summary>
+    public static Topology DuplicateDetectionQueue { get; } = new()
+    {
+        Queues = [new("queue") { RequiresDuplicateDetection = true }],
+    };
+
+    /// <summary>One topic that detects duplicates, with two subscriptions that get every message.</summary>
+    public static Topology DuplicateDetectionTopic { get; } = new()
+    {
+        Topics = [new("topic") { RequiresDuplicateDetection = true, Subscriptions = [new("first"), new("second")] }],
+    };
+
     /// <summary>One topic with two subscriptions that get every message.</summary>
     public static Topology Topic { get; } = new()
     {

@@ -8,13 +8,14 @@ internal sealed class TopicFixture
 {
     private readonly Dictionary<string, IRuleEvaluator> _evaluators = [];
 
-    public TopicFixture(IMessageRewriter? rewriter = null)
+    public TopicFixture(IMessageRewriter? rewriter = null, Func<TopicDescription, TopicDescription>? change = null)
     {
         Broker = new BrokerFixture(
             new FakeRuleCompiler(rule => new BrokerResult<IRuleEvaluator>(
                 default, rule.Filter is SqlFilter filter ? _evaluators[filter.Expression] : FakeRuleEvaluator.MatchAll())),
             rewriter);
-        Broker.CreateTopic();
+        var topic = new TopicDescription("topic");
+        BrokerFixture.Require(Broker.Namespace.CreateTopic(change?.Invoke(topic) ?? topic));
         Topic = (TopicEntity)Broker.GetEntity("topic");
     }
 

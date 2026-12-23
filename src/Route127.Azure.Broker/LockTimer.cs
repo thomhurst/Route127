@@ -1,6 +1,6 @@
 namespace Route127.Azure.Broker;
 
-/// <summary>The only timer of a <see cref="LockTracker"/>. Rings at or after a requested time.</summary>
+/// <summary>The only timer of a <see cref="LockTracker"/> or a <see cref="DuplicateDetector"/>. Rings at or after a requested time.</summary>
 /// <remarks>
 /// The time is requested under the entity lock, and <see cref="Apply"/> passes it to the timer after the lock is released. A
 /// clock that a test controls can run callbacks inside any of its calls, so none is made under the lock.
@@ -17,7 +17,7 @@ internal sealed class LockTimer
     private readonly TimeProvider _clock;
     private readonly Action _ring;
 
-    // Created when it is first needed, because most entities never lock a message. Only the thread that sets it uses it.
+    // Created when it is first needed, because most entities never need it. Only the thread that sets it uses it.
     private ITimer? _timer;
     private long _requestedTicks = Never;
     private bool _isStale;

@@ -15,6 +15,9 @@ internal sealed class MessageEntity : IMessageEntity
     // How many locks that ended are handled before other threads get a turn.
     private const int ExpiryGroupSize = 64;
 
+    // A larger batch gets an array for its duplicates.
+    private const int StackedFlags = 256;
+
     // Guards the store, the message locks, the waiting consumers and the state of every consumer. While it is held: no
     // await, I/O, logging, filter evaluation or message rewriting, no calls to a clock or timer, and no calls to other code
     // except IDeliverySink.TryDeliver and IDeliverySink.OnDrained. Those two only append to an outbox, so the order on the
@@ -66,6 +69,11 @@ internal sealed class MessageEntity : IMessageEntity
         if (settings.RequiresSession)
         {
             _sessions = new SessionManager(this, _locks, clocks.Connection);
+        }
+
+        if (settings.DuplicateDetectionWindow is { } window)
+        {
+            Duplicates = new DuplicateDetector(path, window, _clock, _lock);
         }
 
         if (kind is not (EntityKind.Queue or EntityKind.Subscription))
@@ -134,6 +142,9 @@ internal sealed class MessageEntity : IMessageEntity
     /// <summary>Whether a subscription gets the messages of its topic. A disabled one does. Takes no lock.</summary>
     internal bool IsCollecting => _settings.CanSend;
 
+    /// <summary>Null when the entity does not look for duplicates. Whether it does never changes.</summary>
+    internal DuplicateDetector? Duplicates { get; }
+
     /// <summary>The number of store segments in memory, for tests.</summary>
     internal int SegmentCount
     {
@@ -171,6 +182,7 @@ internal sealed class MessageEntity : IMessageEntity
         var now = GetNow();
         var error = CheckSend(options, transaction, now);
         var isHeaderTooLarge = DeadLettering.IsHeaderTooLarge(message);
+        var isDuplicate = false;
         long number;
         lock (_lock)
         {
@@ -181,12 +193,22 @@ internal sealed class MessageEntity : IMessageEntity
                 return new SendResult(stateError.IsSuccess ? error : stateError, 0);
             }
 
-            number = AddSent(message, options.SessionId, isHeaderTooLarge, now);
+            if (Duplicates is not null)
+            {
+                error = Duplicates.Add([new EnqueueItem(message, options)], new Span<bool>(ref isDuplicate), now);
+                if (!error.IsSuccess)
+                {
+                    return new SendResult(error, 0);
+                }
+            }
+
+            number = isDuplicate ? _store.SkipNumber() : AddSent(message, options.SessionId, isHeaderTooLarge, now);
             DispatchSent(now);
         }
 
         _locks.UpdateTimer();
-        if (isHeaderTooLarge)
+        Duplicates?.UpdateTimer();
+        if (isHeaderTooLarge && !isDuplicate)
         {
             DeadLetterLargeHeader(number, message);
         }
@@ -212,6 +234,8 @@ internal sealed class MessageEntity : IMessageEntity
             }
         }
 
+        // Empty when the entity does not look for duplicates.
+        var isDuplicate = Duplicates is null ? [] : items.Length <= StackedFlags ? stackalloc bool[items.Length] : new bool[items.Length];
         lock (_lock)
         {
             var stateError = CheckCanSend();
@@ -220,19 +244,31 @@ internal sealed class MessageEntity : IMessageEntity
                 return stateError.IsSuccess ? error : stateError;
             }
 
+            if (Duplicates is not null)
+            {
+                error = Duplicates.Add(items, isDuplicate, now);
+                if (!error.IsSuccess)
+                {
+                    return error;
+                }
+            }
+
             for (var i = 0; i < items.Length; i++)
             {
                 var message = items[i].Message;
-                sequenceNumbers[i] = AddSent(message, items[i].Options.SessionId, DeadLettering.IsHeaderTooLarge(message), now);
+                sequenceNumbers[i] = !isDuplicate.IsEmpty && isDuplicate[i]
+                    ? _store.SkipNumber()
+                    : AddSent(message, items[i].Options.SessionId, DeadLettering.IsHeaderTooLarge(message), now);
             }
 
             DispatchSent(now);
         }
 
         _locks.UpdateTimer();
+        Duplicates?.UpdateTimer();
         for (var i = 0; hasLargeHeader && i < items.Length; i++)
         {
-            if (DeadLettering.IsHeaderTooLarge(items[i].Message))
+            if (DeadLettering.IsHeaderTooLarge(items[i].Message) && (isDuplicate.IsEmpty || !isDuplicate[i]))
             {
                 DeadLetterLargeHeader(sequenceNumbers[i], items[i].Message);
             }
@@ -396,6 +432,10 @@ internal sealed class MessageEntity : IMessageEntity
         {
             _settings = settings;
             _times.MarkUpdated(nowTicks);
+            if (settings.DuplicateDetectionWindow is { } window)
+            {
+                Duplicates?.SetWindow(window, nowTicks);
+            }
 
             if (settings.CanReceive)
             {
@@ -423,11 +463,12 @@ internal sealed class MessageEntity : IMessageEntity
     }
 
     /// <summary>
-    /// Passes changes of the locks to the timers of this entity and its subqueue. Called without any broker lock.
+    /// Passes changes to the timers of this entity and its subqueue. Called without any broker lock.
     /// </summary>
     internal void UpdateTimers()
     {
         _locks.UpdateTimer();
+        Duplicates?.UpdateTimer();
         DeadLetterQueue?._locks.UpdateTimer();
     }
 
@@ -793,6 +834,7 @@ internal sealed class MessageEntity : IMessageEntity
             removed = _store;
             _store = new MessageStore();
             _locks.Clear();
+            Duplicates?.Clear();
             var reason = EntityErrors.NotFound(Path);
             _sessions?.Clear(reason);
             closed = RemoveConsumers(reason);
