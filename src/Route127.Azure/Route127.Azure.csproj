@@ -5,6 +5,29 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
 
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <Authors>Tom Longhurst</Authors>
+    <Description>An in-memory emulator of Azure Service Bus that runs inside a .NET process, for tests. Each test can have its own server and control its clock.</Description>
+    <PackageTags>azure;servicebus;emulator;testing;amqp;in-memory</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/thomhurst/Route127</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/thomhurst/Route127</RepositoryUrl>
+    <!-- Next to the assemblies, so that stack traces have line numbers without a symbol server. -->
+    <AllowedOutputExtensionsInPackageBuildOutputFolder>$(AllowedOutputExtensionsInPackageBuildOutputFolder);.pdb</AllowedOutputExtensionsInPackageBuildOutputFolder>
+    <!-- Without this, the package would depend on packages of the internal libraries, which do not exist. -->
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <!-- NU5128 wants dependency groups, but there are no dependencies. NU5131 wants a list that only packages.config reads. -->
+    <NoWarn>$(NoWarn);NU5128;NU5131</NoWarn>
+    <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);PackInternalLibraries</TargetsForTfmSpecificBuildOutput>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);PackReferenceAssembly</TargetsForTfmSpecificContentInPackage>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
@@ -32,5 +55,23 @@
     <ProjectReference Include="../Route127.Azure.Protocol/Route127.Azure.Protocol.csproj" />
     <ProjectReference Include="../Route127.Azure.Admin/Route127.Azure.Admin.csproj" />
   </ItemGroup>
+
+  <!-- lib/ has every assembly, for running. -->
+  <Target Name="PackInternalLibraries" DependsOnTargets="ResolveReferences">
+    <ItemGroup>
+      <_InternalLibraryFile Include="@(ReferenceCopyLocalPaths)" Condition="'%(Extension)' == '.dll' or '%(Extension)' == '.pdb'" />
+      <BuildOutputInPackage Include="@(_InternalLibraryFile)" />
+    </ItemGroup>
+    <!-- The assemblies that packages add at run time. ASP.NET Core has Microsoft.Extensions.Logging.Abstractions, so it is not one. -->
+    <Error Condition="'@(RuntimeCopyLocalItems)' != ''"
+           Text="Route127.Azure needs @(RuntimeCopyLocalItems->'%(NuGetPackageId)', ', '), but SuppressDependenciesWhenPacking leaves dependencies out of its package." />
+  </Target>
+
+  <!-- ref/ has only this assembly, for compiling. So applications cannot use the public types of the internal libraries. -->
+  <Target Name="PackReferenceAssembly">
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="@(IntermediateRefAssembly->'%(FullPath)');@(DocFileItem->'%(FullPath)')" PackagePath="ref/$(TargetFramework)" />
+    </ItemGroup>
+  </Target>
 
 </Project>

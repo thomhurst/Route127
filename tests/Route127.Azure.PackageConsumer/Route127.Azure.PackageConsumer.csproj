@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Installs the package as an application does. It must not reference a project of this repository. Run it with test.sh. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- Not the global package folder, which would keep serving an older package with the same version. -->
+    <RestorePackagesPath>$(MSBuildThisFileDirectory)../../artifacts/package-consumer</RestorePackagesPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Azure.Messaging.ServiceBus" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="Route127.Azure" GeneratePathProperty="true" />
+    <PackageReference Include="TUnit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="PackageDirectory" Value="$(PkgRoute127_Azure)" />
+  </ItemGroup>
+
+</Project>

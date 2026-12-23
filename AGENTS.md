@@ -77,6 +77,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Run one test project | `dotnet test --project tests/Route127.Amqp.Tests -c Release` |
 | Publish the server with Native AOT | `dotnet publish src/Route127.Azure.Server -c Release -r linux-x64` |
 | Publish a test project with Native AOT | `dotnet publish tests/Route127.Amqp.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true -p:TrimmerSingleWarn=false` |
+| Pack the NuGet package, and test it in a separate project | `tests/Route127.Azure.PackageConsumer/test.sh` |
 | Build the Docker image | `docker build -f docker/Dockerfile -t route127-azure:local .` |
 | Test the Docker image | `docker/test.sh` |
 | Check the allocations of the micro benchmarks | `dotnet run --project bench/Micro -c Release -- allocations` |

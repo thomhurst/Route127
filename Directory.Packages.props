@@ -22,6 +22,8 @@
     <!-- The lowest version that supports every target framework, so that an embedding application can use its own. -->
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
+    <!-- For tests/Route127.Azure.PackageConsumer only. Its test.sh sets the version to the one that it packed. -->
+    <PackageVersion Include="Route127.Azure" Version="[$(Route127PackageVersion)]" Condition="'$(Route127PackageVersion)' != ''" />
     <PackageVersion Include="System.CommandLine" Version="3.0.1" />
     <!-- For tests only, to create PFX files. .NET 11 has it in the ASP.NET Core framework. -->
     <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
