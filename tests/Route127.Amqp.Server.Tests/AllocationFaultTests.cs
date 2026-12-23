@@ -281,6 +281,66 @@ public class AllocationFaultTests
         await Assert.That(late.DetachedCalls).IsEqualTo(1);
     }
 
+    // The connection waits for its writer when it ends. After the close limit, only the timer can still wake that.
+    [Test]
+    public async Task Connection_finishes_when_the_wakes_of_its_writer_were_lost()
+    {
+        var hasMemory = true;
+        var lost = 0;
+        var connection = await TestConnection.OpenAsync(open: Frames.Open(idleTimeOut: 30_000), writerQueue: item =>
+        {
+            if (Volatile.Read(ref hasMemory))
+            {
+                return ThreadPool.UnsafeQueueUserWorkItem(item, preferLocal: false);
+            }
+
+            Interlocked.Increment(ref lost);
+            return false;
+        });
+        Volatile.Write(ref hasMemory, false);
+
+        // A wake can get lost only while the writer waits. So after the first heartbeat that does, the writer waits until there is
+        // memory again.
+        await Eventually.AdvanceUntilAsync(connection.Clock, () => Volatile.Read(ref lost) > 0);
+        var before = Volatile.Read(ref lost);
+        connection.Disconnect();
+
+        // The end of the read loop aborts the writer, and then completes it. The close limit has started before the second.
+        await Eventually.IsTrueAsync(() => Volatile.Read(ref lost) >= before + 2);
+        connection.Clock.Advance(AmqpConnection.CloseLimit);
+        await Assert.That(Volatile.Read(ref lost)).IsGreaterThan(before + 2);
+        await Assert.That(connection.Completion.IsCompleted).IsFalse();
+
+        Volatile.Write(ref hasMemory, true);
+        await Eventually.AdvanceUntilAsync(connection.Clock, () => connection.Completion.IsCompleted);
+
+        await connection.WaitForCompletionAsync();
+    }
+
+    [Test]
+    public async Task Lost_wake_of_the_writer_is_made_up_for()
+    {
+        var hasMemory = false;
+        var pipe = new Pipe();
+        var outbox = new ConnectionOutbox(TimeProvider.System, new FakeMemoryBudget(), () => { }, NullLogger.Instance, "c1", item =>
+            hasMemory && ThreadPool.UnsafeQueueUserWorkItem(item, preferLocal: false));
+        var writer = outbox.RunWriterAsync(pipe.Writer);
+        await Assert.That(outbox.RetryLostWake()).IsTrue();
+
+        outbox.SendBytes("frame"u8);
+        await Assert.That(outbox.RetryLostWake()).IsFalse();
+        await Assert.That(pipe.Reader.TryRead(out _)).IsFalse();
+
+        hasMemory = true;
+        await Assert.That(outbox.RetryLostWake()).IsTrue();
+        var result = await pipe.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30));
+        await Assert.That(Encoding.ASCII.GetString(result.Buffer)).IsEqualTo("frame");
+        pipe.Reader.AdvanceTo(result.Buffer.End);
+
+        outbox.Complete();
+        await Assert.That(await writer.WaitAsync(TimeSpan.FromSeconds(30))).IsNull();
+    }
+
     // Waiting needs no memory, so there is nothing that could fail.
     [Test]
     public async Task Waiting_for_other_connections_allocates_nothing()

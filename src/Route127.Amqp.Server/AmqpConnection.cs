@@ -111,7 +111,7 @@ internal sealed partial class AmqpConnection
         _logger = host.Logger;
         _wake = new AsyncSignal(host.WakeQueue);
         _lastReceived = _clock.GetTimestamp();
-        Outbox = new ConnectionOutbox(_clock, host.Memory, Wake, _logger, info.ConnectionId);
+        Outbox = new ConnectionOutbox(_clock, host.Memory, Wake, _logger, info.ConnectionId, host.WriterQueue);
         Memory = new ConnectionMemory(host.SharedMemory);
     }
 
@@ -1150,6 +1150,12 @@ internal sealed partial class AmqpConnection
         }
 
         Host.SharedMemory.RetryLostWake();
+        if (!Outbox.RetryLostWake())
+        {
+            // Also after the close limit, because the connection waits for the writer, and nothing else would wake that.
+            RetryTimer();
+        }
+
         if (isLimitReached || _isWakeLost)
         {
             // Not earlier, because what is above can run out of memory too. The next call then still knows it.

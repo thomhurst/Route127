@@ -132,6 +132,9 @@ public sealed class AmqpConnectionHost : IAmqpConnectionHost
     /// </summary>
     internal Func<IThreadPoolWorkItem, bool>? WakeQueue { get; init; }
 
+    /// <summary>The same as <see cref="WakeQueue"/>, for the writer of a connection.</summary>
+    internal Func<IThreadPoolWorkItem, bool>? WriterQueue { get; init; }
+
     internal ISessionHandler CreateHandler(AmqpSession session) => _createHandler(session);
 
     private static byte[] EncodeProperties(AmqpServerIdentity identity)
