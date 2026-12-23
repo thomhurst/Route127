@@ -266,12 +266,19 @@ internal sealed class MessageEntity : IMessageEntity
         // Empty when the entity does not look for duplicates.
         var isDuplicate = Duplicates is null ? [] : items.Length <= StackedFlags ? stackalloc bool[items.Length] : new bool[items.Length];
         Duplicates?.FindRepetitions(items, isDuplicate);
-        var (bytes, overhead) = GetCharge(items, isDuplicate, now);
         var isChecked = error.IsSuccess;
+        if (isChecked && items.Length > 1)
+        {
+            // Room for a known duplicate could be missing for the ids of the other messages. One message has no others, so it is
+            // only looked up when it finds no room.
+            FindDuplicates(items, isDuplicate, now);
+        }
+
+        var (bytes, overhead) = GetCharge(items, isDuplicate, now);
         var isReserved = TryReserve(bytes, overhead, ref error);
         if (isChecked && !isReserved && FindDuplicates(items, isDuplicate, now))
         {
-            // Known duplicates need no room, so they are accepted when nothing else fits.
+            // Known duplicates need no room, so they are accepted when nothing else fits. The original can have used it meanwhile.
             (bytes, overhead) = GetCharge(items, isDuplicate, now);
             error = default;
             isReserved = overhead > 0 && TryReserve(bytes, overhead, ref error);

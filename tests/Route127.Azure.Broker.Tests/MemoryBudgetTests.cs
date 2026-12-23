@@ -222,6 +222,19 @@ public class MemoryBudgetTests
     }
 
     [Test]
+    public async Task Reservation_that_frees_memory_is_not_refused_when_the_budget_is_used()
+    {
+        var size = new EntitySize(new MemoryBudget(1000));
+        size.Add(1000, 0);
+        await Assert.That(size.TryReserve(1, 0, long.MaxValue).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+
+        BrokerFixture.Require(size.TryReserve(-50, 20, long.MaxValue));
+
+        await Assert.That(size.Bytes).IsEqualTo(950);
+        await Assert.That(size.Memory.UsedInBytes).IsEqualTo(970);
+    }
+
+    [Test]
     public async Task Topic_that_does_not_fit_in_the_budget_stores_no_copy()
     {
         var message = Create();

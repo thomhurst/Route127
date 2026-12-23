@@ -272,6 +272,27 @@ public class DuplicateDetectionTests
         await Assert.That(fixture.Broker.Memory.UsedInBytes).IsBetween(used + 1_000, used + 2_000);
     }
 
+    // The messages of the batch fit together, but would leave no room for the id of the second one.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Known_id_in_a_batch_needs_no_memory(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic, memoryBudgetInBytes: 1_000);
+        fixture.Send("a", new EncodedMessage(new byte[1], default));
+        var message = new EncodedMessage(new byte[100], default);
+        EnqueueItem[] batch =
+        [
+            new(message, new SendOptions { MessageId = "a" }),
+            new(message, new SendOptions { MessageId = "b" }),
+        ];
+
+        BrokerFixture.Require(fixture.Target.EnqueueBatch(batch, new long[2]));
+
+        await Assert.That(fixture.Stored().Length).IsEqualTo(2);
+        await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(0);
+    }
+
     [Test]
     [Arguments(false)]
     [Arguments(true)]

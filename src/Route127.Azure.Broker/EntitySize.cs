@@ -41,6 +41,14 @@ internal sealed class EntitySize(MemoryBudget memory)
             Interlocked.Add(ref _bytes, bytes);
         }
 
+        if (bytes + overhead <= 0)
+        {
+            // Frees memory, so it is not refused when the budget is used.
+            Memory.Add(bytes + overhead);
+
+            return default;
+        }
+
         if (Memory.TryReserve(bytes + overhead))
         {
             return default;
