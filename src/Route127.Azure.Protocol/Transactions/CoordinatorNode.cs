@@ -1,0 +1,38 @@
+using Microsoft.Extensions.Logging;
+using Route127.Amqp.Server;
+using Route127.Azure.Broker;
+
+namespace Route127.Azure.Protocol.Transactions;
+
+/// <summary>The transaction coordinator, to which clients open a link to start and end transactions.</summary>
+/// <remarks>AMQP 1.0 part 4, https://docs.oasis-open.org/amqp/core/v1.0/os/amqp-core-transactions-v1.0-os.html</remarks>
+internal sealed class CoordinatorNode(ITransactionManager transactions, TimeProvider connectionClock, ILogger logger) : ILinkNode
+{
+    /// <summary>The number of commands that a client may send ahead on one link. Our own choice.</summary>
+    internal const uint CommandCredit = 100;
+
+    // Our own choice. A command has less than 100 bytes, but a client can add sections such as properties.
+    private const ulong MaxCommandSize = 64 * 1024;
+
+    /// <inheritdoc/>
+    public bool TryAttach(AttachContext context, CancellationToken ct, out ValueTask<LinkAttachResult> result)
+    {
+        if (!context.IsCoordinator)
+        {
+            result = default;
+            return false;
+        }
+
+        context.Link.GrantCredit(CommandCredit);
+        result = new(new LinkAttachResult
+        {
+            Incoming = new CoordinatorLink(transactions, context.Link, context.Connection, connectionClock, logger),
+            MaxMessageSize = MaxCommandSize,
+        });
+        return true;
+    }
+
+    /// <summary>Rolls back the transactions of a connection that has ended. Called after its last link has ended.</summary>
+    /// <param name="connection">The object that the host passed to the engine.</param>
+    public void OnConnectionEnded(ConnectionInfo connection) => transactions.RollbackAll(connection);
+}
