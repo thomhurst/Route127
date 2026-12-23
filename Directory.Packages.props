@@ -7,7 +7,7 @@
   <ItemGroup>
     <!-- For tests only. The server has its own AMQP code. -->
     <PackageVersion Include="AMQPNetLite.Core" Version="2.5.5" />
-    <!-- For the worker in tests/integrations/route127-aspire only. -->
+    <!-- For the worker in tests/integrations/route127-aspire, and an example in tests/Route127.Azure.ContainerPackageConsumer, only. -->
     <PackageVersion Include="Aspire.Azure.Messaging.ServiceBus" Version="17.0.2" />
     <!-- For Route127.Azure.Aspire.Hosting and tests/integrations. The version of Aspire.AppHost.Sdk is in the project files, and must be the same. -->
     <PackageVersion Include="Aspire.Hosting.Azure.ServiceBus" Version="17.0.2" />

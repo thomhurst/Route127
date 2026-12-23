@@ -60,6 +60,20 @@ class ExamplesTests(unittest.TestCase):
             with self.subTest(image):
                 self.assertEqual(1, len(examples.find_wrong_images({"README.md": image})))
 
+    def test_checks_a_name_without_a_tag(self):
+        for image in ("ghcr.io/thomhurst/route127-azure", "docker.io/tomhurst/route127-azure"):
+            with self.subTest(image):
+                self.assertEqual([], examples.find_wrong_images({"docs/aspire.md": f"`{image}`"}))
+        for image in ("ghcr.io/tomhurst/route127-azure", "docker.io/thomhurst/route127-azure"):
+            with self.subTest(image):
+                self.assertEqual(1, len(examples.find_wrong_images({"docs/aspire.md": f"`{image}`"})))
+
+    def test_accepts_another_image_only_on_the_page_that_explains_it(self):
+        for page, image in examples.OTHER_IMAGES.items():
+            with self.subTest(page):
+                self.assertEqual([], examples.find_wrong_images({page: image}))
+                self.assertEqual(1, len(examples.find_wrong_images({"README.md": image})))
+
     def test_pins_the_sdk(self):
         self.assertEqual(
             f"dotnet add package A --version {examples.sdk_version()}", examples.for_test("dotnet add package A", "test:1", "mine")
