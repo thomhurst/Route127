@@ -1,11 +1,14 @@
+using Route127.Tests.Shared.Fuzzing;
+
 namespace Route127.Amqp.ProtocolTests.HostileInput;
 
 /// <summary>Clients that misuse credit, dispositions and long deliveries, or do not read.</summary>
 public class DeliveryTests
 {
-    // The time of one disposition depends on the machine, so this is 100 of them within the limit of 5 seconds. Code that visits
-    // every id needs minutes for them.
+    // The time of one disposition depends on the machine, so this is 100 of them within 5 seconds of processor time. Code that
+    // visits every id needs minutes for them. The engine works on other threads, so this counts the whole process.
     [Test]
+    [NotInParallel]
     public async Task The_largest_disposition_range_costs_nothing()
     {
         var node = new TestNode();
@@ -19,10 +22,12 @@ public class DeliveryTests
             await session.Client.ExpectAsync<Transfer>();
         }
 
+        var start = ProcessorTime.OfProcess;
         await session.Client.SendAsync(
             [.. Enumerable.Repeat(Frames.Disposition(0, uint.MaxValue, AmqpAccepted.Encoded, settled: true), 100)]);
 
         await session.Client.ExpectNothingElseAsync();
+        await Assert.That(ProcessorTime.OfProcess - start).IsLessThan(TimeSpan.FromSeconds(5));
         await Assert.That(string.Join(' ', node.Outcomes.Select(outcome => outcome.DeliveryId))).IsEqualTo("0 1 2");
         await session.EndAsync();
     }

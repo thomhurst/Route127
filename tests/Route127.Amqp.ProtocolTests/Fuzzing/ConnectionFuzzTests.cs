@@ -95,5 +95,12 @@ public class ConnectionFuzzTests
     }
 
     private static FuzzRunner CreateRunner(ConnectionTarget target) =>
-        new(target.Run) { MeasuresAllThreads = true, Mutate = ConversationMutator.Mutate };
+        new(target.Run)
+        {
+            MeasuresAllThreads = true,
+            Mutate = ConversationMutator.Mutate,
+
+            // The target must reach its own limit first, because it then stops the engine.
+            HangTimeout = ProtocolClient.Limit + TimeSpan.FromSeconds(10),
+        };
 }

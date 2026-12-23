@@ -9,21 +9,23 @@ public sealed class ProtocolException(string message, Exception? inner = null) :
 
 /// <summary>A client that sends and receives raw frames on any transport.</summary>
 /// <remarks>
-/// Every wait has a limit, by default <see cref="Limit"/>, so that a server that hangs makes the test fail. The message of a failure
+/// Every wait has a limit of <see cref="Limit"/>, so that a server that hangs makes the test fail. The message of a failure
 /// has the frames that arrived before.
 /// </remarks>
 /// <param name="transport">The bytes from and to the server.</param>
 /// <param name="clock">Measures the limit. Only the tests of this class use another one than the system clock.</param>
-/// <param name="limit">The limit of every wait.</param>
-internal sealed class ProtocolClient(IDuplexPipe transport, TimeProvider? clock = null, TimeSpan? limit = null)
+internal sealed class ProtocolClient(IDuplexPipe transport, TimeProvider? clock = null)
 {
-    public static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
+    /// <summary>
+    /// Only ends a test that hangs, so it is generous: a busy machine can pause any thread for seconds. It is shorter than the
+    /// limit of a whole test, because its failure says more. Do not use it to find slow code.
+    /// </summary>
+    public static readonly TimeSpan Limit = TimeSpan.FromSeconds(60);
 
     private const int FrameHeaderSize = 8;
     private const int MaxHistory = 20;
 
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
-    private readonly TimeSpan _limit = limit ?? Limit;
     private readonly Queue<string> _history = new();
 
     /// <summary>Sends bytes in one write.</summary>
@@ -233,11 +235,11 @@ internal sealed class ProtocolClient(IDuplexPipe transport, TimeProvider? clock 
     {
         try
         {
-            return await task.WaitAsync(_limit, _clock);
+            return await task.WaitAsync(Limit, _clock);
         }
         catch (TimeoutException exception)
         {
-            throw Fail($"Waited {_limit.TotalSeconds} seconds for {expected}.", exception);
+            throw Fail($"Waited {Limit.TotalSeconds} seconds for {expected}.", exception);
         }
     }
 
