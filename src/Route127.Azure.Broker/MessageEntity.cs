@@ -428,7 +428,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         {
             var duplicates = isDuplicate.Count(true);
             var error = Store(items, isDuplicate, sequenceNumbers, forwarded, now);
-            if (error.Code is not (BrokerErrorCode.QuotaExceeded or BrokerErrorCode.ServerBusy))
+            if (error.Code is not (BrokerErrorCode.QuotaExceeded or BrokerErrorCode.ServerBusy or BrokerErrorCode.MessageSizeExceeded))
             {
                 return error;
             }
@@ -955,8 +955,13 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         _store.SetState(number, StoredState.Transferring);
         _sessions?.SetAside(number);
         ref readonly var stored = ref _store[number];
-        var credit = stored.ReleasedBytes + (_sessions is null ? 0 : MemoryOverhead.SessionMessage);
-        var values = stored.Forwarded with { Credit = new ForwardingCredit(credit) };
+        var credit = stored.GetForwardingCredit();
+        if (_sessions is not null)
+        {
+            credit = credit with { Returned = credit.Returned + MemoryOverhead.SessionMessage };
+        }
+
+        var values = stored.Forwarded with { Credit = credit };
         if (values.EnqueuedSequenceNumber == 0)
         {
             values = values with { EnqueuedSequenceNumber = number };

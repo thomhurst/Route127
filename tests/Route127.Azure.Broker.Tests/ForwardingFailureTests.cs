@@ -6,6 +6,9 @@ namespace Route127.Azure.Broker.Tests;
 // Which subqueue gets a message, and the reasons that are not documented, are unconfirmed: see docs/compatibility.md.
 public class ForwardingFailureTests
 {
+    /// <summary>The memory budget of <see cref="CreateBusy"/>.</summary>
+    private const long BusyLimit = 1_000_000;
+
     private const string MaxHopsReason = "MaxTransferHopCountExceeded";
 
     // The reason and the text: https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-dead-letter-queues
@@ -432,17 +435,27 @@ public class ForwardingFailureTests
         }
     }
 
-    // A refusal does not depend on what else is in memory here, so nothing but the timer or new settings ends the wait.
+    // The id needs more memory than the source gives back, and SendToBusy leaves none. It is never freed, so nothing but the timer or new
+    // settings ends the wait.
     private static ForwardingFixture CreateBusy()
     {
-        var fixture = new ForwardingFixture(memoryBudgetInBytes: 4_000);
+        var fixture = new ForwardingFixture(memoryBudgetInBytes: BusyLimit);
         fixture.CreateQueue(new QueueDescription("busy") { RequiresDuplicateDetection = true });
         fixture.CreateQueue("source", "busy");
 
         return fixture;
     }
 
-    /// <summary>Sends a message whose id is larger than the whole memory budget of <see cref="CreateBusy"/>.</summary>
-    private static void SendToBusy(ForwardingFixture fixture, string body) =>
-        fixture.Send("source", body, messageId: body + new string('x', 4_000));
+    /// <summary>Gives the source of <see cref="CreateBusy"/> a message when other data uses more than the budget.</summary>
+    private static void SendToBusy(ForwardingFixture fixture, string body)
+    {
+        if (!fixture.Broker.Memory.IsAboveLimit)
+        {
+            fixture.Broker.Memory.Add(2 * BusyLimit);
+        }
+
+        // As from another entity that gives back enough, because a client is refused now.
+        BrokerFixture.Require(fixture.Get("source").EnqueueForwarded(
+            fixture.CreateMessage(body, messageId: body), default, new ForwardedValues(0, 0, null, new ForwardingCredit(BusyLimit))));
+    }
 }

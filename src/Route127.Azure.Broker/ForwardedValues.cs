@@ -14,7 +14,8 @@ internal readonly record struct ForwardedValues(
 /// <summary>What one attempt to forward a message does to the memory budget, so that its reservations are judged together.</summary>
 /// <param name="Returned">The bytes that the source gives back once the message has left.</param>
 /// <param name="Reserved">The bytes that the attempt has reserved so far.</param>
-internal readonly record struct ForwardingCredit(long Returned, long Reserved = 0)
+/// <param name="Shared">The bytes that the source holds together with others. They go back once the last of them lets go.</param>
+internal readonly record struct ForwardingCredit(long Returned, long Reserved = 0, long Shared = 0)
 {
     /// <summary>Returns the credit after another reservation of the same attempt.</summary>
     public ForwardingCredit Use(long bytes) => this with { Reserved = Reserved + bytes };

@@ -32,7 +32,7 @@ internal sealed class EntitySize(MemoryBudget memory)
     /// <summary>
     /// Counts bytes that are about to be stored, or counts nothing and returns the reason:
     /// <see cref="BrokerErrorCode.QuotaExceeded"/> when they do not fit in the entity, or
-    /// <see cref="BrokerErrorCode.ServerBusy"/> when they do not fit in the budget of the broker.
+    /// that of <see cref="MemoryBudget.GetRefusal"/> when they do not fit in the budget of the broker.
     /// </summary>
     /// <param name="bytes">The encoded size. Negative when a message that is already counted becomes smaller.</param>
     /// <param name="overhead">The bytes of <see cref="MemoryOverhead"/>.</param>
@@ -68,7 +68,7 @@ internal sealed class EntitySize(MemoryBudget memory)
 
         Interlocked.Add(ref _bytes, -bytes);
 
-        return Memory.Refusal;
+        return Memory.GetRefusal(bytes + overhead, credit);
     }
 
     /// <summary>Counts bytes that are stored whatever the limits are, because their message was accepted before.</summary>
@@ -251,8 +251,11 @@ internal sealed class TopicPayload(EntitySize size, EncodedMessage message)
 
     public EncodedMessage Message { get; } = message;
 
-    /// <summary>What goes back to the memory budget when the only record is gone. Zero while several hold it.</summary>
-    public long ReleasedBytes => Volatile.Read(ref _holders) == 1 ? Message.Bytes.Length + MemoryOverhead.Payload : 0;
+    /// <summary>What goes back to the memory budget when the last record is gone.</summary>
+    public long ChargedBytes => Message.Bytes.Length + MemoryOverhead.Payload;
+
+    /// <summary>Whether several records hold it at this moment.</summary>
+    public bool IsShared => Volatile.Read(ref _holders) > 1;
 
     /// <summary>Adds a record. Once the payload is stored, only a caller whose own record holds it can do this.</summary>
     public TopicPayload Hold()

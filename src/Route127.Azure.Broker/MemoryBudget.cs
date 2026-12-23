@@ -32,6 +32,7 @@ public sealed class MemoryBudget
     private readonly long _resumeBelow;
     private readonly long _forwardingLimit;
     private readonly string _refusal;
+    private readonly string _tooLarge;
     private long _used;
     private long _refusals;
     private volatile bool _isFull;
@@ -66,6 +67,9 @@ public sealed class MemoryBudget
         _refusal = string.Create(
             CultureInfo.InvariantCulture,
             $"The broker has used its memory budget of {limitInBytes} bytes. Receive messages to free memory, or raise the budget.");
+        _tooLarge = string.Create(
+            CultureInfo.InvariantCulture,
+            $"The destination needs more memory for the message and its copies than the whole memory budget of {limitInBytes} bytes.");
     }
 
     /// <summary>The limit.</summary>
@@ -115,12 +119,13 @@ public sealed class MemoryBudget
     /// needs no more than its source gives back always succeeds. One that needs more can use a little more than the limit, and an
     /// earlier refusal does not stop it. While everything else is not above the limit, it can even need as much as the limit: a large
     /// message can have a changed copy for each subscription, and subscriptions that share one give it back only after each has
-    /// forwarded it. Usage therefore stays below twice the limit and one message. Null for anything else.
+    /// forwarded it. Usage therefore stays below twice the limit and one message. One that needs more than the limit never succeeds,
+    /// however little is in use: see <see cref="GetRefusal"/>. Null for anything else.
     /// </param>
     internal bool TryReserve(long bytes, ForwardingCredit? credit)
     {
         // What the whole forward adds in the end, and what of the usage is its own until then.
-        var (returned, reserved) = credit.GetValueOrDefault();
+        var (returned, reserved, shared) = credit.GetValueOrDefault();
         var needed = reserved + bytes - returned;
         if (credit is not null && needed <= 0)
         {
@@ -130,14 +135,13 @@ public sealed class MemoryBudget
         }
 
         var used = UsedInBytes;
-        if (credit is null && IsFullAt(used))
+        if (credit is null ? IsFullAt(used) : IsTooLarge(needed, shared))
         {
             return false;
         }
 
         var limit = credit is null ? LimitInBytes : _forwardingLimit;
-        while (needed <= limit - (used - reserved)
-            || (credit is not null && used - reserved <= LimitInBytes && needed <= LimitInBytes))
+        while (needed <= limit - (used - reserved) || (credit is not null && used - reserved <= LimitInBytes))
         {
             var found = Interlocked.CompareExchange(ref _used, used + bytes, used);
             if (found == used)
@@ -150,6 +154,17 @@ public sealed class MemoryBudget
 
         return false;
     }
+
+    /// <summary>
+    /// Returns the error for a reservation that failed. It is <see cref="BrokerErrorCode.MessageSizeExceeded"/> for a forward that can
+    /// never succeed, so that its source does not wait for it, and otherwise <see cref="Refusal"/>.
+    /// </summary>
+    /// <param name="bytes">The bytes that were not reserved.</param>
+    /// <param name="credit">The credit that was passed with them.</param>
+    internal BrokerError GetRefusal(long bytes, ForwardingCredit? credit) =>
+        credit is { } forward && IsTooLarge(forward.Reserved + bytes - forward.Returned, forward.Shared)
+            ? new BrokerError(BrokerErrorCode.MessageSizeExceeded, _tooLarge)
+            : Refusal;
 
     /// <summary>
     /// Counts an operation that ends with this error, and refuses others until usage is below 90%. Does nothing unless the error
@@ -239,6 +254,12 @@ public sealed class MemoryBudget
 
     /// <summary>Notes that a message was sent or delivered. Called also under a lock.</summary>
     internal void RecordTraffic() => Trimmer?.RecordTraffic();
+
+    /// <summary>
+    /// Whether a forward adds more than the limit. The answer does not depend on what else is in use. A payload that others still hold
+    /// does not count against it. Otherwise, two sources that share one could wait for each other forever.
+    /// </summary>
+    private bool IsTooLarge(long needed, long shared) => needed - shared > LimitInBytes;
 
     private bool IsFullAt(long used)
     {

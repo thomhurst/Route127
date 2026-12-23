@@ -139,11 +139,13 @@ public class ForwardingExpiryTests
     [Arguments(true)]
     public async Task Message_that_expires_during_an_attempt_that_fails_is_not_tried_again(bool isDeadLettered)
     {
-        // The id needs more memory than there is.
-        var fixture = new ForwardingFixture(memoryBudgetInBytes: 4_000);
+        // The id needs more memory than the source gives back, and other data uses it all.
+        const long Limit = 1_000_000;
+        var fixture = new ForwardingFixture(memoryBudgetInBytes: Limit);
         var target = fixture.CreateQueue(new QueueDescription("target") { RequiresDuplicateDetection = true });
         fixture.CreateQueue(new QueueDescription("source") { ForwardTo = "target", DeadLetteringOnMessageExpiration = isDeadLettered });
-        fixture.Send("source", messageId: new string('x', 4_000), timeToLive: Minute);
+        fixture.Send("source", messageId: "1", timeToLive: Minute);
+        fixture.Broker.Memory.Add(2 * Limit);
 
         // The first read is that of the claim, and the second one that of the send to the destination.
         fixture.Broker.Timers.OnNextRead = () =>

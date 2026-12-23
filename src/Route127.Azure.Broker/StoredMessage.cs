@@ -117,11 +117,20 @@ internal struct StoredMessage
     }
 
     /// <summary>
-    /// What <see cref="Release"/> gives back to the memory budget. Less than that when other subscriptions share the message and let
-    /// go of it first.
+    /// What <see cref="Release"/> gives back to the memory budget, for a forward. A payload that other subscriptions hold too is apart
+    /// from it, because it goes back only when they let go of it first.
     /// </summary>
-    public readonly long ReleasedBytes =>
-        Content is TopicPayload payload ? MemoryOverhead.Record + payload.ReleasedBytes : Message.Bytes.Length + OwnedOverhead;
+    public readonly ForwardingCredit GetForwardingCredit()
+    {
+        if (Content is not TopicPayload payload)
+        {
+            return new ForwardingCredit(Message.Bytes.Length + OwnedOverhead);
+        }
+
+        return payload.IsShared
+            ? new ForwardingCredit(MemoryOverhead.Record, Shared: payload.ChargedBytes)
+            : new ForwardingCredit(MemoryOverhead.Record + payload.ChargedBytes);
+    }
 
     /// <summary>Describes the message for a consumer or a peek, without a lock.</summary>
     public readonly OutgoingDelivery ToDelivery(long sequenceNumber, StoredState state, long expiryTicks) => new()
