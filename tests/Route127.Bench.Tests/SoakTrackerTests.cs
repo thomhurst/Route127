@@ -198,6 +198,93 @@ public class SoakTrackerTests
         await Assert.That(_tracker.Unseen).IsEqualTo(2);
     }
 
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task A_client_can_return_a_delivery_after_a_later_one(bool isSettled)
+    {
+        Arrive(count: 2, at: 6);
+        if (isSettled)
+        {
+            _tracker.Settled(1, 0);
+        }
+
+        // The first delivery waited in the buffer of its client until now. Its lock was over after 5 seconds.
+        await Assert.That(Arrive()).IsEqualTo(SoakTracker.Late);
+        _tracker.Settled(1, 0);
+
+        await AssertFineAsync(redelivered: 0);
+        await Assert.That(_tracker.Finished).IsEqualTo(1);
+        await Assert.That(_tracker.LateArrivals).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task A_late_delivery_must_not_arrive_twice()
+    {
+        Arrive(count: 2, at: 6);
+        _tracker.Settled(1, 0);
+        Arrive();
+
+        await Assert.That(Arrive()).IsNull();
+        await AssertProblemAsync("arrived after it was settled");
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task A_settled_message_must_not_arrive_with_a_count_that_was_not_skipped(int count)
+    {
+        Arrive(count: 2, at: 6);
+        _tracker.Settled(1, 0);
+
+        await Assert.That(Arrive(count, at: 12)).IsNull();
+        await AssertProblemAsync("arrived after it was settled");
+    }
+
+    [Test]
+    public async Task Two_receivers_must_not_have_a_lock_at_the_same_time()
+    {
+        Arrive(count: 2, at: 4);
+
+        await Assert.That(Arrive()).IsNull();
+        await AssertProblemAsync("was locked for two receivers at the same time");
+    }
+
+    [Test]
+    public async Task A_late_delivery_does_not_change_the_newer_one()
+    {
+        Arrive(count: 2, at: 6);
+        Arrive();
+
+        // The second delivery is still locked.
+        Arrive(count: 3, at: 10);
+
+        await AssertProblemAsync("arrived again while it was locked");
+    }
+
+    [Test]
+    public async Task A_client_can_return_a_delivery_after_the_message_was_dead_lettered()
+    {
+        // The second delivery was the last one, and waited in the buffer of its client.
+        _tracker.LeftToExpire(1, 0, Arrive()!.Value);
+        Arrive(count: 3, at: 10, reason: SoakTracker.MaxDeliveriesReason);
+        _tracker.Settled(1, 0);
+
+        await Assert.That(Arrive(count: 2, at: 5)).IsEqualTo(SoakTracker.Late);
+        await AssertFineAsync(redelivered: 1);
+    }
+
+    [Test]
+    public async Task A_client_can_return_a_delivery_of_the_dead_letter_queue_after_a_later_one()
+    {
+        _tracker.DeadLettering(1, 0, Arrive()!.Value);
+        Arrive(count: 2, at: 6, reason: "soak");
+        _tracker.Settled(1, 0);
+
+        await Assert.That(Arrive(count: 1, at: 0.5, reason: "soak")).IsEqualTo(SoakTracker.Late);
+        await AssertFineAsync(redelivered: 1);
+    }
+
     private static SoakDelivery DeliveryAt(int count = 1, double at = 0, string? reason = null)
     {
         var lockedAt = Start + TimeSpan.FromSeconds(at);

@@ -357,6 +357,7 @@ internal sealed class MixedSoak
         while (!stop.IsCancellationRequested)
         {
             ServiceBusSessionReceiver receiver;
+            var start = TimeProvider.System.GetTimestamp();
             try
             {
                 receiver = lost is null
@@ -371,6 +372,12 @@ internal sealed class MixedSoak
             catch (ServiceBusException exception) when (exception.Reason == ServiceBusFailureReason.ServiceTimeout)
             {
                 // No session has messages.
+                continue;
+            }
+            catch (ServiceBusException exception) when (exception.Reason == ServiceBusFailureReason.SessionLockLost
+                && TimeProvider.System.GetElapsedTime(start) >= _options.SessionLock)
+            {
+                // The lock was over before the client had opened its link, for example because the process was paused.
                 continue;
             }
             catch (ServiceBusException exception) when (exception.Reason == ServiceBusFailureReason.SessionCannotBeLocked)
@@ -447,11 +454,21 @@ internal sealed class MixedSoak
 
         var isDead = receiver.EntityPath.EndsWith("$DeadLetterQueue", StringComparison.OrdinalIgnoreCase);
         var delivery = new SoakDelivery(
-            sequence, destination, message.DeliveryCount, lockedUntil - SoakPlan.LockOf(stream), lockedUntil, isDead ? message.DeadLetterReason ?? "" : null);
+            sequence, destination, message.DeliveryCount, lockedUntil - LockOf(stream), lockedUntil, isDead ? message.DeadLetterReason ?? "" : null);
         if (_tracker.Arrived(delivery, SoakPlan.MaxDeliveriesOf(stream)) is not { } number)
         {
             // Reported. Without this it would come back again and again.
             await RemoveAsync(receiver, message, cancellationToken);
+            return;
+        }
+
+        if (number == SoakTracker.Late)
+        {
+            if (await RemoveAsync(receiver, message, cancellationToken))
+            {
+                _tracker.CompletedTooLate(delivery);
+            }
+
             return;
         }
 
@@ -497,20 +514,30 @@ internal sealed class MixedSoak
         }
     }
 
-    /// <summary>The SDK closes the receiver of a session when its lock is lost, and then refuses every call.</summary>
+    private TimeSpan LockOf(SoakStream stream) => stream == SoakStream.Sessions ? _options.SessionLock : SoakPlan.LockOf(stream);
+
+    /// <summary>
+    /// The SDK closes the receiver of a session when its lock is lost, and then refuses every call. A call that opens the link
+    /// again at that moment is refused by the server when another receiver has the session.
+    /// </summary>
     private static bool IsLockLost(Exception exception, ServiceBusReceiver receiver) => exception is
         ServiceBusException { Reason: ServiceBusFailureReason.MessageLockLost or ServiceBusFailureReason.SessionLockLost }
-        || (exception is ObjectDisposedException && receiver is ServiceBusSessionReceiver);
+        || (receiver is ServiceBusSessionReceiver
+            && exception is ObjectDisposedException or ServiceBusException { Reason: ServiceBusFailureReason.SessionCannotBeLocked });
 
-    /// <summary>Completes a message that was reported as a problem. A lost lock must not hide that report.</summary>
-    private static async Task RemoveAsync(ServiceBusReceiver receiver, ServiceBusReceivedMessage message, CancellationToken cancellationToken)
+    /// <summary>
+    /// Completes a message that the tracker does not follow. Returns false when its lock is lost, which must not hide a report.
+    /// </summary>
+    private static async Task<bool> RemoveAsync(ServiceBusReceiver receiver, ServiceBusReceivedMessage message, CancellationToken cancellationToken)
     {
         try
         {
             await receiver.CompleteMessageAsync(message, cancellationToken);
+            return true;
         }
         catch (Exception exception) when (IsLockLost(exception, receiver))
         {
+            return false;
         }
     }
 
@@ -674,6 +701,7 @@ internal sealed class MixedSoak
             new("locks-expired", "locks", _tracker.Expired, Better.Neither),
             new("dead-lettered", "messages", _tracker.DeadLettered, Better.Neither),
             new("unseen-deliveries", "deliveries", _tracker.Unseen, Better.Neither, "In the delivery count, but not received. A client that closes can cause them."),
+            new("late-deliveries", "deliveries", _tracker.LateArrivals, Better.Neither, "Unseen deliveries that a client returned after all, when their lock was over. A pause of the client can cause them."),
             new("connections-max", "connections", measurement.Most.Connections, Better.Neither),
             new("amqp-sessions-max", "sessions", measurement.Most.AmqpSessions, Better.Neither),
             new("links-max", "links", measurement.Most.Links, Better.Neither),

@@ -115,7 +115,7 @@ public class MixedSoakTests
         await using var gauges = new MeterGaugeReader(server.Metrics.Meter, (_, value) => value);
         // One block, because the next one is more than a quarter of an hour later. More messages would bring another receiver to
         // the session, which would remove the state. Without a quiet period, the run itself must wait for the slow receivers.
-        var options = Short with { Rate = 0.1, QuietPeriod = TimeSpan.Zero };
+        var options = Short with { Rate = 0.1, QuietPeriod = TimeSpan.Zero, SessionLock = TimeSpan.FromSeconds(5) };
         var lost = new ConcurrentDictionary<string, bool>();
 
         // The first receiver of each session is too slow.
@@ -131,8 +131,8 @@ public class MixedSoakTests
             }
         });
 
-        await Assert.That(lost).IsNotEmpty();
         await Assert.That(outcome.Failure).IsNull();
+        await Assert.That(lost).IsNotEmpty();
     }
 
     [Test]
