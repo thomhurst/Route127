@@ -47,7 +47,9 @@ public sealed class Route127Container : IServerUnderTest
     // The container that holds the network only sleeps.
     private const long NetworkMemoryLimitInBytes = 16 * 1024 * 1024;
 
-    private static readonly TimeSpan StartLimit = TimeSpan.FromSeconds(30);
+    // Only ends a start that hangs. Testcontainers ends this wait when the container stops. It has a limit of its own, 15 seconds,
+    // for a container that stops before its ports are mapped.
+    private static readonly TimeSpan StartLimit = TimeSpan.FromMinutes(5);
 
     private readonly IContainer _container;
     private readonly IContainer? _network;

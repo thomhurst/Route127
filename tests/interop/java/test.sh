@@ -188,8 +188,10 @@ END
   [[ ! -e $work/start/TEST-old.xml ]] || fail "a report of an earlier run was kept"
 
   status=0
-  ./route127.sh --image "$stand_in:stopped" --suite-image "$stand_in:suite" --results "$work/start" 0 || status=$?
+  ./route127.sh --image "$stand_in:stopped" --suite-image "$stand_in:suite" --results "$work/start" 0 2>"$work/start.err" || status=$?
+  cat "$work/start.err"
   ((status == 1)) || fail "the script exited with $status when the server did not start"
+  grep -qx 'FAILED: the server stopped before it was healthy' "$work/start.err" || fail "the script did not see that the server stopped"
   grep -qx 'cannot start' "$work/start/server.log" || fail "the log of the server that did not start was not saved"
 
   left=$(docker ps -aq --filter "ancestor=$stand_in:server" --filter "ancestor=$stand_in:stopped" --filter "ancestor=$stand_in:suite")
