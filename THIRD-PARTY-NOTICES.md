@@ -135,7 +135,7 @@ SOFTWARE.
 
 ### Azure SDK for JavaScript (`Azure/azure-sdk-for-js`)
 
-Test cases in `tests/Route127.Azure.Broker.Tests`, `tests/Route127.Azure.Conformance` and `tests/Route127.Azure.Filters.Tests`.
+Test cases in `tests/Route127.Azure.Broker.Tests`, `tests/Route127.Azure.Conformance`, `tests/Route127.Azure.Filters.Tests` and `tests/interop/js`.
 
 ```text
 The MIT License (MIT)

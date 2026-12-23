@@ -90,7 +90,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Test the Java suite's tooling | `tests/interop/java/test.sh` |
 | Run the interop scenarios of the other SDKs | `tests/interop/route127.sh`, as [tests/interop/README.md](tests/interop/README.md) explains |
 | Test TLS with the SDKs, after building the image | `tests/interop/tls/run.sh` |
-| Test the interop tooling | `tests/interop/test.sh`, then `tests/interop/test.sh python` |
+| Test the interop tooling | `tests/interop/test.sh`, then `tests/interop/test.sh python` and `tests/interop/test.sh js` |
 
 - The conformance tests need Docker, so they are not in `Route127.slnx`. [tests/README.md](tests/README.md) explains how to write one, and what a feature needs to be done.
 - The benchmark and measurement tools are in `bench/`. [bench/README.md](bench/README.md) has a command for each.

@@ -35,7 +35,7 @@ To run only some languages, add the names of their directories, for example `tes
      "Endpoint=sb://<host>:5672;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;"
    ```
 
-   The scenarios that manage entities or rules over HTTP use the same port, as Route127 allows.
+   The scenarios that manage entities or rules over HTTP use the same port, as Route127 allows. JavaScript 7.9.5 manages entities only over HTTPS: scenario 19 uses port 5671, and trusts the certificate that Route127 offers at `/.route127/certificate.pem`. It fails with a server that has neither.
 
 `SAS_KEY_VALUE` is literal text, not a secret. To keep the tests away from real namespaces, the runner refuses a connection string that does not contain `UseDevelopmentEmulator=true` exactly once, or that names a host with `.servicebus.` in it, such as `example.servicebus.windows.net`.
 
@@ -91,11 +91,20 @@ docker run --rm -v "$PWD/tests/interop/python:/work" -w /work python:3.13-slim-b
     -P azure-servicebus==7.15.0 -o requirements-7.15.0.txt requirements.in'
 ```
 
+## Change the JavaScript packages
+
+Each version has its own directory with a `package.json` and a lock file. Create the lock file of a version again with:
+
+```bash
+docker run --rm -v "$PWD/tests/interop/js/7.10.0:/work" -w /work node:24-slim npm install --package-lock-only
+```
+
 ## Test the tooling
 
 ```bash
 tests/interop/test.sh          # the runner, with a stand-in for a language
 tests/interop/test.sh python   # the Python containers, against a closed port
+tests/interop/test.sh js       # the JavaScript containers, against a closed port
 ```
 
-`.github/workflows/interop.yml` runs both on pull requests that change this directory. The unit tests in `tests/Route127.Azure.Admin.Tests` check `Config.json`.
+`.github/workflows/interop.yml` runs all of them on pull requests that change this directory. The unit tests in `tests/Route127.Azure.Admin.Tests` check `Config.json`.

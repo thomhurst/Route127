@@ -46,7 +46,9 @@ trap cleanup EXIT
 
 mkdir -p "$results"
 docker network create "$server" >/dev/null
-docker create --name "$server" --network "$server" "$image" >/dev/null
+# Some clients manage entities only over HTTPS, so the server also has a TLS port, 5671.
+docker create --name "$server" --network "$server" \
+  -e ROUTE127_TLS_SELF_SIGNED=true -e "ROUTE127_TLS_SELF_SIGNED_HOSTS=$server" "$image" >/dev/null
 docker cp "$root/Config.json" "$server:/ServiceBus_Emulator/ConfigFiles/Config.json" >/dev/null
 docker start "$server" >/dev/null
 

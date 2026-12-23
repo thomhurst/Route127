@@ -1,0 +1,9 @@
+{
+  "name": "route127-interop-js",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@azure/service-bus": "7.10.0",
+    "long": "5.3.2"
+  }
+}
