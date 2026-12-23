@@ -47,12 +47,13 @@ internal sealed class TopicPublisher(
         var reservation = new TopicReservation(topic.Size, topic.MaxSizeInBytes);
         try
         {
-            error = topic.FindDuplicates(items, isDuplicate, now);
-            if (error.IsSuccess)
+            if (topic.Duplicates is not null)
             {
-                error = CollectUnique(items, isDuplicate, lists, ref reservation);
+                FindRepetitions(items, isDuplicate, lists);
+                topic.FindDuplicates(items, isDuplicate, now);
             }
 
+            error = CollectUnique(items, isDuplicate, lists, ref reservation);
             if (error.IsSuccess)
             {
                 error = Store(items, isDuplicate, sequenceNumbers, lists, ref reservation);
@@ -92,6 +93,24 @@ internal sealed class TopicPublisher(
     }
 
     /// <summary>
+    /// Finds the messages of a batch that repeat the id of an earlier one in it. They are duplicates whether or not the topic
+    /// knows the id, so this needs no lock.
+    /// </summary>
+    private static void FindRepetitions(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Lists lists)
+    {
+        if (items.Length < 2)
+        {
+            return;
+        }
+
+        var ids = lists.StartIds(items.Length);
+        for (var i = 0; i < items.Length; i++)
+        {
+            isDuplicate[i] = items[i].Options.MessageId is { Length: > 0 } id && !ids.Add(id);
+        }
+    }
+
+    /// <summary>
     /// Decides which copies each subscription gets. When they do not fit, it looks for messages that became duplicates meanwhile,
     /// and tries again without them. Each try has fewer messages, so it ends.
     /// </summary>
@@ -107,9 +126,7 @@ internal sealed class TopicPublisher(
             }
 
             reservation.Release();
-            var known = isDuplicate.Count(true);
-            var search = topic.FindDuplicates(items, isDuplicate, clock.GetUtcNow().UtcTicks);
-            if (!search.IsSuccess || isDuplicate.Count(true) == known)
+            if (topic.FindDuplicates(items, isDuplicate, clock.GetUtcNow().UtcTicks) == 0)
             {
                 return error;
             }
@@ -337,7 +354,11 @@ internal sealed class TopicPublisher(
         // One value per message, and all false between two sends.
         private bool[] _duplicates = new bool[1];
 
-        public int Capacity => Math.Max(_messages.Length, Math.Max(Copies.Capacity, Math.Max(Decided.Capacity, Targets.Capacity)));
+        // The ids of a batch to a topic that detects duplicates, and null until there is one.
+        private HashSet<string>? _ids;
+
+        public int Capacity => Math.Max(
+            Math.Max(_messages.Length, _ids?.Capacity ?? 0), Math.Max(Copies.Capacity, Math.Max(Decided.Capacity, Targets.Capacity)));
 
         public Span<PublishedMessage> StartMessages(int count)
         {
@@ -361,6 +382,14 @@ internal sealed class TopicPublisher(
             return _duplicates.AsSpan(0, count);
         }
 
+        public HashSet<string> StartIds(int count)
+        {
+            _ids ??= new HashSet<string>(StringComparer.Ordinal);
+            _ids.EnsureCapacity(count);
+
+            return _ids;
+        }
+
         /// <summary>Lets go of all copies, to collect them again.</summary>
         public void ClearCopies()
         {
@@ -376,6 +405,7 @@ internal sealed class TopicPublisher(
             _messages.AsSpan(0, _messageCount).Clear();
             _messageCount = 0;
             _duplicates.AsSpan().Clear();
+            _ids?.Clear();
         }
     }
 }

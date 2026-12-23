@@ -23,6 +23,26 @@ public class DedupIndexTests
     }
 
     [Test]
+    public async Task Lookup_finds_an_id_until_its_window_ends_and_changes_nothing()
+    {
+        var index = new DedupIndex(Window, Unlimited);
+        index.Add("a", Start);
+        var size = index.SizeInBytes;
+
+        await Assert.That(index.Contains("a", Start + Window.Ticks - 1)).IsTrue();
+        await Assert.That(index.Contains("A", Start)).IsFalse();
+        await Assert.That(index.Contains("b", Start)).IsFalse();
+        await Assert.That(index.Contains("a", Start + Window.Ticks)).IsFalse();
+        await Assert.That(index.Count).IsEqualTo(1);
+        await Assert.That(index.SizeInBytes).IsEqualTo(size);
+
+        // An id that a shorter window no longer covers does not come back with a longer one.
+        index.SetWindow(Window / 2, Start + (Window.Ticks / 2));
+        index.SetWindow(Window, Start + (Window.Ticks / 2));
+        await Assert.That(index.Contains("a", Start + (Window.Ticks / 2))).IsFalse();
+    }
+
+    [Test]
     public async Task Duplicate_does_not_restart_the_window()
     {
         var index = new DedupIndex(Window, Unlimited);

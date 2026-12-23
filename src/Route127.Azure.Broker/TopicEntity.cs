@@ -129,17 +129,18 @@ internal sealed class TopicEntity : IMessageEntity
         _isDeleted ? EntityErrors.NotFound(Path) : _settings.CanSend ? default : EntityErrors.Disabled(Path);
 
     /// <summary>
-    /// Finds the messages that are duplicates already, so that no rules are evaluated for them. Remembers nothing, because the
-    /// send can still fail. Called without a lock.
+    /// Finds the messages whose ids the topic knows already, so that no rules are evaluated for them. Remembers nothing, because
+    /// the send can still fail. Called without a lock.
     /// </summary>
     /// <param name="items">The messages, in order.</param>
-    /// <param name="isDuplicate">One value per message, all false. Receives true for a duplicate.</param>
+    /// <param name="isDuplicate">One value per message. Receives true for a duplicate. A message that has it already is skipped.</param>
     /// <param name="now">The time in UTC ticks.</param>
-    public BrokerError FindDuplicates(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now)
+    /// <returns>How many more duplicates there are now.</returns>
+    public int FindDuplicates(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now)
     {
         if (Duplicates is null)
         {
-            return default;
+            return 0;
         }
 
         lock (_lock)

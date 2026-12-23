@@ -99,6 +99,10 @@ internal sealed class DedupIndex
     /// <summary>The number of ids that fit without a new dictionary, for tests.</summary>
     internal int LookupCapacity => _positions.Capacity;
 
+    /// <summary>Whether an id was added before and its window has not ended. Changes nothing.</summary>
+    public bool Contains(string id, long nowTicks) =>
+        _positions.TryGetValue(id, out var position) && !IsExpired(Slot(position).AddedTicks, nowTicks);
+
     /// <summary>Looks an id up, and remembers it from now on when it is not known.</summary>
     /// <remarks>
     /// Removes expired entries only when it needs their room. The caller checks that an id has at most 128 characters, so a few

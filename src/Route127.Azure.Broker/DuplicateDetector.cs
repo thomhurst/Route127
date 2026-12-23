@@ -77,16 +77,28 @@ internal sealed class DuplicateDetector
     }
 
     /// <summary>
-    /// Finds duplicates as <see cref="Add"/> does, but remembers nothing. For a topic, which does not evaluate rules for them.
-    /// Called under the entity lock.
+    /// Finds the messages whose ids are known already, and changes nothing else. For a topic, which does not evaluate rules for
+    /// them. Does not compare the messages with each other. Called under the entity lock.
     /// </summary>
-    public BrokerError Find(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now)
+    /// <param name="items">The messages.</param>
+    /// <param name="isDuplicate">
+    /// One value per message. Receives true for a duplicate. A message whose value is already true is skipped.
+    /// </param>
+    /// <param name="now">The time in UTC ticks.</param>
+    /// <returns>How many duplicates it found.</returns>
+    public int Find(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now)
     {
-        var position = _ids.NextPosition;
-        var error = AddIds(items, isDuplicate, now);
-        _ids.Undo(position);
+        var found = 0;
+        for (var i = 0; i < items.Length; i++)
+        {
+            if (!isDuplicate[i] && items[i].Options.MessageId is { Length: > 0 } id && _ids.Contains(id, now))
+            {
+                isDuplicate[i] = true;
+                found++;
+            }
+        }
 
-        return error;
+        return found;
     }
 
     /// <summary>Changes the window, also for the ids that are known. Called under the entity lock.</summary>

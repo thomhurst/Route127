@@ -343,6 +343,35 @@ public class DuplicateDetectionTests
     }
 
     [Test]
+    public async Task Repeated_id_in_a_batch_needs_no_space_and_no_rules()
+    {
+        var fixture = new TopicFixture(change: topic => topic with { RequiresDuplicateDetection = true });
+        var evaluations = 0;
+        var subscription = fixture.Subscribe("sub", ("r", FakeRuleEvaluator.MatchWhen(_ =>
+        {
+            evaluations++;
+            return true;
+        })));
+        var half = TopicFixture.CreateLarge(512);
+        var a = new EnqueueItem(half, new SendOptions { MessageId = "a" });
+        var b = new EnqueueItem(half, new SendOptions { MessageId = "b" });
+
+        // The topic has room for two of these messages.
+        BrokerFixture.Require(fixture.Topic.EnqueueBatch([a, a, b, a, b], new long[5]));
+
+        await Assert.That(evaluations).IsEqualTo(2);
+        await Assert.That(TopicFixture.Peek(subscription).Select(message => message.EnqueuedSequenceNumber))
+            .IsEquivalentTo([1L, 3L], CollectionOrdering.Matching);
+
+        // A batch that is refused can be repeated, so no id of it is left anywhere.
+        EnqueueItem[] next = [new(half, new SendOptions { MessageId = "c" }), new(half, new SendOptions { MessageId = "d" })];
+        await Assert.That(fixture.Topic.EnqueueBatch(next, new long[2]).Code).IsEqualTo(BrokerErrorCode.QuotaExceeded);
+        BrokerFixture.Receive(subscription, credit: 2);
+        BrokerFixture.Require(fixture.Topic.EnqueueBatch(next, new long[2]));
+        await Assert.That(TopicFixture.Peek(subscription).Length).IsEqualTo(2);
+    }
+
+    [Test]
     public async Task Message_that_becomes_a_duplicate_during_a_publish_is_dropped_everywhere()
     {
         var fixture = new TopicFixture(change: topic => topic with { RequiresDuplicateDetection = true });
