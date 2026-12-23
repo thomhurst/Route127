@@ -10,6 +10,9 @@ namespace Route127.Azure.Broker;
 /// search. A stale entry is skipped when it comes first, and all of them are dropped when they exceed half of the heap.
 /// </para>
 /// <para>
+/// <see cref="ScheduleTracker"/> uses it for scheduled times, where a message that is no longer scheduled counts as removed.
+/// </para>
+/// <para>
 /// This only finds messages to remove. Whoever delivers a message still has to compare its expiry time with the clock.
 /// </para>
 /// </remarks>

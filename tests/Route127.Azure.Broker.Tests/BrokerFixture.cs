@@ -16,7 +16,7 @@ internal sealed class BrokerFixture
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
 
-    /// <summary>The timers of all entities. Each is created when its entity first locks a message.</summary>
+    /// <summary>The timers of all entities. Each is created when its entity first locks or schedules a message.</summary>
     public RecordingTimers Timers { get; }
 
     public FakeMessagePropertyReaderFactory Properties { get; } = new();

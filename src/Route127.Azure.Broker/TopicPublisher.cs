@@ -77,7 +77,14 @@ internal sealed class TopicPublisher(
     {
         foreach (ref readonly var item in items)
         {
-            var error = MessageEntity.CheckSendOptions(item.Options, transaction, now);
+            var error = MessageEntity.CheckSendOptions(item.Options, transaction);
+            if (error.IsSuccess && MessageEntity.IsInFuture(item.Options.ScheduledEnqueueTime, now))
+            {
+                // The topic has to hold the message until its time, and then evaluate the rules.
+                // https://github.com/thomhurst/Route127/issues/172
+                error = MessageEntity.NotSupported("Scheduling messages on a topic");
+            }
+
             if (error.IsSuccess && item.Options.SessionId is { } sessionId)
             {
                 error = SessionManager.CheckSend(sessionId);

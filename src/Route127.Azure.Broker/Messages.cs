@@ -91,7 +91,10 @@ public readonly record struct OutgoingDelivery
     /// <summary>When the message expires. Null when it never does.</summary>
     public DateTimeOffset? ExpiresAt { get; init; }
 
-    /// <summary>When the message becomes or became active, if it was scheduled.</summary>
+    /// <summary>
+    /// When the message becomes or became active, if it was scheduled. The broker does not set it, because the annotation in
+    /// <see cref="Message"/> has the time.
+    /// </summary>
     public DateTimeOffset? ScheduledEnqueueTime { get; init; }
 
     /// <summary>The number of earlier deliveries that failed, so zero for a first delivery.</summary>

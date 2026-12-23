@@ -17,7 +17,7 @@ internal sealed class EntityFixture
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
 
-    /// <summary>The timers of the queue and of its dead-letter subqueue. Each is created when its entity first locks a message.</summary>
+    /// <summary>The timers of the queue and of its dead-letter subqueue. Each is created when its entity first locks or schedules a message.</summary>
     public RecordingTimers Timers { get; }
 
     public FakeMessagePropertyReaderFactory Properties { get; } = new();

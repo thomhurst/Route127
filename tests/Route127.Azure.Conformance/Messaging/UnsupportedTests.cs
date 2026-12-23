@@ -15,17 +15,6 @@ namespace Route127.Azure.Conformance.Messaging;
 [ClassDataSource<Route127Session>(Shared = SharedType.PerTestSession)]
 public sealed class UnsupportedTests(Route127Session broker)
 {
-    // https://github.com/thomhurst/Route127/issues/28
-    [Test]
-    public async Task Scheduled_message(CancellationToken ct)
-    {
-        await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
-        await using var client = broker.CreateClient();
-        var message = new ServiceBusMessage { ScheduledEnqueueTime = DateTimeOffset.UtcNow.AddHours(1) };
-
-        await Assert.That(async () => await client.CreateSender(scope["queue"]).SendMessageAsync(message, ct)).Throws<NotSupportedException>();
-    }
-
     // https://github.com/thomhurst/Route127/issues/35
     [Test]
     public async Task Transaction(CancellationToken ct)

@@ -6,7 +6,7 @@ namespace Route127.Azure.Broker;
 /// </summary>
 /// <param name="entity">The entity.</param>
 /// <param name="ends">
-/// The ends of the session locks, with the only timer of the entity. A message of a session has no lock of its own there.
+/// The ends of the session locks, with the timer for all locks of the entity. A message of a session has no lock of its own there.
 /// </param>
 /// <param name="connectionClock">The clock for the time that a caller waits.</param>
 internal sealed class SessionManager(MessageEntity entity, LockTracker ends, TimeProvider connectionClock) : ISessionManager
@@ -313,6 +313,19 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
     {
         _table.Add(number, sessionId);
         MakeReady(number, now);
+    }
+
+    /// <summary>Adds a scheduled message that the store just added. Called under the lock.</summary>
+    public void AddScheduled(long number, string sessionId) => _table.Add(number, sessionId, isScheduled: true);
+
+    /// <summary>
+    /// Makes a scheduled message ready under the number that the store just gave it. The caller dispatches afterwards. Called under
+    /// the lock.
+    /// </summary>
+    public void Activate(long number, long newNumber, long now)
+    {
+        _table.Activate(number, newNumber);
+        MakeReady(newNumber, now);
     }
 
     /// <summary>

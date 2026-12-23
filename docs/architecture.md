@@ -110,6 +110,13 @@ A queue or topic that requires it has a `DuplicateDetector`, which uses the lock
 - **Removal.** Each send removes up to 64 expired ids. The timer removes the rest, at most once a second, so an entity without traffic gives its memory back.
 - **Limit.** `DuplicateDetector.MaximumBytes`, for each entity, until [#24](https://github.com/thomhurst/Route127/issues/24) adds a budget for the whole broker. A full history refuses new ids and never forgets one early.
 
+## Scheduled messages
+
+A scheduled message is in the `MessageStore` of its entity with the state `Scheduled`, so counts, size and peek include it. `ScheduleTracker` holds only the times, in a heap. An entity creates it, with a timer of its own, when the first message is scheduled.
+
+- **Activation.** The callback of the timer takes at most 256 due messages under the entity lock, then releases it. Each one is removed and added again as `Ready`, which gives it a new number at the end of the queue. The callback then dispatches as a send does.
+- **Cancelling.** It takes the same lock, so either the cancel or the activation wins. The times of cancelled messages stay in the heap until they are half of it.
+
 ## Clocks
 
 Everything that reads the time takes a `TimeProvider`. The `Now`, `UtcNow` and `Today` properties of `DateTime` and `DateTimeOffset` are not allowed in `src/`. There are two clocks, held by `BrokerClocks`, and each use belongs to exactly one:
