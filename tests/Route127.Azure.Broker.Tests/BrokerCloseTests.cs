@@ -32,6 +32,22 @@ public class BrokerCloseTests
     }
 
     [Test]
+    public async Task Close_stops_the_timer_of_idle_deletion()
+    {
+        var idle = TimeSpan.FromMinutes(5);
+        var fixture = new BrokerFixture();
+        BrokerFixture.Require(fixture.Namespace.CreateQueue(new QueueDescription("queue") { AutoDeleteOnIdle = idle }));
+        BrokerFixture.Require(fixture.Namespace.CreateTopic(new TopicDescription("topic") { AutoDeleteOnIdle = idle }));
+        BrokerFixture.Require(fixture.Namespace.CreateSubscription(
+            new SubscriptionDescription("topic", "sub") { AutoDeleteOnIdle = idle }, defaultRule: null));
+        await Assert.That(fixture.Timers.Created.Count(timer => timer.IsSet)).IsEqualTo(1);
+
+        fixture.Broker.Close();
+
+        await Assert.That(fixture.Timers.Created.Count(timer => timer.IsSet)).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task A_closed_broker_refuses_new_entities_and_messages()
     {
         var fixture = new BrokerFixture();
