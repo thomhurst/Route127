@@ -94,7 +94,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Test TLS with the SDKs, after building the image | `tests/interop/tls/run.sh` |
 | Test the interop tooling | `tests/interop/test.sh`, then `tests/interop/test.sh python`, `tests/interop/test.sh js` and `tests/interop/test.sh go` |
 
-- The conformance tests need Docker, so they are not in `Route127.slnx`. The in-process run is not in it either, because one of its tests waits four minutes. [tests/README.md](tests/README.md) explains how to write one, and what a feature needs to be done.
+- The conformance tests need Docker, so they are not in `Route127.slnx`. The in-process run is not in it either, because CI runs it in jobs of its own. `conformance-nightly.yml` runs the one test that waits four minutes. [tests/README.md](tests/README.md) explains how to write one, and what a feature needs to be done.
 - The benchmark and measurement tools are in `bench/`. [bench/README.md](bench/README.md) has a command for each.
 - CI compares the speed of a ready pull request that changes the server with its base. Add the label `performance` to compare another pull request, or `performance-skip`, with a reason in the description, to skip the comparison. [bench/README.md](bench/README.md#pull-requests) explains both.
 - Native AOT cannot cross-compile between operating systems. Replace `linux-x64` with the identifier of your own system, for example `osx-arm64`.

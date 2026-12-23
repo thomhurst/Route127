@@ -20,6 +20,11 @@
     <Compile Include="../Route127.Amqp.Server.Tests/Eventually.cs" LinkBase="Protocol" />
   </ItemGroup>
 
+  <!-- Breaks the connections of a client. -->
+  <ItemGroup>
+    <Compile Include="../Route127.Azure.Conformance/Harness/FaultProxy.cs" LinkBase="Harness" />
+  </ItemGroup>
+
   <!-- The client of the raw protocol tests. -->
   <ItemGroup>
     <Compile Include="../Route127.Amqp.ProtocolTests/Harness/Frames.cs" LinkBase="Protocol" />
