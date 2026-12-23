@@ -10,8 +10,7 @@ namespace Route127.Azure;
 /// <param name="Broker">The broker.</param>
 /// <param name="Clocks">The clocks of the broker.</param>
 /// <param name="NamespaceName">The name of the namespace.</param>
-/// <param name="Logging">Where the file asks for the log.</param>
-internal sealed record ConfiguredBroker(IBroker Broker, BrokerClocks Clocks, string NamespaceName, ConfigFileLogging Logging);
+internal sealed record ConfiguredBroker(IBroker Broker, BrokerClocks Clocks, string NamespaceName);
 
 /// <summary>Creates a broker from the configuration in the options.</summary>
 internal static partial class ConfigLoader
@@ -38,11 +37,16 @@ internal static partial class ConfigLoader
             : options.ConfigJson;
         if (json is null)
         {
-            return new ConfiguredBroker(broker, clocks, DefaultNamespaceName, ConfigFileLogging.Console);
+            return new ConfiguredBroker(broker, clocks, DefaultNamespaceName);
         }
 
         var logger = loggerFactory.CreateLogger(typeof(ConfigLoader));
         var result = ConfigFileReader.Read(json);
+        if (result.File is { } content)
+        {
+            options.LoggingConfigured?.Invoke(content.Logging);
+        }
+
         foreach (var warning in result.Warnings)
         {
             LogWarning(logger, warning.Path, warning.Message);
@@ -63,7 +67,7 @@ internal static partial class ConfigLoader
 
         LogLoaded(logger, file.NamespaceName, file.Queues.Count, file.Topics.Count, file.Subscriptions.Count);
 
-        return new ConfiguredBroker(broker, clocks, file.NamespaceName, file.Logging);
+        return new ConfiguredBroker(broker, clocks, file.NamespaceName);
     }
 
     private static async Task<string> ReadFileAsync(string path, CancellationToken cancellationToken)

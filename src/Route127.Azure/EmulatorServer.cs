@@ -34,7 +34,6 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         _logger = logger;
         Broker = configured.Broker;
         NamespaceName = configured.NamespaceName;
-        Logging = configured.Logging;
         Readiness = readiness;
         AmqpPort = amqpPort;
         HttpPort = httpPort;
@@ -53,11 +52,6 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
 
     /// <summary>The name of the namespace in the configuration.</summary>
     public string NamespaceName { get; }
-
-    /// <summary>
-    /// Where the configuration asks for the log. The library does not act on it, because logging belongs to the caller.
-    /// </summary>
-    public ConfigFileLogging Logging { get; }
 
     /// <summary>The services of the host, for tests.</summary>
     internal IServiceProvider Services => _app.Services;

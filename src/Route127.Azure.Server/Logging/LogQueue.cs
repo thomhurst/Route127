@@ -47,7 +47,7 @@ internal sealed class LogQueue : IDisposable
         _capacity = capacity;
         _flushLimit = flushLimit;
         // A background thread, so that the process can end while the output is blocked.
-        // It reads the settings below only after the first line, so an initializer can still set them.
+        // It reads the settings below only after the first line or Dispose, so an initializer can still set them.
         _thread = new Thread(WriteLines) { IsBackground = true, Name = "Route127 log" };
         _thread.Start();
     }
@@ -60,6 +60,12 @@ internal sealed class LogQueue : IDisposable
     /// <see cref="RetryDelay"/> applies instead.
     /// </summary>
     public TimeSpan IdleLimit { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Whether the thread disposes the output after its last write, also when that is after the time limit of
+    /// <see cref="Dispose"/>.
+    /// </summary>
+    public bool OwnsOutput { get; init; }
 
     /// <summary>The characters that both buffers have room for.</summary>
     public int BufferSize
@@ -207,6 +213,11 @@ internal sealed class LogQueue : IDisposable
                 _handled += lines;
                 Monitor.PulseAll(_gate);
             }
+        }
+
+        if (OwnsOutput)
+        {
+            _output.Dispose();
         }
     }
 

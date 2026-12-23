@@ -3,8 +3,8 @@ using Microsoft.Extensions.Logging;
 
 namespace Route127.Azure.Server.Logging;
 
-/// <summary>Writes each event as one line to a <see cref="LogQueue"/>, which the caller owns.</summary>
-internal sealed class ConsoleLog(LogQueue queue, TimeProvider timeProvider) : ILoggerProvider
+/// <summary>Writes each event as one line to a <see cref="LogOutput"/>, which the caller owns.</summary>
+internal sealed class ConsoleLog(LogOutput output, TimeProvider timeProvider) : ILoggerProvider
 {
     // The most characters that each thread keeps between events. Most lines are much shorter.
     private const int KeptCapacity = 4 * 1024;
@@ -13,7 +13,7 @@ internal sealed class ConsoleLog(LogQueue queue, TimeProvider timeProvider) : IL
     private static StringBuilder? s_line;
 
     /// <summary>Creates the factory for the server. <paramref name="level"/> is the lowest level that Route127 logs.</summary>
-    public static LoggerFactory CreateFactory(LogQueue queue, TimeProvider timeProvider, LogLevel level)
+    public static LoggerFactory CreateFactory(LogOutput output, TimeProvider timeProvider, LogLevel level)
     {
         // ASP.NET Core logs each request at Information, which is only useful when looking for a problem.
         var frameworkLevel = level is LogLevel.Information ? LogLevel.Warning : level;
@@ -23,7 +23,7 @@ internal sealed class ConsoleLog(LogQueue queue, TimeProvider timeProvider) : IL
         // The host logs a failed start with a stack trace and then throws. Program prints that failure as one line.
         filters.Rules.Add(new LoggerFilterRule(null, "Microsoft.Extensions.Hosting", LogLevel.None, null));
 
-        return new LoggerFactory([new ConsoleLog(queue, timeProvider)], filters);
+        return new LoggerFactory([new ConsoleLog(output, timeProvider)], filters);
     }
 
     public ILogger CreateLogger(string categoryName) => new Logger(this, categoryName);
@@ -39,7 +39,7 @@ internal sealed class ConsoleLog(LogQueue queue, TimeProvider timeProvider) : IL
         s_line = null;
 
         LogLine.Append(line, timeProvider.GetUtcNow(), level, category, state, exception, formatter);
-        queue.Enqueue(line);
+        output.Enqueue(line);
 
         s_line = line.Capacity <= KeptCapacity ? line.Clear() : null;
     }
