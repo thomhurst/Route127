@@ -42,6 +42,10 @@ await admin.CreateQueueAsync("invoices");
 Pass a `TimeProvider`, for example `FakeTimeProvider` from the package `Microsoft.Extensions.TimeProvider.Testing`. A test can then wait for a lock to end without a delay:
 
 ```csharp
+using Azure.Messaging.ServiceBus;
+using Microsoft.Extensions.Time.Testing;
+using Route127.Azure;
+
 var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
 
 await using var bus = await Route127Azure.StartAsync(options =>

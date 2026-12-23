@@ -89,28 +89,7 @@ On x64 the image needs a CPU that supports x86-64-v2, which .NET 11 requires.
 
 ## In a .NET process
 
-`Route127.Azure` can also run inside a .NET 10 or .NET 11 application, without Docker. The package is not on nuget.org yet, so create it with `dotnet pack src/Route127.Azure -c Release -o <directory>` and add that directory as a [package source](https://learn.microsoft.com/en-us/nuget/reference/nuget-config-file#packagesources), or add a project reference to `src/Route127.Azure/Route127.Azure.csproj`. Each test can then have a server of its own, and control its clock:
-
-```csharp
-var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
-
-await using var bus = await Route127Azure.StartAsync(options =>
-{
-    options.TimeProvider = time;
-    options.AddQueue("orders", q => q.LockDuration = TimeSpan.FromMinutes(1));
-});
-
-await using var client = new ServiceBusClient(bus.ConnectionString);
-var admin = new ServiceBusAdministrationClient(bus.AdministrationConnectionString);
-
-// Ends every message lock that started before now.
-time.Advance(TimeSpan.FromMinutes(1));
-```
-
-- **Ports:** the server listens only on the loopback interface, on free ports. Set `AmqpPort` and `HttpPort` for fixed ones.
-- **Entities:** add them in code, or set `ConfigPath` or `ConfigJson` to a `Config.json`. You can use both.
-- **Clock:** it controls locks, time-to-live, scheduled messages and duplicate detection. Connections, receive time-outs and retries use the system clock, so start the clock at the current time.
-- **Processors:** `ServiceBusProcessor` renews locks by the system clock. Tests that advance the clock are most predictable with `ServiceBusReceiver`.
+`Route127.Azure` can also run inside a .NET application, without Docker. See [Run inside a .NET process](in-process.md).
 
 ## Build and test
 

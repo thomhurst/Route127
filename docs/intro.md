@@ -38,6 +38,7 @@ Route127 is not a production message broker. All state is in memory and is lost 
 
 - [Run from source](run-from-source.md) to build the server and its Docker image.
 - [Connect with an SDK](connecting.md) for the connection string, and a program for .NET, Java, Python, JavaScript and Go.
+- [Run inside a .NET process](in-process.md) to use it in .NET tests without Docker, and control its clock.
 - [Metrics](metrics.md) to see what a running server is doing.
 - [Compatibility](compatibility.md) for the features and SDK versions that work, and the differences from Azure Service Bus.
 - [Architecture](architecture.md) for how the parts work together, if you want to contribute.
