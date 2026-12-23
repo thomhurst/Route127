@@ -1,8 +1,14 @@
 name: Build and test
 
-# The jobs that a release also runs. ci.yml calls this for pull requests, and release.yml for the tagged commit.
+# The jobs that a release also runs. ci.yml calls this for pull requests, release.yml for the tagged commit, and main.yml for each
+# push to `main`.
 on:
   workflow_call:
+    inputs:
+      aot:
+        description: Also run the job aot
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -43,6 +49,7 @@ jobs:
           if-no-files-found: ignore
 
   aot:
+    if: inputs.aot
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
