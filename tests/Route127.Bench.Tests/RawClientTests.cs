@@ -1,5 +1,3 @@
-using System.Net;
-using System.Net.Sockets;
 using Route127.Azure;
 using Route127.Bench.Load;
 using Route127.Bench.Load.Raw;
@@ -185,10 +183,8 @@ public class RawClientTests
     [Test]
     public async Task A_port_that_nothing_listens_on_is_an_error()
     {
-        // Keeps the port, so that no other process can listen on it, but does not listen.
-        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        var target = new RawTarget("127.0.0.1", ((IPEndPoint)socket.LocalEndPoint!).Port);
+        using var refusing = new RefusingPort();
+        var target = new RawTarget("127.0.0.1", refusing.Port);
 
         await Assert.That(() => target.ConnectAsync(CancellationToken.None)).Throws<IOException>();
     }
