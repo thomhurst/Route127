@@ -278,6 +278,29 @@ public class DuplicateDetectionTests
         await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(0);
     }
 
+    // The same for a batch: its messages fit, but its ids only do once the expired one is gone.
+    [Test]
+    public async Task New_ids_of_a_batch_take_the_room_of_an_expired_one()
+    {
+        var fixture = new Fixture(isTopic: false, memoryBudgetInBytes: 50_000);
+        BrokerFixture.Receive(fixture.Store, credit: uint.MaxValue);
+        var expired = new string('x', 20_000);
+        string[] added = [new string('y', 5_000), new string('z', 5_000)];
+        fixture.Send("a");
+        var gap = TimeSpan.FromMilliseconds(500);
+        fixture.Clock.Advance(gap);
+        fixture.Send(expired);
+        fixture.Clock.Advance(Window - gap);
+        fixture.Clock.Advance(gap);
+        await Assert.That(fixture.Detector.SizeInBytes).IsEqualTo(ChargeOf(expired));
+
+        BrokerFixture.Require(fixture.Target.EnqueueBatch([CreateItem(added[0]), CreateItem(added[1])], new long[2]));
+
+        await Assert.That(fixture.Detector.SizeInBytes).IsEqualTo(added.Sum(ChargeOf));
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(added.Sum(ChargeOf));
+        await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(0);
+    }
+
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -676,6 +699,37 @@ public class DuplicateDetectionTests
         // Nothing is left of the first try.
         BrokerFixture.Receive(queue, credit: 2);
         await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(queue.Duplicates.SizeInBytes);
+    }
+
+    // There is room for everything, so the ids are reserved together with the messages, also that of the duplicate.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Message_that_becomes_a_duplicate_after_the_lookup_of_a_queue_gives_its_memory_back(bool isDuplicateLast)
+    {
+        var fixture = new Fixture(isTopic: false);
+        var queue = (MessageEntity)fixture.Target;
+        var message = new EncodedMessage(new byte[150], default);
+        var a = new EnqueueItem(message, new SendOptions { MessageId = "a" });
+        var b = new EnqueueItem(message, new SendOptions { MessageId = "b" });
+        fixture.Send("first", message);
+        var usedByOne = fixture.Broker.Memory.UsedInBytes - ChargeOf("first");
+        var lookups = 0;
+        queue.Duplicates!.AfterFind = () =>
+        {
+            if (++lookups == 1)
+            {
+                fixture.Send("a", message);
+            }
+        };
+
+        BrokerFixture.Require(queue.EnqueueBatch(isDuplicateLast ? [b, a] : [a, b], new long[2]));
+
+        // The first try succeeded.
+        await Assert.That(lookups).IsEqualTo(1);
+        await Assert.That(fixture.Stored().Length).IsEqualTo(3);
+        await Assert.That(queue.Duplicates.SizeInBytes).IsEqualTo(ChargeOf("first") + ChargeOf("a") + ChargeOf("b"));
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo((3 * usedByOne) + queue.Duplicates.SizeInBytes);
     }
 
     [Test]
