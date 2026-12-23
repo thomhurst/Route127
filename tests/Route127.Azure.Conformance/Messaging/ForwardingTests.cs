@@ -108,7 +108,7 @@ public sealed class ForwardingTests(Route127Session broker)
         await using var client = broker.CreateClient();
         var sent = await client.CreateSender(scope["source"]).SendManyAsync(10, ct);
 
-        var received = await client.CreateReceiver(scope["topic"], "all").ReceiveManyAsync(10, ct);
+        var received = await client.CreateReceiver(scope["topic"], "all", new ServiceBusReceiverOptions { PrefetchCount = 10 }).ReceiveManyAsync(10, ct);
 
         await MessagingExtensions.AssertSameAsync(received, sent);
         await Assert.That(await client.CreateReceiver(scope["topic"], "none").PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
@@ -193,7 +193,8 @@ public sealed class ForwardingTests(Route127Session broker)
         source.ForwardTo = scope["target"];
         await administration.UpdateQueueAsync(source, ct);
 
-        await MessagingExtensions.AssertSameAsync(await client.CreateReceiver(scope["target"]).ReceiveManyAsync(3, ct), sent);
+        await using var targetReceiver = client.CreateReceiver(scope["target"], new ServiceBusReceiverOptions { PrefetchCount = 3 });
+        await MessagingExtensions.AssertSameAsync(await targetReceiver.ReceiveManyAsync(3, ct), sent);
         await Assert.That(async () => await receiver.ReceiveMessageAsync(cancellationToken: ct)).Throws<InvalidOperationException>();
         await Eventually.AssertAsync(
             async token => (await administration.GetQueueRuntimePropertiesAsync(scope["source"], token)).Value.TotalMessageCount,

@@ -317,7 +317,7 @@ public sealed class SubscriptionAdministrationTests(Route127Session broker)
         await using var scope = await broker.CreateAsync(OneSubscription, ct);
         var (admin, topic) = (broker.CreateAdministrationClient(), scope["topic"]);
         await using var client = broker.CreateClient();
-        await using var receiver = client.CreateReceiver(topic, Subscription);
+        await using var receiver = client.CreateReceiver(topic, Subscription, new ServiceBusReceiverOptions { PrefetchCount = 10 });
         var sent = await client.CreateSender(topic).SendManyAsync(3, ct);
         await MessagingExtensions.AssertSameAsync(await receiver.PeekMessagesAsync(10, fromSequenceNumber: 1, ct), sent);
 

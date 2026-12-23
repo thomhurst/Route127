@@ -43,8 +43,8 @@ public sealed class TopicTests(Route127Session broker)
         await using var scope = await broker.CreateAsync(Topologies.Topic, ct);
         await using var client = broker.CreateClient();
         var sent = await client.CreateSender(scope["topic"]).SendManyAsync(10, ct);
-        await using var first = client.CreateReceiver(scope["topic"], "first");
-        await using var second = client.CreateReceiver(scope["topic"], "second");
+        await using var first = client.CreateReceiver(scope["topic"], "first", new ServiceBusReceiverOptions { PrefetchCount = 10 });
+        await using var second = client.CreateReceiver(scope["topic"], "second", new ServiceBusReceiverOptions { PrefetchCount = 20 });
 
         var inFirst = await first.ReceiveManyAsync(10, ct);
         await MessagingExtensions.AssertSameAsync(inFirst, sent);
@@ -131,7 +131,7 @@ public sealed class TopicTests(Route127Session broker)
         await using var client = broker.CreateClient();
         var sent = await client.CreateSender(scope["topic"]).SendManyAsync(10, ct);
 
-        var received = await client.CreateReceiver(scope["topic"], "all").ReceiveManyAsync(10, ct);
+        var received = await client.CreateReceiver(scope["topic"], "all", new ServiceBusReceiverOptions { PrefetchCount = 10 }).ReceiveManyAsync(10, ct);
 
         await MessagingExtensions.AssertSameAsync(received, sent);
         await Assert.That(await client.CreateReceiver(scope["topic"], "none").ReceiveMessageAsync(ShortWait, ct)).IsNull();
@@ -167,7 +167,8 @@ public sealed class TopicTests(Route127Session broker)
         var message = new ServiceBusMessage("body") { ApplicationProperties = { ["color"] = "red" } };
         await client.CreateSender(scope["topic"]).SendMessageAsync(message, ct);
 
-        await using var receiver = client.CreateReceiver(scope["topic"], "five-rules");
+        // One more than the three expected copies, so that a fourth can arrive.
+        await using var receiver = client.CreateReceiver(scope["topic"], "five-rules", new ServiceBusReceiverOptions { PrefetchCount = 4 });
         var received = await receiver.ReceiveManyAsync(3, ct);
 
         await Assert.That(received.Select(copy => $"{Get(copy, "RuleName")},{Get(copy, "color")},{Get(copy, "size")},{copy.Body}"))
@@ -221,7 +222,7 @@ public sealed class TopicTests(Route127Session broker)
         await using var client = broker.CreateClient();
         await using var receiver = client.CreateReceiver(scope["topic"], "first", new ServiceBusReceiverOptions { PrefetchCount = 10 });
         await using var deadLetterReceiver = client.CreateReceiver(
-            scope["topic"], "first", new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter });
+            scope["topic"], "first", new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter, PrefetchCount = 10 });
         var sent = await client.CreateSender(scope["topic"]).SendManyAsync(10, ct);
 
         foreach (var message in await receiver.ReceiveManyAsync(10, ct))
@@ -236,7 +237,8 @@ public sealed class TopicTests(Route127Session broker)
         await Assert.That(await receiver.ReceiveMessageAsync(ShortWait, ct)).IsNull();
 
         // The other subscription still has the messages, without the reason.
-        var others = await client.CreateReceiver(scope["topic"], "second").ReceiveManyAsync(10, ct);
+        await using var second = client.CreateReceiver(scope["topic"], "second", new ServiceBusReceiverOptions { PrefetchCount = 10 });
+        var others = await second.ReceiveManyAsync(10, ct);
         await MessagingExtensions.AssertSameAsync(others, sent);
         await Assert.That(others.All(message => message.DeadLetterReason is null)).IsTrue();
     }

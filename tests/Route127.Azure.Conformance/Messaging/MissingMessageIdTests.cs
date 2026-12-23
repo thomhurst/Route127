@@ -51,7 +51,7 @@ public sealed class MissingMessageIdTests(Route127Session broker)
     {
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
         await using var client = broker.CreateClient();
-        await using var receiver = client.CreateReceiver(scope["queue"]);
+        await using var receiver = client.CreateReceiver(scope["queue"], new ServiceBusReceiverOptions { PrefetchCount = 3 });
 
         await client.CreateSender(scope["queue"]).SendMessagesAsync(
             [new ServiceBusMessage("0"), new ServiceBusMessage("1") { MessageId = "id" }, new ServiceBusMessage("2")], ct);

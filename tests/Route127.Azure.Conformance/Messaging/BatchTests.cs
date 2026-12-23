@@ -174,7 +174,7 @@ public sealed class BatchTests(Route127Session broker)
 
         await client.CreateSender(scope["queue"]).SendMessagesAsync(messages, ct);
 
-        await using var receiver = client.CreateReceiver(scope["queue"]);
+        await using var receiver = client.CreateReceiver(scope["queue"], new ServiceBusReceiverOptions { PrefetchCount = 5 });
         var received = await receiver.ReceiveManyAsync(5, ct);
         for (var i = 0; i < 5; i++)
         {
