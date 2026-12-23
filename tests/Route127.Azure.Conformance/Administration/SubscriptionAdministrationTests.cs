@@ -373,7 +373,7 @@ public sealed class SubscriptionAdministrationTests(Route127Session broker)
 
         await admin.CreateRuleAsync(topic, Subscription, red, ct);
         await admin.DeleteRuleAsync(topic, Subscription, "$Default", ct);
-        await SendBlueAndRedAsync();
+        await SendAsync("blue", "red");
         await AssertReceivedAsync("red");
 
         await using var manager = client.CreateRuleManager(topic, Subscription);
@@ -389,13 +389,13 @@ public sealed class SubscriptionAdministrationTests(Route127Session broker)
         changed.Filter = new CorrelationRuleFilter { ApplicationProperties = { ["color"] = "blue" } };
         changed.Action = new SqlRuleAction("SET matched = 'blue'");
         await admin.UpdateRuleAsync(topic, Subscription, changed, ct);
-        await SendBlueAndRedAsync();
+        await SendAsync("red", "blue");
         await AssertReceivedAsync("blue");
 
-        Task SendBlueAndRedAsync() => sender.SendMessagesAsync(
-            new[] { "blue", "red" }.Select(color => new ServiceBusMessage { ApplicationProperties = { ["color"] = color } }), ct);
+        // The color that must not match goes first, so if it does match, it is received instead of the other one.
+        Task SendAsync(params string[] colors) => sender.SendMessagesAsync(
+            colors.Select(color => new ServiceBusMessage { ApplicationProperties = { ["color"] = color } }), ct);
 
-        // A message that should not have matched would come before the red one here, or before the blue one of the next round.
         async Task AssertReceivedAsync(string color)
         {
             var message = await receiver.ReceiveMessageAsync(cancellationToken: ct);

@@ -1,3 +1,4 @@
+using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using Route127.Azure.Conformance.Administration;
 using Route127.Azure.Conformance.Harness;
@@ -173,6 +174,28 @@ public sealed class AdminProvisionerTests(Route127Session broker)
             .WithMessageContaining("Invalid filter expression at position 4");
         var topics = await broker.CreateAdministrationClient().GetTopicsAsync(ct).ToListAsync(ct);
         await Assert.That(topics.Where(topic => topic.Name.StartsWith("r127-refused-", StringComparison.Ordinal))).IsEmpty();
+    }
+
+    [Test]
+    public async Task A_failed_delete_does_not_stop_the_others_or_hide_the_creation_error()
+    {
+        var (creation, first, second) = (new InvalidOperationException("creation"), new TimeoutException("first"), new TimeoutException("second"));
+        var deleted = false;
+
+        Stack<Func<Task>> Deletes() => new(
+        [
+            () => Task.FromException(second),
+            () => { deleted = true; return Task.CompletedTask; },
+            () => Task.FromException(new ServiceBusException("gone", ServiceBusFailureReason.MessagingEntityNotFound)),
+            () => Task.FromException(first),
+        ]);
+
+        var afterCreation = await Assert.That(() => AdminProvisioner.DeleteAllAsync(Deletes(), creation)).Throws<AggregateException>();
+        await Assert.That(deleted).IsTrue();
+        await Assert.That(afterCreation!.InnerExceptions.SequenceEqual([creation, first, second])).IsTrue();
+
+        var onDispose = await Assert.That(() => AdminProvisioner.DeleteAllAsync(Deletes())).Throws<AggregateException>();
+        await Assert.That(onDispose!.InnerExceptions.SequenceEqual([first, second])).IsTrue();
     }
 
     [Test]

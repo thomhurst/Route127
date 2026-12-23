@@ -40,9 +40,9 @@ internal sealed class AdminProvisioner(ServiceBusAdministrationClient client)
                 }
             }
         }
-        catch
+        catch (Exception exception)
         {
-            await DeleteAllAsync(deletes);
+            await DeleteAllAsync(deletes, exception);
             throw;
         }
 
@@ -84,8 +84,13 @@ internal sealed class AdminProvisioner(ServiceBusAdministrationClient client)
         }
     }
 
-    private static async Task DeleteAllAsync(Stack<Func<Task>> deletes)
+    /// <summary>
+    /// Runs every delete, also after one fails, and then throws the errors together. <paramref name="creationError"/> is the
+    /// reason for the clean-up, if there is one, and comes first, so that a failed delete does not hide it.
+    /// </summary>
+    internal static async Task DeleteAllAsync(Stack<Func<Task>> deletes, Exception? creationError = null)
     {
+        var errors = new List<Exception>();
         while (deletes.TryPop(out var delete))
         {
             try
@@ -96,6 +101,16 @@ internal sealed class AdminProvisioner(ServiceBusAdministrationClient client)
             {
                 // The test deleted it, or its creation failed.
             }
+            catch (Exception exception)
+            {
+                errors.Add(exception);
+            }
+        }
+
+        if (errors.Count > 0)
+        {
+            throw new AggregateException(
+                "Could not delete every entity of the topology.", creationError is null ? errors : [creationError, .. errors]);
         }
     }
 
