@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net.Security;
+using System.Net.Sockets;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using Route127.Azure.Conformance.Harness;
@@ -128,18 +130,97 @@ public sealed class MemoryLimitTests
         }
     }
 
-    private static async Task<Route127Container> StartAsync(int memoryMegabytes, int? budgetMegabytes, CancellationToken ct, string logLevel = "Information") =>
+    /// <summary>OpenSSL needs memory outside the .NET heap for each connection, which the budget does not count.</summary>
+    /// <remarks>Not with more memory, because the port forwarding of Docker can stop at about 1,000 connections.</remarks>
+    [Test]
+    public async Task Most_tls_connections_fit_beside_a_full_budget(CancellationToken ct)
+    {
+        const int ExpectedConnections = 512;
+        const int Senders = 8;
+        const int RefusalsPerSender = 100;
+        await using var container = await StartAsync(memoryMegabytes: 256, budgetMegabytes: null, ct, logLevel: "Debug", tls: true);
+        var accepted = new ConcurrentBag<string>();
+        var connections = new ConcurrentBag<SslStream>();
+        try
+        {
+            await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(OpenUntilRefusedAsync, ct)));
+            await Assert.That(connections.Count).IsEqualTo(ExpectedConnections);
+
+            // Refused messages are garbage, which fills the heap to its limit.
+            await Task.WhenAll(Enumerable.Range(0, Senders).Select(_ => Task.Run(FloodAsync, ct)));
+
+            await using var client = CreateClient(container);
+            var received = await DrainAsync(client, ct);
+            await AssertReceivedAsync(container, accepted, received, Senders * RefusalsPerSender, ct);
+        }
+        finally
+        {
+            foreach (var connection in connections)
+            {
+                await connection.DisposeAsync();
+            }
+        }
+
+        async Task OpenUntilRefusedAsync()
+        {
+            while (await TryOpenTlsAsync(container, ct) is { } connection)
+            {
+                connections.Add(connection);
+            }
+        }
+
+        async Task FloodAsync()
+        {
+            await using var sending = CreateClient(container);
+            for (var i = 0; i < RefusalsPerSender; i++)
+            {
+                var refusal = await SendUntilRefusedAsync(sending, SmallMessage, accepted, ct, senders: 1);
+                await Assert.That(refusal.Reason).IsEqualTo(ServiceBusFailureReason.ServiceBusy);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Opens a connection and exchanges the first AMQP header, so that OpenSSL has a buffer for each direction. Returns null when the
+    /// server closes the connection instead of doing the handshake.
+    /// </summary>
+    private static async Task<SslStream?> TryOpenTlsAsync(Route127Container container, CancellationToken ct)
+    {
+        byte[] header = [.. "AMQP"u8, 3, 1, 0, 0];
+        var tcp = new TcpClient();
+        try
+        {
+            await tcp.ConnectAsync(container.TlsEndPoint.Host, container.TlsEndPoint.Port, ct);
+            var stream = new SslStream(tcp.GetStream());
+            await stream.AuthenticateAsClientAsync(
+                new SslClientAuthenticationOptions { TargetHost = "localhost", RemoteCertificateValidationCallback = (_, _, _, _) => true }, ct);
+            await stream.WriteAsync(header, ct);
+            await stream.ReadExactlyAsync(new byte[header.Length], ct);
+
+            return stream;
+        }
+        catch (Exception exception) when (exception is IOException or SocketException)
+        {
+            tcp.Dispose();
+            return null;
+        }
+    }
+
+    private static async Task<Route127Container> StartAsync(
+        int memoryMegabytes, int? budgetMegabytes, CancellationToken ct, string logLevel = "Information", bool tls = false) =>
         await Route127Container.StartAsync(
             new()
             {
                 ConfigJson = $$$"""{"UserConfig": {"Namespaces": [{"Name": "sbemulatorns", "Queues": [{"Name": "{{{QueueName}}}"}]}]}}""",
                 MemoryLimitInBytes = (long)memoryMegabytes * Megabyte,
+                PublishTlsPort = tls,
                 Environment = new Dictionary<string, string>
                 {
                     ["ROUTE127_LOG_LEVEL"] = logLevel,
 
                     // Empty is the same as not set.
                     ["ROUTE127_MEMORY_BUDGET_MB"] = $"{budgetMegabytes}",
+                    ["ROUTE127_TLS_SELF_SIGNED"] = tls ? "true" : "",
                 },
             },
             ct);

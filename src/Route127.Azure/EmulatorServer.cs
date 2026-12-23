@@ -173,6 +173,12 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
                 {
                     tlsListener = listener;
                     listener.Protocols = HttpProtocols.Http1;
+                    // Before the handshake, which is when a connection starts to need memory.
+                    new TlsConnectionLimit(
+                        options.MaxTlsConnections ?? TlsConnectionLimit.GetDefault(
+                            GC.GetGCMemoryInfo().TotalAvailableMemoryBytes, options.MaxConnectionsPerListener),
+                        configured.Clocks.Connection,
+                        loggerFactory.CreateLogger<TlsConnectionLimit>()).Use(listener);
                     // Before the detection, which must see the decrypted bytes.
                     listener.UseRoute127Tls(certificate);
                     listener.UseRoute127ProtocolDetection(amqp.RunAsync, configured.Clocks.Connection);

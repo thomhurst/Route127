@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using Route127.Azure.Tls;
 
 namespace Route127.Azure.Tests.Tls;
@@ -179,6 +180,71 @@ public class TlsListenerTests
         // The server had offered its SASL mechanisms.
         await ReadToEndAsync(client);
         await Assert.That(loggerFactory.Entries.Where(entry => entry.StartsWith("Warning", StringComparison.Ordinal))).IsEmpty();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Connection_over_the_limit_is_closed_until_another_ends(bool webSocket)
+    {
+        using var loggerFactory = new RecordingLoggerFactory();
+        // Stands still, so that all refusals are in the same minute.
+        await using var server = await StartAsync(loggerFactory: loggerFactory, maxConnections: 1, connectionTime: new FakeTimeProvider());
+        using var hang = new CancellationTokenSource(HangLimit);
+
+        // Kestrel stops counting a connection when it becomes a WebSocket, but it still needs the memory.
+        await using (var first = await ConnectAsync(server.TlsPort!.Value, new SslClientAuthenticationOptions()))
+        {
+            if (webSocket)
+            {
+                await UpgradeAsync(first, hang.Token);
+            }
+            else
+            {
+                await ExchangeAmqpHeadersAsync(first);
+            }
+
+            for (var i = 0; i < 2; i++)
+            {
+                await Assert.That(await TryConnectAsync(server)).IsFalse();
+            }
+        }
+
+        // The server has no event for the end of a connection. Only another connection shows it.
+        while (!await TryConnectAsync(server))
+        {
+            await Task.Delay(20, hang.Token);
+        }
+
+        var warnings = loggerFactory.Entries.Where(entry => entry.Contains("there are already 1 connections with TLS", StringComparison.Ordinal));
+        await Assert.That(warnings).HasSingleItem();
+    }
+
+    [Test]
+    public async Task Connections_without_tls_do_not_count_for_the_limit()
+    {
+        await using var server = await StartAsync(maxConnections: 1);
+        await using var first = await ConnectAsync(server.TlsPort!.Value, new SslClientAuthenticationOptions());
+        await ExchangeAmqpHeadersAsync(first);
+
+        using var http = new HttpClient();
+        using var health = await http.GetAsync($"http://127.0.0.1:{server.AmqpPort}/health");
+
+        await Assert.That(health.StatusCode).IsEqualTo(HttpStatusCode.OK);
+    }
+
+    [Test]
+    // The memory for the heap is 75% of the limit of a container.
+    [Arguments(64, 100)]
+    [Arguments(128, 102)]
+    [Arguments(256, 512)]
+    [Arguments(512, 1331)]
+    [Arguments(1024, 2969)]
+    [Arguments(2048, 5000)]
+    [Arguments(1024 * 1024, 5000)]
+    public async Task Default_limit_depends_on_the_memory(int containerMegabytes, int expected)
+    {
+        await Assert.That(TlsConnectionLimit.GetDefault(containerMegabytes * 1024L * 1024 / 4 * 3, maximum: 5000)).IsEqualTo(expected);
     }
 
     [Test]
@@ -360,13 +426,50 @@ public class TlsListenerTests
         return hash.GetHashAndReset();
     }
 
-    private static Task<EmulatorServer> StartAsync(TlsOptions? tls = null, RecordingLoggerFactory? loggerFactory = null) =>
+    private static Task<EmulatorServer> StartAsync(
+        TlsOptions? tls = null, RecordingLoggerFactory? loggerFactory = null, int? maxConnections = null, TimeProvider? connectionTime = null) =>
         EmulatorServer.StartAsync(new EmulatorServerOptions
         {
             ConfigJson = ConfigJson,
             Tls = tls ?? new TlsOptions { SelfSigned = true },
             LoggerFactory = loggerFactory,
+            MaxTlsConnections = maxConnections,
+            ConnectionTime = connectionTime ?? TimeProvider.System,
         });
+
+    /// <summary>Returns whether the server does a handshake, or closes the connection before that.</summary>
+    private static async Task<bool> TryConnectAsync(EmulatorServer server)
+    {
+        try
+        {
+            await using var client = await ConnectAsync(server.TlsPort!.Value, new SslClientAuthenticationOptions());
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or SocketException)
+        {
+            return false;
+        }
+    }
+
+    private static async Task UpgradeAsync(SslStream client, CancellationToken cancellationToken)
+    {
+        await client.WriteAsync(
+            """
+            GET /$servicebus/websocket HTTP/1.1
+            Host: localhost
+            Connection: Upgrade
+            Upgrade: websocket
+            Sec-WebSocket-Version: 13
+            Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
+            Sec-WebSocket-Protocol: AMQPWSB10
+
+
+            """u8.ToArray(),
+            cancellationToken);
+        var status = new byte["HTTP/1.1 101"u8.Length];
+        await client.ReadExactlyAsync(status, cancellationToken);
+        await Assert.That(status.AsSpan().SequenceEqual("HTTP/1.1 101"u8)).IsTrue();
+    }
 
     // Without UseDevelopmentEmulator=true, so the client uses TLS. The address keeps it on this machine.
     private static ServiceBusClient CreateClient(EmulatorServer server, RemoteCertificateValidationCallback validate) => new(

@@ -121,6 +121,8 @@ Each start creates a new certificate, so get it again after a restart. The downl
 | `ROUTE127_TLS_CERT_PASSWORD` | | The password of the PFX file or of the encrypted PEM key. It is never logged |
 | `ROUTE127_TLS_PORT` | `5671` | The port inside the container |
 
+TLS needs more memory for each connection, so the port accepts fewer of them in a small container: 1,331 with `docker run -m 512m`, and 5,000 from 2 GB on. It closes further connections at once, and logs a warning.
+
 User 1654 must be able to read the mounted files. A setting that cannot be used, or that has no effect, stops the server with an error that names the variable. An expired certificate gives only a warning. The server reads the files once, when it starts.
 
 Then make the client trust the certificate, and leave out `UseDevelopmentEmulator=true` where the client would turn TLS off:
