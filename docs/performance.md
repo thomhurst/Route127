@@ -196,7 +196,7 @@ The options of the sockets are those of [`SocketTransportOptions`](https://githu
 
 ## The cost of TLS
 
-[TLS](https://github.com/thomhurst/Route127/blob/main/README.md#tls) is off by default, but its code is in the executable, and .NET on Linux adds an HTTP client that can download certificates. The median of 3 rounds in [one workflow run](https://github.com/thomhurst/Route127/actions/runs/51254287188), with the lowest and highest round in brackets:
+[TLS](configuration.md#tls) is off by default, but its code is in the executable, and .NET on Linux adds an HTTP client that can download certificates. The median of 3 rounds in [one workflow run](https://github.com/thomhurst/Route127/actions/runs/51254287188), with the lowest and highest round in brackets:
 
 | Metric | Machine | Before TLS was added | TLS off | TLS on, with a generated certificate |
 |---|---|---:|---:|---:|

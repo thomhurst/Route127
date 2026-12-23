@@ -11,4 +11,13 @@
     <ProjectReference Include="../../src/Route127.Azure.Server/Route127.Azure.Server.csproj" />
   </ItemGroup>
 
+  <!-- For the test that compares the environment variables in the source with the documentation. -->
+  <ItemGroup>
+    <EmbeddedResource Include="../../docs/configuration.md" LogicalName="configuration.md" />
+    <EmbeddedResource Include="../../src/**/*.cs"
+                      Exclude="../../src/**/bin/**;../../src/**/obj/**"
+                      LogicalName="Source/%(RecursiveDir)%(Filename)"
+                      WithCulture="false" />
+  </ItemGroup>
+
 </Project>

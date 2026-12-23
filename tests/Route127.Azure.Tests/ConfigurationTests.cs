@@ -55,6 +55,28 @@ public class ConfigurationTests
     }
 
     [Test]
+    public async Task The_full_example_of_the_documentation_loads_without_warnings()
+    {
+        const string Start = "### Full example";
+        const string Fence = "```json\n";
+        using var reader = new StreamReader(typeof(ConfigurationTests).Assembly.GetManifestResourceStream("configuration.md")!);
+        var page = (await reader.ReadToEndAsync()).ReplaceLineEndings("\n");
+        var section = page[page.IndexOf(Start, StringComparison.Ordinal)..];
+        var example = section[(section.IndexOf(Fence, StringComparison.Ordinal) + Fence.Length)..];
+        example = example[..example.IndexOf("```", StringComparison.Ordinal)];
+        using var log = new RecordingLoggerFactory();
+
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = example, LoggerFactory = log });
+        var entities = server.Broker.Namespace;
+
+        await Assert.That(string.Join('\n', log.Entries.Where(entry => entry.StartsWith("Warning", StringComparison.Ordinal)
+            || entry.StartsWith("Error", StringComparison.Ordinal)))).IsEqualTo("");
+        await Assert.That(string.Join(',', entities.ListQueues(0, 10).Select(queue => queue.Name))).IsEqualTo("failed,incoming,orders");
+        await Assert.That(string.Join(',', entities.ListRules("events", "audit", 0, 10).Select(rule => rule.Name)))
+            .IsEqualTo("large-orders,red-messages");
+    }
+
+    [Test]
     public async Task The_caller_gets_the_logging_setting_before_the_first_event()
     {
         using var log = new RecordingLoggerFactory();

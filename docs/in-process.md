@@ -101,7 +101,7 @@ Start your clock at the current time. The [package README](https://github.com/th
 | Network | Listens only on `127.0.0.1` | Listens on every interface of the container |
 | Ports | Free ports, unless you set `AmqpPort` and `HttpPort` | 5672 and 5300 |
 | TLS | Not available | Optional, on port 5671 |
-| Settings | Only the options in code. It reads none of the variables of the container, such as `EMULATOR_HTTP_PORT` or `ROUTE127_LOG_LEVEL` | Environment variables |
+| Settings | Only the options in code. It reads none of the variables of the container, such as `EMULATOR_HTTP_PORT` or `ROUTE127_LOG_LEVEL` | [Environment variables](configuration.md) |
 | Entities | None, until you add them in code or set `ConfigPath` or `ConfigJson` | From the mounted `Config.json`, or from Microsoft's default file |
 | Log | None, unless you set `LoggerFactory`. It ignores `Logging.Type` in `Config.json` | On standard output, and in files when `Config.json` asks for them |
 | Memory after a load peak | Left to the garbage collector of your process. Giving it back at once would pause your whole application | Given back to the operating system |

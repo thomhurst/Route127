@@ -28,11 +28,7 @@ Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAcce
 
 [Connect with an SDK](connecting.md) explains this string and when it needs a port, and has a complete program for .NET, Java, Python, JavaScript and Go.
 
-| Port | Use |
-|---|---|
-| 5672 | AMQP, and the same HTTP as port 5300. Without TLS |
-| 5300 | HTTP: the management API and `/health`. Set `EMULATOR_HTTP_PORT` to change it |
-| 5671 | The same as port 5672, with TLS. Off by default: see [TLS](#tls) |
+[Configuration](configuration.md) lists the [ports](configuration.md#ports), and every other setting of the container.
 
 ### AMQP over WebSockets
 
@@ -40,27 +36,7 @@ Every port also accepts AMQP over WebSockets, at `/$servicebus/websocket`. [Conn
 
 ### TLS
 
-Some clients use TLS even with `UseDevelopmentEmulator=true`, such as Java over WebSockets. For them, turn on a port with TLS. It accepts AMQP, AMQP over WebSockets, the management API and `/health`.
-
-The quickest way is a certificate that the server creates when it starts:
-
-```shell
-docker run --rm --name route127 -p 5672:5672 -p 5300:5300 -p 5671:5671 -e ROUTE127_TLS_SELF_SIGNED=true route127-azure:local
-curl -o route127.pem http://localhost:5300/.route127/certificate.pem
-```
-
-Each start creates a new certificate, so get it again after a restart. The download is not encrypted, so do it only over a network that you trust. To check the file, compare its SHA-256 fingerprint with the one in the log of the container. It is valid for `localhost`, `127.0.0.1`, `::1`, `host.docker.internal`, `servicebus-emulator` and the host name of the container.
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `ROUTE127_TLS_SELF_SIGNED` | `false` | `true` creates a certificate |
-| `ROUTE127_TLS_SELF_SIGNED_HOSTS` | | More DNS names or IP addresses for that certificate, separated by commas, for example the name of a Compose service |
-| `ROUTE127_TLS_CERT_PATH` | | Your own certificate instead: a PEM file, with any intermediates after the certificate of the server, or a PFX file |
-| `ROUTE127_TLS_KEY_PATH` | | The private key as a PEM file. Without it, the key is in the PEM file of the certificate |
-| `ROUTE127_TLS_CERT_PASSWORD` | | The password of the PFX file or of the encrypted PEM key. It is never logged |
-| `ROUTE127_TLS_PORT` | `5671` | The port inside the container |
-
-User 1654 must be able to read the mounted files. A setting that cannot be used, or that has no effect, stops the server with an error that names the variable. An expired certificate gives only a warning. The server reads the files once, when it starts.
+Some clients use TLS even with `UseDevelopmentEmulator=true`, such as Java over WebSockets. For them, turn on [the port with TLS](configuration.md#tls). That section also shows how to get its certificate as `route127.pem`.
 
 Then [make the client trust the certificate](connecting.md#tls).
 
@@ -73,15 +49,7 @@ docker run --rm --name route127 -p 5672:5672 -p 5300:5300 \
   -v "$PWD/Config.json:/ServiceBus_Emulator/ConfigFiles/Config.json:ro" route127-azure:local
 ```
 
-Without one, the image uses Microsoft's default file. The server also reads this path when it runs outside a container.
-
-Set `ROUTE127_LOG_LEVEL` to `Trace`, `Debug`, `Information` (the default), `Warning`, `Error` or `None` to choose what the container logs.
-
-When `Logging.Type` in `Config.json` includes `File`, the log also goes to `/home/app/EmulatorLogs`. Mount a volume there to keep it. The server continues without the files when it cannot write there.
-
-The container runs as a non-root user and needs no writable file system or capabilities, so it also works with `--read-only --cap-drop ALL`.
-
-On x64 the image needs a CPU that supports x86-64-v2, which .NET 11 requires.
+[Configuration](configuration.md) describes this file, the environment variables, [memory](configuration.md#memory) and the [log](configuration.md#log).
 
 ### Testcontainers, Aspire and Docker Compose
 

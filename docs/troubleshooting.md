@@ -53,7 +53,7 @@ The error texts on this page can differ a little between SDK versions.
 
 - **`UseDevelopmentEmulator=true` is missing.** Without it, every client uses TLS, but ports 5672 and 5300 do not. Add it to the end of the connection string.
 - **The SDK is too old to know that setting.** Python 7.13.0 and Java 7.17.7 ignore it and use TLS. .NET 7.17.5 accepts it only for the local machine, and otherwise says `The Service Bus emulator is only available locally. The endpoint must reference to the local host.` Update the SDK: Java needs [7.17.8](https://github.com/Azure/azure-sdk-for-java/blob/42eb155efac0f9c8d36eedc7357862382b5fb71d/sdk/servicebus/azure-messaging-servicebus/CHANGELOG.md), Python [7.14.0](https://github.com/Azure/azure-sdk-for-python/blob/e8924c9a16d17c7e2691e0d4546b6815a212ad4a/sdk/servicebus/azure-servicebus/CHANGELOG.md), and Go [1.7.1](https://github.com/Azure/azure-sdk-for-go/blob/534275c0903d028c52e654a4208bd4b8eadc3b21/sdk/messaging/azservicebus/CHANGELOG.md) for a host other than `localhost`.
-- **The client always uses TLS.** Some clients do so even with that setting, for example the administration clients of Java, Python and Go. [Connect with an SDK](connecting.md) shows how to use those without TLS. Otherwise turn on the [port with TLS](run-from-source.md#tls).
+- **The client always uses TLS.** Some clients do so even with that setting, for example the administration clients of Java, Python and Go. [Connect with an SDK](connecting.md) shows how to use those without TLS. Otherwise turn on the [port with TLS](configuration.md#tls).
 
 If you use the port with TLS, the client must also trust its certificate. Otherwise the error is about the certificate:
 
@@ -117,7 +117,7 @@ The .NET SDK gives the reason `ServiceBusy`, and Python raises `ServiceBusServer
 **What to do:**
 
 - Receive or delete messages. Sending works again when less than 90% of the budget is in use. Look for messages that nothing receives, for example in a subscription without a receiver or in a dead-letter queue.
-- Give the container more memory, or set `ROUTE127_MEMORY_BUDGET_MB`. [Memory](https://github.com/thomhurst/Route127/blob/main/README.md#memory) explains how the budget is chosen.
+- Give the container more memory, or set `ROUTE127_MEMORY_BUDGET_MB`. [Memory](configuration.md#memory) explains how the budget is chosen.
 
 The error `The maximum entity size has been reached or exceeded` is a different one: a single queue or topic has reached its own `MaxSizeInMegabytes`.
 
