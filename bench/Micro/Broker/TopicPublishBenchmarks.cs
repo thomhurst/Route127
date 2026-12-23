@@ -57,17 +57,4 @@ public class TopicPublishBenchmarks
             throw new InvalidOperationException(error.ToString());
         }
     }
-
-    private sealed class DiscardingSink : IDeliverySink
-    {
-        public bool TryDeliver(in OutgoingDelivery delivery) => true;
-
-        public void OnDrained()
-        {
-        }
-
-        public void OnClosed(BrokerError reason)
-        {
-        }
-    }
 }

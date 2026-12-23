@@ -8,10 +8,6 @@ namespace Route127.Azure.Protocol;
 /// <summary>Turns the outcome that a client gives a delivery into a settlement.</summary>
 internal static class DispositionMapper
 {
-    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/AmqpMessageConstants.cs#L32-L39
-    private const string ReasonProperty = "DeadLetterReason";
-    private const string DescriptionProperty = "DeadLetterErrorDescription";
-
     /// <summary>Reads an outcome. The caller has checked that it does not belong to a transaction.</summary>
     /// <param name="outcome">The outcome.</param>
     /// <param name="settlement">How to settle the message.</param>
@@ -33,7 +29,7 @@ internal static class DispositionMapper
             case OutcomeKind.Modified:
                 // The field undeliverable-here is what tells deferring from abandoning. The field delivery-failed does not matter:
                 // .NET and Java leave it out, Go sends false and Python true, and all of them mean the same.
-                var isRead = TryReadChanges(outcome.EncodedInfo, out var changes, out error);
+                var isRead = TryReadChanges(outcome.EncodedInfo, isDeadLetter: false, out var changes, out _, out _, out error);
                 settlement = new Settlement(outcome.UndeliverableHere ? SettlementKind.Defer : SettlementKind.Abandon)
                 {
                     PropertiesToModify = changes,
@@ -53,64 +49,54 @@ internal static class DispositionMapper
     private static bool TryMapRejected(ReadOnlySpan<byte> info, out Settlement settlement, out BrokerError error)
     {
         settlement = default;
-        if (!TryReadChanges(info, out var changes, out error))
+        if (!TryReadChanges(info, isDeadLetter: true, out var changes, out var reason, out var description, out error))
         {
             return false;
         }
 
         settlement = new Settlement(SettlementKind.DeadLetter)
         {
-            DeadLetterReason = TakeText(changes, ReasonProperty),
-            DeadLetterDescription = TakeText(changes, DescriptionProperty),
-            PropertiesToModify = changes is { Count: > 0 } ? changes : null,
+            DeadLetterReason = reason,
+            DeadLetterDescription = description,
+            PropertiesToModify = changes,
         };
         return true;
     }
 
-    private static bool TryReadChanges(ReadOnlySpan<byte> encoded, out List<PropertyChange>? changes, out BrokerError error)
+    private static bool TryReadChanges(
+        ReadOnlySpan<byte> encoded, bool isDeadLetter, out List<PropertyChange>? changes, out string? reason, out string? description,
+        out BrokerError error)
     {
         changes = null;
+        reason = null;
+        description = null;
         error = default;
         if (encoded.IsEmpty)
         {
             return true;
         }
 
-        string? reason;
+        string? refusal;
         try
         {
             // The values become part of a message that others have to read.
             AmqpReader.Validate(encoded);
-            changes = PropertyChangeReader.Read(encoded, out reason);
+            changes = isDeadLetter
+                ? PropertyChangeReader.ReadDeadLetter(encoded, out reason, out description, out refusal)
+                : PropertyChangeReader.Read(encoded, out refusal);
         }
         catch (AmqpDecodeException exception)
         {
             // The message of the exception has no values from the client.
-            reason = exception.Message;
+            refusal = exception.Message;
         }
 
-        if (reason is not null)
+        if (refusal is not null)
         {
-            error = new BrokerError(BrokerErrorCode.InvalidArgument, $"The properties to modify are invalid. {reason}");
+            error = new BrokerError(BrokerErrorCode.InvalidArgument, $"The properties to modify are invalid. {refusal}");
             return false;
         }
 
         return true;
-    }
-
-    /// <summary>
-    /// Removes a change with a text and returns the text. A value of another type stays a change, because that keeps its type.
-    /// </summary>
-    private static string? TakeText(List<PropertyChange>? changes, string name)
-    {
-        var index = changes?.FindIndex(change => change.Name == name && change.Value.Kind == PropertyValueKind.String) ?? -1;
-        if (index < 0)
-        {
-            return null;
-        }
-
-        var text = (string?)changes![index].Value.Reference;
-        changes.RemoveAt(index);
-        return text;
     }
 }

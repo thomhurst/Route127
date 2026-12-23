@@ -124,11 +124,13 @@ internal static class SubscriptionCopies
         out SubscriptionCopy changed, out string? error)
     {
         // The name comes last, so that it wins over an action that sets the same property.
-        PropertyChange[] all =
-        [
-            .. changes,
-            new PropertyChange(RuleNameProperty, IsSystem: false, IsRemoval: false, PropertyValue.FromString(ruleName)),
-        ];
+        var all = new PropertyChange[changes.Count + 1];
+        for (var i = 0; i < changes.Count; i++)
+        {
+            all[i] = changes[i];
+        }
+
+        all[^1] = new PropertyChange(RuleNameProperty, IsSystem: false, IsRemoval: false, PropertyValue.FromString(ruleName));
         try
         {
             // An error when the message would have too many properties.
@@ -166,8 +168,10 @@ internal static class SubscriptionCopies
     /// </remarks>
     private static bool SetsTimeToLive(IReadOnlyList<PropertyChange> changes)
     {
-        foreach (var change in changes)
+        // Enumerating the interface would allocate.
+        for (var i = 0; i < changes.Count; i++)
         {
+            var change = changes[i];
             if (change.IsSystem && string.Equals(change.Name, TimeToLiveProperty, StringComparison.OrdinalIgnoreCase))
             {
                 return true;

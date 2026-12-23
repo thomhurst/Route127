@@ -14,7 +14,7 @@ internal sealed class ActionEvaluator(IRuleEvaluator filter, ActionStatement[] s
         }
 
         // Statements read through the changes, so that each one sees what the earlier ones did.
-        var changes = new ActionChanges(message);
+        var changes = new ActionChanges(message, statements.Length);
         var context = new SqlContext(changes);
         foreach (var statement in statements)
         {

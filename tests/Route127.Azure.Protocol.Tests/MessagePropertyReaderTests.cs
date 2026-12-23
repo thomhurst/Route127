@@ -202,6 +202,51 @@ public class MessagePropertyReaderTests
     }
 
     [Test]
+    public async Task Decodes_a_value_once()
+    {
+        var reader = CreateReader(Properties((0, Text("id"))), ApplicationProperties(("a", Text("text")), ("b", "a0 01 01")));
+
+        await Assert.That(GetUser(reader, "a")!.Value.Reference).IsSameReferenceAs(GetUser(reader, "a")!.Value.Reference);
+        await Assert.That(GetUser(reader, "b")!.Value.Reference).IsSameReferenceAs(GetUser(reader, "b")!.Value.Reference);
+        await Assert.That(GetSystem(reader, "MessageId")!.Value.Reference).IsSameReferenceAs(GetSystem(reader, "MessageId")!.Value.Reference);
+    }
+
+    [Test]
+    [Arguments(3)]
+    [Arguments(MessagePropertyReader.MaxRemembered)]
+    [Arguments(3 * MessagePropertyReader.MaxRemembered)]
+    public async Task Gives_the_same_values_as_a_new_reader_in_any_order(int properties)
+    {
+        // Names that differ only in case, that are also system properties, and that are missing.
+        string[] names = ["MessageId", "messageid", "To", "Label", "a", "A", "missing", .. Enumerable.Range(0, properties).Select(i => $"p{i}")];
+        byte[][] sections =
+        [
+            Properties((0, Text("id")), (3, Text("subject"))),
+            ApplicationProperties(
+            [
+                ("A", Text("upper")), ("a", Text("lower")), ("messageId", "40"),
+                .. Enumerable.Range(0, properties).Select(i => ($"p{i}", i % 2 == 0 ? Text($"v{i}") : Number(i))),
+            ]),
+        ];
+        var reader = CreateReader(sections);
+        var random = new Random(248);
+        var differences = new List<string>();
+        for (var i = 0; i < 2_000; i++)
+        {
+            var name = names[random.Next(names.Length)];
+            var isSystem = random.Next(2) == 0;
+            var expected = isSystem ? GetSystem(CreateReader(sections), name) : GetUser(CreateReader(sections), name);
+            var actual = isSystem ? GetSystem(reader, name) : GetUser(reader, name);
+            if (actual != expected)
+            {
+                differences.Add($"{name}, {isSystem}: {actual} instead of {expected}");
+            }
+        }
+
+        await Assert.That(differences).IsEmpty();
+    }
+
+    [Test]
     public async Task Allocates_nothing_until_a_value_needs_memory()
     {
         var reader = CreateReader(

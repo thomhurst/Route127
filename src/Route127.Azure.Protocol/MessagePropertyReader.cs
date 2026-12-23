@@ -10,10 +10,22 @@ public sealed class MessagePropertyReaderFactory : IMessagePropertyReaderFactory
     public IMessagePropertyReader Create(EncodedMessage message) => new MessagePropertyReader(message);
 }
 
-/// <summary>Reads properties from the encoded bytes each time that one is asked for.</summary>
+/// <summary>Reads properties from the encoded bytes when one is asked for, and remembers the values that it found.</summary>
+/// <remarks>
+/// The rules of all subscriptions share one reader, and often ask for the same properties. A property that the message does not have
+/// is not remembered: looking for it allocates nothing, and many rules can each ask for another one.
+/// </remarks>
 internal sealed class MessagePropertyReader : IMessagePropertyReader
 {
+    /// <summary>The most values to remember. A search through more would cost more than decoding again.</summary>
+    internal const int MaxRemembered = 16;
+
     private readonly EncodedMessage _message;
+
+    // Most messages need only the first, so it has no array.
+    private Found _first;
+    private Found[]? _others;
+    private int _count;
 
     public MessagePropertyReader(EncodedMessage message)
     {
@@ -26,6 +38,93 @@ internal sealed class MessagePropertyReader : IMessagePropertyReader
     {
         ArgumentNullException.ThrowIfNull(name);
 
+        if (TryRecall(name, isSystem: true, out value))
+        {
+            return true;
+        }
+
+        if (!TryReadSystem(name, out value))
+        {
+            return false;
+        }
+
+        Remember(name, isSystem: true, value);
+        return true;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>When names differ only in case, the one with the same case as <paramref name="name"/> is found first.</remarks>
+    public bool TryGetUser(string name, out PropertyValue value)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+
+        if (TryRecall(name, isSystem: false, out value))
+        {
+            return true;
+        }
+
+        if (!TryReadUser(name, out value))
+        {
+            return false;
+        }
+
+        Remember(name, isSystem: false, value);
+        return true;
+    }
+
+    /// <summary>Finds a remembered value. The case of the name must be the same, because it can decide which property is found.</summary>
+    private bool TryRecall(string name, bool isSystem, out PropertyValue value)
+    {
+        if (_count > 0)
+        {
+            if (_first.Is(name, isSystem))
+            {
+                value = _first.Value;
+                return true;
+            }
+
+            foreach (ref readonly var other in _others.AsSpan(0, _count - 1))
+            {
+                if (other.Is(name, isSystem))
+                {
+                    value = other.Value;
+                    return true;
+                }
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
+    private void Remember(string name, bool isSystem, in PropertyValue value)
+    {
+        if (_count == MaxRemembered)
+        {
+            return;
+        }
+
+        var found = new Found(name, isSystem, value);
+        if (_count == 0)
+        {
+            _first = found;
+        }
+        else
+        {
+            var index = _count - 1;
+            if (_others is null || index == _others.Length)
+            {
+                Array.Resize(ref _others, Math.Min(Math.Max(2 * index, 3), MaxRemembered - 1));
+            }
+
+            _others[index] = found;
+        }
+
+        _count++;
+    }
+
+    private bool TryReadSystem(string name, out PropertyValue value)
+    {
         if (Is(name, "TimeToLive"))
         {
             return TryGetTimeToLive(out value);
@@ -51,12 +150,8 @@ internal sealed class MessagePropertyReader : IMessagePropertyReader
         return text is not null;
     }
 
-    /// <inheritdoc/>
-    /// <remarks>When names differ only in case, the one with the same case as <paramref name="name"/> is found first.</remarks>
-    public bool TryGetUser(string name, out PropertyValue value)
+    private bool TryReadUser(string name, out PropertyValue value)
     {
-        ArgumentNullException.ThrowIfNull(name);
-
         ReadOnlySpan<byte> found = default;
         var properties = new AmqpMapReader(_message.GetSection(_message.Sections.ApplicationProperties));
         while (properties.MoveNext())
@@ -139,5 +234,10 @@ internal sealed class MessagePropertyReader : IMessagePropertyReader
             _ when Is(name, "ReplyToSessionId") => PropertyValueCodec.ToText(properties.ReplyToGroupId),
             _ => null,
         };
+    }
+
+    private readonly record struct Found(string Name, bool IsSystem, PropertyValue Value)
+    {
+        public bool Is(string name, bool isSystem) => IsSystem == isSystem && string.Equals(Name, name, StringComparison.Ordinal);
     }
 }
