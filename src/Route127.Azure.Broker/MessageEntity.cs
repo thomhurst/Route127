@@ -636,6 +636,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
                 {
                     error = StartReceive(now);
                     count = error.IsSuccess ? BatchDeletion.Remove(this, _store, maxCount, before) : 0;
+                    RecordReceive(error, now);
                 }
             }
 

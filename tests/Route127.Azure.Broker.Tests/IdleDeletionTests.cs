@@ -26,6 +26,7 @@ public class IdleDeletionTests
         ["queue: receive nothing"] = f => ReceiveNothing(f.GetEntity()),
         ["queue: receive by number"] = f => f.GetEntity().ReceiveBySequenceNumber(
             [1], ReceiveMode.PeekLock, sessionId: null, new OutgoingDelivery[1]),
+        ["queue: delete messages in a batch"] = f => DeleteNothing(f.GetEntity()),
         ["queue: peek"] = f => BrokerFixture.Peek(f.GetEntity()),
         ["queue: schedule"] = f => BrokerFixture.Require(f.GetEntity().Enqueue(
             TestMessages.CreateText(), new SendOptions { ScheduledEnqueueTime = f.Clock.GetUtcNow().AddDays(1) }).Error),
@@ -38,6 +39,7 @@ public class IdleDeletionTests
         ["topic: update"] = f => BrokerFixture.Require(f.Namespace.UpdateTopic(new TopicDescription("topic") { UserMetadata = "new" })),
         ["topic: create a subscription"] = f => f.CreateSubscription(name: "other"),
         ["subscription: receive nothing"] = f => ReceiveNothing(f.GetEntity(SubscriptionPath)),
+        ["subscription: delete messages in a batch"] = f => DeleteNothing(f.GetEntity(SubscriptionPath)),
         ["subscription: peek"] = f => BrokerFixture.Peek(f.GetEntity(SubscriptionPath)),
         ["subscription: update"] = f => BrokerFixture.Require(
             f.Namespace.UpdateSubscription(new SubscriptionDescription("topic", "sub") { MaxDeliveryCount = 3 })),
@@ -640,6 +642,9 @@ public class IdleDeletionTests
         var (_, consumer) = BrokerFixture.Receive(entity, credit: 1);
         consumer.Close();
     }
+
+    private static void DeleteNothing(IMessageEntity entity) =>
+        BrokerFixture.Require(entity.DeleteMessages(1, DateTimeOffset.MaxValue, sessionId: null));
 
     /// <summary>Creates a queue and a topic with a subscription. Only the entity with this path has a time.</summary>
     private static BrokerFixture CreateEntities(string path, TimeSpan? idle)
