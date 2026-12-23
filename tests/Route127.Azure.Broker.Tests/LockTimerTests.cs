@@ -74,6 +74,86 @@ public class LockTimerTests
         await Assert.That(rings).IsEqualTo(1);
     }
 
+    [Test]
+    [Arguments(1)]
+    [Arguments(10)]
+    [Arguments(1000)]
+    public async Task Clock_that_advances_with_each_read_is_read_a_few_times_and_the_timer_rings_on_time(int stepMilliseconds)
+    {
+        var clock = new SteppingClock();
+        var rings = 0;
+        var timer = new LockTimer(clock, () => rings++);
+        var end = clock.Now + TimeSpan.FromMinutes(1);
+        clock.GetStep = _ => TimeSpan.FromMilliseconds(stepMilliseconds);
+
+        timer.Request(end.UtcTicks);
+        timer.Apply();
+
+        await Assert.That(clock.Reads).IsLessThanOrEqualTo(4);
+        await Assert.That(rings).IsEqualTo(0);
+
+        clock.Advance(end - clock.Now - TimeSpan.FromMilliseconds(1));
+        await Assert.That(rings).IsEqualTo(0);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        await Assert.That(rings).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Clock_that_advances_more_with_each_read_does_not_delay_the_timer()
+    {
+        // Each step is more than the timer allows for after the step before it.
+        int[] steps = [1, 20, 400, 8_000, 160_000];
+        var clock = new SteppingClock { GetStep = read => TimeSpan.FromMilliseconds(read < steps.Length ? steps[read] : 0) };
+        var end = clock.Now + TimeSpan.FromHours(1);
+        var rings = 0;
+        LockTimer timer = null!;
+        timer = new LockTimer(clock, () =>
+        {
+            // What every owner of a timer does when it rings too early.
+            if (clock.Now < end)
+            {
+                timer.Request(end.UtcTicks);
+                timer.Apply();
+            }
+            else
+            {
+                rings++;
+            }
+        });
+
+        timer.Request(end.UtcTicks);
+        timer.Apply();
+        await Assert.That(clock.Reads).IsLessThanOrEqualTo(steps.Length + 2);
+
+        while (end - clock.Now > TimeSpan.FromMinutes(1))
+        {
+            clock.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        await Assert.That(rings).IsEqualTo(0);
+        clock.Advance(end - clock.Now);
+        await Assert.That(rings).IsEqualTo(1);
+    }
+
+    /// <summary>A clock that advances after each read, by an amount that depends on the number of reads before it.</summary>
+    private sealed class SteppingClock : FakeTimeProvider
+    {
+        public Func<int, TimeSpan> GetStep { get; set; } = _ => TimeSpan.Zero;
+
+        public int Reads { get; private set; }
+
+        /// <summary>The time, without a read that counts or advances the clock.</summary>
+        public DateTimeOffset Now => base.GetUtcNow();
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            var now = base.GetUtcNow();
+            Advance(GetStep(Reads++));
+
+            return now;
+        }
+    }
+
     /// <summary>A clock that another thread advances just after it was read.</summary>
     private sealed class AdvancingClock : FakeTimeProvider
     {

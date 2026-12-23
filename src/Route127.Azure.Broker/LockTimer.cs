@@ -18,6 +18,8 @@ internal sealed class LockTimer
     // callback finds nothing to do and requests the time again.
     private static readonly TimeSpan MaxWait = TimeSpan.FromDays(1);
 
+    private const int MarginGrowth = 8;
+
     private readonly TimeProvider _clock;
     private readonly Action _ring;
 
@@ -82,17 +84,31 @@ internal sealed class LockTimer
         }
 
         // A clock that a test controls can advance between reading it and setting the timer. The timer then counts from the later
-        // time and rings too late, or never, so check that the wait is still the same.
+        // time and rings too late, or never. So check that the wait is not longer than what is left after setting it.
         var wait = GetWait(ticks);
-        TimeSpan previous;
-        do
+        var margin = TimeSpan.Zero;
+        for (var isFirst = true; ; isFirst = false)
         {
             _timer.Change(wait, Timeout.InfiniteTimeSpan);
-            previous = wait;
-            wait = GetWait(ticks);
+            var left = GetWait(ticks);
+            if (wait <= left)
+            {
+                return;
+            }
+
+            // The clock advanced once, or it advances each time it is read. Only the second case needs a shorter wait. The margin
+            // grows until the wait is short enough or zero, so 13 reads are enough for any clock. When the timer then rings too
+            // early, the callback requests the time again.
+            if (!isFirst)
+            {
+                margin = Max(margin * MarginGrowth, wait - left);
+            }
+
+            wait = Max(left - margin, TimeSpan.Zero);
         }
-        while (wait != previous);
     }
+
+    private static TimeSpan Max(TimeSpan first, TimeSpan second) => first > second ? first : second;
 
     private TimeSpan GetWait(long ticks)
     {
