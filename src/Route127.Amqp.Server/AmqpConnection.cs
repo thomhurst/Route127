@@ -487,8 +487,9 @@ internal sealed partial class AmqpConnection
             }
             else if (descriptor != AmqpDescriptor.Detach)
             {
-                // A detach frame is ignored. The .NET SDK can close a link and its session on two threads, and then sends it after
-                // the end frame. Closing the connection would take all its other links. Microsoft's AMQP library ignores it too:
+                // A detach frame is ignored, also when the channel never had a session. The .NET SDK can close a link and its
+                // session on two threads, and then sends it after the end frame. Closing the connection would take all its
+                // other links. Microsoft's AMQP library ignores it too:
                 // https://github.com/Azure/azure-amqp/blob/a09e9eb5b166245a9fe11e64cb5f3f0d8657d835/src/AmqpConnection.cs#L589-L601
                 CloseWithError(AmqpErrorConditions.FramingError, $"The channel has no session. The frame has the descriptor 0x{descriptor:x2}.");
             }

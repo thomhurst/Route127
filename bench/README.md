@@ -352,7 +352,7 @@ Hosted runners are shared, so do not trust their absolute numbers. The results a
 
 ### Soak run
 
-This starts the [mixed soak run](#mixed-soak-run) for an hour on amd64 and on arm64. The job fails when a check fails, and its summary has the table:
+This starts the [mixed soak run](#mixed-soak-run) for an hour on amd64 and on arm64. The job fails when a check fails, and its summary has the table. It accepts at most 90 minutes:
 
 ```shell
 gh workflow run bench.yml -f soak-minutes=60

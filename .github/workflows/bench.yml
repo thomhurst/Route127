@@ -36,7 +36,7 @@ on:
         description: The rounds of the comparison. It needs at least 4
         default: '5'
       soak-minutes:
-        description: Run the mixed soak for this many minutes instead. The full run is 60. 0 runs the usual benchmarks
+        description: Run the mixed soak for this many minutes instead, at most 90. The full run is 60. 0 runs the usual benchmarks
         default: '0'
 
 permissions:
@@ -355,6 +355,12 @@ jobs:
     env:
       MINUTES: ${{ inputs.soak-minutes }}
     steps:
+      # The limit leaves half an hour of timeout-minutes for the builds, the peak measurement and the drain.
+      # Bash would run a command inside a value that is not a number.
+      - name: Check the minutes
+        run: |
+          [[ $MINUTES =~ ^[1-9][0-9]?$ ]] && (( MINUTES <= 90 )) || { echo "::error::soak-minutes must be a whole number from 0 to 90."; exit 1; }
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -372,8 +378,6 @@ jobs:
       - name: Soak
         run: |
           set -o pipefail
-          # Bash would run a command inside a value that is not a number.
-          [[ $MINUTES =~ ^[1-9][0-9]{0,2}$ ]] || { echo "::error::soak-minutes must be a whole number from 0 to 999."; exit 1; }
           dotnet run --project bench/Load -c Release --no-build -- mixed-soak \
             --image route127-azure:local --server-config bench/Soak.json --duration "$((MINUTES * 60))" \
             --output results/mixed-soak.json | tee -a "$GITHUB_STEP_SUMMARY"
