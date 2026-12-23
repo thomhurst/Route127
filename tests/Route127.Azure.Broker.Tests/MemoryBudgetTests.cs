@@ -161,6 +161,101 @@ public class MemoryBudgetTests
         }
     }
 
+    // Messages that were accepted before can take more memory later, and nobody can receive them from a source.
+    [Test]
+    public async Task Growth_that_is_not_refused_leaves_room_for_every_hop()
+    {
+        for (var hop = 1; hop <= Forwarding.MaxHops; hop++)
+        {
+            var budget = new MemoryBudget(1000);
+            budget.Add(900);
+            budget.Add(600);
+            await Assert.That(budget.TryReserve(1, new ForwardingCredit(0, Hop: hop))).IsFalse();
+
+            budget.LeaveRoomFor(600);
+
+            await Assert.That(budget.TryReserve(1, new ForwardingCredit(0, Hop: hop))).IsTrue();
+            budget.Release(1501);
+            budget.Add(1500);
+            await Assert.That(budget.TryReserve(1, new ForwardingCredit(0, Hop: hop))).IsFalse().Because("the room is gone with the messages");
+        }
+    }
+
+    // Otherwise, each growth would let one more forward start, and usage would rise with every message that becomes active.
+    [Test]
+    public async Task Growth_leaves_no_room_for_what_forwards_use()
+    {
+        var budget = new MemoryBudget(1000);
+        budget.Add(1000);
+        await Assert.That(budget.TryReserve(800, new ForwardingCredit(0))).IsTrue();
+
+        for (var i = 0; i < 10; i++)
+        {
+            budget.Add(10);
+            budget.LeaveRoomFor(10);
+            await Assert.That(budget.TryReserve(800, new ForwardingCredit(0))).IsFalse();
+        }
+
+        budget.Release(800);
+        await Assert.That(budget.TryReserve(800, new ForwardingCredit(0))).IsTrue();
+    }
+
+    [Test]
+    public async Task Growth_wakes_the_hops_that_can_go_on()
+    {
+        var budget = new MemoryBudget(1000);
+        var hops = new List<int>();
+        budget.RoomReturned = hops.Add;
+
+        budget.Add(1000);
+        budget.LeaveRoomFor(1000);
+        await Assert.That(hops).IsEmpty();
+
+        // Later hops can start up to 1100 anyway.
+        budget.Add(50);
+        budget.LeaveRoomFor(50);
+        await Assert.That(hops).IsEquivalentTo([1]);
+
+        budget.Add(100);
+        budget.LeaveRoomFor(100);
+        await Assert.That(hops).IsEquivalentTo([1, 1, 2, 3, 4]);
+    }
+
+    // The forward and the growth each raise the ceiling after they changed the usage, so either can be first. The ceiling must cover both.
+    [Test]
+    public async Task Ceiling_covers_a_forward_and_growth_at_the_same_time()
+    {
+        for (var round = 0; round < 5_000; round++)
+        {
+            var budget = new MemoryBudget(1000);
+            budget.Add(1000);
+            using var start = new Barrier(2);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+            var growth = Task.Run(() =>
+            {
+                start.SignalAndWait();
+                budget.Add(400);
+                budget.LeaveRoomFor(400);
+            });
+            var forward = Task.Run(() =>
+            {
+                start.SignalAndWait();
+
+                // It can meet the moment between the two steps of the growth, and then has to wait.
+                var wait = new SpinWait();
+                while (!budget.TryReserve(500, new ForwardingCredit(0)))
+                {
+                    timeout.Token.ThrowIfCancellationRequested();
+                    wait.SpinOnce(sleep1Threshold: -1);
+                }
+            });
+            await Task.WhenAll(growth, forward);
+
+            await Assert.That(budget.UsedInBytes).IsEqualTo(1900);
+            await Assert.That(budget.TryReserve(1, new ForwardingCredit(0, Hop: 2))).IsTrue().Because($"round {round} must leave room");
+        }
+    }
+
     // The answer must not depend on what is in use, or a message would be forwarded or not by chance.
     [Test]
     [Arguments(0, 0)]

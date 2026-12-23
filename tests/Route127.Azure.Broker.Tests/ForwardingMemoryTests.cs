@@ -135,6 +135,103 @@ public class ForwardingMemoryTests
         await AssertEmptiesAsync(fixture, [target], 8 * sent, most);
     }
 
+    // The topic accepted the messages before, so nothing refuses the records of their copies, and usage goes far above the limit.
+    [Test]
+    public async Task Scheduled_messages_that_become_active_above_the_limit_are_forwarded()
+    {
+        var fixture = new ForwardingFixture(memoryBudgetInBytes: Limit);
+        var targets = SubscribeTwoTargets(fixture);
+        var sent = FillTopic(fixture, size: 100, new SendOptions { ScheduledEnqueueTime = fixture.Broker.Clock.GetUtcNow().AddMinutes(5) });
+
+        fixture.Broker.Clock.Advance(TimeSpan.FromMinutes(6));
+
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsGreaterThan(Limit * MemoryBudget.ForwardingPercentage / 100);
+        await AssertEmptiesAsync(fixture, targets, 2 * sent);
+    }
+
+    // Each group of messages that becomes active leaves room for what it adds, and not for what forwards add meanwhile.
+    [Test]
+    public async Task Messages_that_become_active_one_by_one_do_not_let_forwards_use_more_and_more()
+    {
+        const int Size = 5_000;
+        var fixture = new ForwardingFixture(memoryBudgetInBytes: Limit);
+        var target = fixture.CreateQueue("target");
+        for (var i = 0; i < 5; i++)
+        {
+            fixture.Subscribe("copies", $"sub-{i}", "target");
+        }
+
+        fixture.Subscribe("topic", "first", "copies");
+        fixture.Subscribe("topic", "second", "copies");
+        var topic = fixture.Broker.GetEntity("topic");
+        var sent = 0;
+        while (topic.Enqueue(
+            new EncodedMessage(new byte[Size], default),
+            new SendOptions { ScheduledEnqueueTime = fixture.Broker.Clock.GetUtcNow().AddMinutes(sent + 1) }).Error.IsSuccess)
+        {
+            sent++;
+        }
+
+        // Nobody receives meanwhile, so what is forwarded stays.
+        for (var i = 0; i < sent; i++)
+        {
+            fixture.Broker.Clock.Advance(TimeSpan.FromMinutes(1));
+            fixture.Forward();
+        }
+
+        // The margin, the two records of each message, and one message for each hop.
+        var most = (Limit * MemoryBudget.ForwardingPercentage / 100) + (sent * 2 * MemoryOverhead.Record) + (3 * (Size + 1_000));
+        await AssertEmptiesAsync(fixture, [target], 10 * sent, most);
+    }
+
+    [Test]
+    public async Task Messages_of_a_transaction_that_need_more_than_the_limit_are_forwarded()
+    {
+        const int Messages = BrokerTransaction.MaxMessages;
+        var transactions = new TransactionFixture(memoryBudgetInBytes: Messages * 300);
+        var fixture = transactions.Entities;
+        var targets = SubscribeTwoTargets(fixture);
+        var transaction = transactions.Begin();
+        for (var i = 0; i < Messages; i++)
+        {
+            BrokerFixture.Require(
+                fixture.Broker.GetEntity("topic").Enqueue(new EncodedMessage(new byte[100], default), default, transaction).Error);
+        }
+
+        transactions.End(transaction, commits: true);
+
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsGreaterThan(fixture.Broker.Memory.LimitInBytes * MemoryBudget.ForwardingPercentage / 100);
+        await AssertEmptiesAsync(fixture, targets, 2 * Messages);
+    }
+
+    // The subscriptions share each message until it expires. Then each one has a dead letter of its own, which needs twice the memory.
+    [Test]
+    public async Task Dead_letters_that_no_longer_share_a_message_are_forwarded()
+    {
+        var fixture = new ForwardingFixture(memoryBudgetInBytes: Limit);
+        var targets = SubscribeTwoTargets(fixture);
+        fixture.Broker.CreateTopic("source");
+        foreach (var name in (string[])["first", "second"])
+        {
+            BrokerFixture.Require(fixture.Namespace.CreateSubscription(
+                new SubscriptionDescription("source", name)
+                {
+                    DeadLetteringOnMessageExpiration = true, ForwardDeadLetteredMessagesTo = "topic",
+                },
+                null));
+        }
+
+        var sent = FillTopic(fixture, size: 5_000, new SendOptions { TimeToLive = TimeSpan.FromMinutes(5) }, "source");
+
+        fixture.Broker.Clock.Advance(TimeSpan.FromMinutes(6));
+
+        // Messages leave a subscription when somebody looks for one.
+        await Assert.That(Drain(fixture.Get("source/Subscriptions/first"))).IsEqualTo(0);
+        await Assert.That(Drain(fixture.Get("source/Subscriptions/second"))).IsEqualTo(0);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsGreaterThan(Limit * 3 / 2);
+        await AssertEmptiesAsync(fixture, targets, 4 * sent);
+    }
+
     // The changed copies take more than the margin in one step, and the subscriptions then still need room for what they share.
     [Test]
     public async Task Large_copies_above_the_margin_leave_room_for_the_next_hop()
@@ -701,6 +798,19 @@ public class ForwardingMemoryTests
         for (var i = 0; i < count; i++)
         {
             fixture.Update($"source-{i}", queue => queue with { ForwardTo = "topic" });
+        }
+
+        return sent;
+    }
+
+    /// <summary>Fills the budget with messages for a topic, and returns how many it accepted.</summary>
+    private static int FillTopic(ForwardingFixture fixture, int size, SendOptions options, string topic = "topic")
+    {
+        var entity = fixture.Broker.GetEntity(topic);
+        var sent = 0;
+        while (entity.Enqueue(new EncodedMessage(new byte[size], default), options).Error.IsSuccess)
+        {
+            sent++;
         }
 
         return sent;

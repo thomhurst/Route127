@@ -145,6 +145,9 @@ internal struct TopicReservation(EntitySize size, long limit, ForwardingCredit? 
     private long _heldBytes;
     private long _heldOverhead;
 
+    // How much more the accepted messages take than what they were counted for.
+    private long _growth;
+
     /// <summary>Whether the messages were accepted before, so that their copies are stored whatever the limits are.</summary>
     public bool IsAccepted { get; private init; }
 
@@ -206,14 +209,19 @@ internal struct TopicReservation(EntitySize size, long limit, ForwardingCredit? 
     /// </summary>
     public void Commit()
     {
+        var growth = _growth - _heldBytes - _heldOverhead;
         _bytes = _overhead = 0;
         Release();
+        if (IsAccepted)
+        {
+            size.Memory.LeaveRoomFor(growth);
+        }
     }
 
     /// <summary>Returns what was reserved and not committed, and forgets what is pending, so that another try can start.</summary>
     public void Release()
     {
-        _pendingBytes = _pendingOverhead = 0;
+        _pendingBytes = _pendingOverhead = _growth = 0;
         var bytes = _bytes + _heldBytes;
         var overhead = _overhead + _heldOverhead;
         if ((bytes | overhead) != 0)
@@ -234,6 +242,7 @@ internal struct TopicReservation(EntitySize size, long limit, ForwardingCredit? 
             size.Add(missingBytes, missingOverhead);
             _heldBytes += missingBytes;
             _heldOverhead += missingOverhead;
+            _growth += missingBytes + missingOverhead;
         }
     }
 }
@@ -277,13 +286,19 @@ internal sealed class TopicPayload(EntitySize size, EncodedMessage message)
     /// <summary>
     /// Returns the payload for another record with this message or with a changed one, which counts as new. That record holds it.
     /// </summary>
-    public TopicPayload HoldFor(EncodedMessage message)
+    /// <param name="message">The message.</param>
+    /// <param name="growth">What the change adds, once the record that holds this payload now lets go of it.</param>
+    public TopicPayload HoldFor(EncodedMessage message, out long growth)
     {
         if (ReferenceEquals(message, Message))
         {
+            growth = 0;
+
             return Hold();
         }
 
+        // When another record lets go of it at this moment, this is more than what is added, which only leaves more room.
+        growth = message.Bytes.Length + MemoryOverhead.Payload - (IsShared ? 0 : ChargedBytes);
         size.Add(message.Bytes.Length, MemoryOverhead.Payload);
 
         return new TopicPayload(size, message).Hold();
