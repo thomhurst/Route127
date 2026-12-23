@@ -36,7 +36,8 @@ internal sealed class LockTracker
     /// <summary>Creates a tracker without locks.</summary>
     /// <param name="clock">The broker clock.</param>
     /// <param name="onDue">Called without a lock when a lock may have ended. It has to end with <see cref="RestartTimer"/>.</param>
-    public LockTracker(TimeProvider clock, Action onDue) => _timer = new LockTimer(clock, onDue);
+    /// <param name="retries">Tries again when there is no memory for the timer. Null is only for tests.</param>
+    public LockTracker(TimeProvider clock, Action onDue, TimerRetries? retries = null) => _timer = new LockTimer(clock, onDue, retries);
 
     /// <summary>The number of locks, with the suspended ones and those that ended but were not taken yet.</summary>
     public int Count => _locks.Count + (_suspended?.Count ?? 0);

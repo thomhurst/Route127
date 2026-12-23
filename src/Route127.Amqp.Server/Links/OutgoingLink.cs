@@ -83,6 +83,20 @@ internal sealed class OutgoingLink(LinkRegistry registry, uint handle, AttachReq
 
     public override bool TrySend(in LinkTransfer transfer)
     {
+        try
+        {
+            return TryQueue(transfer);
+        }
+        catch (OutOfMemoryException exception)
+        {
+            // Nothing was queued, so the broker keeps the message. Nothing would ask it for the message again, so the session ends.
+            Owner.OnOutOfMemory(exception);
+            return false;
+        }
+    }
+
+    private bool TryQueue(in LinkTransfer transfer)
+    {
         lock (Outbox.Lock)
         {
             if (!IsAttached || _credit == 0)
@@ -116,16 +130,23 @@ internal sealed class OutgoingLink(LinkRegistry registry, uint handle, AttachReq
 
     public override void CompleteDrain()
     {
-        lock (Outbox.Lock)
+        try
         {
-            if (!IsAttached || IsClosed)
+            lock (Outbox.Lock)
             {
-                return;
-            }
+                if (!IsAttached || IsClosed)
+                {
+                    return;
+                }
 
-            _deliveryCount = unchecked(_deliveryCount + _credit);
-            _credit = 0;
-            Outbox.SendAfterTransfers(this, new TrailingFrame.Flow(new LinkFlow(Handle, _deliveryCount, LinkCredit: 0, Drain: true)));
+                _deliveryCount = unchecked(_deliveryCount + _credit);
+                _credit = 0;
+                Outbox.SendAfterTransfers(this, new TrailingFrame.Flow(new LinkFlow(Handle, _deliveryCount, LinkCredit: 0, Drain: true)));
+            }
+        }
+        catch (OutOfMemoryException exception)
+        {
+            Owner.OnOutOfMemory(exception);
         }
     }
 

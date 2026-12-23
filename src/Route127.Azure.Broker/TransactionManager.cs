@@ -38,10 +38,11 @@ internal sealed class TransactionManager : ITransactionManager
 
     /// <summary>Creates a manager without transactions.</summary>
     /// <param name="clock">The broker clock.</param>
-    public TransactionManager(TimeProvider clock)
+    /// <param name="retries">Tries again when there is no memory for the timer. Null is only for tests.</param>
+    public TransactionManager(TimeProvider clock, TimerRetries? retries = null)
     {
         _clock = clock;
-        _timer = new LockTimer(clock, EndDue);
+        _timer = new LockTimer(clock, EndDue, retries);
     }
 
     /// <summary>The number of active transactions, and of those whose time runs, for tests.</summary>

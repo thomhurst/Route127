@@ -28,10 +28,11 @@ internal sealed class TopicSchedule
     /// <param name="clock">The broker clock.</param>
     /// <param name="size">Counts the messages. Whoever adds one has reserved its size.</param>
     /// <param name="onDue">Called without a lock when a message may be due. It takes messages until there are none.</param>
-    public TopicSchedule(TimeProvider clock, EntitySize size, Action onDue)
+    /// <param name="retries">Tries again when there is no memory for the timer. Null is only for tests.</param>
+    public TopicSchedule(TimeProvider clock, EntitySize size, Action onDue, TimerRetries? retries = null)
     {
         _size = size;
-        _times = new ScheduleTracker(clock, onDue, _messages.ContainsKey);
+        _times = new ScheduleTracker(clock, onDue, _messages.ContainsKey, retries);
     }
 
     /// <summary>The number of messages. Can be read without the lock, unlike that of the dictionary.</summary>

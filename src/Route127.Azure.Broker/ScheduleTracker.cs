@@ -19,10 +19,11 @@ internal sealed class ScheduleTracker
     /// <param name="clock">The broker clock.</param>
     /// <param name="onDue">Called without a lock when a message may be due. It has to end with <see cref="RestartTimer"/>.</param>
     /// <param name="isScheduled">Whether the message with a number is still scheduled. Called under the entity lock.</param>
-    public ScheduleTracker(TimeProvider clock, Action onDue, Func<long, bool> isScheduled)
+    /// <param name="retries">Tries again when there is no memory for the timer. Null is only for tests.</param>
+    public ScheduleTracker(TimeProvider clock, Action onDue, Func<long, bool> isScheduled, TimerRetries? retries = null)
     {
         _isScheduled = isScheduled;
-        _timer = new LockTimer(clock, onDue);
+        _timer = new LockTimer(clock, onDue, retries);
         _times = new ExpiryTracker(isScheduled);
     }
 

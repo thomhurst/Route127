@@ -106,12 +106,12 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         _expiryObserver = expiryObserver;
         if (settings.RequiresSession)
         {
-            _sessions = new SessionManager(this, _locks, clocks.Connection, size);
+            _sessions = new SessionManager(this, _locks, clocks.Connection, size, _logger);
         }
 
         if (settings.DuplicateDetectionWindow is { } window)
         {
-            Duplicates = new DuplicateDetector(window, _clock, _lock, size.Memory);
+            Duplicates = new DuplicateDetector(window, _clock, _lock, size.Memory, forwarding.TimerRetries);
         }
 
         if (kind is not (EntityKind.Queue or EntityKind.Subscription))
@@ -144,7 +144,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         _rewriter = rewriter;
         _forwarding = forwarding;
         _parent = parent;
-        _locks = new LockTracker(_clock, ExpireLocks);
+        _locks = new LockTracker(_clock, ExpireLocks, forwarding.TimerRetries);
         _times = new EntityTimes(createdTicks);
         _lastActivity = createdTicks;
         if (kind == EntityKind.Subscription)
@@ -1002,13 +1002,20 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     }
 
     /// <summary>
-    /// Makes a claimed message ready again. Returns false when the entity was deleted. Called under the lock.
+    /// Makes a claimed message ready again, unless it has left the entity. Returns false when the entity was deleted. Called under
+    /// the lock.
     /// </summary>
     internal bool ReturnTransfer(long number, long now)
     {
         if (_isDeleted)
         {
             return false;
+        }
+
+        // The run can have failed after the message moved to a subqueue.
+        if (!_store.TryGetState(number, out var state) || state != StoredState.Transferring)
+        {
+            return true;
         }
 
         // The entity can have consumers again, when it no longer forwards.
@@ -1231,7 +1238,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
 
         // Not all timers, because expiry itself calls this method.
         _expiry?.UpdateTimer();
-        DeadLetterQueue!._locks.UpdateTimer();
+        DeadLetterQueue!.UpdateTimers();
     }
 
     // Without the reason of the client, which can contain anything. Called without a lock.
@@ -1920,7 +1927,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
             DispatchAndMarkAccessed(now);
         }
 
-        _locks.UpdateTimer();
+        UpdateTimers();
         if (count > 0)
         {
             BrokerLog.CopiesDeadLettered(_logger, count, _parent!.Path);
@@ -1976,7 +1983,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         }
 
         _sessions?.AddScheduled(number, options.SessionId!);
-        _schedule ??= new ScheduleTracker(_clock, ActivateScheduled, IsScheduled);
+        _schedule ??= new ScheduleTracker(_clock, ActivateScheduled, IsScheduled, _forwarding.TimerRetries);
         _schedule.Add(number, options.ScheduledEnqueueTime.GetValueOrDefault().UtcTicks);
 
         return number;
@@ -2007,7 +2014,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     {
         if (expiryTicks != ExpiryTime.Never)
         {
-            _expiry ??= new MessageExpiry(this, _store, _clock, _expiryObserver);
+            _expiry ??= new MessageExpiry(this, _store, _clock, _expiryObserver, _forwarding.TimerRetries);
             _expiry.Add(number, expiryTicks, isOfEntity);
         }
     }
@@ -2175,16 +2182,22 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         {
             var now = GetNow();
             var followUp = default(FollowUp);
-            lock (_lock)
+            try
             {
-                hasMore = EndLocks(now, ref followUp);
-                if (!hasMore)
+                lock (_lock)
                 {
-                    _locks.RestartTimer();
+                    hasMore = EndLocks(now, ref followUp);
+                    if (!hasMore)
+                    {
+                        _locks.RestartTimer();
+                    }
                 }
             }
-
-            Finish(followUp);
+            finally
+            {
+                // Also when there was no memory for all of it. The locks that have ended are not found again.
+                Finish(followUp);
+            }
         }
         while (hasMore);
     }

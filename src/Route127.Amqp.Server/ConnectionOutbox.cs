@@ -65,7 +65,7 @@ internal sealed class ConnectionOutbox
     private const int MaxFlushesOnReadLoop = 2;
 
     private readonly Lock _lock = new();
-    private readonly AsyncSignal _writerSignal = new();
+    private readonly AsyncSignal _writerSignal;
     private readonly TimeProvider _clock;
     private readonly Action _wakeReadLoop;
 
@@ -104,6 +104,9 @@ internal sealed class ConnectionOutbox
     private volatile bool _isAborted;
     private volatile bool _isWriterEnded;
 
+    // Whether there was no memory to wake the writer. The timer of the connection then does it.
+    private volatile bool _isWakeLost;
+
     // The managed ids of the threads that run the read loop, and the writer for the read loop. 0 is no thread.
     private volatile int _readLoopThread;
     private volatile int _borrowedThread;
@@ -120,8 +123,11 @@ internal sealed class ConnectionOutbox
     /// </param>
     /// <param name="logger">Gets each delivery that is written.</param>
     /// <param name="connectionId">The id of the connection, for the log.</param>
-    public ConnectionOutbox(TimeProvider clock, IMemoryBudget budget, Action wakeReadLoop, ILogger logger, string connectionId)
+    /// <param name="writerQueue">Runs the writer on another thread, or returns false. Null for the thread pool. Tests pass their own.</param>
+    public ConnectionOutbox(
+        TimeProvider clock, IMemoryBudget budget, Action wakeReadLoop, ILogger logger, string connectionId, Func<IThreadPoolWorkItem, bool>? writerQueue = null)
     {
+        _writerSignal = new AsyncSignal(writerQueue);
         _logger = logger;
         _connectionId = connectionId;
         _clock = clock;
@@ -141,6 +147,13 @@ internal sealed class ConnectionOutbox
     /// the lock.
     /// </summary>
     public bool IsWaitingForOthers { get; set; }
+
+    /// <summary>The place in the list of <see cref="SharedConnectionMemory"/>, which alone uses these three members.</summary>
+    internal bool IsInWaitingList { get; set; }
+
+    internal ConnectionOutbox? PreviousWaiting { get; set; }
+
+    internal ConnectionOutbox? NextWaiting { get; set; }
 
     /// <summary>The time at which something was last written, as a timestamp of the connection clock.</summary>
     public long LastSent => Volatile.Read(ref _lastSent);
@@ -339,6 +352,7 @@ internal sealed class ConnectionOutbox
             {
                 if (!queue.IsRefused)
                 {
+                    AllocationFaults.BeforeAllocation();
                     _refused.Add(queue);
                     queue.IsRefused = true;
                     queue.IsRefusedUnsettled = true;
@@ -353,6 +367,7 @@ internal sealed class ConnectionOutbox
             // Everything that allocates comes before the first change that matters. A queue without items may have a turn.
             var item = CreateItem(transfer);
             Schedule(queue);
+            AllocationFaults.BeforeAllocation();
             _items.Enqueue(queue, item);
             queue.LastFlow = null;
             queue.Session.QueuedDeliveries++;
@@ -689,6 +704,22 @@ internal sealed class ConnectionOutbox
         WakeWriter();
     }
 
+    /// <summary>
+    /// Wakes the writer when there was no memory for that before. The timer of the connection calls it, because nothing else may be
+    /// queued. Returns false when there is still no memory.
+    /// </summary>
+    public bool RetryLostWake()
+    {
+        if (_isWakeLost)
+        {
+            // First, so that a wake that gets lost meanwhile is not forgotten.
+            _isWakeLost = false;
+            WakeWriter();
+        }
+
+        return !_isWakeLost;
+    }
+
     /// <summary>Writes until <see cref="Complete"/>, <see cref="Abort"/> or the client is gone. Then completes the output.</summary>
     /// <returns>The error of the transport, or null.</returns>
     public async Task<Exception?> RunWriterAsync(PipeWriter output)
@@ -761,9 +792,9 @@ internal sealed class ConnectionOutbox
         {
             _isWakeDeferred = true;
         }
-        else
+        else if (!_writerSignal.Set())
         {
-            _writerSignal.Set();
+            _isWakeLost = true;
         }
     }
 
@@ -773,6 +804,7 @@ internal sealed class ConnectionOutbox
         var headLength = transfer.DeliveryTag.Length + transfer.Prefix.Length;
         if (headLength > 0)
         {
+            AllocationFaults.BeforeAllocation();
             head = ArrayPool<byte>.Shared.Rent(headLength);
             transfer.DeliveryTag.CopyTo(head);
             transfer.Prefix.CopyTo(head.AsSpan(transfer.DeliveryTag.Length));
@@ -1128,6 +1160,7 @@ internal sealed class ConnectionOutbox
     {
         if (!queue.IsScheduled)
         {
+            AllocationFaults.BeforeAllocation();
             _ready.Enqueue(queue);
             queue.IsScheduled = true;
         }

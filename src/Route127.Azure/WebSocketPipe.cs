@@ -74,7 +74,7 @@ internal sealed class WebSocketPipe : IDuplexPipe, IAsyncDisposable
         }
 
         _isDisposed = true;
-        await using (_connectionTime.CreateTimer(static abort => ((CancellationTokenSource)abort!).Cancel(), _abort, CloseLimit, Timeout.InfiniteTimeSpan).ConfigureAwait(false))
+        await using (_connectionTime.CreateTimer(static abort => Abort((CancellationTokenSource)abort!), _abort, CloseLimit, Timeout.InfiniteTimeSpan).ConfigureAwait(false))
         {
             await _received.Reader.CompleteAsync().ConfigureAwait(false);
             await _toSend.Writer.CompleteAsync().ConfigureAwait(false);
@@ -87,6 +87,20 @@ internal sealed class WebSocketPipe : IDuplexPipe, IAsyncDisposable
 
         _webSocket.Dispose();
         _abort.Dispose();
+    }
+
+    /// <summary>The callback of a timer. An exception would end the process.</summary>
+    private static void Abort(CancellationTokenSource source)
+    {
+        try
+        {
+            source.Cancel();
+        }
+        catch (Exception exception) when (exception is OutOfMemoryException
+            || (exception is AggregateException all && all.InnerExceptions.All(static inner => inner is OutOfMemoryException)))
+        {
+            // The source is cancelled in any case, so what starts later ends at once.
+        }
     }
 
     private async Task ReceiveAsync()

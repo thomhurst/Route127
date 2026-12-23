@@ -6,8 +6,10 @@ namespace Route127.Azure.Broker;
 /// Each hop has its own list, because later hops have room again before the first one does. Waking the others too would let attempts
 /// that fail wake each other.
 /// </remarks>
-/// <param name="queue">Runs this on another thread, because memory can be freed under an entity lock.</param>
-internal sealed class MemoryWaiters(Action<IThreadPoolWorkItem> queue) : IThreadPoolWorkItem
+/// <param name="tryQueue">
+/// Runs this on another thread, because memory can be freed under an entity lock. Returns false when there is no memory for that.
+/// </param>
+internal sealed class MemoryWaiters(Func<IThreadPoolWorkItem, bool> tryQueue) : IThreadPoolWorkItem
 {
     private readonly Lock _lock = new();
     private readonly Hop[] _hops = [.. Enumerable.Range(0, Forwarding.MaxHops).Select(static _ => new Hop())];
@@ -61,7 +63,8 @@ internal sealed class MemoryWaiters(Action<IThreadPoolWorkItem> queue) : IThread
             list.HasRoom = true;
         }
 
-        queue(this);
+        // If this fails, the timer of each forwarder still wakes it.
+        tryQueue(this);
     }
 
     /// <summary>
@@ -72,16 +75,26 @@ internal sealed class MemoryWaiters(Action<IThreadPoolWorkItem> queue) : IThread
         foreach (var list in _hops)
         {
             HashSet<Forwarder> woken;
-            lock (_lock)
+            try
             {
-                if (!list.HasRoom)
+                lock (_lock)
                 {
-                    continue;
-                }
+                    if (!list.HasRoom)
+                    {
+                        continue;
+                    }
 
-                list.HasRoom = false;
-                woken = list.Waiting;
-                list.Waiting = [];
+                    // The set first, so that nothing has changed when there is no memory for it.
+                    HashSet<Forwarder> empty = [];
+                    list.HasRoom = false;
+                    woken = list.Waiting;
+                    list.Waiting = empty;
+                }
+            }
+            catch (OutOfMemoryException)
+            {
+                // An exception here would end the process. The timer of each forwarder still wakes it.
+                return;
             }
 
             foreach (var forwarder in woken)

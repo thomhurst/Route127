@@ -37,11 +37,11 @@ internal sealed class MessageExpiry
     // sees it, and any other thread has nothing to do.
     private volatile bool _hasFollowUp;
 
-    public MessageExpiry(MessageEntity entity, MessageStore store, TimeProvider clock, IExpiryObserver? observer)
+    public MessageExpiry(MessageEntity entity, MessageStore store, TimeProvider clock, IExpiryObserver? observer, TimerRetries retries)
     {
         _entity = entity;
         _observer = observer;
-        _timer = new LockTimer(clock, OnRing);
+        _timer = new LockTimer(clock, OnRing, retries);
         _deadlines = new MessageDeadlines(store);
     }
 

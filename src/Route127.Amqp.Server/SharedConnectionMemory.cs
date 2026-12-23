@@ -15,14 +15,26 @@ namespace Route127.Amqp.Server;
 /// taken while it is held.
 /// </para>
 /// </remarks>
-internal sealed class SharedConnectionMemory(IMemoryBudget budget) : IMemoryBudget, IThreadPoolWorkItem
+/// <param name="budget">The budget of the server.</param>
+/// <param name="queue">Runs an item on another thread, or returns false. Null for the thread pool. Tests pass their own.</param>
+internal sealed class SharedConnectionMemory(IMemoryBudget budget, Func<IThreadPoolWorkItem, bool>? queue = null)
+    : IMemoryBudget, IThreadPoolWorkItem
 {
     /// <summary>The part of the budget that the connections can use together: one in this number.</summary>
     public const int BudgetShare = 4;
 
     private readonly Lock _lock = new();
-    private HashSet<ConnectionOutbox> _waiting = [];
+    private readonly Func<IThreadPoolWorkItem, bool> _queue = queue ?? (static item => WorkQueue.TryQueue(item, preferLocal: false));
+
+    // The waiting connections are a chain through their outboxes, the one that has waited longest first. So neither waiting nor
+    // waking needs memory, of which there may be none left.
+    private ConnectionOutbox? _first;
+    private ConnectionOutbox? _last;
+    private int _waitingCount;
     private int _hasWaiting;
+
+    // Whether the connections could not be woken. The next release or timer of a connection then tries it again.
+    private volatile bool _isWakeLost;
     private long _bytes;
 
     /// <summary>The bytes from which on a connection can keep only the small amount.</summary>
@@ -38,7 +50,7 @@ internal sealed class SharedConnectionMemory(IMemoryBudget budget) : IMemoryBudg
         {
             lock (_lock)
             {
-                return _waiting.Count;
+                return _waitingCount;
             }
         }
     }
@@ -70,10 +82,21 @@ internal sealed class SharedConnectionMemory(IMemoryBudget budget) : IMemoryBudg
     {
         budget.Release(bytes);
         var left = Interlocked.Add(ref _bytes, -bytes);
-        if (left < MaxBytes && left + bytes >= MaxBytes && Volatile.Read(ref _hasWaiting) != 0)
+        if (left < MaxBytes && (left + bytes >= MaxBytes || _isWakeLost))
         {
-            // The caller can hold the lock of an outbox.
-            ThreadPool.UnsafeQueueUserWorkItem(this, preferLocal: false);
+            WakeWaiting();
+        }
+    }
+
+    /// <summary>
+    /// Wakes the waiting connections when there was no memory for that before. The timer of each connection calls it, because there
+    /// may be no other release.
+    /// </summary>
+    public void RetryLostWake()
+    {
+        if (_isWakeLost && !IsFull)
+        {
+            WakeWaiting();
         }
     }
 
@@ -88,7 +111,22 @@ internal sealed class SharedConnectionMemory(IMemoryBudget budget) : IMemoryBudg
     {
         lock (_lock)
         {
-            _waiting.Add(outbox);
+            if (!outbox.IsInWaitingList)
+            {
+                outbox.IsInWaitingList = true;
+                outbox.PreviousWaiting = _last;
+                if (_last is null)
+                {
+                    _first = outbox;
+                }
+                else
+                {
+                    _last.NextWaiting = outbox;
+                }
+
+                _last = outbox;
+                _waitingCount++;
+            }
 
             // A full fence, so that either the caller sees the new total, or Release sees this.
             Interlocked.Exchange(ref _hasWaiting, 1);
@@ -100,24 +138,77 @@ internal sealed class SharedConnectionMemory(IMemoryBudget budget) : IMemoryBudg
     {
         lock (_lock)
         {
-            _waiting.Remove(outbox);
+            if (outbox.IsInWaitingList)
+            {
+                Unlink(outbox);
+            }
         }
     }
 
     /// <summary>Wakes the connections that wait now. One that has to wait again comes back for the next time.</summary>
     void IThreadPoolWorkItem.Execute()
     {
-        HashSet<ConnectionOutbox> woken;
+        int count;
         lock (_lock)
         {
-            woken = _waiting;
-            _waiting = [];
+            count = _waitingCount;
             Interlocked.Exchange(ref _hasWaiting, 0);
         }
 
-        foreach (var outbox in woken)
+        // One that comes back is at the end, so this does not reach it.
+        for (; count > 0; count--)
         {
+            ConnectionOutbox outbox;
+            lock (_lock)
+            {
+                if (_first is null)
+                {
+                    return;
+                }
+
+                outbox = _first;
+                Unlink(outbox);
+            }
+
             outbox.OnOthersMadeRoom();
         }
+    }
+
+    private void WakeWaiting()
+    {
+        if (Volatile.Read(ref _hasWaiting) != 0)
+        {
+            // The caller can hold the lock of an outbox.
+            _isWakeLost = false;
+            if (!_queue(this))
+            {
+                _isWakeLost = true;
+            }
+        }
+    }
+
+    private void Unlink(ConnectionOutbox outbox)
+    {
+        if (outbox.PreviousWaiting is { } previous)
+        {
+            previous.NextWaiting = outbox.NextWaiting;
+        }
+        else
+        {
+            _first = outbox.NextWaiting;
+        }
+
+        if (outbox.NextWaiting is { } next)
+        {
+            next.PreviousWaiting = outbox.PreviousWaiting;
+        }
+        else
+        {
+            _last = outbox.PreviousWaiting;
+        }
+
+        outbox.PreviousWaiting = outbox.NextWaiting = null;
+        outbox.IsInWaitingList = false;
+        _waitingCount--;
     }
 }

@@ -20,7 +20,7 @@ internal sealed class NamespaceManager(
     private readonly Lock _lock = registry.SyncRoot;
 
     // Watches every entity that has a time after which it is deleted when nobody uses it.
-    private readonly IdleDeletion _idle = new(registry, clocks.Broker, logger);
+    private readonly IdleDeletion _idle = new(registry, clocks.Broker, forwarding.TimerRetries, logger);
 
     private long _lastId;
 

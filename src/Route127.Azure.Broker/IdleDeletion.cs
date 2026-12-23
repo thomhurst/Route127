@@ -38,12 +38,12 @@ internal sealed class IdleDeletion
     private readonly SortedSet<IIdleEntity> _planned = new(Comparer<IIdleEntity>.Create(static (left, right) =>
         (left.PlannedTicks, left.Id).CompareTo((right.PlannedTicks, right.Id))));
 
-    public IdleDeletion(EntityRegistry registry, TimeProvider clock, ILogger logger)
+    public IdleDeletion(EntityRegistry registry, TimeProvider clock, TimerRetries retries, ILogger logger)
     {
         _registry = registry;
         _clock = clock;
         _logger = logger;
-        _timer = new LockTimer(clock, DeleteIdle);
+        _timer = new LockTimer(clock, DeleteIdle, retries);
     }
 
     /// <summary>The number of entities that can become idle, for tests.</summary>

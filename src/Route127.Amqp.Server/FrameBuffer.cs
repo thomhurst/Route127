@@ -96,6 +96,8 @@ internal sealed class FrameBuffer(Func<int, byte[]> rent) : IBufferWriter<byte>
             return;
         }
 
+        AllocationFaults.BeforeAllocation();
+
         // A message of several frames is collected here, so this can be as large as a message.
         var larger = ContentAllocator.TryTwice(
             Math.Max(MinSize, Math.Max(required, (int)Math.Min(2L * _array.Length, Array.MaxLength))), rent);

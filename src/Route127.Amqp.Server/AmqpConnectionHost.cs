@@ -126,6 +126,15 @@ public sealed class AmqpConnectionHost : IAmqpConnectionHost
     /// </summary>
     internal Func<int, byte[]> RentFrame { get; set; } = static size => ArrayPool<byte>.Shared.Rent(size);
 
+    /// <summary>
+    /// Wakes the read loop of a connection on another thread, or returns false. Null for the thread pool. A property only so that
+    /// tests can make it fail.
+    /// </summary>
+    internal Func<IThreadPoolWorkItem, bool>? WakeQueue { get; init; }
+
+    /// <summary>The same as <see cref="WakeQueue"/>, for the writer of a connection.</summary>
+    internal Func<IThreadPoolWorkItem, bool>? WriterQueue { get; init; }
+
     internal ISessionHandler CreateHandler(AmqpSession session) => _createHandler(session);
 
     private static byte[] EncodeProperties(AmqpServerIdentity identity)

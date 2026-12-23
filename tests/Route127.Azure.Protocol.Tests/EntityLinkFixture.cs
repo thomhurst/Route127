@@ -15,11 +15,13 @@ internal sealed class EntityLinkFixture
     {
         Queue = Broker.Add(new FakeMessageEntity("orders"));
         Broker.Add(new FakeMessageEntity("orders/$DeadLetterQueue", EntityKind.DeadLetterQueue));
-        Resolver = new ServiceBusLinkResolver(Broker, new MemoryBudget(long.MaxValue), new FakeTimeProvider(), Logger);
+        Resolver = new ServiceBusLinkResolver(Broker, new MemoryBudget(long.MaxValue), Clock, Logger);
         Client = TestClient.For(Resolver);
     }
 
     public FakeBroker Broker { get; } = new();
+
+    public HookedClock Clock { get; } = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
 
     public FakeMessageEntity Queue { get; }
 

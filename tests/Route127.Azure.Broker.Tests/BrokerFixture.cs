@@ -27,7 +27,8 @@ internal sealed class BrokerFixture
         Broker = new Broker(
             new BrokerClocks(Timers, ConnectionTimers), rewriter ?? new FakeMessageRewriter(Properties), Properties,
             ruleCompiler ?? CreateRuleCompiler(), maxMessageSizeInKilobytes: 256, memoryBudgetInBytes, expiryObserver, logger,
-            runForwarders ? null : _forwarders.Enqueue, forwardingPercentage);
+            runForwarders ? null : Queue, forwardingPercentage);
+        ConnectionTimers.ForgetCreated();
     }
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
@@ -35,6 +36,9 @@ internal sealed class BrokerFixture
     public FakeTimeProvider ConnectionClock { get; } = new();
 
     public RecordingTimers ConnectionTimers { get; }
+
+    /// <summary>Runs before a forwarder is queued, on the thread that queues it. Not with the thread pool.</summary>
+    public Action? Queueing { get; set; }
 
     /// <summary>The number of forwarders that want to run.</summary>
     public int WaitingForwarders => _forwarders.Count;
@@ -71,6 +75,12 @@ internal sealed class BrokerFixture
         }
 
         return runs;
+    }
+
+    private void Queue(IThreadPoolWorkItem forwarder)
+    {
+        Queueing?.Invoke();
+        _forwarders.Enqueue(forwarder);
     }
 
     public static IMessageRewriter CreateRewriter() => new FakeMessageRewriter(new FakeMessagePropertyReaderFactory());

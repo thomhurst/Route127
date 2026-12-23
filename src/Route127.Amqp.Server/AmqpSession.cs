@@ -17,6 +17,7 @@ internal sealed class AmqpSession
     private readonly ISessionHandler _handler;
     private Dictionary<uint, ILinkHandler>? _links;
     private uint? _highestHandle;
+    private OutOfMemoryException? _memoryFailure;
 
     public AmqpSession(AmqpConnection connection, ushort channel, in AmqpBegin begin)
     {
@@ -71,8 +72,21 @@ internal sealed class AmqpSession
         where T : IAmqpPerformative, allows ref struct =>
         Outbox.TrySend(Window, performative);
 
-    /// <summary>Runs an action on the read loop, unless the connection has ended by then.</summary>
-    public void RunOnReadLoop(Action action) => _connection.RunOnReadLoop(this, action);
+    /// <summary>Runs work on the read loop, unless the connection has ended by then. Called on any thread. Needs no memory.</summary>
+    public void RunOnReadLoop(ReadLoopWork work) => _connection.RunOnReadLoop(work);
+
+    /// <summary>
+    /// Has the read loop end the session, because a link had no memory for something that the client waits for. Called on any thread,
+    /// also under a lock. Needs no memory.
+    /// </summary>
+    public void OnOutOfMemory(OutOfMemoryException exception)
+    {
+        Volatile.Write(ref _memoryFailure, exception);
+        _connection.OnSessionOutOfMemory();
+    }
+
+    /// <summary>Returns what <see cref="OnOutOfMemory"/> has reported since the last call, or null. Called by the read loop.</summary>
+    public OutOfMemoryException? TakeMemoryFailure() => Interlocked.Exchange(ref _memoryFailure, null);
 
     /// <summary>Logs an exception that a link endpoint or its resolver has thrown.</summary>
     public void OnHandlerFailed(Exception exception) => _connection.OnHandlerFailed(exception);

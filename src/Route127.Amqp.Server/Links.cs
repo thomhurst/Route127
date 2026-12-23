@@ -194,6 +194,10 @@ public interface ILinkEndpointResolver
 /// Every member is thread-safe and non-blocking, and may be called while an entity lock is held. The only lock that an
 /// implementation takes is that of the connection outbox, which is last in the lock order. It never logs or calls back
 /// into the caller or the broker. After the link has ended, calls do nothing.
+/// <para>
+/// No member throws when there is no memory, because the caller can be in the middle of a change to an entity. The link then ends
+/// together with its AMQP session, and <c>OnDetached</c> follows on the read loop. <see cref="TrySend"/> returns false in that case.
+/// </para>
 /// </remarks>
 public interface IAmqpLink
 {
