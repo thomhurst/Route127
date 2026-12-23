@@ -149,6 +149,19 @@ internal sealed class MessageEntity : IMessageEntity
         get { lock (_lock) { return (_locks.Count, _locks.EntryCount); } }
     }
 
+    public BrokerResult<long> GetSendLimit()
+    {
+        lock (_lock)
+        {
+            // Only the topic of a subscription adds messages to it, through Enqueue.
+            var error = Kind == EntityKind.Subscription && !_isDeleted
+                ? new BrokerError(BrokerErrorCode.NotAllowed, "Messages cannot be sent to a subscription.")
+                : CheckCanSend();
+
+            return new BrokerResult<long>(error, error.IsSuccess ? _settings.MaxMessageSizeInBytes : 0);
+        }
+    }
+
     public SendResult Enqueue(EncodedMessage message, in SendOptions options, IBrokerTransaction? transaction = null)
     {
         ArgumentNullException.ThrowIfNull(message);
@@ -297,15 +310,14 @@ internal sealed class MessageEntity : IMessageEntity
                 return error;
             }
 
-            try
-            {
-                changed = _rewriter.Apply(original!, changes);
-            }
-            catch (ArgumentException)
+            var rewritten = _rewriter.Apply(original!, changes);
+            if (!rewritten.IsSuccess)
             {
                 // The message keeps its lock, so the client can settle it in another way.
-                return new BrokerError(BrokerErrorCode.InvalidArgument, "The message would have too many application properties.");
+                return rewritten.Error;
             }
+
+            changed = rewritten.Value;
         }
 
         var now = GetNow();
@@ -497,7 +509,8 @@ internal sealed class MessageEntity : IMessageEntity
         {
             try
             {
-                message = _rewriter.Apply(message, changes);
+                var rewritten = _rewriter.Apply(message, changes);
+                message = rewritten.IsSuccess ? rewritten.Value : message;
             }
             catch (Exception)
             {

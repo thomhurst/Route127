@@ -40,43 +40,18 @@ internal sealed class EntityLinkResolver(IBroker broker, TimeProvider connection
 
     private LinkAttachResult AttachSender(AttachContext context, IMessageEntity entity)
     {
-        // Messages enter a subqueue only when the broker moves them, and a subscription only through its topic.
-        if (entity.Kind is not (EntityKind.Queue or EntityKind.Topic))
+        var limit = entity.GetSendLimit();
+        if (!limit.IsSuccess)
         {
-            return Refuse(context, new BrokerError(BrokerErrorCode.NotAllowed, "Messages cannot be sent to a subscription or a subqueue."), entity.Path);
+            return Refuse(context, limit.Error, entity.Path);
         }
 
-        long? maxMessageSize;
-        string? status;
-        if (entity.Kind == EntityKind.Queue)
-        {
-            var queue = broker.Namespace.GetQueue(entity.Path);
-            (maxMessageSize, status) = (queue?.MaxMessageSizeInKilobytes, queue?.Status);
-        }
-        else
-        {
-            var topic = broker.Namespace.GetTopic(entity.Path);
-            (maxMessageSize, status) = (topic?.MaxMessageSizeInKilobytes, topic?.Status);
-        }
-
-        if (maxMessageSize is not { } kilobytes)
-        {
-            // Every description has a limit, so the entity was deleted after it was found.
-            return Refuse(context, new BrokerError(BrokerErrorCode.EntityNotFound), entity.Path);
-        }
-
-        if (status is "Disabled" or "SendDisabled")
-        {
-            return Refuse(context, new BrokerError(BrokerErrorCode.EntityDisabled), entity.Path);
-        }
-
-        var maxBytes = kilobytes * 1024;
         context.Link.GrantCredit(SendCredit);
         return new LinkAttachResult
         {
             Incoming = new IncomingEntityLink(entity, context, connectionClock, logger),
-            MaxMessageSize = (ulong)maxBytes,
-            EncodedProperties = EncodeSenderProperties(maxBytes),
+            MaxMessageSize = (ulong)limit.Value,
+            EncodedProperties = EncodeSenderProperties(limit.Value),
         };
     }
 

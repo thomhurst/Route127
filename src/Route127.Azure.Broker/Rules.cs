@@ -137,11 +137,11 @@ public interface IMessageRewriter
     /// <paramref name="message"/> stays as it was.
     /// </summary>
     /// <remarks>Called by the thread that settles or sends, never while a lock is held.</remarks>
-    /// <exception cref="ArgumentException">
-    /// The message cannot have the changes, for example because it would have too many application properties. The request is
-    /// at fault, not the rewriter.
-    /// </exception>
-    EncodedMessage Apply(EncodedMessage message, IReadOnlyList<PropertyChange> changes);
+    /// <returns>
+    /// The new message, or <see cref="BrokerErrorCode.InvalidArgument"/> when the message would have too many application
+    /// properties. A change that the caller should not have made, such as one for an unknown system property, throws.
+    /// </returns>
+    BrokerResult<EncodedMessage> Apply(EncodedMessage message, IReadOnlyList<PropertyChange> changes);
 }
 
 /// <summary>What a rule says about a message.</summary>

@@ -14,7 +14,6 @@ internal sealed class EntityLinkFixture
     public EntityLinkFixture()
     {
         Queue = Broker.Add(new FakeMessageEntity("orders"));
-        Broker.Namespace.CreateQueue(new QueueDescription("orders") { MaxMessageSizeInKilobytes = 256 });
         Broker.Add(new FakeMessageEntity("orders/$DeadLetterQueue", EntityKind.DeadLetterQueue));
         Resolver = new ServiceBusLinkResolver(Broker, new FakeTimeProvider(), Logger);
         Client = TestClient.For(Resolver);

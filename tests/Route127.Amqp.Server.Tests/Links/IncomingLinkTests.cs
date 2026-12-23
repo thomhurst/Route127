@@ -306,6 +306,49 @@ public class IncomingLinkTests
         await Assert.That((frame.Code, frame.Condition)).IsEqualTo((AmqpDescriptor.Detach, "amqp:resource-limit-exceeded"));
     }
 
+    // An endpoint does this when its entity is gone. A client that saw only the detach would not know what became of its message.
+    [Test]
+    public async Task Sends_the_outcomes_before_the_detach_of_an_endpoint_that_rejects_and_detaches()
+    {
+        var server = await new LinkServer { AcceptsAtOnce = false }.BeginAsync();
+        var inbox = await server.OpenSenderAsync(0);
+        var error = new AmqpErrorInfo("amqp:not-found", "gone");
+        inbox.Received = () =>
+        {
+            var id = inbox.Messages[^1].DeliveryId;
+            if (id < 2)
+            {
+                inbox.Link.Settle(id, new DeliveryOutcome { Kind = OutcomeKind.Accepted });
+                return;
+            }
+
+            inbox.Link.Settle(id, new DeliveryOutcome { Kind = OutcomeKind.Rejected, Error = error });
+            inbox.Link.Detach(error);
+        };
+
+        await server.SendAsync([.. Enumerable.Range(0, 4).Select(id => Frames.Transfer(0, (uint)id, "t", [1]))]);
+
+        // The accepted outcomes can share a frame.
+        var last = -1L;
+        ReceivedFrame frame;
+        while ((frame = await server.Received.ReadAsync()).Code == AmqpDescriptor.Disposition)
+        {
+            var disposition = frame.Disposition();
+            await Assert.That((long)disposition.First).IsEqualTo(last + 1);
+            last = disposition.Last ?? disposition.First;
+            await Assert.That(disposition.State == Accepted).IsEqualTo(last < 2);
+            if (last == 2)
+            {
+                await Assert.That(DescribeRejection(frame.Body)).IsEqualTo("amqp:not-found");
+            }
+        }
+
+        await Assert.That((last, frame.Code, frame.Condition)).IsEqualTo((2L, AmqpDescriptor.Detach, "amqp:not-found"));
+
+        // What was already on its way is dropped.
+        await Assert.That(inbox.Messages.Count).IsEqualTo(3);
+    }
+
     private static string DescribeRejection(byte[] body) =>
         Encoding.ASCII.GetString(AmqpError.Decode(AmqpRejected.Decode(AmqpDisposition.Decode(body).State).Error).Condition);
 }

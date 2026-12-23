@@ -19,8 +19,6 @@ public class SystemPropertyRewriteTests
         (10, Text("session")), (11, "70 00 00 00 05"), (12, Text("replysession")),
     ];
 
-    private readonly MessageRewriter _rewriter = new();
-
     public static IEnumerable<(string Name, int Field)> Fields() =>
     [
         ("MessageId", 0), ("To", 2), ("Label", 3), ("Subject", 3), ("ReplyTo", 4), ("CorrelationId", 5), ("ContentType", 6),
@@ -34,9 +32,9 @@ public class SystemPropertyRewriteTests
         var expected = field == 6 ? "a3 03 6e 65 77" : Text("new");
         var original = Full(Properties(AllFields));
 
-        var changed = _rewriter.Apply(original, [Set(name, PropertyValue.FromString("new"))]);
-        var cleared = _rewriter.Apply(original, [Set(name, default)]);
-        var removed = _rewriter.Apply(original, [new PropertyChange(name, IsSystem: true, IsRemoval: true, default)]);
+        var changed = Rewrite(original, [Set(name, PropertyValue.FromString("new"))]);
+        var cleared = Rewrite(original, [Set(name, default)]);
+        var removed = Rewrite(original, [new PropertyChange(name, IsSystem: true, IsRemoval: true, default)]);
 
         await AssertSame(changed, Full(Properties(With(field, expected))));
         await Assert.That(Read(changed, name)).IsEqualTo(PropertyValue.FromString("new"));
@@ -54,12 +52,12 @@ public class SystemPropertyRewriteTests
     {
         var original = Full([]);
 
-        var changed = _rewriter.Apply(original, [Set(name, PropertyValue.FromString("new"))]);
+        var changed = Rewrite(original, [Set(name, PropertyValue.FromString("new"))]);
 
         await Assert.That(Read(changed, name)).IsEqualTo(PropertyValue.FromString("new"));
         await Assert.That(CountFields(changed.GetSection(changed.Sections.Properties))).IsEqualTo(field + 1);
         await AssertSame(WithoutProperties(changed), original);
-        await AssertSame(_rewriter.Apply(original, [Set(name, default)]), original);
+        await AssertSame(Rewrite(original, [Set(name, default)]), original);
 
         static EncodedMessage WithoutProperties(EncodedMessage message) => Decode(
             message.GetSection(message.Sections.Header).ToArray(),
@@ -74,7 +72,7 @@ public class SystemPropertyRewriteTests
     {
         var message = Decode(Wire.Bytes("00 53 73 c0 04 01 a1 01 61"), Wire.Bytes(Data)).Message;
 
-        var result = _rewriter.Apply(message, [Set("Label", PropertyValue.FromString("b"))]);
+        var result = Rewrite(message, [Set("Label", PropertyValue.FromString("b"))]);
 
         await Assert.That(Wire.Hex(result.Bytes.Span)).IsEqualTo($"00 53 73 c0 09 04 a1 01 61 40 40 a1 01 62 {Data}");
     }
@@ -88,8 +86,8 @@ public class SystemPropertyRewriteTests
         var value = PropertyValue.FromTimeSpan(TimeSpan.FromMilliseconds(milliseconds));
         var original = Full(Properties());
 
-        var changed = _rewriter.Apply(original, [Set("TimeToLive", value)]);
-        var created = _rewriter.Apply(Decode(Wire.Bytes(Data)).Message, [Set("TimeToLive", value)]);
+        var changed = Rewrite(original, [Set("TimeToLive", value)]);
+        var created = Rewrite(Decode(Wire.Bytes(Data)).Message, [Set("TimeToLive", value)]);
 
         // The other fields of the header keep their encoded form.
         await Assert.That(Fields(changed.GetSection(changed.Sections.Header))).IsEqualTo($"56 01;50 07;{encoded};56 00;70 00 00 00 03");
@@ -106,12 +104,12 @@ public class SystemPropertyRewriteTests
     [Test]
     public async Task Clears_the_time_to_live()
     {
-        var changed = _rewriter.Apply(Full(Properties()), [Set("TimeToLive", default)]);
+        var changed = Rewrite(Full(Properties()), [Set("TimeToLive", default)]);
         var without = Decode(Wire.Bytes(Data)).Message;
 
         await Assert.That(Fields(changed.GetSection(changed.Sections.Header))).IsEqualTo("56 01;50 07;40;56 00;70 00 00 00 03");
         await Assert.That(Read(changed, "TimeToLive")).IsNull();
-        await AssertSame(_rewriter.Apply(without, [Set("TimeToLive", default)]), without);
+        await AssertSame(Rewrite(without, [Set("TimeToLive", default)]), without);
     }
 
     public static IEnumerable<(string Name, string Key, PropertyValue Value, string Encoded)> AnnotationCases() =>
@@ -129,9 +127,9 @@ public class SystemPropertyRewriteTests
         var original = Decode(Annotations(("a", "80 00 00 00 00 00 00 00 01"), (key, "40"), ("b", "41")), Wire.Bytes(Data)).Message;
         var none = Decode(Wire.Bytes(Data)).Message;
 
-        var changed = _rewriter.Apply(original, [Set(name, value)]);
-        var cleared = _rewriter.Apply(changed, [Set(name, default)]);
-        var created = _rewriter.Apply(none, [Set(name, value)]);
+        var changed = Rewrite(original, [Set(name, value)]);
+        var cleared = Rewrite(changed, [Set(name, default)]);
+        var created = Rewrite(none, [Set(name, value)]);
 
         await AssertSame(changed, Decode(Annotations(("a", "80 00 00 00 00 00 00 00 01"), ("b", "41"), (key, encoded)), Wire.Bytes(Data)).Message);
         await Assert.That(Read(changed, name)).IsEqualTo(value);
@@ -140,8 +138,8 @@ public class SystemPropertyRewriteTests
         await AssertSame(created, Decode(Annotations((key, encoded)), Wire.Bytes(Data)).Message);
 
         // The section goes with its last annotation.
-        await AssertSame(_rewriter.Apply(created, [Set(name, default)]), none);
-        await AssertSame(_rewriter.Apply(none, [Set(name, default)]), none);
+        await AssertSame(Rewrite(created, [Set(name, default)]), none);
+        await AssertSame(Rewrite(none, [Set(name, default)]), none);
     }
 
     [Test]
@@ -149,7 +147,7 @@ public class SystemPropertyRewriteTests
     {
         var original = Decode(ApplicationProperties(("a", Number(1))), Wire.Bytes(Data), Wire.Bytes(Footer)).Message;
 
-        var result = _rewriter.Apply(
+        var result = Rewrite(
             original,
             [
                 Set("Label", PropertyValue.FromString("first")),
@@ -174,7 +172,7 @@ public class SystemPropertyRewriteTests
     {
         var changes = AnnotationCases().Select(item => Set(item.Name, item.Value)).ToArray();
 
-        var result = _rewriter.Apply(Decode().Message, changes);
+        var result = Rewrite(Decode().Message, changes);
 
         await Assert.That(new AmqpMapReader(result.GetSection(result.Sections.MessageAnnotations)).Count)
             .IsEqualTo(MessageRewriter.MaxAddedAnnotations);
@@ -199,7 +197,7 @@ public class SystemPropertyRewriteTests
     [MethodDataSource(nameof(Invalid))]
     public async Task Refuses_a_change_that_it_cannot_write(string name, PropertyValue value)
     {
-        await Assert.That(() => _rewriter.Apply(Decode().Message, [Set(name, value)])).Throws<ArgumentException>();
+        await Assert.That(() => Rewrite(Decode().Message, [Set(name, value)])).Throws<ArgumentException>();
     }
 
     private static EncodedMessage Full(byte[] properties) => Decode(

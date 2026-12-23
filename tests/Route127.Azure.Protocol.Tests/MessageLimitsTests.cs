@@ -77,7 +77,6 @@ public class MessageLimitsTests
     [Test]
     public async Task A_message_with_the_most_entries_can_be_delivered_changed_dead_lettered_and_read_again()
     {
-        var rewriter = new MessageRewriter();
         var sent = Decode(
             ManyPairs(AmqpDescriptor.MessageAnnotations, MessageLimits.MaxAnnotations),
             ManyPairs(AmqpDescriptor.ApplicationProperties, MessageLimits.MaxApplicationProperties)).Message;
@@ -89,7 +88,7 @@ public class MessageLimitsTests
             .Append(Set("PartitionKey", PropertyValue.FromString("pk"), isSystem: true))
             .Append(Set("ScheduledEnqueueTimeUtc", PropertyValue.FromDateTime(DateTimeOffset.UnixEpoch), isSystem: true))
             .ToArray();
-        var deadLettered = rewriter.Apply(rewriter.Apply(sent, action),
+        var deadLettered = Rewrite(Rewrite(sent, action),
         [
             Set("DeadLetterReason", PropertyValue.FromString("reason")),
             Set("DeadLetterErrorDescription", PropertyValue.FromString("description")),

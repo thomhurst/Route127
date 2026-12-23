@@ -69,7 +69,7 @@ public class RuleFakeTests
             new PropertyChange("color", IsSystem: false, IsRemoval: true, default),
             new PropertyChange("Size", IsSystem: false, IsRemoval: false, PropertyValue.FromInt32(1)),
             new PropertyChange("Label", IsSystem: true, IsRemoval: false, PropertyValue.FromString("new")),
-        ]);
+        ]).Value!;
 
         await Assert.That(result).IsNotSameReferenceAs(original);
         await Assert.That(result.Bytes).IsEqualTo(original.Bytes);

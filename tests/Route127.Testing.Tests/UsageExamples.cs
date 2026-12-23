@@ -125,7 +125,7 @@ public class UsageExamples
             var evaluation = rule.Evaluate(reader);
             if (evaluation.Outcome == RuleOutcome.Match)
             {
-                matches.Add((subscription, evaluation.Changes is { } changes ? rewriter.Apply(message, changes) : message));
+                matches.Add((subscription, evaluation.Changes is { } changes ? rewriter.Apply(message, changes).Value! : message));
             }
         }
 

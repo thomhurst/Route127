@@ -23,8 +23,6 @@ public class MessageRewriterTests
         "00 a3 1d 63 6f 6d 2e 6d 69 63 72 6f 73 6f 66 74 3a 64 61 74 65 74 69 6d 65 2d 6f 66 66 73 65 74 55 2a",
     ];
 
-    private readonly MessageRewriter _rewriter = new();
-
     [Test]
     [Arguments(true)]
     [Arguments(false)]
@@ -37,7 +35,7 @@ public class MessageRewriterTests
             Wire.Bytes(Header), annotations, properties, applicationProperties, Wire.Bytes(Data), Wire.Bytes(Footer)).Message;
         var before = Wire.Hex(original.Bytes.Span);
 
-        var result = _rewriter.Apply(original, [Set("b", PropertyValue.FromString("new"))]);
+        var result = Rewrite(original, [Set("b", PropertyValue.FromString("new"))]);
 
         var expected = hasApplicationProperties
             ? ApplicationProperties(("a", Number(1)), ("b", Text("new")))
@@ -53,7 +51,7 @@ public class MessageRewriterTests
     [Test]
     public async Task Adds_a_section_to_an_empty_message()
     {
-        var result = _rewriter.Apply(Decode().Message, [Set("a", default)]);
+        var result = Rewrite(Decode().Message, [Set("a", default)]);
 
         await Assert.That(Wire.Hex(result.Bytes.Span)).IsEqualTo(Wire.Hex(ApplicationProperties(("a", "40"))));
     }
@@ -63,7 +61,7 @@ public class MessageRewriterTests
     {
         var entries = AllTypes.Select((value, i) => ($"p{i}", value)).ToArray();
 
-        var result = _rewriter.Apply(Decode(ApplicationProperties(entries)).Message, [Set("new", PropertyValue.FromInt64(1))]);
+        var result = Rewrite(Decode(ApplicationProperties(entries)).Message, [Set("new", PropertyValue.FromInt64(1))]);
 
         await Assert.That(GetPairs(result)).IsEqualTo(Join([.. entries.Select(entry => $"{entry.Item1}={entry.value}"), "new=55 01"]));
     }
@@ -73,7 +71,7 @@ public class MessageRewriterTests
     {
         var changes = AllTypes.Select((value, i) => Set($"p{i}", PropertyValue.FromEncoded(Wire.Bytes(value)))).ToArray();
 
-        var result = _rewriter.Apply(Decode().Message, changes);
+        var result = Rewrite(Decode().Message, changes);
 
         await Assert.That(GetPairs(result)).IsEqualTo(Join(AllTypes.Select((value, i) => $"p{i}={value}")));
     }
@@ -98,7 +96,7 @@ public class MessageRewriterTests
     [MethodDataSource(nameof(Kinds))]
     public async Task Writes_every_kind_with_its_type(PropertyValue value, string expected)
     {
-        await Assert.That(GetPairs(_rewriter.Apply(Decode().Message, [Set("a", value)]))).IsEqualTo($"a={expected}");
+        await Assert.That(GetPairs(Rewrite(Decode().Message, [Set("a", value)]))).IsEqualTo($"a={expected}");
     }
 
     [Test]
@@ -106,7 +104,7 @@ public class MessageRewriterTests
     {
         var message = Decode(ApplicationProperties(("priority", Text("low")), ("b", Number(2)))).Message;
 
-        var result = _rewriter.Apply(message, [Set("Priority", PropertyValue.FromString("high"))]);
+        var result = Rewrite(message, [Set("Priority", PropertyValue.FromString("high"))]);
 
         await Assert.That(GetPairs(result)).IsEqualTo($"priority={Text("high")};b={Number(2)}");
     }
@@ -116,7 +114,7 @@ public class MessageRewriterTests
     {
         var message = Decode(ApplicationProperties(("a", Number(1)), ("b", Number(2)))).Message;
 
-        var result = _rewriter.Apply(
+        var result = Rewrite(
             message,
             [Set("c", PropertyValue.FromInt64(3)), Remove("A"), Set("C", PropertyValue.FromInt64(4)), Set("a", PropertyValue.FromInt64(5)), Remove("missing")]);
 
@@ -128,9 +126,9 @@ public class MessageRewriterTests
     {
         var message = Decode(ApplicationProperties(("COLOR", Number(1)), ("color", Number(2)))).Message;
 
-        var exact = _rewriter.Apply(message, [Set("color", PropertyValue.FromInt64(3))]);
-        var first = _rewriter.Apply(message, [Set("Color", PropertyValue.FromInt64(3))]);
-        var removed = _rewriter.Apply(message, [Remove("Color")]);
+        var exact = Rewrite(message, [Set("color", PropertyValue.FromInt64(3))]);
+        var first = Rewrite(message, [Set("Color", PropertyValue.FromInt64(3))]);
+        var removed = Rewrite(message, [Remove("Color")]);
 
         await Assert.That(GetPairs(exact)).IsEqualTo($"COLOR={Number(1)};color={Number(3)}");
         await Assert.That(GetPairs(first)).IsEqualTo($"COLOR={Number(3)};color={Number(2)}");
@@ -142,7 +140,7 @@ public class MessageRewriterTests
     {
         var message = Decode(Properties(), ApplicationProperties(("a", Number(1))), Wire.Bytes(Data)).Message;
 
-        var result = _rewriter.Apply(message, [Remove("a")]);
+        var result = Rewrite(message, [Remove("a")]);
 
         await Assert.That(Wire.Hex(result.Bytes.Span)).IsEqualTo($"{Wire.Hex(Properties())} {Data}");
         await Assert.That(HasNoGaps(result)).IsTrue();
@@ -153,7 +151,7 @@ public class MessageRewriterTests
     {
         var text = new string('x', 100_000);
 
-        var result = _rewriter.Apply(Decode(Wire.Bytes(Data)).Message, [Set("a", PropertyValue.FromString(text)), Set("b", PropertyValue.FromInt64(1))]);
+        var result = Rewrite(Decode(Wire.Bytes(Data)).Message, [Set("a", PropertyValue.FromString(text)), Set("b", PropertyValue.FromInt64(1))]);
 
         await Assert.That(GetPairs(result)).IsEqualTo($"a={Text(text)};b=55 01");
         await Assert.That(Hex(result, result.Sections.Body)).IsEqualTo(Data);
@@ -164,7 +162,7 @@ public class MessageRewriterTests
     {
         var message = Decode(ApplicationProperties(("a", Number(1)))).Message;
 
-        await Assert.That(Wire.Hex(_rewriter.Apply(message, []).Bytes.Span)).IsEqualTo(Wire.Hex(message.Bytes.Span));
+        await Assert.That(Wire.Hex(Rewrite(message, []).Bytes.Span)).IsEqualTo(Wire.Hex(message.Bytes.Span));
     }
 
     [Test]
@@ -174,10 +172,10 @@ public class MessageRewriterTests
         var room = MessageLimits.MaxPairs - MessageLimits.MaxApplicationProperties;
         var changes = Enumerable.Range(0, room + 1).Select(i => Set($"new{i}", PropertyValue.FromInt64(i))).ToArray();
 
-        var full = _rewriter.Apply(message, changes[..room]);
+        var full = Rewrite(message, changes[..room]);
 
         await Assert.That(Wire.Validate(full.GetSection(full.Sections.ApplicationProperties).ToArray())).IsNull();
-        await Assert.That(() => _rewriter.Apply(message, changes)).Throws<ArgumentException>();
+        await Assert.That(new MessageRewriter().Apply(message, changes).Error.Code).IsEqualTo(BrokerErrorCode.InvalidArgument);
     }
 
     private static PropertyChange Set(string name, PropertyValue value) => new(name, IsSystem: false, IsRemoval: false, value);

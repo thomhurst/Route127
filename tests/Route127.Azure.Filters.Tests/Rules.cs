@@ -34,7 +34,7 @@ internal static class Rules
         var factory = new FakeMessagePropertyReaderFactory();
         var original = factory.SetProperties(new EncodedMessage(default, default), message);
 
-        return factory.Create(new FakeMessageRewriter(factory).Apply(original, result.Changes!));
+        return factory.Create(new FakeMessageRewriter(factory).Apply(original, result.Changes!).Value!);
     }
 
     public static FakeMessagePropertyReader Message(params (string Name, object? Value)[] user) => new(ToProperties(user));

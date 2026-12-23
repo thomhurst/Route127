@@ -135,6 +135,7 @@ public class BrokerFakeTests
 
         BrokerError[] errors =
         [
+            entity.GetSendLimit().Error,
             entity.Enqueue(message, default).Error,
             entity.EnqueueBatch([new(message, default)], new long[1]),
             entity.CancelScheduled([1]),

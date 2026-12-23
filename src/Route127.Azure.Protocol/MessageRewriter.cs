@@ -31,10 +31,10 @@ public sealed class MessageRewriter : IMessageRewriter
     /// only in case, setting changes the one with the same case or else the first, and removing removes them all.
     /// </remarks>
     /// <exception cref="ArgumentException">
-    /// A change is for a system property that cannot be set, or its value does not have the type of that property.
-    /// Or the message would have more application properties than an AMQP map can hold.
+    /// A change is for a system property that cannot be set, or its value does not have the type of that property. The filter
+    /// library checks both when it runs an action.
     /// </exception>
-    public EncodedMessage Apply(EncodedMessage message, IReadOnlyList<PropertyChange> changes)
+    public BrokerResult<EncodedMessage> Apply(EncodedMessage message, IReadOnlyList<PropertyChange> changes)
     {
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(changes);
@@ -55,7 +55,7 @@ public sealed class MessageRewriter : IMessageRewriter
 
         if (system is null && !hasUserChanges)
         {
-            return message;
+            return new BrokerResult<EncodedMessage>(default, message);
         }
 
         var sections = message.Sections;
@@ -72,13 +72,23 @@ public sealed class MessageRewriter : IMessageRewriter
 
         if (hasUserChanges)
         {
-            applicationProperties = RewriteApplicationProperties(applicationProperties, changes);
+            var changed = ChangeApplicationProperties(applicationProperties, changes);
+
+            // The decoder leaves room for one action and for dead-lettering. A client that changes properties, or the actions of
+            // several topics in a chain, can still add too many. Nobody could read such a message again.
+            if (changed.Count > MessageLimits.MaxPairs)
+            {
+                return new BrokerResult<EncodedMessage>(
+                    new BrokerError(BrokerErrorCode.InvalidArgument, "The message would have too many application properties."), null);
+            }
+
+            applicationProperties = Encode(applicationProperties, changed);
         }
 
-        return Join(message, header, annotations, properties, applicationProperties);
+        return new BrokerResult<EncodedMessage>(default, Join(message, header, annotations, properties, applicationProperties));
     }
 
-    private static ReadOnlySpan<byte> RewriteApplicationProperties(ReadOnlySpan<byte> section, IReadOnlyList<PropertyChange> changes)
+    private static List<Property> ChangeApplicationProperties(ReadOnlySpan<byte> section, IReadOnlyList<PropertyChange> changes)
     {
         var properties = ReadProperties(section);
         foreach (var change in changes)
@@ -89,7 +99,7 @@ public sealed class MessageRewriter : IMessageRewriter
             }
         }
 
-        return Encode(section, properties);
+        return properties;
     }
 
     private static List<Property> ReadProperties(ReadOnlySpan<byte> section)
@@ -170,13 +180,6 @@ public sealed class MessageRewriter : IMessageRewriter
         if (properties.Count == 0)
         {
             return default;
-        }
-
-        // The decoder leaves room for one action and for dead-lettering. A client that changes properties, or the actions of
-        // several topics in a chain, can still add too many. Nobody could read such a message again.
-        if (properties.Count > MessageLimits.MaxPairs)
-        {
-            throw new ArgumentException("The message would have too many application properties.", nameof(properties));
         }
 
         var output = new ArrayBufferWriter<byte>(section.Length + 256);

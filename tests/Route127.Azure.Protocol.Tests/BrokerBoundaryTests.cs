@@ -113,8 +113,7 @@ public class BrokerBoundaryTests
         await Assert.That(PeekNumbers("orders/$DeadLetterQueue")).IsEmpty();
     }
 
-    // The rewriter throws for this. The exception must not reach the read loop, where it would end the connection. A message with
-    // so many properties has a large header, so the broker has moved it to the dead-letter subqueue.
+    // A message with so many properties has a large header, so the broker has moved it to the dead-letter subqueue.
     [Test]
     [Arguments(false)]
     [Arguments(true)]

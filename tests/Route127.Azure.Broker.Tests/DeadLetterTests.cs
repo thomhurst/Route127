@@ -291,11 +291,15 @@ public class DeadLetterTests
     }
 
     [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task Exhausted_message_moves_without_a_reason_when_rewriting_fails(bool lockEnds)
+    [Arguments(true, true)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(false, false)]
+    public async Task Exhausted_message_moves_without_a_reason_when_rewriting_fails(bool lockEnds, bool throws)
     {
-        var rewriter = new CallbackRewriter { OnApply = () => throw new InvalidOperationException("Rewriting failed.") };
+        var rewriter = throws
+            ? new CallbackRewriter { OnApply = () => throw new InvalidOperationException("Rewriting failed.") }
+            : new CallbackRewriter { Error = new BrokerError(BrokerErrorCode.InvalidArgument) };
         var fixture = new EntityFixture(maxDeliveryCount: 1, rewriter);
         fixture.SendMany(2);
         var original = fixture.Peek()[0].Message;
@@ -319,15 +323,30 @@ public class DeadLetterTests
     }
 
     [Test]
+    public async Task Message_stays_locked_when_its_properties_are_refused_in_a_settlement()
+    {
+        var fixture = new EntityFixture(rewriter: new CallbackRewriter { Error = new BrokerError(BrokerErrorCode.InvalidArgument, "too many") });
+        fixture.Send();
+        var delivery = fixture.Lock().Single();
+
+        await Assert.That(fixture.Settle(delivery, new Settlement(SettlementKind.DeadLetter) { PropertiesToModify = Changes }))
+            .IsEqualTo(BrokerErrorCode.InvalidArgument);
+
+        await Assert.That(fixture.Settle(delivery, SettlementKind.Complete)).IsEqualTo(BrokerErrorCode.None);
+        await Assert.That(fixture.Peek()).IsEmpty();
+    }
+
+    // A defect must not look like a mistake of the client, whatever the type of the exception.
+    [Test]
     public async Task Message_stays_locked_when_rewriting_fails_in_a_settlement()
     {
-        var rewriter = new CallbackRewriter { OnApply = () => throw new InvalidOperationException("Rewriting failed.") };
+        var rewriter = new CallbackRewriter { OnApply = () => throw new ArgumentOutOfRangeException("index") };
         var fixture = new EntityFixture(rewriter: rewriter);
         fixture.Send();
         var delivery = fixture.Lock().Single();
 
         await Assert.That(() => fixture.Settle(delivery, new Settlement(SettlementKind.DeadLetter) { PropertiesToModify = Changes }))
-            .Throws<InvalidOperationException>();
+            .Throws<ArgumentOutOfRangeException>();
 
         await Assert.That(fixture.Settle(delivery, SettlementKind.Complete)).IsEqualTo(BrokerErrorCode.None);
         await Assert.That(fixture.Peek()).IsEmpty();
