@@ -7,12 +7,20 @@ namespace Route127.Azure.Conformance.Harness;
 /// <summary>
 /// The broker that all tests of a run share. A test gets connection strings, clients and entities only from here, so it
 /// does not know how the broker was started. Use it with
-/// <c>[ClassDataSource&lt;Route127Session&gt;(Shared = SharedType.PerTestSession)]</c>.
+/// <c>[ClassDataSource&lt;Route127Session&gt;(Shared = SharedType.PerTestSession)]</c>. Only tests that list all the queues or
+/// topics of the namespace have a broker of their own, with <see cref="Exclusive"/>.
 /// </summary>
 public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITestEndEventReceiver
 {
+    /// <summary>
+    /// The key of the broker for tests that list all queues or topics, which are also not parallel with each other. The SDK reads
+    /// a list page by page, so an entity that another test creates or deletes in between would move the rest, and one could be
+    /// missing or appear twice. That is so with Azure too.
+    /// </summary>
+    public const string Exclusive = "Exclusive";
+
     private Route127Container? _container;
-    private IEntityProvisioner? _provisioner;
+    private AdminProvisioner? _provisioner;
 
     /// <summary>For <c>ServiceBusClient</c>.</summary>
     public string ConnectionString => Container.ConnectionString;
@@ -22,19 +30,15 @@ public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITest
 
     private Route127Container Container => _container ?? throw new InvalidOperationException("The session has not started.");
 
-    /// <summary>Stops the run before the first test when a setting is wrong.</summary>
+    /// <summary>Stops the run before the first test when the image is missing.</summary>
     [Before(TestSession)]
-    public static async Task CheckSettingsAsync(CancellationToken cancellationToken)
-    {
-        ProvisionerSetting.Parse(Environment.GetEnvironmentVariable(ProvisionerSetting.Variable));
-        await Route127Image.RequireAsync(Route127Image.Name, cancellationToken);
-    }
+    public static Task CheckImageAsync(CancellationToken cancellationToken) =>
+        Route127Image.RequireAsync(Route127Image.Name, cancellationToken);
 
     public async Task InitializeAsync()
     {
-        var provisioner = new ConfigProvisioner(Topologies.All);
-        _container = await Route127Container.StartSharedAsync(new() { ConfigJson = provisioner.ConfigJson });
-        _provisioner = provisioner;
+        _container = await Route127Container.StartSharedAsync(new());
+        _provisioner = new AdminProvisioner(CreateAdministrationClient());
     }
 
     /// <summary>Creates a client that the test disposes.</summary>
@@ -58,9 +62,12 @@ public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITest
             RetryOptions = new ServiceBusRetryOptions { TryTimeout = TimeSpan.FromSeconds(15), MaxRetries = 3 },
         });
 
-    public ServiceBusAdministrationClient CreateAdministrationClient() => new(AdministrationConnectionString);
+    /// <param name="version">By default the latest version that the SDK knows, as for an application.</param>
+    public ServiceBusAdministrationClient CreateAdministrationClient(
+        ServiceBusAdministrationClientOptions.ServiceVersion version = ServiceBusAdministrationClientOptions.ServiceVersion.V2024_05) =>
+        new(AdministrationConnectionString, new ServiceBusAdministrationClientOptions(version));
 
-    /// <summary>Gives the test its own copy of a topology from <see cref="Topologies"/>.</summary>
+    /// <summary>Creates the entities of a topology for one test. Disposing the scope deletes them.</summary>
     public Task<EntityScope> CreateAsync(Topology topology, CancellationToken cancellationToken = default) =>
         (_provisioner ?? throw new InvalidOperationException("The session has not started.")).CreateAsync(topology, cancellationToken);
 

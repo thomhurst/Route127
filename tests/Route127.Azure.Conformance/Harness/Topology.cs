@@ -5,15 +5,12 @@ namespace Route127.Azure.Conformance.Harness;
 
 /// <summary>
 /// Queues and topics that belong together. All names are local to the topology: an <see cref="EntityScope"/> translates
-/// them to the names in the broker. The defaults are those of the management API, not those of <c>Config.json</c>.
+/// them to the names in the broker. The defaults are those of <see cref="ServiceBusAdministrationClient"/>.
 /// </summary>
 /// <param name="name">Filled in by the compiler with the name of the member in <see cref="Topologies"/>.</param>
 public sealed class Topology([CallerMemberName] string name = "")
 {
     public string Name { get; } = name;
-
-    /// <summary>How many tests can use the topology in one run. Each case of a data-driven test counts.</summary>
-    public int Copies { get; init; } = 32;
 
     public IReadOnlyList<QueueDefinition> Queues { get; init; } = [];
 
@@ -25,7 +22,7 @@ public abstract record EntityDefinition(string Name)
 {
     public TimeSpan DefaultMessageTimeToLive { get; init; } = TimeSpan.MaxValue;
 
-    /// <summary><see langword="null"/> means the default of the service. <c>Config.json</c> cannot express another value.</summary>
+    /// <summary><see langword="null"/> means the default of the SDK.</summary>
     public TimeSpan? AutoDeleteOnIdle { get; init; }
 
     /// <inheritdoc cref="AutoDeleteOnIdle"/>
@@ -58,8 +55,7 @@ public sealed record QueueDefinition(string Name) : EntityDefinition(Name)
     /// <inheritdoc cref="EntityDefinition.AutoDeleteOnIdle"/>
     public long? MaxSizeInMegabytes { get; init; }
 
-    /// <inheritdoc cref="EntityDefinition.AutoDeleteOnIdle"/>
-    public IReadOnlyList<AuthorizationRule>? AuthorizationRules { get; init; }
+    public IReadOnlyList<AuthorizationRule> AuthorizationRules { get; init; } = [];
 }
 
 public sealed record TopicDefinition(string Name) : EntityDefinition(Name)
@@ -73,8 +69,7 @@ public sealed record TopicDefinition(string Name) : EntityDefinition(Name)
     /// <inheritdoc cref="EntityDefinition.AutoDeleteOnIdle"/>
     public long? MaxSizeInMegabytes { get; init; }
 
-    /// <inheritdoc cref="EntityDefinition.AutoDeleteOnIdle"/>
-    public IReadOnlyList<AuthorizationRule>? AuthorizationRules { get; init; }
+    public IReadOnlyList<AuthorizationRule> AuthorizationRules { get; init; } = [];
 }
 
 /// <summary>A subscription. It keeps its name in the broker, because the name of its topic is already unique.</summary>

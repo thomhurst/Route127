@@ -24,9 +24,8 @@ dotnet run --project tests/Route127.Azure.Conformance -c Release -- --treenode-f
 | Variable | Meaning | Default |
 |---|---|---|
 | `ROUTE127_TEST_IMAGE` | Image to start. Docker must already have it | `route127-azure:local` |
-| `ROUTE127_TEST_PROVISIONER` | How tests get their entities. Only `Config` works until [#36](https://github.com/thomhurst/Route127/issues/36) adds `Admin` | `Config` |
 
-A missing image or a wrong value fails every test at once, with a message that says what to do. Nothing here uses Azure, credentials or Microsoft's emulator.
+A missing image fails every test at once, with a message that says what to do. Nothing here uses Azure, credentials or Microsoft's emulator.
 
 Testcontainers removes the containers after the run. If the run is killed, its resource reaper, a container named `testcontainers-ryuk-…`, removes them a few seconds later.
 
@@ -47,9 +46,10 @@ public sealed class QueueTests(Route127Session broker)
 }
 ```
 
-- Get connection strings, clients and entities only from `Route127Session` and `EntityScope`. Tests of the management API also create their own entities, and have `[NotInParallel("Administration")]`. The same tests will also run without a container ([#39](https://github.com/thomhurst/Route127/issues/39)).
+- Get connection strings, clients and entities only from `Route127Session` and `EntityScope`. Tests of the management API can also create entities themselves. The same tests will also run without a container ([#39](https://github.com/thomhurst/Route127/issues/39)).
 - `scope["queue"]` translates the local name of a queue or topic to its name in the broker. Subscriptions and rules keep their local names.
-- A test that needs a container of its own, for example for a restart, a memory limit or environment variables, uses `Route127Container.StartAsync` and has `[Category("Container")]`. No other test uses `Route127Container`.
+- A test that lists all the queues or topics must not run while others create and delete them. Its class has `[NotInParallel(Route127Session.Exclusive)]` and `[ClassDataSource<Route127Session>(Shared = SharedType.Keyed, Key = Route127Session.Exclusive)]`, which gives those classes a second broker. A list of the subscriptions of your own topic, or of their rules, does not need this.
+- A test that needs a container of its own, for example for `Config.json`, a restart, a memory limit or environment variables, uses `Route127Container.StartAsync` and has `[Category("Container")]`. No other test uses `Route127Container`.
 - Tests run in parallel and share one broker. Do not change an entity outside your scope, and do not assert on all the entities of the namespace without filtering by the names in your scope.
 - Wait with `Eventually.AssertAsync`, never with a fixed delay. Do not assert an exact expiry time: that belongs in a unit test with a fake clock.
 - Tests use TCP. `TransportTests` repeats the most used operations over WebSockets, with `CreateClientFor(route)`. Add an operation there only when the transport can make a difference.
@@ -60,7 +60,7 @@ When a test fails, its output includes the container log from the time of the te
 
 ## Add a topology
 
-A topology is a group of entities that a test asks for, such as a queue, or a topic with two filtered subscriptions. If none in [`Topologies.cs`](Route127.Azure.Conformance/Topologies.cs) fits, add a public static property there:
+A topology is a group of entities that a test asks for, such as a queue, or a topic with two filtered subscriptions. `CreateAsync` creates it through the management API, and disposing the scope deletes it. If none in [`Topologies.cs`](Route127.Azure.Conformance/Topologies.cs) fits, add a public static property there, or a private one in the test class if no other class needs it:
 
 ```csharp
 /// <summary>A queue that forwards to another queue.</summary>
@@ -71,9 +71,8 @@ public static Topology ForwardingQueue { get; } = new()
 ```
 
 - Entities refer to each other by local name.
-- The server reads `Config.json` only when it starts, so the shared container starts with a pool of copies of each topology, 32 by default. Each call to `CreateAsync` uses one, including each case of a data-driven test, and none is used twice. If a run needs more, set `Copies`.
-- Options that you leave out have the defaults of the management API. Those of `Config.json` differ: for example, `MaxDeliveryCount` is 10 here and 3 there.
-- `Config.json` cannot express some options, such as `AutoDeleteOnIdle` and `Status`. Using one throws an exception, and the test has to wait for [#36](https://github.com/thomhurst/Route127/issues/36).
+- Queues are created after the queues and topics that they forward to, so they cannot forward to each other in a circle.
+- Options that you leave out have the defaults of `ServiceBusAdministrationClient`.
 
 ## Definition of done for a feature
 

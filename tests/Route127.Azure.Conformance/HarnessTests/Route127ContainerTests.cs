@@ -39,7 +39,7 @@ public sealed class Route127ContainerTests
     [Test]
     public async Task The_user_of_the_server_can_read_the_mounted_file(CancellationToken ct)
     {
-        var json = new ConfigProvisioner([Topologies.Queue]).ConfigJson;
+        const string json = """{"UserConfig":{"Namespaces":[{"Name":"sbemulatorns","Queues":[{"Name":"queue"}]}]}}""";
         await using var server = await Route127Container.StartAsync(new() { ConfigJson = json }, ct);
 
         // Reads the mount of the server itself, as the user that the image sets.
