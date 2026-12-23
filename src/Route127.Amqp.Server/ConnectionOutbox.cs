@@ -31,13 +31,13 @@ internal sealed class ConnectionOutbox
     public const int HighWaterDeliveries = 1000;
 
     /// <summary>
-    /// What a queued settled delivery costs besides the content of its two arrays: its item, in an array that can be half empty,
+    /// What a counted delivery costs besides the content of its two arrays: its item, in an array that can be half empty,
     /// and the headers of the arrays. Rounded up.
     /// </summary>
-    public const int SettledDeliveryCost = 200;
+    public const int CountedDeliveryCost = 200;
 
-    /// <summary>The bytes of settled deliveries that are counted together.</summary>
-    public const int SettledBlockSize = 8 * 1024;
+    /// <summary>The bytes of deliveries that are counted together.</summary>
+    public const int CountedBlockSize = 8 * 1024;
 
     /// <summary>From this number of bytes of control frames on, the connection must stop reading.</summary>
     public const int ControlLimit = 256 * 1024;
@@ -65,9 +65,9 @@ internal sealed class ConnectionOutbox
     private readonly TimeProvider _clock;
     private readonly Action _wakeReadLoop;
 
-    // Nothing else counts a settled delivery: the broker has let go of its message. An unsettled one is still in the broker, and
-    // UnsettledTotal counts the rest.
-    private readonly BlockCharge _queuedSettled;
+    // Nothing else counts a settled delivery, because the broker has let go of its message, or a response, which nobody keeps.
+    // The message of any other unsettled delivery is still in the broker, and UnsettledTotal counts the rest.
+    private readonly BlockCharge _counted;
     private readonly ILogger _logger;
     private readonly string _connectionId;
     private readonly FrameBuffer _control = new();
@@ -97,7 +97,7 @@ internal sealed class ConnectionOutbox
 
     /// <summary>Creates the outbox of one connection.</summary>
     /// <param name="clock">The connection clock.</param>
-    /// <param name="budget">Counts the settled deliveries that wait.</param>
+    /// <param name="budget">Counts the deliveries that wait and that nobody else counts.</param>
     /// <param name="wakeReadLoop">
     /// Called without a lock, on any thread, when <see cref="IsControlFull"/>, <see cref="IsWriterEnded"/> or the result of
     /// <see cref="NotifyWritable"/> may have changed.
@@ -110,7 +110,7 @@ internal sealed class ConnectionOutbox
         _connectionId = connectionId;
         _clock = clock;
         _wakeReadLoop = wakeReadLoop;
-        _queuedSettled = new BlockCharge(budget, SettledBlockSize);
+        _counted = new BlockCharge(budget, CountedBlockSize);
         _lastSent = clock.GetTimestamp();
     }
 
@@ -309,9 +309,10 @@ internal sealed class ConnectionOutbox
             {
                 queue.Session.QueuedUnsettled++;
             }
-            else
+
+            if (item.IsCounted)
             {
-                _queuedSettled.Change(GetSettledCost(item));
+                _counted.Change(GetCost(item));
             }
 
             _queuedDeliveries++;
@@ -659,18 +660,19 @@ internal sealed class ConnectionOutbox
             Payload = transfer.Payload,
             MessageFormat = transfer.MessageFormat,
             Settled = transfer.Settled,
+            IsCounted = transfer.Settled || transfer.CountsWhileQueued,
             MessageCount = transfer.MessageCount,
         };
     }
 
     /// <summary>
-    /// Returns what a settled delivery keeps in memory. That can be more than its length: the payload is a slice that keeps its
+    /// Returns what a delivery keeps in memory. That can be more than its length: the payload is a slice that keeps its
     /// whole array, with the sections that the prefix replaces, and the array from the pool can be larger than its content.
     /// </summary>
-    private static long GetSettledCost(in TransferQueue.Item item)
+    private static long GetCost(in TransferQueue.Item item)
     {
         var payload = MemoryMarshal.TryGetArray(item.Payload, out var segment) ? segment.Array!.Length : item.Payload.Length;
-        return (long)payload + (item.Head?.Length ?? 0) + SettledDeliveryCost;
+        return (long)payload + (item.Head?.Length ?? 0) + CountedDeliveryCost;
     }
 
     private static void WriteTransfer(PipeWriter output, in Pick pick)
@@ -871,9 +873,9 @@ internal sealed class ConnectionOutbox
                 queue.Offset = 0;
                 session.QueuedDeliveries--;
                 _queuedDeliveries--;
-                if (item.Settled)
+                if (item.IsCounted)
                 {
-                    _queuedSettled.Change(-GetSettledCost(item));
+                    _counted.Change(-GetCost(item));
                 }
             }
             else
@@ -1025,17 +1027,15 @@ internal sealed class ConnectionOutbox
                 _queuedBytes -= item.Length;
                 _queuedDeliveries--;
                 queue.Session.QueuedDeliveries--;
-                if (item.Settled)
-                {
-                    // DropAll has given back everything before the connection was sealed.
-                    if (!_isSealed)
-                    {
-                        _queuedSettled.Change(-GetSettledCost(item));
-                    }
-                }
-                else if (!isStarted)
+                if (!item.Settled && !isStarted)
                 {
                     queue.Session.QueuedUnsettled--;
+                }
+
+                // DropAll has given back everything before the connection was sealed.
+                if (item.IsCounted && !_isSealed)
+                {
+                    _counted.Change(-GetCost(item));
                 }
             }
 
@@ -1079,7 +1079,7 @@ internal sealed class ConnectionOutbox
         _refused.Clear();
         _queuedBytes = 0;
         _queuedDeliveries = 0;
-        _queuedSettled.Clear();
+        _counted.Clear();
         _isHeartbeatDue = false;
     }
 

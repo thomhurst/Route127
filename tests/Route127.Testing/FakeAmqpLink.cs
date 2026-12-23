@@ -7,6 +7,9 @@ public sealed record RecordedTransfer(byte[] DeliveryTag, uint MessageFormat, bo
 {
     /// <inheritdoc cref="LinkTransfer.MessageCount"/>
     public int MessageCount { get; init; } = 1;
+
+    /// <inheritdoc cref="LinkTransfer.CountsWhileQueued"/>
+    public bool CountsWhileQueued { get; init; }
 }
 
 /// <summary>A <see cref="DeliveryOutcome"/> with copies of its spans.</summary>
@@ -95,6 +98,7 @@ public sealed class FakeAmqpLink : IAmqpLink
                 transfer.DeliveryTag.ToArray(), transfer.MessageFormat, transfer.Settled, transfer.Prefix.ToArray(), transfer.Payload)
             {
                 MessageCount = transfer.MessageCount,
+                CountsWhileQueued = transfer.CountsWhileQueued,
             });
             return true;
         }

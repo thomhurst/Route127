@@ -92,6 +92,12 @@ public readonly ref struct LinkTransfer
     /// <summary>Whether the delivery is sent settled, so that the client gives no outcome.</summary>
     public bool Settled { get; init; }
 
+    /// <summary>
+    /// Whether the engine counts the delivery in the memory budget until it is written, because nobody else does. Set it for
+    /// an unsettled delivery whose payload the sender does not keep. A settled one always counts.
+    /// </summary>
+    public bool CountsWhileQueued { get; init; }
+
     /// <summary>The sections that were rebuilt for this delivery, such as header and annotations. Copied by the engine.</summary>
     public ReadOnlySpan<byte> Prefix { get; init; }
 

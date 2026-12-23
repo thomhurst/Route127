@@ -94,6 +94,7 @@ internal sealed class OutgoingLink(LinkRegistry registry, uint handle, AttachReq
                     DeliveryTag = transfer.DeliveryTag,
                     MessageFormat = transfer.MessageFormat,
                     Settled = true,
+                    CountsWhileQueued = transfer.CountsWhileQueued,
                     Prefix = transfer.Prefix,
                     Payload = transfer.Payload,
                     MessageCount = transfer.MessageCount,

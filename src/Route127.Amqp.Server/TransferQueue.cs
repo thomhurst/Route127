@@ -90,6 +90,9 @@ internal abstract class TransferQueue(SessionWindow session, uint handle)
 
         public bool Settled { get; init; }
 
+        /// <summary>Whether the outbox counts the delivery in the memory budget.</summary>
+        public bool IsCounted { get; init; }
+
         /// <inheritdoc cref="LinkTransfer.MessageCount"/>
         public int MessageCount { get; init; }
 
