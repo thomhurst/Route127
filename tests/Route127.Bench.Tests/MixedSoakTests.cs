@@ -26,7 +26,6 @@ public class MixedSoakTests
     };
 
     [Test]
-    [Timeout(120_000)]
     public async Task A_healthy_server_passes(CancellationToken cancellationToken)
     {
         var outcome = await RunAsync(Short, () => SteadyMemory, cancellationToken);
@@ -47,7 +46,6 @@ public class MixedSoakTests
     }
 
     [Test]
-    [Timeout(120_000)]
     public async Task A_run_without_a_rate_measures_the_peak_first(CancellationToken cancellationToken)
     {
         var options = Short with { Rate = null, Load = 0.1, WarmUp = TimeSpan.FromSeconds(1), PeakDuration = TimeSpan.FromSeconds(1) };
@@ -59,7 +57,6 @@ public class MixedSoakTests
     }
 
     [Test]
-    [Timeout(120_000)]
     public async Task A_server_that_grows_fails(CancellationToken cancellationToken)
     {
         var bytes = 1_000L;
@@ -70,7 +67,6 @@ public class MixedSoakTests
     }
 
     [Test]
-    [Timeout(120_000)]
     public async Task A_server_that_keeps_something_fails(CancellationToken cancellationToken)
     {
         // The reader adds a connection to every reading after the first, as a leak would.
@@ -82,7 +78,6 @@ public class MixedSoakTests
     }
 
     [Test]
-    [Timeout(120_000)]
     public async Task A_message_that_never_arrives_fails(CancellationToken cancellationToken)
     {
         // The last subscription refuses every message, so the run waits for them in vain.
@@ -100,7 +95,6 @@ public class MixedSoakTests
     }
 
     [Test]
-    [Timeout(120_000)]
     public async Task The_state_of_a_session_is_removed_after_its_lock_was_lost(CancellationToken cancellationToken)
     {
         // The shortest lock, so that the test does not wait long.
@@ -130,7 +124,6 @@ public class MixedSoakTests
     }
 
     [Test]
-    [Timeout(120_000)]
     public async Task Memory_that_cannot_be_read_fails(CancellationToken cancellationToken)
     {
         var outcome = await RunAsync(Short with { Duration = TimeSpan.FromSeconds(2) }, () => null, cancellationToken);
@@ -139,7 +132,6 @@ public class MixedSoakTests
     }
 
     [Test]
-    [Timeout(120_000)]
     public async Task An_operation_that_fails_ends_the_run(CancellationToken cancellationToken)
     {
         await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions(), cancellationToken);

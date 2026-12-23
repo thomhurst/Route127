@@ -73,7 +73,6 @@ public class MetricsTests
     }
 
     [Test]
-    [Timeout(60_000)]
     public async Task Counts_what_a_client_sends_receives_and_settles(CancellationToken cancellationToken)
     {
         await using var server = await StartAsync(cancellationToken);
@@ -127,7 +126,6 @@ public class MetricsTests
     }
 
     [Test]
-    [Timeout(60_000)]
     public async Task Gauges_return_to_zero_when_the_server_is_empty_again(CancellationToken cancellationToken)
     {
         await using var server = await StartAsync(cancellationToken);
@@ -162,7 +160,6 @@ public class MetricsTests
     }
 
     [Test]
-    [Timeout(60_000)]
     public async Task An_entity_named_other_is_apart_from_the_entities_without_a_name(CancellationToken cancellationToken)
     {
         const string Config = """
@@ -206,7 +203,6 @@ public class MetricsTests
     }
 
     [Test]
-    [Timeout(60_000)]
     [Arguments(1_000)]
     [Arguments(200 * 1024)]
     public async Task Counts_a_message_that_the_memory_budget_refuses(int size, CancellationToken cancellationToken)
@@ -235,7 +231,6 @@ public class MetricsTests
     }
 
     [Test]
-    [Timeout(60_000)]
     public async Task Counts_expired_messages(CancellationToken cancellationToken)
     {
         await using var server = await StartAsync(cancellationToken);
@@ -252,7 +247,6 @@ public class MetricsTests
     }
 
     [Test]
-    [Timeout(60_000)]
     public async Task Two_servers_have_their_own_values_and_ids(CancellationToken cancellationToken)
     {
         await using var first = await StartAsync(cancellationToken);

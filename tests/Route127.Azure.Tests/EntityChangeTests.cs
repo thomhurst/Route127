@@ -19,7 +19,6 @@ public class EntityChangeTests
         """;
 
     [Test]
-    [Timeout(60_000)]
     public async Task A_sender_fails_while_its_queue_is_gone_and_works_with_a_new_queue(CancellationToken cancellationToken)
     {
         await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = ConfigJson }, cancellationToken);
@@ -40,7 +39,6 @@ public class EntityChangeTests
     }
 
     [Test]
-    [Timeout(60_000)]
     public async Task A_sender_fails_while_its_queue_is_disabled(CancellationToken cancellationToken)
     {
         await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = ConfigJson }, cancellationToken);

@@ -15,6 +15,8 @@ public class RuleDescriptionReaderTests
     private static readonly string[] CorrelationKeys =
         ["correlation-id", "message-id", "to", "reply-to", "label", "session-id", "reply-to-session-id", "content-type"];
 
+    private static readonly byte[] Name = Wire.Bytes(Text("rule"));
+
     // What the .NET SDK sends, with every kind of value.
     private static readonly byte[] Valid = Wire.Bytes(Map(
         ("correlation-filter", Map(
@@ -90,7 +92,7 @@ public class RuleDescriptionReaderTests
     public async Task Accepts_symbols_as_keys()
     {
         var filter = SymbolMap(("label", Text("red")), ("properties", SymbolMap(("k", Text("v")))));
-        var result = RuleDescriptionReader.Read(Wire.Bytes(Text("rule")), Wire.Bytes(SymbolMap(("correlation-filter", filter))));
+        var result = RuleDescriptionReader.Read(Name, Wire.Bytes(SymbolMap(("correlation-filter", filter))));
 
         var read = (CorrelationFilter)result.Value!.Filter;
         await Assert.That(read.Label).IsEqualTo("red");
@@ -319,7 +321,7 @@ public class RuleDescriptionReaderTests
     /// <summary>Reads a description and, when that succeeds, writes the rule, as a client that lists the rules would cause.</summary>
     private static bool Use(ReadOnlySpan<byte> description)
     {
-        var result = RuleDescriptionReader.Read(Wire.Bytes(Text("rule")), description);
+        var result = RuleDescriptionReader.Read(Name, description);
         if (!result.IsSuccess)
         {
             return false;
@@ -332,7 +334,7 @@ public class RuleDescriptionReaderTests
 
     private static RuleDescription Read(params (string Key, string Value)[] description)
     {
-        var result = RuleDescriptionReader.Read(Wire.Bytes(Text("rule")), Wire.Bytes(Map(description)));
+        var result = RuleDescriptionReader.Read(Name, Wire.Bytes(Map(description)));
         return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.Detail);
     }
 

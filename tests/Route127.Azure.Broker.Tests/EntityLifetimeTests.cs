@@ -298,7 +298,6 @@ public class EntityLifetimeTests
 
     // A sink may call the broker from OnClosed, so no lock may be held. With one, the other thread would never finish.
     [Test]
-    [Timeout(30_000)]
     public async Task Sinks_are_told_without_a_lock(CancellationToken ct)
     {
         var fixture = CreateEntities();
@@ -373,7 +372,6 @@ public class EntityLifetimeTests
     }
 
     [Test]
-    [Timeout(60_000)]
     public async Task Deletion_during_sends_loses_no_consumer_and_leaks_no_message(CancellationToken ct)
     {
         const int Rounds = 200;

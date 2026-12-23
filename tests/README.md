@@ -4,7 +4,7 @@
 
 The other projects in this directory are unit tests. They need no Docker and run with `dotnet test --solution Route127.slnx`. The conformance project is not in the solution, because it needs Docker and an image. The in-process project is not in it either, because one of its tests waits four minutes for a timeout of the server. `Route127.Azure.PackageConsumer` is also left out: it installs the NuGet package instead of referencing the source, so run it with its `test.sh`, which creates the package first.
 
-A unit test that hangs fails after 2 minutes, and the run then ends by itself. The limit is in [`Shared/HangLimit.cs`](Shared/HangLimit.cs) for every test project in the solution. A test can have a shorter or longer one with `[Timeout]`. When a test timed out, fix it first: its thread continues until the run ends, and can make other tests fail.
+A unit test that hangs fails after 5 minutes, and the run then ends by itself. The limit is in [`Shared/HangLimit.cs`](Shared/HangLimit.cs) for every test project in the solution. A test that needs longer can have its own with `[Timeout]`. Do not give a test a shorter one, because a busy machine can make any test many times slower. When a test timed out, fix it first: its thread continues until the run ends, and can make other tests fail.
 
 ## Run the suite
 

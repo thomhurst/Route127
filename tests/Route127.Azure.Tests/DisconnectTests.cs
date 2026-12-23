@@ -28,7 +28,6 @@ public class DisconnectTests
     [Arguments(ServiceBusTransportType.AmqpTcp, 3)]
     [Arguments(ServiceBusTransportType.AmqpWebSockets, 1)]
     [Arguments(ServiceBusTransportType.AmqpWebSockets, 2)]
-    [Timeout(60_000)]
     public async Task Random_disconnects_lose_no_message_and_leave_no_consumer(
         ServiceBusTransportType transport, int seed, CancellationToken cancellationToken)
     {

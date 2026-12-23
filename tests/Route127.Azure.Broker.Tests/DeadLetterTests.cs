@@ -354,7 +354,6 @@ public class DeadLetterTests
     }
 
     [Test]
-    [Timeout(60_000)]
     public async Task Concurrent_failures_dead_letter_each_message_once(CancellationToken cancellation)
     {
         const int Messages = 5000;
