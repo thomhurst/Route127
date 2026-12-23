@@ -30,6 +30,7 @@ internal static class TlsListener
                 ServerCertificateContext = context,
                 EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
                 // WebSockets and the management API need nothing newer. AMQP clients name no protocol, which is also accepted.
+                // Kestrel adds its own list when this is null, so leaving it out would not accept more clients.
                 ApplicationProtocols = [SslApplicationProtocol.Http11],
             }),
         });

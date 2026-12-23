@@ -114,6 +114,32 @@ public class TlsListenerTests
         await ExchangeAmqpHeadersAsync(client);
     }
 
+    /// <summary>RFC 7301, section 3.2, requires this: https://www.rfc-editor.org/rfc/rfc7301#section-3.2</summary>
+    [Test]
+    [Arguments("h2")]
+    [Arguments("amqp")]
+    public async Task A_client_that_offers_only_other_protocols_is_refused(string offered)
+    {
+        await using var server = await StartAsync();
+
+        Exception? refusal = null;
+        try
+        {
+            await using var client = await ConnectAsync(server.TlsPort!.Value, new SslClientAuthenticationOptions
+            {
+                ApplicationProtocols = [new SslApplicationProtocol(offered)],
+            });
+            // With TLS 1.3 the client can finish its handshake before it learns that the server refused it.
+            await ExchangeAmqpHeadersAsync(client);
+        }
+        catch (Exception exception) when (exception is AuthenticationException or IOException)
+        {
+            refusal = exception;
+        }
+
+        await Assert.That(refusal).IsNotNull();
+    }
+
     [Test]
     public async Task The_name_that_the_client_asks_for_does_not_matter()
     {
@@ -289,25 +315,31 @@ public class TlsListenerTests
         var received = 0L;
         var cancelled = 0;
 
-        while (received < length)
+        try
         {
-            var read = await input.ReadAsync();
-            cancelled += read.IsCanceled ? 1 : 0;
-            foreach (var segment in read.Buffer)
+            while (received < length)
             {
-                hash.AppendData(segment.Span);
-            }
+                var read = await input.ReadAsync();
+                cancelled += read.IsCanceled ? 1 : 0;
+                foreach (var segment in read.Buffer)
+                {
+                    hash.AppendData(segment.Span);
+                }
 
-            received += read.Buffer.Length;
-            input.AdvanceTo(read.Buffer.End);
-            if (read.IsCompleted)
-            {
-                break;
+                received += read.Buffer.Length;
+                input.AdvanceTo(read.Buffer.End);
+                if (read.IsCompleted)
+                {
+                    break;
+                }
             }
         }
+        finally
+        {
+            await stop.CancelAsync();
+            await cancelling;
+        }
 
-        await stop.CancelAsync();
-        await cancelling;
         return (hash.GetHashAndReset(), cancelled);
     }
 

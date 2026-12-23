@@ -59,7 +59,7 @@ docker run --rm --name route127 -p 5672:5672 -p 5300:5300 -p 5671:5671 -e ROUTE1
 curl -o route127.pem http://localhost:5300/.route127/certificate.pem
 ```
 
-Each start creates a new certificate, so get it again after a restart. It is valid for `localhost`, `127.0.0.1`, `::1`, `host.docker.internal`, `servicebus-emulator` and the host name of the container.
+Each start creates a new certificate, so get it again after a restart. The download is not encrypted, so do it only over a network that you trust. To check the file, compare its SHA-256 fingerprint with the one in the log of the container. It is valid for `localhost`, `127.0.0.1`, `::1`, `host.docker.internal`, `servicebus-emulator` and the host name of the container.
 
 | Variable | Default | Meaning |
 |---|---|---|
