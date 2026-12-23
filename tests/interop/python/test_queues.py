@@ -212,6 +212,9 @@ def test_schedule_and_cancel():
             client.get_queue_receiver(entity_name(9)) as receiver,
         ):
             due = datetime.now(timezone.utc) + timedelta(seconds=5)
+            # The client sends whole milliseconds and drops the rest, so the message can arrive within that millisecond.
+            # https://github.com/Azure/azure-sdk-for-python/blob/e8924c9a16d17c7e2691e0d4546b6815a212ad4a/sdk/servicebus/azure-servicebus/azure/servicebus/_pyamqp/_encode.py#L357-L358
+            due = due.replace(microsecond=due.microsecond // 1000 * 1000)
             [single] = sender.schedule_messages(ServiceBusMessage("single"), due)
             several = sender.schedule_messages([ServiceBusMessage(name) for name in ("a", "cancelled", "b")], due)
             assert len({single, *several}) == 4
