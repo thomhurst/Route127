@@ -190,6 +190,7 @@ public class SessionLinkTests
 
     [Test]
     [Arguments("54 ff")]
+    [Arguments("81 80 00 00 00 00 00 00 00")]
     [Arguments("a1 01 35")]
     public async Task Invalid_time_is_refused(string timeout)
     {

@@ -101,8 +101,8 @@ internal sealed class SessionReceiverResolver(SessionLinks links, TimeProvider c
 
             var milliseconds = reader.ReadInt64();
 
-            // The SDKs send a uint. A larger value would only overflow the time.
-            wait = TimeSpan.FromMilliseconds(Math.Min(milliseconds, uint.MaxValue));
+            // The SDKs send a uint. A value outside its range could overflow the time.
+            wait = TimeSpan.FromMilliseconds(Math.Clamp(milliseconds, 0, uint.MaxValue));
             return milliseconds >= 0;
         }
         catch (AmqpDecodeException)

@@ -46,6 +46,7 @@ internal sealed class SessionLinks : ISessionLinkFinder
         var key = new Key(connection, entity.Path, Encoding.UTF8.GetString(linkName));
         lock (_lock)
         {
+            // Also a lock that has ended, so that the request is answered with session-lock-lost.
             return _links.TryGetValue(key, out var links) ? links[^1].Lock : null;
         }
     }
