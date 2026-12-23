@@ -14,7 +14,10 @@ using Route127.Azure.Broker;
 
 namespace Route127.Azure;
 
-/// <summary>One running emulator: an AMQP listener and an HTTP listener. Several can run in one process.</summary>
+/// <summary>
+/// One running emulator: a listener for AMQP and HTTP, and one for HTTP only. Both accept AMQP over WebSockets. Several can run
+/// in one process.
+/// </summary>
 internal sealed partial class EmulatorServer : IAsyncDisposable
 {
     private readonly WebApplication _app;
@@ -37,10 +40,10 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         HttpPort = httpPort;
     }
 
-    /// <summary>The AMQP port in use, also when the operating system chose it.</summary>
+    /// <summary>The port in use for AMQP and HTTP, also when the operating system chose it.</summary>
     public int AmqpPort { get; }
 
-    /// <summary>The HTTP port in use, also when the operating system chose it.</summary>
+    /// <summary>The port in use for HTTP only, also when the operating system chose it.</summary>
     public int HttpPort { get; }
 
     public ReadinessState Readiness { get; }
@@ -81,6 +84,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         // First, so that no client can connect before all entities exist.
         var configured = await ConfigLoader.LoadAsync(options, loggerFactory, cancellationToken).ConfigureAwait(false);
         var amqp = new AmqpConnectionHandler(configured.Broker, configured.Clocks.Connection, loggerFactory);
+        var webSockets = new WebSocketEndpoint(amqp, configured.Clocks.Connection, loggerFactory.CreateLogger<WebSocketEndpoint>());
         var readiness = new ReadinessState();
         var http = new HttpEndpoints(
             readiness,
@@ -98,11 +102,14 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
             kestrel.AddServerHeader = false;
             // Kestrel applies this to each listener separately. Its default is no limit.
             kestrel.Limits.MaxConcurrentConnections = options.MaxConnectionsPerListener;
+            // Kestrel stops counting a connection there when it becomes a WebSocket. This limit is for both listeners together.
+            kestrel.Limits.MaxConcurrentUpgradedConnections = options.MaxWebSocketConnections;
 
             Listen(kestrel, options.ListenAddress, options.AmqpPort, listener =>
             {
                 amqpListener = listener;
-                listener.Run(amqp.RunAsync);
+                listener.Protocols = HttpProtocols.Http1;
+                listener.UseRoute127ProtocolDetection(amqp.RunAsync, configured.Clocks.Connection);
             });
 
             Listen(kestrel, options.ListenAddress, options.HttpPort, listener =>
@@ -122,6 +129,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
 
         try
         {
+            webSockets.Use(app);
             app.Run(http.HandleAsync);
 
             await app.StartAsync(cancellationToken).ConfigureAwait(false);

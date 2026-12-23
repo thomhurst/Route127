@@ -71,9 +71,15 @@ One lock per entity was chosen over a mailbox or channel per entity because it w
 - **Waiting attaches.** A connection does not finish before the resolver has answered every attach, because an endpoint that arrives late must still be released. A resolver that ignores its cancellation token keeps the connection from finishing. An attach counts until the resolver has answered, also when its link has ended before that. A connection has at most 10,000 of them, and the next attach ends its session.
 - **Unsettled deliveries.** They are in a dictionary, not in a ring buffer over their ids. A client can leave a message unsettled for ever, for example when its lock has expired, and a ring buffer would then grow with every later delivery. One AMQP session has at most 65,536 of them in each direction. At the limit, a link of a client that sends is detached, and unsettled deliveries to a client are refused, as with a full outbox, until it settles one.
 
+## Listeners
+
+Kestrel runs two listeners. Both share one HTTP pipeline, so `/health` and AMQP over WebSockets work on each. `ProtocolDetection` is connection middleware on the AMQP port. It looks at the first bytes of a connection, without consuming them, and passes it to the AMQP engine or to the HTTP pipeline.
+
+Kestrel stops counting a connection for the limit of its listener when it becomes a WebSocket. A second limit covers the WebSockets of both listeners together.
+
 ## WebSockets
 
-`WebSocketPipe` in `Route127.Azure` gives the engine an open WebSocket as an `IDuplexPipe`, so the engine has no code for WebSockets.
+`WebSocketEndpoint` in `Route127.Azure` accepts the WebSockets, and runs each one as an AMQP connection. It turns off Kestrel's minimum rate for responses, which would abort a client that stops reading for a while. `WebSocketPipe` in `Route127.Azure` gives the engine an open WebSocket as an `IDuplexPipe`, so the engine has no code for WebSockets.
 
 - **Receiving.** A pump fills a pipe, because cancelling a receive aborts the WebSocket and the engine cancels reads to wake its read loop. The pump stops while 64 KB wait that the engine has not looked at.
 - **Sending.** Each flush is one binary message in one WebSocket frame, because the Java client ignores continuation frames. A flush of more than one 4 KB segment is copied together first.
@@ -81,7 +87,7 @@ One lock per entity was chosen over a mailbox or channel per entity because it w
 
 ## HTTP
 
-`HttpEndpoints` in `Route127.Azure` chooses who answers a request on the HTTP port: a preflight request of a browser, `/health`, the paths under `/.route127`, or else the management API. It does not use the routing of ASP.NET Core, because the name of an entity can contain `/` and must be read from the raw target.
+`HttpEndpoints` in `Route127.Azure` chooses who answers a request that is not for a WebSocket: a preflight request of a browser, `/health`, the paths under `/.route127`, or else the management API. It does not use the routing of ASP.NET Core, because the name of an entity can contain `/` and must be read from the raw target.
 
 `ManagementEndpoint` reads the body, up to 1 MB, and passes it to `AdminHandler` in `Route127.Azure.Admin`, which knows nothing about the HTTP server. To add a resource to the management API, implement `IAdminResource` there and add it to the list in `AdminHandler`.
 

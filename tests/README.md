@@ -52,6 +52,7 @@ public sealed class QueueTests(Route127Session broker)
 - A test that needs a container of its own, for example for a restart, a memory limit or environment variables, uses `Route127Container.StartAsync` and has `[Category("Container")]`. No other test uses `Route127Container`.
 - Tests run in parallel and share one broker. Do not change an entity outside your scope, and do not assert on all the entities of the namespace without filtering by the names in your scope.
 - Wait with `Eventually.AssertAsync`, never with a fixed delay. Do not assert an exact expiry time: that belongs in a unit test with a fake clock.
+- Tests use TCP. `TransportTests` repeats the most used operations over WebSockets, with `CreateClientFor(route)`. Add an operation there only when the transport can make a difference.
 - By default, a client has a 15 second try timeout and 3 retries. Pass other options to `CreateClient` when the test expects a timeout or a retriable error.
 - Do not add retries to a test. A test that fails once shows a defect in the server or in the test.
 

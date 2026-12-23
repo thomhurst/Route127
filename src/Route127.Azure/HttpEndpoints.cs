@@ -2,7 +2,7 @@ using Microsoft.AspNetCore.Http;
 
 namespace Route127.Azure;
 
-/// <summary>Chooses who answers a request on the HTTP port.</summary>
+/// <summary>Chooses who answers a request that is not for a WebSocket.</summary>
 /// <remarks>
 /// Not with the routing of ASP.NET Core, because the name of an entity can contain <c>/</c> and must be read from the raw target.
 /// </remarks>

@@ -22,11 +22,14 @@ public class DisconnectTests
         """;
 
     [Test]
-    [Arguments(1)]
-    [Arguments(2)]
-    [Arguments(3)]
+    [Arguments(ServiceBusTransportType.AmqpTcp, 1)]
+    [Arguments(ServiceBusTransportType.AmqpTcp, 2)]
+    [Arguments(ServiceBusTransportType.AmqpTcp, 3)]
+    [Arguments(ServiceBusTransportType.AmqpWebSockets, 1)]
+    [Arguments(ServiceBusTransportType.AmqpWebSockets, 2)]
     [Timeout(60_000)]
-    public async Task Random_disconnects_lose_no_message_and_leave_no_consumer(int seed, CancellationToken cancellationToken)
+    public async Task Random_disconnects_lose_no_message_and_leave_no_consumer(
+        ServiceBusTransportType transport, int seed, CancellationToken cancellationToken)
     {
         await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = ConfigJson }, cancellationToken);
         await using var proxy = new FaultyProxy(server.AmqpPort, seed, minBytes: 1_000, maxBytes: 20_000);
@@ -35,9 +38,9 @@ public class DisconnectTests
 
         // Each task has its own client, so that they lose their connections at different moments.
         var sends = Enumerable.Range(0, 2).Select(part =>
-            SendAsync(proxy.Port, expected.Where((_, index) => index % 2 == part), cancellationToken));
+            SendAsync(proxy.Port, transport, expected.Where((_, index) => index % 2 == part), cancellationToken));
         using var done = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var receives = Enumerable.Range(0, 3).Select(_ => ReceiveAsync(proxy.Port, received, done.Token)).ToArray();
+        var receives = Enumerable.Range(0, 3).Select(_ => ReceiveAsync(proxy.Port, transport, received, done.Token)).ToArray();
 
         await Task.WhenAll(sends);
         proxy.Heal();
@@ -62,9 +65,10 @@ public class DisconnectTests
         }
     }
 
-    private static async Task SendAsync(int port, IEnumerable<string> bodies, CancellationToken cancellationToken)
+    private static async Task SendAsync(
+        int port, ServiceBusTransportType transport, IEnumerable<string> bodies, CancellationToken cancellationToken)
     {
-        await using var client = CreateClient(port);
+        await using var client = CreateClient(port, transport);
         var sender = client.CreateSender("queue");
         foreach (var body in bodies)
         {
@@ -77,9 +81,10 @@ public class DisconnectTests
         }
     }
 
-    private static async Task ReceiveAsync(int port, ConcurrentDictionary<string, bool> received, CancellationToken cancellationToken)
+    private static async Task ReceiveAsync(
+        int port, ServiceBusTransportType transport, ConcurrentDictionary<string, bool> received, CancellationToken cancellationToken)
     {
-        await using var client = CreateClient(port);
+        await using var client = CreateClient(port, transport);
         var receiver = client.CreateReceiver("queue", new ServiceBusReceiverOptions { PrefetchCount = 5 });
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -110,10 +115,11 @@ public class DisconnectTests
         }
     }
 
-    private static ServiceBusClient CreateClient(int port) => new(
+    private static ServiceBusClient CreateClient(int port, ServiceBusTransportType transport) => new(
         $"Endpoint=sb://localhost:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
         new ServiceBusClientOptions
         {
+            TransportType = transport,
             RetryOptions = new ServiceBusRetryOptions { TryTimeout = TimeSpan.FromSeconds(3), MaxRetries = 1, Delay = TimeSpan.FromMilliseconds(10) },
         });
 }

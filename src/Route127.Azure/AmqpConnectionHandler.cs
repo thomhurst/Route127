@@ -1,3 +1,4 @@
+using System.IO.Pipelines;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.Extensions.Logging;
@@ -27,15 +28,21 @@ internal sealed class AmqpConnectionHandler
     /// <summary>Connects the links to the broker.</summary>
     internal ServiceBusLinkResolver Resolver { get; }
 
-    /// <summary>Runs one connection. Kestrel closes it when the task ends.</summary>
-    public async Task RunAsync(ConnectionContext connection)
+    /// <summary>Runs one TCP connection. Kestrel closes it when the task ends.</summary>
+    public Task RunAsync(ConnectionContext connection)
     {
         // Kestrel requests this when the server stops. The engine then tells the client why the connection closes.
         var closeRequested = connection.Features.Get<IConnectionLifetimeNotificationFeature>()?.ConnectionClosedRequested ?? CancellationToken.None;
         var info = new ConnectionInfo(connection.ConnectionId, connection.RemoteEndPoint?.ToString(), IsTls: false, IsWebSocket: false);
+        return RunAsync(connection.Transport, info, closeRequested);
+    }
+
+    /// <summary>Runs one connection over any transport, which the caller closes when the task ends.</summary>
+    public async Task RunAsync(IDuplexPipe transport, ConnectionInfo info, CancellationToken closeRequested)
+    {
         try
         {
-            await _engine.RunAsync(connection.Transport, info, closeRequested).ConfigureAwait(false);
+            await _engine.RunAsync(transport, info, closeRequested).ConfigureAwait(false);
         }
         finally
         {

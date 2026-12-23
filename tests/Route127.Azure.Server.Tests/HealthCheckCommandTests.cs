@@ -45,9 +45,12 @@ public class HealthCheckCommandTests
     [Test]
     public async Task Returns_1_when_the_server_closes_the_connection_without_a_reply()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        using var server = new TcpListener(IPAddress.Loopback, 0);
+        server.Start();
+        var check = HealthCheckCommand.RunAsync(((IPEndPoint)server.LocalEndpoint).Port, HealthCheckCommand.Timeout);
 
-        // The AMQP port accepts the connection and closes it.
-        await Assert.That(await HealthCheckCommand.RunAsync(server.AmqpPort, HealthCheckCommand.Timeout)).IsEqualTo(1);
+        (await server.AcceptTcpClientAsync()).Dispose();
+
+        await Assert.That(await check).IsEqualTo(1);
     }
 }

@@ -31,7 +31,7 @@ internal static partial class ConfigLoader
         }
 
         var ruleCompiler = new RuleCompiler();
-        var clocks = new BrokerClocks(TimeProvider.System, TimeProvider.System);
+        var clocks = new BrokerClocks(TimeProvider.System, options.ConnectionTime);
         var broker = new Broker.Broker(clocks, new MessageRewriter(), new MessagePropertyReaderFactory(), ruleCompiler);
         var json = options.ConfigPath is { } path
             ? await ReadFileAsync(path, cancellationToken).ConfigureAwait(false)

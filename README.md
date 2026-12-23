@@ -11,7 +11,7 @@ Lightweight, in-memory service bus emulators for development and testing.
 The first is **Route127.Azure**, which emulates Azure Service Bus. The aim is for an application using an official Azure Service Bus SDK to work against it by changing only the connection string.
 
 > [!IMPORTANT]
-> **Route127 is at an early stage.** Clients can send messages to queues and topics, one at a time or in a batch, and peek, receive, complete, abandon and dead-letter them from queues and subscriptions, and renew their locks. Sessions work, including session state. `ServiceBusAdministrationClient` can manage queues and topics. Duplicate detection works too. The other features below do not work yet, and no Docker image or NuGet package has been published. Follow [the tracking issue](https://github.com/thomhurst/Route127/issues/1) for progress.
+> **Route127 is at an early stage.** Clients can send messages to queues and topics, one at a time or in a batch, over TCP or WebSockets, and peek, receive, complete, abandon and dead-letter them from queues and subscriptions, and renew their locks. Sessions work, including session state. `ServiceBusAdministrationClient` can manage queues and topics. Duplicate detection works too. The other features below do not work yet, and no Docker image or NuGet package has been published. Follow [the tracking issue](https://github.com/thomhurst/Route127/issues/1) for progress.
 
 ## What it will do
 
@@ -63,12 +63,26 @@ docker run --rm --name route127 -p 5672:5672 -p 5300:5300 route127-azure:local
 Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 ```
 
-`ServiceBusAdministrationClient` uses the HTTP port, so it needs `Endpoint=sb://localhost:5300;` with the same other parts.
+`ServiceBusAdministrationClient` needs a port, `Endpoint=sb://localhost:5672;` or `Endpoint=sb://localhost:5300;`, with the same other parts. `ServiceBusClient` accepts the string with port 5672 too, so one string can serve both.
 
 | Port | Use |
 |---|---|
-| 5672 | AMQP without TLS |
+| 5672 | AMQP, and the same HTTP as port 5300. Without TLS |
 | 5300 | HTTP: the management API and `/health`. Set `EMULATOR_HTTP_PORT` to change it |
+
+#### AMQP over WebSockets
+
+Both ports also accept AMQP over WebSockets, at `/$servicebus/websocket`. There is no TLS yet ([#50](https://github.com/thomhurst/Route127/issues/50)), so the URL starts with `ws://`.
+
+| SDK | Settings |
+|---|---|
+| .NET | `TransportType = ServiceBusTransportType.AmqpWebSockets`, and the port in the connection string: `Endpoint=sb://localhost:5672;...`. Without a port, the client uses 80 |
+| Java | `transportType(AmqpTransportType.AMQP_WEB_SOCKETS)`. Without a port in the connection string, the client uses 5672 |
+| Python | `transport_type=TransportType.AmqpOverWebsocket` and `custom_endpoint_address="sb://localhost:5672"`. The client ignores a port in the connection string and uses 80 |
+| Go | Open the WebSocket in `NewWebSocketConn`, with the URL `ws://localhost:5672/$servicebus/websocket`. The URL that the client passes to it is for TLS |
+| JavaScript | Not possible yet, because the client always uses TLS |
+
+.NET is tested on every change, and Python was tried once. The settings of the others come from the source code of the SDKs, and were not run.
 
 #### Configuration
 
