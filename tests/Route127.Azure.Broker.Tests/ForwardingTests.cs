@@ -319,6 +319,27 @@ public class ForwardingTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Receiver_of_failed_transfers_is_told_when_its_topic_goes_away(bool isClosed)
+    {
+        var fixture = new ForwardingFixture();
+        fixture.Broker.CreateTopic("topic");
+        var (sink, _) = BrokerFixture.Receive(fixture.GetFailed("topic"), credit: 1);
+
+        if (isClosed)
+        {
+            fixture.Broker.Broker.Close();
+        }
+        else
+        {
+            BrokerFixture.Require(fixture.Namespace.DeleteTopic("topic"));
+        }
+
+        await Assert.That(sink.ClosedReasons.Single().Code).IsEqualTo(BrokerErrorCode.EntityNotFound);
+    }
+
+    [Test]
     public async Task Caller_that_waits_for_a_session_is_refused_when_forwarding_starts()
     {
         var fixture = new ForwardingFixture();

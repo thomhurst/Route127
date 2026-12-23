@@ -106,10 +106,11 @@ public class ForwardingMemoryTests
     [Arguments("delete")]
     [Arguments("clear")]
     [Arguments("delete via")]
+    [Arguments("close")]
     public async Task Source_that_stops_forwarding_no_longer_waits_for_memory(string change)
     {
         var fixture = CreateWithoutMemory();
-        if (change == "delete via")
+        if (change is "delete via" or "close")
         {
             BrokerFixture.Require(fixture.Get("via").AddTransfer("target", fixture.CreateMessage(messageId: "2"), default));
         }
@@ -123,6 +124,11 @@ public class ForwardingMemoryTests
             case "delete via":
                 BrokerFixture.Require(fixture.Namespace.DeleteQueue("via"));
                 goto default;
+            case "close":
+                await Assert.That(fixture.Broker.ConnectionTimers.Created.Any(timer => timer.IsSet)).IsTrue();
+                fixture.Broker.Broker.Close();
+                await Assert.That(fixture.Broker.ConnectionTimers.Created.Any(timer => timer.IsSet)).IsFalse();
+                break;
             default:
                 BrokerFixture.Require(fixture.Namespace.DeleteQueue("source"));
                 break;
