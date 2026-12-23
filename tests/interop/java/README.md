@@ -47,6 +47,8 @@ Skipped tests do not count as run. The minimum is 256, which is every case that 
 tests/interop/java/smoke/run.sh route127-azure:local
 ```
 
+Maven Central limits how many requests a hosted runner can make. `java-smoke-cache.yml` therefore saves the downloads of Maven on `main`, once for both architectures, and CI gives them to the build in `ROUTE127_MAVEN_REPOSITORY`. Without them, the image builds from Maven Central.
+
 ## Overlay
 
 `no-recording-proxy.patch` is the only change to the upstream source. `IntegrationTestBase` extends `TestProxyTestBase`, which starts an HTTP recording proxy in `RECORD` mode. The data-plane tests never use it. The patch changes the superclass to `TestBase` and changes the matching import. The image build fails when the patch does not apply.

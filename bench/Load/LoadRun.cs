@@ -41,6 +41,7 @@ internal sealed class LoadRun
     private long _measureUntil = long.MaxValue;
     private long _lastCounted = long.MinValue;
     private Exception? _error;
+    private volatile bool _isDraining;
 
     /// <param name="wait">Waits until a timestamp of <paramref name="time"/>, for the open loop.</param>
     /// <param name="readServer">Reads the server process. Returns null when the tool cannot see it.</param>
@@ -64,6 +65,9 @@ internal sealed class LoadRun
         var waitingMessages = Math.Min(WaitingMessages, WaitingBytes / options.MessageBytes / _preset.Destinations);
         _waiting = new SemaphoreSlim(Math.Max(options.Clients * options.InFlight * 2, waitingMessages / _batch));
     }
+
+    /// <summary>Whether every send has finished, and the run only waits for the messages that have not arrived.</summary>
+    public bool IsDraining => _isDraining;
 
     /// <exception cref="UnsupportedTargetException">The first operation failed because the target lacks a feature or an entity.</exception>
     public async Task<LoadOutcome> RunAsync(CancellationToken cancellationToken)
@@ -92,6 +96,7 @@ internal sealed class LoadRun
 
             var receivers = StartReceivers(connections, stopReceiving.Token).Select(Guard).ToArray();
             var measurement = await MeasureAsync(connections, stopSending, Guard, abort.Token);
+            _isDraining = true;
             var drained = await DrainAsync(abort.Token);
             await stopReceiving.CancelAsync();
             await Task.WhenAll(receivers);

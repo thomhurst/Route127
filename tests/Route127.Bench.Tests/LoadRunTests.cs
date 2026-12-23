@@ -91,12 +91,30 @@ public class LoadRunTests
     [Test]
     public async Task Losing_one_message_fails_the_run()
     {
-        var outcome = await RunAsync(
-            new InMemoryTarget { Drop = number => number == 100 },
-            CreateOptions("receive-and-delete") with { Messages = 1_000, DrainLimit = TimeSpan.FromMilliseconds(200) });
+        // The rate and the duration give 200 messages. The limits are far away until every send has finished and all but the
+        // lost message have arrived, and only then does the clock move towards them. A pause of the machine therefore cannot
+        // look like a loss or a slow send.
+        const int Sent = 200;
+        var time = new FakeTimeProvider();
+        var target = new InMemoryTarget { Drop = number => number == 100 };
+        var options = CreateOptions("receive-and-delete") with
+        {
+            Mode = LoadMode.Latency,
+            Rate = 100,
+            Duration = TimeSpan.FromSeconds(2),
+            DrainLimit = TimeSpan.FromDays(1),
+        };
+        var load = new LoadRun(target, options, time, (timestamp, token) => WaitAsync(time, timestamp, token), () => null);
+        var run = load.RunAsync(CancellationToken.None);
 
-        // On a busy machine, all messages can arrive before the measurement starts. The run then reports that as well.
-        await Assert.That(outcome.Failure!).Matches("(^|, )1 of [0-9]+ accepted messages were lost$");
+        while (!run.IsCompleted)
+        {
+            var onlyLossIsLeft = load.IsDraining && target.Delivered == Sent - 1;
+            time.Advance(onlyLossIsLeft ? TimeSpan.FromMinutes(5) : TimeSpan.FromMilliseconds(5));
+            await Task.Delay(1);
+        }
+
+        await Assert.That((await run).Failure).IsEqualTo($"1 of {Sent} accepted messages were lost");
     }
 
     [Test]
@@ -305,7 +323,7 @@ public class LoadRunTests
         {
             BeforeSend = () => time.GetElapsedTime(start) >= stallFrom ? stall.Task : Task.CompletedTask,
         };
-        var run = new LoadRun(target, options, time, WaitAsync, () => null).RunAsync(CancellationToken.None);
+        var run = new LoadRun(target, options, time, (timestamp, token) => WaitAsync(time, timestamp, token), () => null).RunAsync(CancellationToken.None);
 
         while (!run.IsCompleted)
         {
@@ -320,13 +338,13 @@ public class LoadRunTests
         }
 
         return await run;
+    }
 
-        async ValueTask WaitAsync(long timestamp, CancellationToken cancellationToken)
+    private static async ValueTask WaitAsync(FakeTimeProvider time, long timestamp, CancellationToken cancellationToken)
+    {
+        if (time.GetElapsedTime(time.GetTimestamp(), timestamp) is { Ticks: > 0 } remaining)
         {
-            if (time.GetElapsedTime(time.GetTimestamp(), timestamp) is { Ticks: > 0 } remaining)
-            {
-                await Task.Delay(remaining, time, cancellationToken);
-            }
+            await Task.Delay(remaining, time, cancellationToken);
         }
     }
 }

@@ -26,6 +26,7 @@
     <ContainerFile Include="../Route127.Azure.Conformance/Harness/Route127Container.cs" />
     <ContainerFile Include="../Route127.Azure.Conformance/Harness/Route127Image.cs" />
     <ContainerFile Include="../Route127.Azure.Conformance/Harness/ServerUnderTest.cs" />
+    <ContainerFile Include="../Route127.Azure.Conformance/Harness/ToolsImage.cs" />
     <ContainerFile Include="../Route127.Azure.Conformance/HarnessTests/Route127ContainerTests.cs" />
     <ContainerFile Include="../Route127.Azure.Conformance/Messaging/MemoryLimitTests.cs" />
     <ContainerFile Include="../Route127.Azure.Conformance/Recovery/ContainerFaultTests.cs" />

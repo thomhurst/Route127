@@ -22,6 +22,13 @@ public sealed record Route127ContainerOptions
     public bool PublishTlsPort { get; init; }
 
     public long MemoryLimitInBytes { get; init; } = 512 * 1024 * 1024;
+
+    /// <summary>
+    /// Allows <see cref="Route127Container.RestartAsync"/>. A second container then holds the network and the ports of the
+    /// server, so that they stay the same. Docker gives a restarted container new ports, and can give the old ones to the
+    /// container of another test at any moment.
+    /// </summary>
+    public bool CanRestart { get; init; }
 }
 
 /// <summary>
@@ -37,9 +44,13 @@ public sealed class Route127Container : IServerUnderTest
     private const int HttpPort = 5300;
     private const int TlsPort = 5671;
 
+    // The container that holds the network only sleeps.
+    private const long NetworkMemoryLimitInBytes = 16 * 1024 * 1024;
+
     private static readonly TimeSpan StartLimit = TimeSpan.FromSeconds(30);
 
     private readonly IContainer _container;
+    private readonly IContainer? _network;
     private readonly DirectoryInfo? _fileDirectory;
     private ServerClock _clock = ServerClock.Same;
     private string? _finalLog;
@@ -48,8 +59,6 @@ public sealed class Route127Container : IServerUnderTest
     {
         var builder = new ContainerBuilder(Route127Image.Name)
             .WithImagePullPolicy(PullPolicy.Never)
-            .WithPortBinding(AmqpPort, assignRandomHostPort: true)
-            .WithPortBinding(HttpPort, assignRandomHostPort: true)
             // The tests of network faults find their connections in the debug log.
             .WithEnvironment("ROUTE127_LOG_LEVEL", "debug")
             .WithEnvironment(options.Environment)
@@ -58,14 +67,32 @@ public sealed class Route127Container : IServerUnderTest
                 var host = parameters.HostConfig!;
                 host.ReadonlyRootfs = true;
                 host.Memory = options.MemoryLimitInBytes;
+                if (_network is not null)
+                {
+                    host.NetworkMode = $"container:{_network.Id}";
+                }
             })
-            .WithWaitStrategy(Wait.ForUnixContainer().UntilHttpRequestIsSucceeded(
-                request => request.ForPort(HttpPort).ForPath("/health"),
+            .WithWaitStrategy(Wait.ForUnixContainer().AddCustomWaitStrategy(
+                new UntilHealthy(this),
                 wait => wait.WithTimeout(StartLimit).WithInterval(TimeSpan.FromMilliseconds(100))));
 
-        if (options.PublishTlsPort)
+        if (options.CanRestart)
         {
-            builder = builder.WithPortBinding(TlsPort, assignRandomHostPort: true);
+            _network = PublishPorts(
+                new ContainerBuilder(ToolsImage.Name)
+                    .WithImagePullPolicy(PullPolicy.Never)
+                    .WithCommand("sleep", "infinity")
+                    .WithCreateParameterModifier(parameters =>
+                    {
+                        var host = parameters.HostConfig!;
+                        host.ReadonlyRootfs = true;
+                        host.Memory = NetworkMemoryLimitInBytes;
+                    }),
+                options).Build();
+        }
+        else
+        {
+            builder = PublishPorts(builder, options);
         }
 
         var files = options.Files.ToDictionary();
@@ -95,13 +122,15 @@ public sealed class Route127Container : IServerUnderTest
     /// <summary>For <c>ServiceBusAdministrationClient</c>, which takes the HTTP port from the connection string.</summary>
     public string AdministrationConnectionString => ConnectionStrings.For(GetEndPoint(HttpPort));
 
-    /// <summary>The target of a <see cref="FaultProxy"/>. The port can be another one after a restart.</summary>
+    /// <summary>The target of a <see cref="FaultProxy"/>.</summary>
     public DnsEndPoint AmqpEndPoint => GetEndPoint(AmqpPort);
 
     /// <summary>The port for TLS. Only with <see cref="Route127ContainerOptions.PublishTlsPort"/>.</summary>
     public DnsEndPoint TlsEndPoint => GetEndPoint(TlsPort);
 
-    public Uri HttpBaseAddress => new($"http://{_container.Hostname}:{_container.GetMappedPublicPort(HttpPort)}");
+    public Uri HttpBaseAddress => new($"http://{PortOwner.Hostname}:{PortOwner.GetMappedPublicPort(HttpPort)}");
+
+    private IContainer PortOwner => _network ?? _container;
 
     /// <summary>
     /// Starts a container for the current test, and waits until it is healthy and its AMQP port answers. If the test
@@ -124,6 +153,11 @@ public sealed class Route127Container : IServerUnderTest
         var container = new Route127Container(options);
         try
         {
+            if (container._network is not null)
+            {
+                await container._network.StartAsync(cancellationToken);
+            }
+
             await container._container.StartAsync(cancellationToken);
             container.Id = container._container.Id;
             container._clock = await ServerClock.CompareAsync(container.HttpBaseAddress, cancellationToken);
@@ -143,10 +177,15 @@ public sealed class Route127Container : IServerUnderTest
 
     /// <summary>
     /// Stops the server and starts it again in the same container, and waits until it is healthy and its AMQP port
-    /// answers. Docker can choose other ports, so read the connection strings and end points again.
+    /// answers. It keeps its ports. Needs <see cref="Route127ContainerOptions.CanRestart"/>.
     /// </summary>
     public async Task RestartAsync(CancellationToken cancellationToken)
     {
+        if (_network is null)
+        {
+            throw new InvalidOperationException($"Set {nameof(Route127ContainerOptions.CanRestart)} to restart this container.");
+        }
+
         await _container.StopAsync(cancellationToken);
         await _container.StartAsync(cancellationToken);
         await CheckAmqpPortAsync(cancellationToken);
@@ -184,11 +223,27 @@ public sealed class Route127Container : IServerUnderTest
         }
         finally
         {
-            await _container.DisposeAsync();
-            if (_fileDirectory is { Exists: true })
+            try
             {
-                _fileDirectory.Delete(recursive: true);
-                _fileDirectory.Refresh();
+                await _container.DisposeAsync();
+            }
+            finally
+            {
+                try
+                {
+                    if (_network is not null)
+                    {
+                        await _network.DisposeAsync();
+                    }
+                }
+                finally
+                {
+                    if (_fileDirectory is { Exists: true })
+                    {
+                        _fileDirectory.Delete(recursive: true);
+                        _fileDirectory.Refresh();
+                    }
+                }
             }
         }
     }
@@ -211,6 +266,12 @@ public sealed class Route127Container : IServerUnderTest
         test.Output.WriteLine($"Log of container {Id[..12]} during this test, including lines from tests that ran at the same time:\n{log}");
     }
 
+    private static ContainerBuilder PublishPorts(ContainerBuilder builder, Route127ContainerOptions options)
+    {
+        builder = builder.WithPortBinding(AmqpPort, assignRandomHostPort: true).WithPortBinding(HttpPort, assignRandomHostPort: true);
+        return options.PublishTlsPort ? builder.WithPortBinding(TlsPort, assignRandomHostPort: true) : builder;
+    }
+
     private static string WriteFile(DirectoryInfo directory, string name, byte[] content)
     {
         var path = Path.Combine(directory.FullName, name);
@@ -226,5 +287,26 @@ public sealed class Route127Container : IServerUnderTest
         return path;
     }
 
-    private DnsEndPoint GetEndPoint(int port) => new(_container.Hostname, _container.GetMappedPublicPort(port));
+    private DnsEndPoint GetEndPoint(int port) => new(PortOwner.Hostname, PortOwner.GetMappedPublicPort(port));
+
+    /// <summary>The strategies of Testcontainers look for the ports on the container that they wait for.</summary>
+    private sealed class UntilHealthy(Route127Container server) : IWaitUntil
+    {
+        // A port that does not answer must not use up the time for the other attempts.
+        private static readonly TimeSpan AttemptLimit = TimeSpan.FromSeconds(5);
+
+        public async Task<bool> UntilAsync(IContainer container)
+        {
+            using var http = new HttpClient { BaseAddress = server.HttpBaseAddress, Timeout = AttemptLimit };
+            try
+            {
+                using var response = await http.GetAsync("/health");
+                return response.IsSuccessStatusCode;
+            }
+            catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException)
+            {
+                return false;
+            }
+        }
+    }
 }

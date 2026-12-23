@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Security.Cryptography;
 
 namespace Route127.Tests.Shared.Fuzzing;
@@ -13,25 +12,28 @@ namespace Route127.Tests.Shared.Fuzzing;
 /// </remarks>
 internal sealed class FuzzRunner(Action<byte[]> target)
 {
-    /// <summary>The time that one input can take.</summary>
+    /// <summary>
+    /// The processor time that one input can take. Real time also grows when other work keeps the machine busy, so an input that
+    /// is not slow could fail. An input that waits instead of working has only <see cref="HangTimeout"/>.
+    /// </summary>
     public TimeSpan TimeLimit { get; init; } = TimeSpan.FromSeconds(1);
 
-    /// <summary>After this time, an input counts as one that never ends. The run then stops without waiting for it.</summary>
+    /// <summary>After this real time, an input counts as one that never ends. The run then stops without waiting for it.</summary>
     public TimeSpan HangTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>The bytes that one input can allocate.</summary>
     public long AllocationLimit { get; init; } = 16 * 1024 * 1024;
 
     /// <summary>
-    /// Whether to count the allocations of all threads, for a target whose work continues on others. No other test can run at
-    /// the same time then. Otherwise only the thread of the target counts.
+    /// Whether to count the allocations and the processor time of all threads, for a target whose work continues on others. No
+    /// other test can run at the same time then. Otherwise only the thread of the target counts.
     /// </summary>
     public bool MeasuresAllThreads { get; init; }
 
     /// <summary>Gives the mutation with a number. It must depend only on its arguments.</summary>
     public Func<IReadOnlyList<byte[]>, ulong, int, byte[]> Mutate { get; init; } = Mutator.Mutate;
 
-    /// <summary>Measures the length of a run. The limits of a single input always use real time.</summary>
+    /// <summary>Measures the length of a run. The limits of a single input do not use it.</summary>
     public TimeProvider Clock { get; init; } = TimeProvider.System;
 
     /// <summary>Where to save the bytes of an input that failed, or null to only report them.</summary>
@@ -132,11 +134,11 @@ internal sealed class FuzzRunner(Action<byte[]> target)
         var (elapsed, allocated) = Measure(next);
         if (elapsed > TimeLimit)
         {
-            // The machine can pause a thread for a while. An input that is really slow is slow again.
+            // The first call can include the compilation of the target. An input that is really slow is slow again.
             (elapsed, _) = Measure(next);
             if (elapsed > TimeLimit)
             {
-                throw next.Fail($"took {elapsed.TotalSeconds:F1} seconds");
+                throw next.Fail($"took {elapsed.TotalSeconds:F1} seconds of processor time");
             }
         }
 
@@ -149,7 +151,7 @@ internal sealed class FuzzRunner(Action<byte[]> target)
     private (TimeSpan Elapsed, long Allocated) Measure(Case next)
     {
         var allocated = GetAllocatedBytes();
-        var start = Stopwatch.GetTimestamp();
+        var start = GetProcessorTime();
         try
         {
             target(next.Bytes);
@@ -159,12 +161,14 @@ internal sealed class FuzzRunner(Action<byte[]> target)
             throw next.Fail($"gave {exception.GetType().Name}: {exception.Message}", exception);
         }
 
-        return (Stopwatch.GetElapsedTime(start), GetAllocatedBytes() - allocated);
+        return (GetProcessorTime() - start, GetAllocatedBytes() - allocated);
     }
 
     // The total is a few kilobytes per thread behind without a precise count. That does not matter for a limit of megabytes.
     private long GetAllocatedBytes() =>
         MeasuresAllThreads ? GC.GetTotalAllocatedBytes() : GC.GetAllocatedBytesForCurrentThread();
+
+    private TimeSpan GetProcessorTime() => MeasuresAllThreads ? ProcessorTime.OfProcess : ProcessorTime.OfCurrentThread;
 
     private sealed record Case(string Name, ulong Seed, byte[] Bytes)
     {

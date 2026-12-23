@@ -10,9 +10,13 @@ internal sealed class InMemoryTarget : ILoadTarget
     private readonly ConcurrentDictionary<string, Channel<ReadOnlyMemory<byte>>> _entities = new();
     private int _sent;
     private int _held;
+    private int _delivered;
 
     /// <summary>How many messages the queue for held messages got.</summary>
     public int Held => _held;
+
+    /// <summary>How many messages the receivers have processed.</summary>
+    public int Delivered => Volatile.Read(ref _delivered);
 
     public string ClientType => "in-memory";
 
@@ -77,6 +81,7 @@ internal sealed class InMemoryTarget : ILoadTarget
                 await foreach (var body in target.EntityOf(request.Entity, request.Subscription).Reader.ReadAllAsync(cancellationToken))
                 {
                     onReceived(body);
+                    Interlocked.Increment(ref target._delivered);
                 }
             }
             catch (OperationCanceledException)
