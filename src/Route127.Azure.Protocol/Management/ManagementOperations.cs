@@ -14,7 +14,7 @@ internal static class ManagementOperations
         new RenewLockOperation(),
         new UpdateDispositionOperation(),
         new ReceiveBySequenceNumberOperation(),
-        new ScheduleMessageOperation(namespaceManager),
+        new ScheduleMessageOperation(),
         new CancelScheduledMessageOperation(),
         new AddRuleOperation(namespaceManager),
         new RemoveRuleOperation(namespaceManager),

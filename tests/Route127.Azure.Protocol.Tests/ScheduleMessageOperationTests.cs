@@ -25,7 +25,7 @@ public class ScheduleMessageOperationTests
     private readonly ManagementFixture _fixture = new();
 
     public ScheduleMessageOperationTests() =>
-        _fixture.Broker.Namespace.CreateQueue(new QueueDescription("orders") { MaxMessageSizeInKilobytes = 1 });
+        _fixture.Entity.SendLimit = 1024;
 
     // .NET and Go fail on a list, and .NET also on an empty array.
     [Test]
@@ -206,16 +206,20 @@ public class ScheduleMessageOperationTests
     }
 
     [Test]
-    [Arguments(EntityKind.Subscription)]
-    [Arguments(EntityKind.DeadLetterQueue)]
-    public async Task Entity_that_clients_cannot_send_to_is_refused(EntityKind kind)
+    [Arguments("orders/$DeadLetterQueue", "Messages cannot be sent to a subqueue.")]
+    [Arguments("events/Subscriptions/all", "Messages cannot be sent to a subscription.")]
+    public async Task Entity_that_clients_cannot_send_to_is_refused(string path, string expected)
     {
-        var fixture = new ManagementFixture(new FakeBroker(), new FakeMessageEntity("orders", kind));
+        var broker = new Broker.Broker(new BrokerClocks(new FakeTimeProvider(), new FakeTimeProvider()), new MessageRewriter());
+        broker.Namespace.CreateQueue(new QueueDescription("orders"));
+        broker.Namespace.CreateTopic(new TopicDescription("events"));
+        broker.Namespace.CreateSubscription(new SubscriptionDescription("events", "all"), null);
+        await Assert.That(broker.TryGetEntity(path, out var entity)).IsTrue();
 
-        var response = fixture.Send(Schedule, ("messages", List(Entry(Scheduled))));
+        var response = new ManagementFixture(broker, path).Send(Schedule, ("messages", List(Entry(Scheduled))));
 
-        await AssertFailure(response, 400, "amqp:not-allowed", "Messages cannot be sent to a subscription or a subqueue.");
-        await Assert.That(fixture.Entity.Enqueued).IsEmpty();
+        await AssertFailure(response, 400, "amqp:not-allowed", expected);
+        await Assert.That(entity!.Peek(0, null, new OutgoingDelivery[1]).Value).IsEqualTo(0);
     }
 
     [Test]

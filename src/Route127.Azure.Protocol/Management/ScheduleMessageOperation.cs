@@ -10,8 +10,7 @@ namespace Route127.Azure.Protocol.Management;
 /// A message carries its scheduled time as an annotation, as in a normal send. Without a time in the future, it is active at
 /// once. https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-amqp-request-response#schedule-message
 /// </remarks>
-/// <param name="namespaceManager">Has the size limits of the entities that the requests are for.</param>
-internal sealed class ScheduleMessageOperation(INamespaceManager namespaceManager) : IManagementOperation
+internal sealed class ScheduleMessageOperation : IManagementOperation
 {
     /// <summary>The most messages in one request. Our own choice, so that one request can also cancel all of them.</summary>
     internal const int MaxMessages = ReceiveBySequenceNumberOperation.MaxSequenceNumbers;
@@ -26,10 +25,10 @@ internal sealed class ScheduleMessageOperation(INamespaceManager namespaceManage
 
     private ManagementResult Schedule(scoped in ManagementRequest request)
     {
-        var error = SendLimits.GetMaxMessageSize(namespaceManager, request.Entity, out var maxMessageSize);
-        if (!error.IsSuccess)
+        var limit = request.Entity.GetSendLimit();
+        if (!limit.IsSuccess)
         {
-            return error;
+            return limit.Error;
         }
 
         if (!request.Body.TryFind("messages"u8, out var encoded))
@@ -58,9 +57,10 @@ internal sealed class ScheduleMessageOperation(INamespaceManager namespaceManage
 
         var items = ArrayPool<EnqueueItem>.Shared.Rent(count);
         using var batch = new DecodedBatch(items, count);
+        BrokerError error;
         for (var i = 0; i < count; i++)
         {
-            error = ReadEntry(entries.ReadEncodedValue(), maxMessageSize, out items[i]);
+            error = ReadEntry(entries.ReadEncodedValue(), limit.Value, out items[i]);
             if (!error.IsSuccess)
             {
                 return error with { Detail = string.Create(CultureInfo.InvariantCulture, $"Entry {i} of 'messages' is invalid. {error.Detail}") };
@@ -102,10 +102,7 @@ internal sealed class ScheduleMessageOperation(INamespaceManager namespaceManage
 
         if (!MessageDecoder.TryDecode(message, out item, out var invalid))
         {
-            // The reply has no other place for amqp:decode-error, and the request itself is valid.
-            return invalid.Kind == MessageDecodeErrorKind.InvalidAmqp
-                ? Invalid($"The message is not valid AMQP. {invalid.Text}")
-                : new BrokerError(invalid.Code, invalid.Text);
+            return new BrokerError(invalid.Code, invalid.Text);
         }
 
         var original = item.Message;
@@ -156,7 +153,13 @@ internal sealed class ScheduleMessageOperation(INamespaceManager namespaceManage
         };
         if (changes is not null)
         {
-            item = new EnqueueItem(Rewriter.Apply(item.Message, changes), options);
+            var rewritten = Rewriter.Apply(item.Message, changes);
+            if (!rewritten.IsSuccess)
+            {
+                return rewritten.Error;
+            }
+
+            item = new EnqueueItem(rewritten.Value, options);
         }
 
         return default;

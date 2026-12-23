@@ -66,7 +66,8 @@ public interface IMessageEntity
     /// same moment.
     /// </summary>
     /// <remarks>
-    /// Called on any thread, when a client opens a sender. The state can change afterwards, so a send checks it again.
+    /// Called on any thread, when a client opens a sender or schedules messages in a request. The state can change afterwards, so
+    /// a send checks it again.
     /// </remarks>
     BrokerResult<long> GetSendLimit();
 
