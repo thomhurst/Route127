@@ -90,6 +90,7 @@ dotnet run --project bench/Load -c Release -- soak --image route127-azure:local 
 | `--duration`, `--messages` | 30 seconds | When the measurement ends |
 | `--held` | 0 | Messages that wait in `bench-held-queue` during the run, so that the server has a large heap. Needs `--image` |
 | `--warm-up` | 5 seconds | Time before the measurement, which is not in the results |
+| `--tls` | | Turns TLS on in the server container, with a certificate that it creates, and uses it. The clients accept every certificate. Needs `--image` |
 | `--target` | | A connection string, instead of `--image`, for a server that is running already |
 
 With 64 clients and large messages, lower `--in-flight`. Up to twice `clients × in-flight` messages can wait in the server, and its memory limit is 512 MB.
@@ -186,6 +187,8 @@ dotnet run --project bench/Footprint -c Release -- measure --image route127-azur
 
 `-rss` is `VmRSS` of the process. `-cgroup` is `memory.current` of its cgroup. A value that needs a feature the server lacks is `null`, and its note names the reason. Any other error ends the run.
 
+`--tls` turns TLS on in the server, with a certificate that it creates, and uses it for the connections.
+
 Start time is measured to `/health`. The parameter `ready` in the result says which was used.
 
 ### Stored values
@@ -251,6 +254,11 @@ It runs three throughput presets and one latency preset with the raw client, in 
 | `limits` | The raw client with 1 CPU for the server, and the latency at 500 messages/s |
 | `contention` | 64 raw clients on one queue, and on 64 queues |
 | `sdk` | The .NET SDK with batches, processors, sessions, and a topic with 10 subscriptions |
+| `tls` | The candidate over TLS and the base over TCP: the scenarios of `main`, messages of 64 KB, and the .NET SDK |
+| `tls-limits` | The same for the raw client with 1 CPU for the server, and the latency at 500 messages/s |
+| `tls-connections` | The memory with 1,000 and 5,000 idle connections, for the candidate over TLS and the base over TCP |
+
+Give the three `tls` groups the same image twice. They only report the results, because TLS always costs something.
 
 [In CI](#two-commits) can run all groups on amd64 and arm64.
 
@@ -336,7 +344,13 @@ To compare the last commit of a branch with another commit, also while its pull 
 gh workflow run bench.yml --ref <branch> -f compare-base=main
 ```
 
-Each [group](#comparing) runs on a machine of its own, on amd64 and on arm64, with both commits in turns. The summary of the run has the tables, and the artifacts `compare-<group>-<runner>` have the JSON files. A job fails when the change is clearly more than 10% slower. `compare-groups` limits the groups, for example to `'["contention"]'`, and `compare-rounds` changes the 5 rounds. The group `micro` is not in the default. It compares the micro benchmarks in `compare-filter` on Native AOT. It only reports the results, so its job also passes when the change is slower. Read the table:
+Each [group](#comparing) runs on a machine of its own, on amd64 and on arm64, with both commits in turns. The summary of the run has the tables, and the artifacts `compare-<group>-<runner>` have the JSON files. A job fails when the change is clearly more than 10% slower. `compare-groups` limits the groups, for example to `'["contention"]'`, and `compare-rounds` changes the 5 rounds. The groups `micro`, `tls`, `tls-limits` and `tls-connections` are not in the default. The last three compare TLS with TCP, so give your own branch as the base:
+
+```shell
+gh workflow run bench.yml --ref <branch> -f compare-base=<branch> -f compare-groups='["tls", "tls-limits", "tls-connections"]'
+```
+
+The group `micro` compares the micro benchmarks in `compare-filter` on Native AOT. It only reports the results, so its job also passes when the change is slower. Read the table:
 
 ```shell
 gh workflow run bench.yml --ref <branch> -f compare-base=main -f compare-groups='["micro"]' -f compare-filter='*DuplicateDetection*'

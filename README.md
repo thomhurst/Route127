@@ -128,12 +128,12 @@ Then make the client trust the certificate, and leave out `UseDevelopmentEmulato
 | Client | Trust | Address |
 |---|---|---|
 | .NET | `CertificateValidationCallback`. Over WebSockets and for administration the machine must trust the certificate, on Linux for example with `SSL_CERT_FILE` | Port 5671. For another port, or with WebSockets, set `CustomEndpointAddress = new Uri("sb://localhost:5671")`. The administration client uses the port in the connection string |
-| Java | `-Djavax.net.ssl.trustStore` | The administration client always uses port 443, so publish it with `-p 443:5671` |
-| Python | `REQUESTS_CA_BUNDLE` for administration | The administration client uses the port in the connection string |
+| Java | `-Djavax.net.ssl.trustStore` | The port in the connection string. The administration client always uses port 443, so publish it with `-p 443:5671` |
+| Python | `connection_verify="route127.pem"`, or `REQUESTS_CA_BUNDLE` for administration | Port 5671. The administration client uses the port in the connection string |
 | JavaScript | `NODE_EXTRA_CA_CERTS` | The port in the connection string: `Endpoint=sb://localhost:5671;...` |
-| Go | `SSL_CERT_FILE`, on Linux | The port in the connection string |
+| Go | `SSL_CERT_FILE`, on Linux | The port in the connection string. For AMQP, also set `TLSConfig: &tls.Config{ServerName: "localhost"}` in the `ClientOptions`, because the client otherwise expects the port in the name of the certificate |
 
-[`tests/interop/tls`](tests/interop/tls) has a small program for each of these languages, which CI runs. They test .NET and JavaScript over WebSockets, JavaScript over AMQP, and administration with Java, Python and Go. The conformance tests cover the other uses of .NET.
+[`tests/interop/tls`](tests/interop/tls) has a small program for each of these languages, which CI runs. They test .NET and JavaScript over WebSockets, Java, Python, Go and JavaScript over AMQP, and administration with Java, Python and Go. The conformance tests cover the other uses of .NET.
 
 #### Configuration
 

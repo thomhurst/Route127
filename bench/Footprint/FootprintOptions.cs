@@ -21,6 +21,9 @@ internal sealed record FootprintOptions
 
     public string Queue { get; init; } = "bench-queue";
 
+    /// <summary>Whether TLS is on in the server, and the connections use it.</summary>
+    public bool Tls { get; init; }
+
     /// <summary>How long the server is left alone before each reading.</summary>
     public TimeSpan Settle { get; init; } = TimeSpan.FromSeconds(10);
 

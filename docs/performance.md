@@ -160,7 +160,58 @@ The options of the sockets are those of [`SocketTransportOptions`](https://githu
 | Memory when idle, MB | amd64 | 21.8 (21.8 to 21.8) | 25.2 (25.2 to 25.3) | 32.3 (32.1 to 32.4) |
 | | arm64 | 23.5 (23.4 to 23.5) | 26.9 (26.8 to 26.9) | 32.4 (32.4 to 32.5) |
 
-Throughput over TLS was not measured.
+### Throughput and latency with TLS
+
+The same image with TCP and with TLS, in turns on the same machine: commit f47baab in [one workflow run](https://github.com/thomhurst/Route127/actions/runs/51335998731). Each value is the median of 5 rounds, with the lowest and highest round in brackets. Messages are 1 KB, and the server has 4 CPUs and 512 MB, unless the table says otherwise.
+
+| Thousand messages/s | Client | Machine | TCP | TLS | Change |
+|---|---|---|---:|---:|---:|
+| Send, 8 clients | Raw | amd64 | 242.8 (186.8 to 244.3) | 173.9 (170.8 to 175.8) | -28% |
+| | | arm64 | 114.1 (107.0 to 125.4) | 79.4 (70.8 to 84.3) | -30% |
+| Receive and delete, 8 clients | Raw | amd64 | 242.0 (237.6 to 246.2) | 173.7 (171.9 to 176.6) | -28% |
+| | | arm64 | 117.9 (111.5 to 125.1) | 79.9 (74.4 to 83.4) | -32% |
+| Peek-lock and complete, 8 clients | Raw | amd64 | 178.4 (173.3 to 182.2) | 133.5 (129.7 to 134.6) | -25% |
+| | | arm64 | 81.9 (74.9 to 86.0) | 52.3 (50.5 to 57.7) | -36% |
+| The same, with messages of 64 KB | Raw | amd64 | 21.7 (21.4 to 21.9) | 12.2 (10.4 to 12.4) | -44% |
+| | | arm64 | 16.5 (14.9 to 17.4) | 7.0 (6.7 to 7.8) | -58% |
+| Peek-lock and complete, 8 clients | .NET SDK | amd64 | 39.6 (38.6 to 39.9) | 31.9 (31.2 to 32.7) | -19% |
+| | | arm64 | 11.4 (10.2 to 12.1) | 8.2 (7.3 to 8.3) | -28% |
+| Send, 8 clients, 1 CPU for the server | Raw | amd64 | 195.0 (180.4 to 201.9) | 144.4 (141.7 to 145.8) | -26% |
+| | | arm64 | 206.0 (201.3 to 215.5) | 144.5 (142.2 to 146.2) | -30% |
+| Peek-lock and complete, 8 clients, 1 CPU for the server | Raw | amd64 | 136.0 (133.3 to 138.0) | 101.9 (101.0 to 104.8) | -25% |
+| | | arm64 | 143.4 (141.4 to 148.7) | 104.8 (103.5 to 105.6) | -27% |
+
+| Latency of peek-lock and complete, ms | Percentile | Machine | TCP | TLS |
+|---|---|---|---:|---:|
+| 1 raw client, 500 messages/s | p50 | amd64 | 0.18 (0.18 to 0.20) | 0.22 (0.22 to 0.24) |
+| | | arm64 | 0.15 (0.15 to 0.15) | 0.21 (0.20 to 0.21) |
+| | p99 | amd64 | 0.51 (0.44 to 0.56) | 0.66 (0.62 to 0.70) |
+| | | arm64 | 0.24 (0.24 to 0.25) | 0.29 (0.28 to 0.30) |
+| 8 raw clients, 5,000 messages/s | p50 | amd64 | 0.14 (0.13 to 0.14) | 0.16 (0.16 to 0.17) |
+| | | arm64 | 0.35 (0.32 to 0.37) | 0.72 (0.66 to 0.77) |
+| | p99 | amd64 | 0.49 (0.35 to 0.59) | 1.05 (0.83 to 1.40) |
+| | | arm64 | 2.29 (2.00 to 2.59) | 2.98 (2.78 to 3.24) |
+
+The clients run on the same machine and encrypt too, so part of the difference is their work. With 1 CPU the server is the limit, because it used at least 97% of that CPU in every round.
+
+Compare only TCP with TLS in one row. The rows with 1 CPU or 500 messages/s ran on other machines than the rest, and on arm64 on another processor model. That is why arm64 looks faster with 1 CPU than with 4.
+
+### Memory of idle TLS connections
+
+Resident memory in MB, from the same run, with 5 rounds and one link for each connection:
+
+| Connections | Machine | TCP | TLS |
+|---|---|---:|---:|
+| None | amd64 | 26.2 (26.0 to 26.2) | 33.0 (32.9 to 33.1) |
+| | arm64 | 27.4 (27.3 to 27.5) | 32.9 (32.9 to 33.6) |
+| 1,000 | amd64 | 44.2 (44.0 to 44.3) | 108.8 (108.5 to 109.8) |
+| | arm64 | 45.2 (45.1 to 46.0) | 119.3 (119.1 to 119.5) |
+| 5,000 | amd64 | 121.2 (121.0 to 121.4) | 408.7 (407.9 to 409.8) |
+| | arm64 | 124.9 (124.9 to 126.3) | 462.9 (461.6 to 463.0) |
+
+An idle connection needs about 18 to 20 KB over TCP. Over TLS it needs about 75 KB on amd64 and 86 KB on arm64.
+
+A listener accepts at most 5,000 connections. That many fit in the 512 MB of the container (536.9 MB in the units of the table), but not together with a full message budget. [#298](https://github.com/thomhurst/Route127/issues/298) covers that.
 
 ## Measurements
 

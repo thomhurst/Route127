@@ -4,16 +4,29 @@ using Azure.Messaging.ServiceBus;
 namespace Route127.Bench.Load;
 
 /// <summary>Uses the official .NET SDK, with its default settings. This is what users see.</summary>
-internal sealed class SdkTarget(string connectionString) : ILoadTarget
+/// <param name="connectionString">The server.</param>
+/// <param name="tls">
+/// Whether to accept every certificate. The SDK uses TLS when the connection string has no <c>UseDevelopmentEmulator=true</c>.
+/// </param>
+internal sealed class SdkTarget(string connectionString, bool tls = false) : ILoadTarget
 {
     public string ClientType => ClientTypes.Sdk;
 
     public Task<ILoadConnection> ConnectAsync(CancellationToken cancellationToken) =>
-        Task.FromResult<ILoadConnection>(new Connection(new ServiceBusClient(connectionString)));
+        Task.FromResult<ILoadConnection>(new Connection(new ServiceBusClient(connectionString, CreateOptions())));
 
     /// <summary>The SDK throws <see cref="NotSupportedException"/> for the AMQP error <c>amqp:not-implemented</c>.</summary>
     public bool IsUnsupported(Exception exception) =>
         exception is NotSupportedException or ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound };
+
+    private ServiceBusClientOptions CreateOptions() => tls
+        ? new ServiceBusClientOptions
+        {
+            // With TLS, the SDK ignores the port of the connection string.
+            CustomEndpointAddress = ServiceBusConnectionStringProperties.Parse(connectionString).Endpoint,
+            CertificateValidationCallback = (_, _, _, _) => true,
+        }
+        : new ServiceBusClientOptions();
 
     private sealed class Connection(ServiceBusClient client) : ILoadConnection
     {

@@ -12,8 +12,11 @@ internal static class ClientTypes
     public const string Raw = "raw";
 
     /// <summary>Creates a target for a server that is reached over TCP.</summary>
-    public static ILoadTarget Create(string client, string connectionString) =>
-        client == Raw ? RawTarget.FromConnectionString(connectionString) : new SdkTarget(connectionString);
+    /// <param name="client">One of the values above.</param>
+    /// <param name="connectionString">The server.</param>
+    /// <param name="tls">Whether to use TLS, and accept every certificate. The connection string needs the port then.</param>
+    public static ILoadTarget Create(string client, string connectionString, bool tls = false) =>
+        client == Raw ? RawTarget.FromConnectionString(connectionString, tls) : new SdkTarget(connectionString, tls);
 }
 
 /// <summary>Something that messages can be sent through: a client and the way to a server.</summary>

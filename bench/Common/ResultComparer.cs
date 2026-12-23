@@ -192,6 +192,7 @@ public static class ResultComparer
             ("server .NET versions", facts => facts.ServerDotnetVersion),
             ("server garbage collector modes", facts => facts.ServerGcMode),
             ("server environment variables", facts => facts.ServerEnvironment),
+            ("transports", facts => facts.Transport),
             ("tool .NET versions", facts => facts.ToolDotnetVersion),
             ("tool garbage collector modes", facts => facts.ToolGcMode),
         ];

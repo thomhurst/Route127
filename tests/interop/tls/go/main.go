@@ -1,4 +1,4 @@
-// Creates, reads and deletes a queue over HTTPS.
+// Tests the administration client over HTTPS, and messages over AMQP with TLS.
 package main
 
 import (
@@ -17,9 +17,16 @@ func check(err error) {
 }
 
 func main() {
+	connectionString := os.Getenv("SERVICEBUS_CONNECTION_STRING")
+	testAdministration(connectionString)
+	testMessages(connectionString)
+}
+
+// Creates, reads and deletes a queue.
+func testAdministration(connectionString string) {
 	const name = "tls-go"
 	ctx := context.Background()
-	client, err := admin.NewClientFromConnectionString(os.Getenv("SERVICEBUS_CONNECTION_STRING"), nil)
+	client, err := admin.NewClientFromConnectionString(connectionString, nil)
 	check(err)
 
 	maxDeliveryCount := int32(7)
