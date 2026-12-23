@@ -89,9 +89,14 @@ internal sealed class ConnectionOutbox
     private int _maxFrameSize = MinMaxFrameSize;
     private int _queuedBytes;
     private int _queuedDeliveries;
+
+    // Whether a delivery that is not in one block waits. It is not in _queuedBytes, because small messages on other links would
+    // otherwise be refused for as long as the client takes to read it.
+    private bool _hasLarge;
     private long _lastSent;
     private bool _isAboveMark;
     private bool _hasFreedUnsettled;
+    private bool _hasFreedLarge;
     private bool _isHeartbeatDue;
     private bool _isSealed;
     private bool _isCompleted;
@@ -311,8 +316,8 @@ internal sealed class ConnectionOutbox
 
     /// <summary>
     /// Queues a delivery. Returns false, without any effect, when the session window is closed, the outbox is full, the client
-    /// has too many unsettled deliveries or the link has ended. Except in the last case, <see cref="TransferQueue.OnWritable"/>
-    /// follows.
+    /// has too many unsettled deliveries, a large delivery waits already and this is another one, or the link has ended. Except in
+    /// the last case, <see cref="TransferQueue.OnWritable"/> follows.
     /// </summary>
     /// <remarks>Copies the tag and the prefix. The caller checks the link credit.</remarks>
     public bool TryEnqueue(TransferQueue queue, in LinkTransfer transfer)
@@ -329,16 +334,19 @@ internal sealed class ConnectionOutbox
                 return false;
             }
 
-            if (!CanAccept(queue.Session, isUnsettled: !transfer.Settled))
+            var isLarge = transfer.Rest is not null;
+            if (!CanAccept(queue.Session, isUnsettled: !transfer.Settled, isLarge))
             {
                 if (!queue.IsRefused)
                 {
                     _refused.Add(queue);
                     queue.IsRefused = true;
                     queue.IsRefusedUnsettled = true;
+                    queue.IsRefusedLarge = true;
                 }
 
                 queue.IsRefusedUnsettled &= !transfer.Settled;
+                queue.IsRefusedLarge &= isLarge;
                 return false;
             }
 
@@ -359,7 +367,15 @@ internal sealed class ConnectionOutbox
             }
 
             _queuedDeliveries++;
-            _queuedBytes += item.Length;
+            if (isLarge)
+            {
+                _hasLarge = true;
+            }
+            else
+            {
+                _queuedBytes += item.Length;
+            }
+
             _isAboveMark = _queuedBytes >= HighWaterBytes || _queuedDeliveries >= HighWaterDeliveries;
         }
 
@@ -428,11 +444,12 @@ internal sealed class ConnectionOutbox
             queue.IsClosed = true;
             _refused.Remove(queue);
             var wasFull = queue.Session.IsUnsettledFull;
+            var hadLarge = _hasLarge;
             DropItems(queue);
 
             // Last, because it can allocate. The items of a queue that is in no list would never be dropped.
             queue.Session.Unpark(queue);
-            wake = LeaveHighWaterMark() | (wasFull && _refused.Count > 0);
+            wake = LeaveHighWaterMark() | ((wasFull || hadLarge) && _refused.Count > 0);
         }
 
         if (wake)
@@ -478,11 +495,12 @@ internal sealed class ConnectionOutbox
 
             session.IsEnded = true;
             var wasFull = session.IsUnsettledFull;
+            var hadLarge = _hasLarge;
             DropSession(session);
 
             // What is left was queued when the whole connection stopped.
             session.QueuedUnsettled = 0;
-            wake = LeaveHighWaterMark() | (wasFull && _refused.Count > 0);
+            wake = LeaveHighWaterMark() | ((wasFull || hadLarge) && _refused.Count > 0);
         }
 
         if (wake)
@@ -585,7 +603,7 @@ internal sealed class ConnectionOutbox
             for (var i = _refused.Count - 1; i >= 0; i--)
             {
                 var queue = _refused[i];
-                if (CanAccept(queue.Session, queue.IsRefusedUnsettled))
+                if (CanAccept(queue.Session, queue.IsRefusedUnsettled, queue.IsRefusedLarge))
                 {
                     queue.IsRefused = false;
                     _refused.RemoveAt(i);
@@ -766,6 +784,8 @@ internal sealed class ConnectionOutbox
             TagLength = transfer.DeliveryTag.Length,
             PrefixLength = transfer.Prefix.Length,
             Payload = transfer.Payload,
+            Rest = transfer.Rest,
+            RestLength = transfer.Rest is null ? 0 : transfer.RestLength,
             MessageFormat = transfer.MessageFormat,
             Settled = transfer.Settled,
             IsCounted = transfer.Settled || transfer.CountsWhileQueued,
@@ -780,7 +800,7 @@ internal sealed class ConnectionOutbox
     private static long GetCost(in TransferQueue.Item item)
     {
         var payload = MemoryMarshal.TryGetArray(item.Payload, out var segment) ? segment.Array!.Length : item.Payload.Length;
-        return (long)payload + (item.Head?.Length ?? 0) + CountedDeliveryCost;
+        return (long)payload + item.RestLength + (item.Head?.Length ?? 0) + CountedDeliveryCost;
     }
 
     private static void WriteTransfer(PipeWriter output, in Pick pick)
@@ -813,12 +833,44 @@ internal sealed class ConnectionOutbox
 
         if (pick.Count > fromPrefix)
         {
-            output.Write(item.Payload.Span.Slice(pick.Offset + fromPrefix - item.PrefixLength, pick.Count - fromPrefix));
+            var start = pick.Offset + fromPrefix - item.PrefixLength;
+            var count = pick.Count - fromPrefix;
+            if (item.IsLarge)
+            {
+                WriteLarge(output, pick, start, count);
+            }
+            else
+            {
+                output.Write(item.Payload.Span.Slice(start, count));
+            }
         }
 
         if (pick.IsLast && item.Head is { } head)
         {
             ArrayPool<byte>.Shared.Return(head);
+        }
+    }
+
+    /// <summary>Writes a part of a payload that is not in one block.</summary>
+    private static void WriteLarge(PipeWriter output, in Pick pick, int start, int count)
+    {
+        var item = pick.Item;
+        var fromPayload = Math.Clamp(item.Payload.Length - start, 0, count);
+        if (fromPayload > 0)
+        {
+            output.Write(item.Payload.Span.Slice(start, fromPayload));
+            start += fromPayload;
+            count -= fromPayload;
+        }
+
+        var index = item.Rest!.RunningIndex + start - item.Payload.Length;
+        for (var segment = pick.Rest; count > 0; segment = segment!.Next)
+        {
+            var available = segment!.Memory.Span[(int)Math.Min(index - segment.RunningIndex, segment.Memory.Length)..];
+            var written = Math.Min(available.Length, count);
+            output.Write(available[..written]);
+            index += written;
+            count -= written;
         }
     }
 
@@ -843,8 +895,9 @@ internal sealed class ConnectionOutbox
                 _isControlFull = false;
                 count = PickTransfers(FlushThreshold - written - control.Count);
                 wake |= LeaveHighWaterMark();
-                wake |= _hasFreedUnsettled && _refused.Count > 0;
+                wake |= (_hasFreedUnsettled || _hasFreedLarge) && _refused.Count > 0;
                 _hasFreedUnsettled = false;
+                _hasFreedLarge = false;
                 hasMoreControl = _control.Length > 0;
                 if (_isHeartbeatDue)
                 {
@@ -974,11 +1027,22 @@ internal sealed class ConnectionOutbox
             _picks[count++] = pick;
             budget -= pick.Count + MaxTransferOverhead;
             session.OnTransferSent();
-            _queuedBytes -= pick.Count;
+            if (!item.IsLarge)
+            {
+                _queuedBytes -= pick.Count;
+            }
+
             if (pick.IsLast)
             {
                 _items.Dequeue(queue);
                 queue.Offset = 0;
+                if (item.IsLarge)
+                {
+                    queue.RestPosition = null;
+                    _hasLarge = false;
+                    _hasFreedLarge = true;
+                }
+
                 session.QueuedDeliveries--;
                 _queuedDeliveries--;
                 if (item.IsCounted)
@@ -989,6 +1053,10 @@ internal sealed class ConnectionOutbox
             else
             {
                 queue.Offset += pick.Count;
+                if (item.IsLarge)
+                {
+                    queue.RestPosition = FindSegment(item, pick.Rest!, queue.Offset);
+                }
             }
 
             Reschedule(queue);
@@ -1033,13 +1101,28 @@ internal sealed class ConnectionOutbox
             IsLast = remaining <= room,
             Offset = queue.Offset,
             Count = Math.Min(remaining, room),
+            Rest = queue.RestPosition ?? item.Rest,
         };
+    }
+
+    /// <summary>Returns the segment with the byte at an offset of a delivery, at or after a segment that is not behind it.</summary>
+    private static ReadOnlySequenceSegment<byte> FindSegment(
+        in TransferQueue.Item item, ReadOnlySequenceSegment<byte> segment, int offset)
+    {
+        var index = item.Rest!.RunningIndex + offset - item.PrefixLength - item.Payload.Length;
+        while (segment.RunningIndex + segment.Memory.Length <= index && segment.Next is { } next)
+        {
+            segment = next;
+        }
+
+        return segment;
     }
 
     // Counting whole deliveries is enough to keep them out of the outbox while the window is closed. The writer checks the
     // window again for every frame.
-    private bool CanAccept(SessionWindow session, bool isUnsettled) =>
-        !_isAboveMark && session.RemoteWindow > (uint)session.QueuedDeliveries && !(isUnsettled && session.MustWaitForUnsettled(this));
+    private bool CanAccept(SessionWindow session, bool isUnsettled, bool isLarge) =>
+        !_isAboveMark && !(isLarge && _hasLarge) && session.RemoteWindow > (uint)session.QueuedDeliveries
+        && !(isUnsettled && session.MustWaitForUnsettled(this));
 
     private void Schedule(TransferQueue queue)
     {
@@ -1132,7 +1215,17 @@ internal sealed class ConnectionOutbox
             _items.Dequeue(queue);
             if (item.Trailing is null)
             {
-                _queuedBytes -= item.Length;
+                if (item.IsLarge)
+                {
+                    _hasLarge = false;
+                }
+                else
+                {
+                    _queuedBytes -= item.Length - queue.Offset;
+                }
+
+                // Only the first item can have one.
+                queue.Offset = 0;
                 _queuedDeliveries--;
                 queue.Session.QueuedDeliveries--;
                 if (!item.Settled && !isStarted)
@@ -1150,8 +1243,7 @@ internal sealed class ConnectionOutbox
             isStarted = false;
         }
 
-        _queuedBytes += queue.Offset;
-        queue.Offset = 0;
+        queue.RestPosition = null;
         queue.IsStarted = false;
         queue.LastFlow = null;
     }
@@ -1197,6 +1289,7 @@ internal sealed class ConnectionOutbox
         _refused.Clear();
         _queuedBytes = 0;
         _queuedDeliveries = 0;
+        _hasLarge = false;
         _counted.Clear();
         _isHeartbeatDue = false;
     }
@@ -1230,5 +1323,8 @@ internal sealed class ConnectionOutbox
         public int Offset { get; init; }
 
         public int Count { get; init; }
+
+        /// <summary>For a delivery that is not in one block: a segment at or before the first byte that comes from there.</summary>
+        public ReadOnlySequenceSegment<byte>? Rest { get; init; }
     }
 }

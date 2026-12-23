@@ -31,15 +31,61 @@ public readonly record struct MessageSections(
 /// <summary>
 /// An encoded message. Immutable, so any thread can read it and many entities can hold the same instance.
 /// </summary>
+/// <remarks>A large one is a <see cref="ChunkedMessage"/>. That is a class of its own, so that small messages have no field for it.</remarks>
 /// <param name="bytes">The encoded message. The instance owns this memory: nothing may modify or pool it afterwards.</param>
 /// <param name="sections">Where each section is in <paramref name="bytes"/>.</param>
-public sealed class EncodedMessage(ReadOnlyMemory<byte> bytes, MessageSections sections)
+public class EncodedMessage(ReadOnlyMemory<byte> bytes, MessageSections sections)
 {
-    /// <summary>The encoded message. Never modified after construction.</summary>
+    /// <summary>
+    /// The encoded message, or everything before the body when it has <see cref="Chunks"/>. Never modified after construction.
+    /// </summary>
     public ReadOnlyMemory<byte> Bytes { get; } = bytes;
 
-    /// <summary>Where each section is in <see cref="Bytes"/>.</summary>
+    /// <summary>Where each section is in the message. All sections before the body are in <see cref="Bytes"/>.</summary>
     public MessageSections Sections { get; } = sections;
+
+    /// <summary>The body and the footer when they are not in <see cref="Bytes"/>. Otherwise null.</summary>
+    public MessageChunks? Chunks => (this as ChunkedMessage)?.Content;
+
+    /// <summary>The number of bytes in the whole message.</summary>
+    public int Length => this is ChunkedMessage { Content: var chunks } ? Bytes.Length + chunks.Length : Bytes.Length;
+
+    /// <summary>
+    /// Returns what the chunks add to the overhead of the message. The size of an entity always counts them. The memory budget counts
+    /// them only for their first holder, so they are taken off here for all others. Zero for a message without chunks.
+    /// </summary>
+    /// <param name="withChunks">Whether to count the chunks, because nobody holds them yet.</param>
+    internal long GetChunkOverhead(bool withChunks) =>
+        this is ChunkedMessage { Content: var chunks } ? (withChunks ? chunks.ChargedBytes : 0) - chunks.Length : 0;
+
+    /// <inheritdoc cref="MessageChunks.Hold"/>
+    internal void HoldChunks(MemoryBudget memory, bool isReserved)
+    {
+        if (this is ChunkedMessage { Content: var chunks })
+        {
+            chunks.Hold(memory, isReserved);
+        }
+    }
+
+    /// <inheritdoc cref="MessageChunks.Release"/>
+    internal void ReleaseChunks(MemoryBudget memory)
+    {
+        if (this is ChunkedMessage { Content: var chunks })
+        {
+            chunks.Release(memory);
+        }
+    }
+}
+
+/// <summary>A large message, whose body and footer are in chunks. No array has the whole message.</summary>
+/// <param name="bytes">The sections before the body, in one block.</param>
+/// <param name="sections">Where each section is in the message. The body starts at the end of <paramref name="bytes"/>.</param>
+/// <param name="content">The body and the footer.</param>
+public sealed class ChunkedMessage(ReadOnlyMemory<byte> bytes, MessageSections sections, MessageChunks content)
+    : EncodedMessage(bytes, sections)
+{
+    /// <summary>The body and the footer.</summary>
+    public MessageChunks Content { get; } = content;
 }
 
 /// <summary>The values of a message that the broker acts on, already read from its bytes.</summary>

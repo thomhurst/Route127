@@ -75,7 +75,10 @@ public sealed class FakeMessageRewriter(FakeMessagePropertyReaderFactory propert
 
     public BrokerResult<EncodedMessage> Apply(EncodedMessage message, IReadOnlyList<PropertyChange> changes)
     {
-        var result = properties.SetProperties(new EncodedMessage(message.Bytes, message.Sections), properties.Create(message).With(changes));
+        var copy = message.Chunks is { } chunks
+            ? new ChunkedMessage(message.Bytes, message.Sections, chunks)
+            : new EncodedMessage(message.Bytes, message.Sections);
+        var result = properties.SetProperties(copy, properties.Create(message).With(changes));
         _rewrites.Add(new RecordedRewrite(message, [.. changes], result));
 
         return new BrokerResult<EncodedMessage>(default, result);

@@ -35,10 +35,13 @@ internal sealed class TransferList(
     public void Add(string destination, EncodedMessage message, in SendOptions options)
     {
         var overhead = MemoryOverhead.GetTransfer(options);
-        size.Add(message.Bytes.Length, overhead);
+        size.Add(message.Length, overhead + message.GetChunkOverhead(withChunks: false));
+
+        // The transaction gives back what it has reserved for them.
+        message.HoldChunks(size.Memory, isReserved: false);
         var values = default(ForwardedValues) with { Credit = new ForwardingCredit(message.Bytes.Length + overhead) };
         _transfers.Enqueue(new ClaimedMessage(0, message, destination, values, options));
-        _bytes += message.Bytes.Length;
+        _bytes += message.Length;
         Wake();
     }
 
@@ -65,13 +68,17 @@ internal sealed class TransferList(
     {
         if (_transfers.TryDequeue(out var removed))
         {
-            _bytes -= removed.Message.Bytes.Length;
+            _bytes -= removed.Message.Length;
             Release(removed);
         }
     }
 
-    private void Release(in ClaimedMessage transfer) =>
-        size.Release(transfer.Message.Bytes.Length, MemoryOverhead.GetTransfer(transfer.Options.GetValueOrDefault()));
+    private void Release(in ClaimedMessage transfer)
+    {
+        var overhead = MemoryOverhead.GetTransfer(transfer.Options.GetValueOrDefault());
+        size.Release(transfer.Message.Length, overhead + transfer.Message.GetChunkOverhead(withChunks: false));
+        transfer.Message.ReleaseChunks(size.Memory);
+    }
 
     // It never left its place, so the list is empty only when the entity was deleted.
     protected override bool Return(in ClaimedMessage transfer, long now) => _transfers.Count > 0;

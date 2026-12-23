@@ -9,7 +9,11 @@ namespace Route127.Azure.Broker;
 /// Null when no source counts it.
 /// </param>
 internal readonly record struct ForwardedValues(
-    long EnqueuedSequenceNumber, byte HopCount, string? DeadLetterSource, ForwardingCredit? Credit = null);
+    long EnqueuedSequenceNumber, byte HopCount, string? DeadLetterSource, ForwardingCredit? Credit = null)
+{
+    /// <summary>Whether the source holds the chunks of a large message, which it does until the message has left.</summary>
+    public bool AreChunksHeld => Credit is not null;
+}
 
 /// <summary>What one attempt to forward a message does to the memory budget, so that its reservations are judged together.</summary>
 /// <param name="Returned">The bytes that the source gives back once the message has left.</param>

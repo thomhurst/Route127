@@ -25,6 +25,7 @@ using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Amqp.Server.Tests;
 
@@ -745,6 +746,162 @@ public class ConnectionOutboxTests
         await Assert.That(needed).IsBetween(ConnectionOutbox.CountedDeliveryCost / 2, ConnectionOutbox.CountedDeliveryCost);
     }
 
+    [Test]
+    [Arguments(512u, 1)]
+    [Arguments(512u, 7)]
+    [Arguments(512u, 455)]
+    [Arguments(512u, 5000)]
+    [Arguments(65_536u, 5000)]
+    [Arguments(65_536u, ChunkedContent.ChunkSize)]
+    public async Task A_large_delivery_has_the_same_frames_as_one_in_one_block(uint maxFrameSize, int chunkSize)
+    {
+        var content = ChunkedContent.CreateBytes(maxFrameSize == 512 ? 5_000 : 300_000);
+
+        // Frames end in the prefix, in the first block, between that and the chunks, and at both ends of a chunk.
+        foreach (var (prefix, first) in ((int, int)[])[(0, 0), (37, 0), (0, 300), (37, 300), (1000, 1500)])
+        {
+            var expected = await SendAsync(prefix, content.AsMemory(prefix), null);
+            var actual = await SendAsync(
+                prefix, content.AsMemory(prefix, first), ChunkedContent.Split(content.AsSpan(prefix + first), chunkSize));
+
+            await Assert.That(string.Join(' ', actual.Select(frame => frame.Payload.Length)))
+                .IsEqualTo(string.Join(' ', expected.Select(frame => frame.Payload.Length)));
+            await Assert.That(actual.SelectMany(frame => frame.Payload).SequenceEqual(content)).IsTrue();
+        }
+
+        async Task<List<TransferFields>> SendAsync(int prefix, ReadOnlyMemory<byte> payload, ReadOnlySequence<byte>? rest)
+        {
+            var test = new OutboxTest(maxFrameSize);
+            var link = test.CreateLink(0);
+            test.Outbox.TryEnqueue(link, new LinkTransfer
+            {
+                Prefix = content.AsSpan(0, prefix),
+                Payload = payload,
+                Rest = (ReadOnlySequenceSegment<byte>?)rest?.Start.GetObject(),
+                RestLength = (int)(rest?.Length ?? 0),
+            });
+            test.Start();
+            var frames = new List<TransferFields>();
+            do
+            {
+                frames.Add((await test.Received.ReadAsync(AmqpDescriptor.Transfer)).Transfer());
+            }
+            while (frames[^1].More);
+
+            await test.CompleteAsync();
+            return frames;
+        }
+    }
+
+    // The transport takes about 64 KB, so most of the large delivery still waits when the small one is queued.
+    [Test]
+    public async Task A_small_delivery_on_another_link_goes_between_the_frames_of_a_large_one()
+    {
+        var test = new OutboxTest();
+        var large = test.CreateLink(1);
+        var small = test.CreateLink(2);
+        await Assert.That(test.TrySendLarge(large)).IsTrue();
+        test.Start();
+        await Assert.That((await test.Received.ReadAsync(AmqpDescriptor.Transfer)).Transfer().More).IsTrue();
+
+        // A large delivery does not make the outbox full.
+        await Assert.That(test.Outbox.IsAboveHighWaterMark).IsFalse();
+        await Assert.That(test.TrySend(small, "small")).IsTrue();
+
+        var frames = new List<TransferFields>();
+        do
+        {
+            frames.Add((await test.Received.ReadAsync(AmqpDescriptor.Transfer)).Transfer());
+        }
+        while (frames[^1].Handle == 2 || frames[^1].More);
+
+        await Assert.That(frames.Count(frame => frame.Handle == 2 && !frame.More)).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("sent")]
+    [Arguments("detach")]
+    [Arguments("end")]
+    public async Task A_second_large_delivery_waits_for_the_first_one(string end)
+    {
+        var test = new OutboxTest();
+        var other = new SessionWindow(
+            channel: 1, nextIncomingId: 0, remoteIncomingWindow: 5000, new UnsettledTotal(new SharedConnectionMemory(new FakeMemoryBudget())));
+        var first = test.CreateLink(1);
+        var second = new TestQueue(other, 2);
+        await Assert.That(test.TrySendLarge(first)).IsTrue();
+        await Assert.That(test.TrySendLarge(second)).IsFalse();
+        test.Outbox.NotifyWritable();
+        await Assert.That(second.Writable).IsEqualTo(0);
+
+        switch (end)
+        {
+            case "detach":
+                test.Outbox.Discard(first);
+                break;
+            case "end":
+                test.Outbox.StopSession(test.Session);
+                break;
+            default:
+                test.Start();
+                while ((await test.Received.ReadAsync(AmqpDescriptor.Transfer)).Transfer().More)
+                {
+                }
+
+                break;
+        }
+
+        await Eventually.IsTrueAsync(() => test.Wakes > 0);
+        test.Outbox.NotifyWritable();
+        await Assert.That(second.Writable).IsEqualTo(1);
+        await Assert.That(test.TrySendLarge(second)).IsTrue();
+    }
+
+    // A link can have both kinds. The small one that was refused must not wait for the large one that is queued.
+    [Test]
+    public async Task A_link_with_a_refused_small_delivery_does_not_wait_for_the_large_one()
+    {
+        var test = new OutboxTest(window: 1);
+        var first = test.CreateLink(1);
+        var second = test.CreateLink(2);
+        await Assert.That(test.TrySendLarge(first)).IsTrue();
+        await Assert.That(test.TrySendLarge(second)).IsFalse();
+        await Assert.That(test.TrySend(second, "small")).IsFalse();
+
+        test.Outbox.UpdateWindow(test.Session, clientNextIncomingId: 0, clientIncomingWindow: 100);
+        test.Outbox.NotifyWritable();
+
+        await Assert.That(second.Writable).IsEqualTo(1);
+        await Assert.That(test.TrySend(second, "small")).IsTrue();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task A_large_delivery_that_nobody_else_counts_counts_with_its_chunks_until_it_ends(bool isStarted)
+    {
+        var test = new OutboxTest(window: 1);
+        var link = test.CreateLink(0);
+        await Assert.That(test.TrySendLarge(link, settled: true)).IsTrue();
+        await Assert.That(test.Memory.Used).IsGreaterThan(OutboxTest.LargeLength - ConnectionOutbox.CountedBlockSize);
+        if (isStarted)
+        {
+            test.Start();
+            await test.Received.ReadAsync(AmqpDescriptor.Transfer);
+        }
+
+        test.Outbox.Discard(link);
+
+        await Assert.That(test.Memory.Used).IsEqualTo(0);
+
+        // Nothing of it is left in the count of the outbox.
+        var next = test.CreateLink(1);
+        await Assert.That(test.TrySendLarge(next)).IsEqualTo(!isStarted);
+        test.Outbox.UpdateWindow(test.Session, clientNextIncomingId: isStarted ? 1u : 0u, clientIncomingWindow: 100);
+        await Assert.That(test.TrySendLarge(next)).IsEqualTo(isStarted);
+        await Assert.That(test.Outbox.IsAboveHighWaterMark).IsFalse();
+    }
+
     private sealed class TestQueue(SessionWindow session, uint handle) : TransferQueue(session, handle)
     {
         public int Writable { get; private set; }
@@ -903,6 +1060,8 @@ public class ConnectionOutboxTests
 
     private sealed class OutboxTest
     {
+        public const int LargeLength = 2_000_000;
+
         private readonly Pipe _pipe = new();
         private int _wakes;
 
@@ -934,6 +1093,14 @@ public class ConnectionOutboxTests
             var bytes = Encoding.ASCII.GetBytes(text);
             return Outbox.TryEnqueue(link, new LinkTransfer { DeliveryTag = bytes.AsSpan(0, Math.Min(bytes.Length, 32)), Payload = bytes });
         }
+
+        /// <summary>Queues a delivery whose content is in chunks.</summary>
+        public bool TrySendLarge(TransferQueue link, bool settled = false) => Outbox.TryEnqueue(link, new LinkTransfer
+        {
+            Settled = settled,
+            Rest = (ReadOnlySequenceSegment<byte>)ChunkedContent.Create([], LargeLength).Start.GetObject()!,
+            RestLength = LargeLength,
+        });
 
         public void Send(TransferQueue link, string text)
         {

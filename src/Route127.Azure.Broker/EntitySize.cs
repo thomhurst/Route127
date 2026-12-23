@@ -257,10 +257,14 @@ internal struct TopicReservation(EntitySize size, long limit, ForwardingCredit? 
 internal sealed class TopicPayload(EntitySize size, EncodedMessage message)
 {
     private int _holders;
+    private bool _holdsChunks;
 
     public EncodedMessage Message { get; } = message;
 
-    /// <summary>What goes back to the memory budget when the last record is gone.</summary>
+    /// <summary>
+    /// What goes back to the memory budget when the last record is gone. Without the chunks of a large message, because a copy with
+    /// other properties, or the entity to which it is forwarded, can still hold them.
+    /// </summary>
     public long ChargedBytes => Message.Bytes.Length + MemoryOverhead.Payload;
 
     /// <summary>Whether several records hold it at this moment.</summary>
@@ -277,10 +281,32 @@ internal sealed class TopicPayload(EntitySize size, EncodedMessage message)
     /// <summary>Removes a record.</summary>
     public void Release()
     {
-        if (Interlocked.Decrement(ref _holders) == 0)
+        if (Interlocked.Decrement(ref _holders) != 0)
+        {
+            return;
+        }
+
+        if (Message.Chunks is not { } chunks)
         {
             size.Release(Message.Bytes.Length, MemoryOverhead.Payload);
+            return;
         }
+
+        size.Release(Message.Length, MemoryOverhead.Payload + Message.GetChunkOverhead(withChunks: false));
+        chunks.Release(size.Memory);
+    }
+
+    /// <summary>
+    /// Whether <see cref="HoldChunks"/> must follow. That is before the first record is stored, and not before, because a send that is
+    /// refused drops its payloads without releasing them.
+    /// </summary>
+    public bool MustHoldChunks => !_holdsChunks && Message.Chunks is not null;
+
+    /// <inheritdoc cref="MessageChunks.Hold"/>
+    public void HoldChunks(bool isReserved)
+    {
+        _holdsChunks = true;
+        Message.HoldChunks(size.Memory, isReserved);
     }
 
     /// <summary>
@@ -296,8 +322,16 @@ internal sealed class TopicPayload(EntitySize size, EncodedMessage message)
         // The record that holds this payload now lets go of it afterwards. When another record does that at this moment, the growth is
         // more than what is added, which only leaves more room.
         var charged = message.Bytes.Length + MemoryOverhead.Payload;
-        size.AddGrowth(message.Bytes.Length, MemoryOverhead.Payload, growth: charged - (IsShared ? 0 : ChargedBytes));
+        size.AddGrowth(
+            message.Length, MemoryOverhead.Payload + message.GetChunkOverhead(withChunks: false),
+            growth: charged - (IsShared ? 0 : ChargedBytes));
+        var payload = new TopicPayload(size, message).Hold();
+        if (payload.MustHoldChunks)
+        {
+            // This payload holds them too, so they are counted.
+            payload.HoldChunks(isReserved: false);
+        }
 
-        return new TopicPayload(size, message).Hold();
+        return payload;
     }
 }

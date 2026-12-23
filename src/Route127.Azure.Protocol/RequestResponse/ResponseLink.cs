@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Text;
 using Route127.Amqp.Server;
@@ -5,9 +6,16 @@ using Route127.Amqp.Server;
 namespace Route127.Azure.Protocol.RequestResponse;
 
 /// <summary>An encoded response.</summary>
-/// <param name="Bytes">The whole message.</param>
+/// <param name="Bytes">The whole message, or its start when it has a <paramref name="Rest"/>.</param>
 /// <param name="DeliveredMessages">How many messages it delivers to the client.</param>
-internal readonly record struct EncodedResponse(ReadOnlyMemory<byte> Bytes, int DeliveredMessages);
+/// <param name="Rest">What follows when it carries a large message, whose chunks are not copied. Otherwise null.</param>
+/// <param name="RestLength">The number of bytes in <paramref name="Rest"/>.</param>
+internal readonly record struct EncodedResponse(
+    ReadOnlyMemory<byte> Bytes, int DeliveredMessages, ReadOnlySequenceSegment<byte>? Rest = null, int RestLength = 0)
+{
+    /// <summary>The number of bytes in the whole message.</summary>
+    public int Length => Bytes.Length + RestLength;
+}
 
 /// <summary>Sends the responses of a node to one client link, and keeps them while the link has no credit.</summary>
 internal sealed class ResponseLink : IOutgoingLink
@@ -121,8 +129,8 @@ internal sealed class ResponseLink : IOutgoingLink
             }
 
             _responses.Enqueue(response);
-            _waitingBytes += response.Bytes.Length;
-            _connection.Add(response.Bytes);
+            _waitingBytes += response.Length;
+            _connection.Add(response);
         }
     }
 
@@ -163,7 +171,7 @@ internal sealed class ResponseLink : IOutgoingLink
             _hasEnded = true;
             while (_responses.TryDequeue(out var response))
             {
-                _connection.Release(response.Bytes);
+                _connection.Release(response);
             }
 
             _waitingBytes = 0;
@@ -178,8 +186,8 @@ internal sealed class ResponseLink : IOutgoingLink
         while (_responses.TryPeek(out var response) && TrySend(response))
         {
             _responses.Dequeue();
-            _waitingBytes -= response.Bytes.Length;
-            _connection.Release(response.Bytes);
+            _waitingBytes -= response.Length;
+            _connection.Release(response);
         }
 
         // A client could otherwise fill the queue of one link after the other. Responses that do not wait never get here with a
@@ -201,6 +209,8 @@ internal sealed class ResponseLink : IOutgoingLink
                 Settled = _sendsSettled,
                 CountsWhileQueued = true,
                 Payload = response.Bytes,
+                Rest = response.Rest,
+                RestLength = response.RestLength,
                 MessageCount = response.DeliveredMessages,
             }))
         {

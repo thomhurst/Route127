@@ -257,7 +257,7 @@ internal sealed partial class TopicEntity : IMessageEntity, IIdleEntity
                 {
                     if (!isDuplicate[i] && TopicPublisher.IsHeld(items[i], sentAt))
                     {
-                        HoldScheduled(firstNumber + i, items[i], forwarded.HopCount);
+                        HoldScheduled(firstNumber + i, items[i], forwarded);
                     }
                 }
 
@@ -272,10 +272,10 @@ internal sealed partial class TopicEntity : IMessageEntity, IIdleEntity
     }
 
     /// <summary>Holds a message until its scheduled time. Its size is reserved. Called under the lock.</summary>
-    private void HoldScheduled(long number, in EnqueueItem item, byte hopCount)
+    private void HoldScheduled(long number, in EnqueueItem item, in ForwardedValues forwarded)
     {
         _schedule ??= new TopicSchedule(_clocks.Broker, Size, ActivateScheduled);
-        _schedule.Add(number, item, hopCount);
+        _schedule.Add(number, item, forwarded.HopCount, areChunksReserved: !forwarded.AreChunksHeld);
     }
 
     /// <summary>

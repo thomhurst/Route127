@@ -65,6 +65,7 @@ One lock per entity was chosen over a mailbox or channel per entity because it w
 - **Order.** Control frames go first, in the order in which they were queued. Transfers wait in one queue for each link, and the links take turns, one frame at a time. A detach or a drain answer goes behind the transfers of its own link (`SendAfterTransfers`).
 - **Delivery ids.** The writer assigns a delivery id when it takes the first frame of the delivery, so the ids follow the order on the wire. The link learns the id through `TransferQueue.OnDeliveryStarted`, before the client can see it.
 - **Limits.** Deliveries are refused from 256 KB or 1,000 queued deliveries on, until half is left. When 256 KB of control frames wait, the connection stops reading, because the client is not reading the answers. A drain answer replaces one that still waits behind the same deliveries, so a repeated drain request does not add frames. A connection has at most 5,000 sessions and 10,000 links, and the engine enforces both.
+- **Large deliveries.** A delivery that is [in chunks](#large-messages) is not in the 256 KB, because it would close the outbox for all links until the client has read it. Instead, a connection queues only one at a time. Small deliveries on other links are still accepted, and are sent between its frames.
 - **Dispositions.** A reply that settles a delivery extends the last frame in the outbox, if that is still waiting and settles the delivery before it with the same `accepted` or `released`.
 - **Waking the writer.** What another thread queues wakes the writer on a thread of the pool. What the read loop queues does not: after each received buffer, the read loop runs the waiting writer on its own thread (`EndProcessing`). It holds no lock there. The writer moves to another thread after two flushes, so that the read loop goes on.
 - **Waking the read loop.** The writer, the timer and other threads never change the state of a connection or a session. They set a flag or call `RunOnReadLoop`, and the read loop does the work.
@@ -208,6 +209,7 @@ A pass does not prove that a library has no shared state. The test finds static 
 - **Accepted messages that grow.** A scheduled message that becomes active in a topic is never refused, but each subscription then needs a record of its own, and rules can make changed copies. The same goes for the messages of a transaction that commits. Dead-lettering can also need more: the reason makes the message larger, and subscriptions no longer share it. Such messages can go far above the limit before their first hop, and nobody can receive them from a source. `MemoryBudget.AddGrowth` therefore raises the ceiling of every hop by what they grew, but not above the usage. The upper bound of forwarding rises by the same amount: with small messages, it is little more than 110% of the limit and all that growth. The ceilings do not rise to the usage itself. That includes what forwards added, so each message that becomes active would let another forward start, and usage would rise further each time. Whatever raises a ceiling changes the usage under the same lock, so that a forward and growth at the same time are each counted once.
 - **Why 10%.** The first hop can also use up to 10% above the limit, so that a source does not wait after each message. 0, 5, 10, 25 and 50% were [compared](https://github.com/thomhurst/Route127/issues/314) with sources that fill the budget, before each hop had a ceiling. From 10% on, one source always emptied, and a larger margin did not make it faster but used more memory. Now sources empty with any margin.
 - **A forward that can never fit fails.** One that adds more than the limit is refused with `MessageSizeExceeded` instead of `ServerBusy`, whatever else is in use, so it goes to the transfer dead-letter queue and the next message gets its turn. A payload that other subscriptions still hold does not count against it (`ForwardingCredit.Shared`), because two sources that share one would otherwise wait for each other.
+- **Chunks count once.** The messages that share the chunks of a [large message](#large-messages) are in several entities, so no entity can count them alone. The budget counts them for as long as something holds them (`MessageChunks.Hold` and `Release`), and the first hold takes over what the send has reserved. `EncodedMessage.GetChunkOverhead` takes them off the overhead of everything else. The size of an entity still counts the whole message for each copy, as it does for a small one.
 - **New features** that keep data of clients reserve it in the same way. `MemoryBudgetTests` checks that the budget returns to zero, and `MemoryChargeTests` compares the counted bytes with the heap.
 
 The engine counts partly received messages through its own contract, `IMemoryBudget`, because it knows nothing about the broker. `EngineMemory` connects the two.
@@ -313,11 +315,23 @@ A new way to send or deliver messages calls `MemoryBudget.RecordTraffic`.
 |---|---|---|
 | Spans in `IncomingDelivery` and `DeliveryOutcome` | The caller | Invalid after the call returns. The receiver copies the payload once, into an array of the exact size |
 | `EncodedMessage.Bytes` | The message, for life | Nothing modifies or pools it, so many subscriptions can hold the same instance |
+| `MessageChunks` | All messages that share it, for life | Nothing modifies or pools the chunks. Whoever counts one of these messages holds the chunks, and must release them once |
 | `TopicPayload` | The records of the subscriptions that hold it | Counts its records. The last one to go returns the bytes to the size of the topic and to the memory budget, so every record that is removed or replaced must call `StoredMessage.Release` once |
 | `LinkTransfer.DeliveryTag` and `LinkTransfer.Prefix` | The caller | The engine copies them during `TrySend` |
-| `LinkTransfer.Payload` | The message | The engine refers to it until it has been written |
+| `LinkTransfer.Payload` and `LinkTransfer.Rest` | The message | The engine refers to them until they have been written |
 
 `SectionRange` values describe the canonical order of the sections. Python can encode delivery annotations last, so the scanner normalises the order.
+
+### Large messages
+
+A message above `MessageDecoder.MaxBlockSize`, which is 1 MB, is a `ChunkedMessage`. Clients cannot send one yet, because no entity accepts more than 1 MB. All smaller ones are in one block.
+
+- **Why.** An array of 85,000 bytes or more goes to the large object heap, and one array for 100 MB needs that much free memory in one piece. Every copy would need it again.
+- **Layout.** The sections before the body are together in `EncodedMessage.Bytes`, so that everything that reads or changes properties works as for a small message. The body stays in the chunks in which it arrived. The footer is a chunk of its own, because the decoder can change its keys.
+- **Decoding.** `SectionExtractor` copies all sections except the body, and puts a short placeholder in its place. The usual scanner and decoder then read that copy. All sections beside the body can have 64 KB together, which is the quota of Service Bus for the properties. A large message with more is refused.
+- **Changes.** `MessageRewriter` writes new sections and shares the chunks. So dead-lettering, forwarding and the actions of rules never copy a body.
+- **Sending.** `LinkTransfer.Rest` is the first chunk. The outbox remembers the chunk of the next byte, so that no frame looks for it from the start.
+- **Replies.** `AmqpWriter.ReserveBinary` can write a binary whose end stays in its chunks. All sizes include that end. `RequestResponseNode` then puts the chunks between the parts that were written.
 
 ## Pairing response links
 

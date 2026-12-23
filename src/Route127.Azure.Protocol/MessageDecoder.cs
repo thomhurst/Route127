@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Globalization;
 using System.Text;
 using Route127.Amqp;
 using Route127.Azure.Broker;
@@ -9,12 +11,26 @@ namespace Route127.Azure.Protocol;
 /// <remarks>
 /// The stored bytes hold the header, delivery annotations, message annotations, properties, application properties, body and
 /// footer in this order and without gaps. <see cref="MessageEncoder"/> and <see cref="MessageRewriter"/> depend on that. No two
-/// application properties have names that differ only in case.
+/// application properties have names that differ only in case. A message above <see cref="MaxBlockSize"/> has its body and footer in
+/// chunks instead, and only the sections before them in one block.
 /// </remarks>
 internal static class MessageDecoder
 {
     // Enough for the properties of most messages. Larger ones use an array.
     private const int MaxStackLength = 512;
+
+    /// <summary>
+    /// The largest message in bytes that is kept in one block. Provisional: a lower value would keep more arrays off the large object
+    /// heap, but no measurement shows a gain yet.
+    /// </summary>
+    public const int MaxBlockSize = 1024 * 1024;
+
+    /// <summary>
+    /// The most bytes of all sections except the body, for a message above <see cref="MaxBlockSize"/>. They are read as one block, so
+    /// they need a limit. Our own choice is the quota for all properties.
+    /// </summary>
+    /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas</remarks>
+    public const int MaxHeadSize = 64 * 1024;
 
     /// <summary>
     /// Copies a message without the annotations that only the broker may set, and with one application property for names that
@@ -33,7 +49,7 @@ internal static class MessageDecoder
     {
         try
         {
-            error = Decode(payload, addMissingId, out item);
+            error = Decode(payload, addMissingId, body: null, out item);
         }
         catch (AmqpDecodeException exception)
         {
@@ -45,10 +61,59 @@ internal static class MessageDecoder
     }
 
     /// <summary>
+    /// Does the same for a message that arrived in chunks. One above <see cref="MaxBlockSize"/> keeps the chunks of its body, so the
+    /// caller must not modify, pool or reuse them afterwards, also when this returns false. A smaller one is copied into one block.
+    /// </summary>
+    public static bool TryDecode(in ReadOnlySequence<byte> payload, bool addMissingId, out EnqueueItem item, out MessageDecodeError error)
+    {
+        if (payload.IsSingleSegment && payload.Length <= MaxBlockSize)
+        {
+            return TryDecode(payload.FirstSpan, addMissingId, out item, out error);
+        }
+
+        var isOneBlock = payload.Length <= MaxBlockSize;
+        var length = isOneBlock ? (int)payload.Length : MaxHeadSize;
+        var buffer = ArrayPool<byte>.Shared.Rent(length);
+        try
+        {
+            if (isOneBlock)
+            {
+                payload.CopyTo(buffer);
+                return TryDecode(buffer.AsSpan(0, length), addMissingId, out item, out error);
+            }
+
+            item = default;
+            error = SectionExtractor.TryExtract(payload, buffer.AsSpan(0, length), out var written, out var body)
+                ? Decode(buffer.AsSpan(0, written), addMissingId, body, out item)
+                : MessageDecodeError.Refused(
+                    BrokerErrorCode.MessageSizeExceeded,
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"The sections of the message without its body have more than {MaxHeadSize} bytes, which is too much for a message above {MaxBlockSize} bytes."));
+        }
+        catch (AmqpDecodeException exception)
+        {
+            item = default;
+            error = MessageDecodeError.InvalidAmqp(exception.Message);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+
+        return error.IsSuccess;
+    }
+
+    /// <summary>
     /// Decodes a message. Reads all of it before it checks a limit, so that invalid AMQP is always reported as such.
     /// </summary>
+    /// <param name="payload">The message, or its result of <see cref="SectionExtractor"/>.</param>
+    /// <param name="addMissingId">Whether a message without an id gets a new one.</param>
+    /// <param name="body">The body when it stays in its chunks. The one in <paramref name="payload"/> is then a placeholder.</param>
+    /// <param name="item">The message and the values that the broker acts on.</param>
     /// <exception cref="AmqpDecodeException">The message is not valid AMQP.</exception>
-    private static MessageDecodeError Decode(ReadOnlySpan<byte> payload, bool addMissingId, out EnqueueItem item)
+    private static MessageDecodeError Decode(
+        ReadOnlySpan<byte> payload, bool addMissingId, ReadOnlySequence<byte>? body, out EnqueueItem item)
     {
         item = default;
         var layout = SectionScanner.Scan(payload);
@@ -106,7 +171,7 @@ internal static class MessageDecoder
         // The broker takes null for a message that never expires.
         var timeToLive = MessageTimeToLive.Get(headerTimeToLive, creationTime, absoluteExpiryTime);
         item = new EnqueueItem(
-            Copy(payload, layout, deliveryAnnotations, annotations, propertiesSection, applicationProperties),
+            Copy(payload, layout, body, deliveryAnnotations, annotations, propertiesSection, applicationProperties),
             new SendOptions
             {
                 MessageId = messageId,
@@ -224,14 +289,17 @@ internal static class MessageDecoder
     private static EncodedMessage Copy(
         ReadOnlySpan<byte> payload,
         in AmqpMessageLayout layout,
+        ReadOnlySequence<byte>? chunks,
         ReadOnlySpan<byte> deliveryAnnotations,
         ReadOnlySpan<byte> annotations,
         scoped ReadOnlySpan<byte> properties,
         ReadOnlySpan<byte> applicationProperties)
     {
+        var body = chunks is null ? layout.Body.Slice(payload) : default;
+        var footer = chunks is null ? layout.Footer.Slice(payload) : default;
         var bytes = ContentAllocator.Allocate(
             layout.Header.Length + deliveryAnnotations.Length + annotations.Length + properties.Length
-            + applicationProperties.Length + layout.Body.Length + layout.Footer.Length);
+            + applicationProperties.Length + body.Length + footer.Length);
         var position = 0;
         var headerRange = Append(layout.Header.Slice(payload), bytes, ref position);
         Append(deliveryAnnotations, bytes, ref position);
@@ -240,14 +308,41 @@ internal static class MessageDecoder
             MessageAnnotations: Append(annotations, bytes, ref position),
             Properties: Append(properties, bytes, ref position),
             ApplicationProperties: Append(applicationProperties, bytes, ref position),
-            Body: Append(layout.Body.Slice(payload), bytes, ref position),
-            Footer: Append(layout.Footer.Slice(payload), bytes, ref position));
-        if (!layout.Footer.IsEmpty)
+            Body: Append(body, bytes, ref position),
+            Footer: Append(footer, bytes, ref position));
+        if (chunks is { } content)
+        {
+            return AddChunks(bytes, sections, content, layout.Footer.Slice(payload));
+        }
+
+        if (!footer.IsEmpty)
         {
             ConvertFooterKeys(bytes.AsSpan(sections.Footer.Offset, sections.Footer.Length));
         }
 
         return new EncodedMessage(bytes, sections);
+    }
+
+    /// <summary>Creates a message whose body stays in its chunks. The footer gets a block of its own, because its keys can change.</summary>
+    private static ChunkedMessage AddChunks(
+        byte[] bytes, in MessageSections sections, in ReadOnlySequence<byte> body, ReadOnlySpan<byte> footer)
+    {
+        byte[] footerBytes = [];
+        if (!footer.IsEmpty)
+        {
+            footerBytes = footer.ToArray();
+            ConvertFooterKeys(footerBytes);
+        }
+
+        var bodyLength = (int)body.Length;
+        return new ChunkedMessage(
+            bytes,
+            sections with
+            {
+                Body = new SectionRange(bytes.Length, bodyLength),
+                Footer = new SectionRange(bytes.Length + bodyLength, footerBytes.Length),
+            },
+            new MessageChunks(body, footerBytes));
     }
 
     /// <summary>Turns the keys of a footer that are strings into symbols, which have the same length.</summary>

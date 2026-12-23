@@ -77,11 +77,14 @@ internal sealed class ConnectionResponses(WaitingResponses all)
 
     public bool IsFull => Interlocked.Read(ref _bytes) >= MaxWaitingBytes;
 
-    /// <summary>Counts a response that starts to wait. Never refused, because its operation has already run.</summary>
-    public void Add(ReadOnlyMemory<byte> response) => Change(response.Length + Overhead);
+    /// <summary>
+    /// Counts a response that starts to wait. Never refused, because its operation has already run. Also counts the chunks of a large
+    /// message, although the entity can still count them, because the response keeps them when the message goes.
+    /// </summary>
+    public void Add(in EncodedResponse response) => Change(response.Length + Overhead);
 
     /// <summary>Gives back what <see cref="Add"/> has counted.</summary>
-    public void Release(ReadOnlyMemory<byte> response) => Change(-(response.Length + Overhead));
+    public void Release(in EncodedResponse response) => Change(-(response.Length + Overhead));
 
     private void Change(long bytes)
     {

@@ -38,6 +38,9 @@ internal sealed class MessageStore(EntitySize size)
     /// <summary>The number of messages on their way to another entity.</summary>
     public long TransferringCount { get; private set; }
 
+    // Whether there was ever a message with chunks.
+    private bool _hasChunks;
+
     /// <summary>The encoded size of all messages, without the overhead of storing them.</summary>
     public long SizeInBytes { get; private set; }
 
@@ -111,7 +114,14 @@ internal sealed class MessageStore(EntitySize size)
             segment.SetExpiryTicks(SlotOf(number), expiryTicks, ref _spareExpiryBlock);
         }
 
-        SizeInBytes += message.Message.Bytes.Length;
+        var encoded = message.Message;
+        SizeInBytes += encoded.Bytes.Length;
+        if (encoded.Chunks is { } chunks)
+        {
+            SizeInBytes += chunks.Length;
+            _hasChunks = true;
+        }
+
         Count++;
         CountEntered(state, number);
     }
@@ -136,8 +146,7 @@ internal sealed class MessageStore(EntitySize size)
         ref var stored = ref segment[slot];
 
         // The only place where one record lets go of its message. ReleaseAll does it for all.
-        SizeInBytes -= stored.Message.Bytes.Length;
-        stored.Release(size);
+        SizeInBytes -= stored.Release(size);
         RemoveSlot(segment, slot, state);
     }
 
@@ -152,7 +161,7 @@ internal sealed class MessageStore(EntitySize size)
         var slot = SlotOf(sequenceNumber);
         var previousState = GetState(segment, slot);
         var record = segment[slot];
-        SizeInBytes -= record.Message.Bytes.Length;
+        SizeInBytes -= record.Message.Length;
         RemoveSlot(segment, slot, previousState);
         record.EnqueuedTicks = enqueuedTicks;
 
@@ -163,7 +172,7 @@ internal sealed class MessageStore(EntitySize size)
     /// <param name="isShared">Whether these are messages of a topic, which other subscriptions can share.</param>
     public void ReleaseAll(bool isShared)
     {
-        if (!isShared)
+        if (!isShared && !_hasChunks)
         {
             // Without a look at each message.
             size.Release(SizeInBytes, Count * StoredMessage.OwnedOverhead);
@@ -186,7 +195,7 @@ internal sealed class MessageStore(EntitySize size)
     public void Replace(long sequenceNumber, EncodedMessage message)
     {
         ref var stored = ref this[sequenceNumber];
-        SizeInBytes += message.Bytes.Length - stored.Message.Bytes.Length;
+        SizeInBytes += message.Length - stored.Message.Length;
         var previous = stored;
         stored = previous.CopyWith(message, size);
         previous.Release(size);

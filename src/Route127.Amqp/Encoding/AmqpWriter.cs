@@ -35,6 +35,10 @@ public ref struct AmqpWriter
     private int _openContainers;
     private long _flushed;
 
+    // Null until the first external content.
+    private List<ExternalContent>? _external;
+    private long _externalLength;
+
     /// <summary>Writes into a span. A value that does not fit gives <see cref="InvalidOperationException"/>.</summary>
     public AmqpWriter(Span<byte> destination)
     {
@@ -48,8 +52,14 @@ public ref struct AmqpWriter
         _output = output;
     }
 
-    /// <summary>The number of bytes that have been written.</summary>
-    public readonly long BytesWritten => _flushed + _position;
+    /// <summary>The number of bytes that have been written, with those of <see cref="External"/>.</summary>
+    public readonly long BytesWritten => _flushed + _position + _externalLength;
+
+    /// <summary>
+    /// The content that the output does not have, in the order of the positions. The caller puts it there. Read it after
+    /// <see cref="Flush"/>. Empty unless <see cref="ReserveBinary(int, in ReadOnlySequence{byte})"/> was used.
+    /// </summary>
+    public readonly IReadOnlyList<ExternalContent> External => _external ?? (IReadOnlyList<ExternalContent>)[];
 
     /// <summary>Hands the output to the buffer writer. Does nothing for a span. All containers must be ended.</summary>
     public void Flush()
@@ -225,6 +235,24 @@ public ref struct AmqpWriter
     /// </summary>
     /// <param name="length">The exact number of bytes in the binary.</param>
     public Span<byte> ReserveBinary(int length) => ReserveVariable(FormatCode.Binary8, FormatCode.Binary32, length);
+
+    /// <summary>
+    /// Writes the start of a binary whose end stays where it is, because it is too large to copy. All sizes include that end, but
+    /// the output does not have it: see <see cref="External"/>.
+    /// </summary>
+    /// <param name="length">The number of bytes before <paramref name="rest"/>.</param>
+    /// <param name="rest">The end of the binary.</param>
+    /// <returns>The space for the bytes before the end. Fill all of it before the next call to the writer.</returns>
+    public Span<byte> ReserveBinary(int length, in ReadOnlySequence<byte> rest)
+    {
+        // Always the long form, because the short one saves nothing here.
+        var span = Reserve(checked(5 + length));
+        span[0] = FormatCode.Binary32;
+        BinaryPrimitives.WriteInt32BigEndian(span[1..], checked(length + (int)rest.Length));
+        (_external ??= []).Add(new ExternalContent(_flushed + _position, rest));
+        _externalLength += rest.Length;
+        return span[5..];
+    }
 
     /// <summary>Writes a string from valid UTF-8.</summary>
     public void WriteString(scoped ReadOnlySpan<byte> utf8) =>
@@ -614,10 +642,11 @@ public ref struct AmqpWriter
     private void EndContainer(int token, int count, byte code8, byte code32)
     {
         var length = _position - token - ShortPrefix;
-        if (length < byte.MaxValue && count <= byte.MaxValue)
+        var external = _external is null ? 0 : GetExternalLength(token);
+        if (length + external < byte.MaxValue && count <= byte.MaxValue)
         {
             _buffer[token] = code8;
-            _buffer[token + 1] = (byte)(length + 1);
+            _buffer[token + 1] = (byte)(length + external + 1);
             _buffer[token + 2] = (byte)count;
         }
         else
@@ -626,11 +655,35 @@ public ref struct AmqpWriter
             var container = _buffer[token.._position];
             container.Slice(ShortPrefix, length).CopyTo(container[LongPrefix..]);
             container[0] = code32;
-            BinaryPrimitives.WriteInt32BigEndian(container[1..], checked(length + 4));
+            BinaryPrimitives.WriteInt32BigEndian(container[1..], checked((int)(length + external + 4)));
             BinaryPrimitives.WriteInt32BigEndian(container[5..], count);
+            if (external > 0)
+            {
+                MoveExternal(token, LongPrefix - ShortPrefix);
+            }
         }
 
         _openContainers--;
+    }
+
+    /// <summary>Returns the length of the external content in the container that starts at a position in the buffer.</summary>
+    private readonly long GetExternalLength(int token)
+    {
+        var length = 0L;
+        for (var i = _external!.Count - 1; i >= 0 && _external[i].Position > _flushed + token; i--)
+        {
+            length += _external[i].Content.Length;
+        }
+
+        return length;
+    }
+
+    private readonly void MoveExternal(int token, int distance)
+    {
+        for (var i = _external!.Count - 1; i >= 0 && _external[i].Position > _flushed + token; i--)
+        {
+            _external[i] = _external[i] with { Position = _external[i].Position + distance };
+        }
     }
 
     private Span<byte> Reserve(int length)
@@ -677,3 +730,8 @@ public ref struct AmqpWriter
         }
     }
 }
+
+/// <summary>Content that an <see cref="AmqpWriter"/> counted but did not write.</summary>
+/// <param name="Position">Where the content belongs: the number of bytes before it in the output of the writer.</param>
+/// <param name="Content">The bytes.</param>
+public readonly record struct ExternalContent(long Position, ReadOnlySequence<byte> Content);

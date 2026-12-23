@@ -19,9 +19,13 @@ internal static class MessageEntryWriter
     /// <summary>Returns a size that is enough for the entry of a message, with or without a lock.</summary>
     /// <remarks>It always counts the lock token, so it is a little too large for a message without a lock.</remarks>
     public static long GetMaxLength(in OutgoingDelivery message) =>
-        (long)MaxOverhead + LockTokenLength + MessageEncoder.GetMaxPrefixLength(in message, withLockToken: true) + MessageEncoder.GetPayload(in message).Length;
+        (long)MaxOverhead + LockTokenLength + MessageEncoder.GetMaxPrefixLength(in message, withLockToken: true) + MessageEncoder.GetPayload(in message).Length
+        + (message.Message.Chunks?.Length ?? 0);
 
-    /// <summary>Writes one entry. It has the key <c>lock-token</c> only when the message is locked.</summary>
+    /// <summary>
+    /// Writes one entry. It has the key <c>lock-token</c> only when the message is locked. The chunks of a large message are not
+    /// copied, but become <see cref="AmqpWriter.External"/>.
+    /// </summary>
     /// <param name="writer">The writer, inside the list.</param>
     /// <param name="message">The message.</param>
     /// <param name="omitBody">Whether to leave out the sections of the body.</param>
@@ -49,7 +53,13 @@ internal static class MessageEntryWriter
             // The payload ends with the body and the footer.
             var start = MessageEncoder.GetPayload(in message).Span;
             ReadOnlySpan<byte> end = default;
-            if (omitBody)
+            var chunks = message.Message.Chunks;
+            if (chunks is not null && omitBody)
+            {
+                end = chunks.Footer.Span;
+                chunks = null;
+            }
+            else if (omitBody)
             {
                 var sections = message.Message.Sections;
                 end = start[^sections.Footer.Length..];
@@ -58,14 +68,15 @@ internal static class MessageEntryWriter
 
             var isLocked = message.LockToken != Guid.Empty;
             var length = prefix.Length + start.Length + end.Length;
-            if (writer.BytesWritten + MaxOverhead + (isLocked ? LockTokenLength : 0) + length > maxBytesWritten)
+            var total = (long)length + (chunks?.Length ?? 0);
+            if (writer.BytesWritten + MaxOverhead + (isLocked ? LockTokenLength : 0) + total > maxBytesWritten)
             {
                 return false;
             }
 
             var entry = writer.BeginMap();
             writer.WriteString("message"u8);
-            var destination = writer.ReserveBinary(length);
+            var destination = chunks is null ? writer.ReserveBinary(length) : writer.ReserveBinary(length, chunks.Content);
             prefix.CopyTo(destination);
             start.CopyTo(destination[prefix.Length..]);
             end.CopyTo(destination[(prefix.Length + start.Length)..]);

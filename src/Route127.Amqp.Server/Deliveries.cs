@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace Route127.Amqp.Server;
 
 /// <summary>The outcome of a delivery.</summary>
@@ -109,4 +111,14 @@ public readonly ref struct LinkTransfer
 
     /// <summary>The unchanged sections. Must never be modified, because the engine refers to it until it is written.</summary>
     public ReadOnlyMemory<byte> Payload { get; init; }
+
+    /// <summary>
+    /// What follows <see cref="Payload"/> when a large message is not in one block: this segment and all behind it. Otherwise null.
+    /// The same rule applies to its memory.
+    /// </summary>
+    /// <remarks>A connection queues only one such delivery at a time, and still accepts small ones on other links.</remarks>
+    public ReadOnlySequenceSegment<byte>? Rest { get; init; }
+
+    /// <summary>The number of bytes in <see cref="Rest"/>. The sender knows it, and counting would follow every segment.</summary>
+    public int RestLength { get; init; }
 }

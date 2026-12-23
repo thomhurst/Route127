@@ -84,14 +84,21 @@ internal sealed partial class TopicPublisher(
         try
         {
             // The items have no scheduled time any more, so none of them is held again.
-            var error = Collect(due.Items, lists.StartDuplicates(due.Count), NoneHeld, lists, ref reservation);
+            var error = Collect(due.Items, lists.StartDuplicates(due.Count), NoneHeld, areChunksHeld: true, lists, ref reservation);
             Debug.Assert(error.IsSuccess, "A message that was accepted is refused.");
             reservation.Commit();
+            lists.HoldChunks();
             Append(lists, due.FirstNumber, forwarded: default, clock.GetUtcNow().UtcTicks, due.Values);
         }
         finally
         {
             reservation.Release();
+
+            // The copies hold the chunks now, or nobody does.
+            foreach (ref readonly var item in due.Items)
+            {
+                item.Message.ReleaseChunks(topic.Size.Memory);
+            }
         }
 
         Keep(lists);
@@ -106,7 +113,8 @@ internal sealed partial class TopicPublisher(
         sentAt != NoneHeld && MessageEntity.IsInFuture(item.Options.ScheduledEnqueueTime, sentAt);
 
     /// <summary>Returns what holding the scheduled messages takes. A duplicate takes nothing.</summary>
-    private static (long Bytes, long Overhead) GetHeldCharge(ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<bool> isDuplicate, long sentAt)
+    private static (long Bytes, long Overhead) GetHeldCharge(
+        ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<bool> isDuplicate, long sentAt, bool areChunksHeld)
     {
         var bytes = 0L;
         var overhead = 0L;
@@ -114,8 +122,9 @@ internal sealed partial class TopicPublisher(
         {
             if (!isDuplicate[i] && IsHeld(items[i], sentAt))
             {
-                bytes += items[i].Message.Bytes.Length;
-                overhead += TopicSchedule.GetOverhead(items[i].Options.SessionId);
+                bytes += items[i].Message.Length;
+                overhead += TopicSchedule.GetOverhead(items[i].Options.SessionId)
+                    + items[i].Message.GetChunkOverhead(withChunks: !areChunksHeld);
             }
         }
 
@@ -164,7 +173,7 @@ internal sealed partial class TopicPublisher(
         while (true)
         {
             var duplicates = isDuplicate.Count(true);
-            var error = Collect(items, isDuplicate, sentAt, lists, ref reservation);
+            var error = Collect(items, isDuplicate, sentAt, forwarded.AreChunksHeld, lists, ref reservation);
             if (error.IsSuccess)
             {
                 error = Store(items, isDuplicate, sentAt, sequenceNumbers, forwarded, lists, ref reservation);
@@ -202,10 +211,11 @@ internal sealed partial class TopicPublisher(
     /// Decides which copies each subscription gets, and reserves the space of the messages that the topic holds. Stores nothing.
     /// </summary>
     private BrokerError Collect(
-        ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<bool> isDuplicate, long sentAt, Lists lists, ref TopicReservation reservation)
+        ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<bool> isDuplicate, long sentAt, bool areChunksHeld, Lists lists,
+        ref TopicReservation reservation)
     {
-        var (heldBytes, heldOverhead) = GetHeldCharge(items, isDuplicate, sentAt);
-        if (heldOverhead > 0 && !reservation.TryAdd(heldBytes, heldOverhead))
+        var (heldBytes, heldOverhead) = GetHeldCharge(items, isDuplicate, sentAt, areChunksHeld);
+        if ((heldBytes | heldOverhead) != 0 && !reservation.TryAdd(heldBytes, heldOverhead))
         {
             return Refuse(reservation.Error);
         }
@@ -213,7 +223,7 @@ internal sealed partial class TopicPublisher(
         var messages = lists.StartMessages(items.Length);
         for (var i = 0; i < items.Length; i++)
         {
-            messages[i] = new PublishedMessage(items[i].Message, items[i].Options, readers);
+            messages[i] = new PublishedMessage(items[i].Message, items[i].Options, readers, areChunksHeld);
         }
 
         // One snapshot of the subscriptions, and one of the rules of each, so that a batch never sees half of a change.
@@ -330,14 +340,15 @@ internal sealed partial class TopicPublisher(
 
         if (isUnchanged)
         {
-            reservation.AddPending(message.Bytes.Length, MemoryOverhead.Payload);
+            reservation.AddPending(message.Length, MemoryOverhead.Payload + published.ReserveChunks());
 
             return published.Payload = new TopicPayload(topic.Size, message);
         }
 
-        var reserved = ReferenceEquals(decided, published.Message) ? 0 : decided.Bytes.Length;
+        // With the size of a changed copy, its chunks are reserved too.
+        var (reserved, chunks) = ReferenceEquals(decided, published.Message) ? (0, published.ReserveChunks()) : (decided.Length, 0);
 
-        return reservation.TryAdd(message.Bytes.Length - reserved, MemoryOverhead.Payload) ? new TopicPayload(topic.Size, message) : null;
+        return reservation.TryAdd(message.Length - reserved, MemoryOverhead.Payload + chunks) ? new TopicPayload(topic.Size, message) : null;
     }
 
     // A message without copies reserves nothing, so a full topic accepts it, and so does a broker without memory when the topic
@@ -351,7 +362,7 @@ internal sealed partial class TopicPublisher(
         ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long sentAt, Span<long> sequenceNumbers, in ForwardedValues forwarded,
         Lists lists, ref TopicReservation reservation)
     {
-        var reserved = topic.Duplicates is null ? default : GetHeldCharge(items, isDuplicate, sentAt);
+        var reserved = topic.Duplicates is null ? default : GetHeldCharge(items, isDuplicate, sentAt, forwarded.AreChunksHeld);
 
         // Read after the rules, because it also starts the locks of messages that are delivered at once.
         var now = clock.GetUtcNow().UtcTicks;
@@ -362,11 +373,12 @@ internal sealed partial class TopicPublisher(
         }
 
         reservation.Commit();
+        lists.HoldChunks();
         topic.UpdateTimer();
         if (topic.Duplicates is not null)
         {
             DropDuplicates(isDuplicate, lists);
-            var held = GetHeldCharge(items, isDuplicate, sentAt);
+            var held = GetHeldCharge(items, isDuplicate, sentAt, forwarded.AreChunksHeld);
             if (held != reserved)
             {
                 topic.Size.Release(reserved.Bytes - held.Bytes, reserved.Overhead - held.Overhead);
@@ -460,6 +472,32 @@ internal sealed partial class TopicPublisher(
             duplicates.Clear();
 
             return duplicates;
+        }
+
+        /// <summary>
+        /// Makes the payloads hold the chunks of large messages. Called when nothing can fail any more, and before the first copy is
+        /// stored, because a consumer can remove that one before the next is stored.
+        /// </summary>
+        public void HoldChunks()
+        {
+            var hasChunks = false;
+            foreach (ref readonly var message in _messages.AsSpan(0, _messageCount))
+            {
+                hasChunks |= message.Message is ChunkedMessage;
+            }
+
+            if (!hasChunks)
+            {
+                return;
+            }
+
+            foreach (ref readonly var copy in CollectionsMarshal.AsSpan(Copies))
+            {
+                if (copy.Payload.MustHoldChunks)
+                {
+                    copy.Payload.HoldChunks(_messages[copy.Index].TakeReservedChunks());
+                }
+            }
         }
 
         /// <summary>Lets go of all copies, to collect them again.</summary>

@@ -134,10 +134,10 @@ internal sealed class ScheduleMessageOperation : IManagementOperation
         }
 
         // The values of the entry count towards the size. A new id does not, as in a normal send, because the client did not send it.
-        var decodedLength = item.Message.Bytes.Length;
+        var decodedLength = item.Message.Length;
         error = AddMissingValues(in entry, ref item);
 
-        return error.IsSuccess ? CheckSize(message.Length + item.Message.Bytes.Length - decodedLength, maxMessageSize) : error;
+        return error.IsSuccess ? CheckSize(message.Length + item.Message.Length - decodedLength, maxMessageSize) : error;
     }
 
     private static BrokerError CheckSize(int size, long maxMessageSize) => size > maxMessageSize

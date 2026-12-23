@@ -21,7 +21,7 @@ internal sealed partial class TopicPublisher
         /// </summary>
         public void Collect(ReadOnlySpan<EnqueueItem> items)
         {
-            var error = publisher.Collect(items, _lists.StartDuplicates(items.Length), NoneHeld, _lists, ref _reservation);
+            var error = publisher.Collect(items, _lists.StartDuplicates(items.Length), NoneHeld, areChunksHeld: false, _lists, ref _reservation);
             Debug.Assert(error.IsSuccess, "A message that was accepted is refused.");
         }
 
@@ -38,6 +38,7 @@ internal sealed partial class TopicPublisher
         public void Store(ReadOnlySpan<bool> isDuplicate, long firstNumber, TransactionCommit commit)
         {
             _reservation.Commit();
+            _lists.HoldChunks();
             publisher.DropDuplicates(isDuplicate, _lists);
             var copies = CollectionsMarshal.AsSpan(_lists.Copies);
             foreach (ref readonly var target in CollectionsMarshal.AsSpan(_lists.Targets))

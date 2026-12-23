@@ -7,6 +7,7 @@ using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Management;
 using Route127.Azure.Protocol.RequestResponse;
 using Route127.Testing;
+using Route127.Tests.Shared;
 using static Route127.Azure.Protocol.Tests.TestMessage;
 
 namespace Route127.Azure.Protocol.Tests;
@@ -513,6 +514,32 @@ public class RequestResponseNodeTests
         receiver.Flow(1);
         await Assert.That(_memory.UsedInBytes).IsEqualTo(0);
         await Assert.That(both).IsEqualTo(receiver.Link.Transfers.Sum(transfer => transfer.Payload.Length + ConnectionResponses.Overhead));
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task A_response_with_a_large_message_counts_with_its_chunks_while_it_waits(bool isSent)
+    {
+        var chunks = ChunkedContent.Create([], 500_000);
+        _handler.Answer = _ => new(new NodeResponse(200, "OK") { WriteBody = (ref AmqpWriter writer) => writer.ReserveBinary(0, chunks) });
+        var (sender, receiver) = OpenPair(credit: 0);
+
+        sender.Send(Request("53 01"));
+        var waiting = _memory.UsedInBytes;
+        await Assert.That(waiting).IsGreaterThan(chunks.Length);
+
+        if (isSent)
+        {
+            receiver.Flow(1);
+            await Assert.That(waiting).IsEqualTo(receiver.Link.Transfers.Single().Payload.Length + ConnectionResponses.Overhead);
+        }
+        else
+        {
+            receiver.Endpoint.OnDetached();
+        }
+
+        await Assert.That(_memory.UsedInBytes).IsEqualTo(0);
     }
 
     [Test]

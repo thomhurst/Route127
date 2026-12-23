@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Route127.Azure.Broker;
 
 /// <summary>The state of a message in a <see cref="MessageStore"/>. The values index the bitmaps of a segment.</summary>
@@ -42,7 +44,10 @@ internal struct StoredMessage
     /// <summary>Creates a record for a message of a topic. The record takes over the caller's hold on it.</summary>
     public StoredMessage(TopicPayload payload) => _content = payload;
 
-    public readonly EncodedMessage Message => _content as EncodedMessage ?? Content as EncodedMessage ?? ((TopicPayload)Content).Message;
+    // The first check is only faster: a cast to a class that others derive from is a call.
+    public readonly EncodedMessage Message => _content.GetType() == typeof(EncodedMessage)
+        ? Unsafe.As<EncodedMessage>(_content)
+        : Content as EncodedMessage ?? ((TopicPayload)Content).Message;
 
     /// <summary>The enqueued time in UTC ticks, in whole milliseconds.</summary>
     public long EnqueuedTicks;
@@ -102,15 +107,30 @@ internal struct StoredMessage
         else
         {
             copy._content = Wrap(message, DeadLetterSource);
-            size.AddGrowth(message.Bytes.Length, OwnedOverhead, growth: message.Bytes.Length - Message.Bytes.Length);
+            size.AddGrowth(
+                message.Length, OwnedOverhead + message.GetChunkOverhead(withChunks: false), growth: message.Length - Message.Length);
+
+            // This record holds the same chunks, so they are counted.
+            message.HoldChunks(size.Memory, isReserved: false);
         }
 
         return copy;
     }
 
     /// <summary>Lets go of the message when the record is removed or replaced, and stops counting both.</summary>
-    public readonly void Release(EntitySize size)
+    /// <returns>The number of bytes in the message.</returns>
+    public readonly int Release(EntitySize size)
     {
+        // Most messages: in a queue, and in one block.
+        if (_content.GetType() == typeof(EncodedMessage))
+        {
+            var length = Unsafe.As<EncodedMessage>(_content).Bytes.Length;
+            size.Release(length, OwnedOverhead);
+
+            return length;
+        }
+
+        var message = Message;
         if (Content is TopicPayload payload)
         {
             payload.Release();
@@ -118,13 +138,17 @@ internal struct StoredMessage
         }
         else
         {
-            size.Release(Message.Bytes.Length, OwnedOverhead);
+            size.Release(message.Length, OwnedOverhead + message.GetChunkOverhead(withChunks: false));
+            message.ReleaseChunks(size.Memory);
         }
+
+        return message.Length;
     }
 
     /// <summary>
     /// What <see cref="Release"/> gives back to the memory budget, for a forward. A payload that other subscriptions hold too is apart
-    /// from it, because it goes back only when they let go of it first.
+    /// from it, because it goes back only when they let go of it first. The chunks of a large message are in neither: the destination
+    /// holds them before the source lets go, so it does not need room for them.
     /// </summary>
     public readonly ForwardingCredit GetForwardingCredit()
     {
