@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Compares the garbage collector settings of the server image, and the image without the glibc arena limit.
+# Compares the garbage collector settings of the server image, the image without the glibc arena limit, and other limits for
+# the number of heaps.
 # Native AOT fixes the collector when it links, so each setting is an image of its own. See bench/README.md.
 # Usage: bench/collector.sh build
 #        bench/collector.sh load|backlog|memory <CPUs of the server> <rounds> <output directory>
@@ -17,6 +18,8 @@ settings=(
   "workstation-concurrent false true 1"
   "workstation-non-concurrent false false 1"
   "server-adaptive-no-arena-limit true true 1 GLIBC_TUNABLES="
+  "server-adaptive-one-heap true true 1 DOTNET_GCMaxHeapCount=1"
+  "server-adaptive-no-heap-limit true true 1 DOTNET_GCMaxHeapCount=0"
 )
 
 if [ -n "${SETTINGS:-}" ]; then

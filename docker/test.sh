@@ -238,6 +238,13 @@ wait_healthy
   || fail "a container with 512 MB has another memory budget"
 pass "a container with 512 MB has a memory budget of 153 MB"
 
+# The collector has a thread for each heap. With more heaps, the server runs out of memory while much of it is free (#320).
+start -m 512m --cpus 4
+wait_healthy
+heaps=$(docker top "$container" -T -o pid,comm | grep -c '\.NET Server GC' || true)
+[[ $heaps == 2 ]] || fail "the garbage collector has $heaps heaps instead of 2"
+pass "the garbage collector has two heaps with 4 CPUs"
+
 start -m 512m -e ROUTE127_MEMORY_BUDGET_MB=385
 expect_refused "ROUTE127_MEMORY_BUDGET_MB must be a whole number from 1 to 384, the available memory in MB, but it is '385'."
 pass "a memory budget above the available memory stops start-up"

@@ -223,7 +223,7 @@ internal static class MessageDecoder
         ReadOnlySpan<byte> annotations,
         scoped ReadOnlySpan<byte> properties)
     {
-        var bytes = GC.AllocateUninitializedArray<byte>(
+        var bytes = ContentAllocator.Allocate(
             layout.Header.Length + deliveryAnnotations.Length + annotations.Length + properties.Length
             + layout.ApplicationProperties.Length + layout.Body.Length + layout.Footer.Length);
         var position = 0;

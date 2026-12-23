@@ -499,7 +499,7 @@ In the first measurements, idle threads took 17% to 19% of the samples of peek-l
 
 ## Garbage collector
 
-**Decision:** the server uses the Server collector with adaptation and concurrent collection. The image sets `GLIBC_TUNABLES=glibc.malloc.arena_max=1`.
+**Decision:** the server uses the Server collector with adaptation and concurrent collection, and [at most two heaps](#the-number-of-heaps). The image sets `GLIBC_TUNABLES=glibc.malloc.arena_max=1`.
 
 Native AOT fixes the collector when it links, so this cannot be changed when the container starts. The settings were compared in this order: the memory budget, then p99 latency, then throughput.
 
@@ -523,11 +523,39 @@ With 1 CPU, .NET uses the Workstation collector even when the Server collector i
 
 The image keeps the setting on both architectures, because it costs nothing on amd64.
 
+## The number of heaps
+
+**Decision:** the collector uses at most two heaps (`System.GC.MaxHeapCount`), and the server tries again when it has no memory for the content of a message. `DOTNET_GCMaxHeapCount`, a hexadecimal number, sets another limit, and 0 removes it.
+
+Without the limit, the Server collector can use a heap for each CPU. The server then ran out of memory while the messages needed only 60% of the heap limit, because of how .NET 11 handles that limit:
+
+1. **The last collection cannot compact.** Before .NET throws an `OutOfMemoryException`, it runs a full collection that should compact. Each heap needs a free region for that, and cannot use those of another heap. When [one heap has none](https://github.com/dotnet/runtime/blob/v11.0.1/src/coreclr/gc/plan_phase.cpp#L4649), all heaps only sweep. More heaps make this more likely.
+2. **It then gives up.** Only a compacting collection [counts as a success](https://github.com/dotnet/runtime/blob/v11.0.1/src/coreclr/gc/allocation.cpp#L3399). After a sweep, .NET throws at once, and does not look at the memory that the sweep has freed.
+
+In three failures, the last collection had not compacted. It left 29 to 78 MB of gaps between objects, and 16 to 53 MB that belonged to no generation.
+
+Failed runs of 20 seconds with batches of 1 KB messages and a budget of 60%, on an arm64 laptop, in containers of 256 MB and 512 MB with 4 and 10 CPUs:
+
+| Setting | Failed |
+|---|---:|
+| No limit | 8 of 9 |
+| No limit, and a second attempt | 5 of 9 |
+| Two heaps | 1 of 24 |
+| Two heaps, and a second attempt | 0 of 24 |
+| One heap | 0 of 24 |
+
+- **Other loads:** with two heaps, all five loads were also run once with 4, 10 and 18 CPUs and both limits. One of these 30 runs failed, and 9 of 30 without the limit.
+- **Three or four heaps** still failed with 4 CPUs.
+- **Other settings** did not help: a lower `GCHighMemPercent` and a lower `GCGen0MaxBudget` both had failures.
+- `GCHeapCount` also limits the heaps, but turns adaptation off.
+
+<!-- SPEED -->
+
 ## The default memory budget
 
 **Decision:** clients can use 40% of the memory that .NET gives the server, which is 75% of the limit of the container. That is 76 MB in a container of 256 MB, and 153 MB in one of 512 MB. `ROUTE127_MEMORY_BUDGET_MB` sets another value.
 
-**It makes running out of memory rare, but does not rule it out.** With 60%, the default until [#315](https://github.com/thomhurst/Route127/issues/315), more than half of the runs in a container of 256 MB failed. [#320](https://github.com/thomhurst/Route127/issues/320) is about the cause.
+The measurements below are from before the server [limited the number of heaps](#the-number-of-heaps). Without that limit, more than half of the runs with 60% in a container of 256 MB failed.
 
 [A tool](https://github.com/thomhurst/Route127/blob/main/bench/README.md#full-memory-budget) kept the budget full for a minute, while 8 clients sent without a pause and others received. A run fails when a client gets another error than a refusal. In all failed runs but two, the server reported an `OutOfMemoryException` and closed a connection, or refused a link. In the other two, one with 50% and one with 60%, the server process ended, which loses all messages.
 

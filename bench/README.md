@@ -400,7 +400,7 @@ The script starts privileged containers that see all processes of the machine. R
 
 ## Garbage collector settings
 
-`collector.sh` compares five collector settings, and the image without the glibc arena limit. Native AOT fixes the collector when it links, so `build` makes an image for each setting. The arguments of the others are the CPUs of the server, the number of rounds and a directory for the results. Every round measures each setting once:
+`collector.sh` compares five collector settings, the image without the glibc arena limit, and other limits for the number of heaps. All others have the limit of the server, two heaps. Native AOT fixes the collector when it links, so `build` makes an image for each setting. The arguments of the others are the CPUs of the server, the number of rounds and a directory for the results. Every round measures each setting once:
 
 ```shell
 dotnet build bench/Load -c Release

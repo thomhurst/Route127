@@ -285,7 +285,7 @@ public sealed class MessageRewriter : IMessageRewriter
         var rest = message.Bytes.Span[(sections.Header.Length + sections.DeliveryAnnotations.Length + sections.MessageAnnotations.Length
             + sections.Properties.Length + sections.ApplicationProperties.Length)..];
         var deliveryAnnotations = message.GetSection(sections.DeliveryAnnotations);
-        var bytes = GC.AllocateUninitializedArray<byte>(
+        var bytes = ContentAllocator.Allocate(
             header.Length + deliveryAnnotations.Length + annotations.Length + properties.Length + applicationProperties.Length + rest.Length);
 
         var position = 0;
