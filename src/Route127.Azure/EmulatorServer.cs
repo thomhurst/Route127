@@ -183,6 +183,8 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         // Registered as an instance, so disposing the host does not dispose the caller's factory.
         builder.Services.Replace(ServiceDescriptor.Singleton(loggerFactory));
         builder.Services.Replace(ServiceDescriptor.Singleton<IHostLifetime, EmbeddedHostLifetime>());
+        // Kestrel gives the factory that was registered last to its sockets.
+        builder.Services.AddSingleton<IMemoryPoolFactory<byte>>(new TransportMemoryPoolFactory());
         // The caller of StopAsync sets the time limit.
         builder.Services.Configure<HostOptions>(host => host.ShutdownTimeout = Timeout.InfiniteTimeSpan);
 

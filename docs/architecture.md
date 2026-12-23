@@ -79,6 +79,11 @@ One lock per entity was chosen over a mailbox or channel per entity because it w
 
 Kestrel runs two listeners, and a third one when TLS is on. All share one HTTP pipeline, so `/health` and AMQP over WebSockets work on each. `ProtocolDetection` is connection middleware on the AMQP port and the TLS port. It looks at the first bytes of a connection, without consuming them, and passes it to the AMQP engine or to the HTTP pipeline.
 
+`TransportMemoryPool` in `Route127.Azure` replaces the buffers between the sockets and the connections. Kestrel receives at most one buffer at a time, and its own have 4 KB, so a batch would take many system calls. [The performance page](performance.md#buffers-of-the-sockets) has the measurements.
+
+- **Not counted.** The [memory budget](#memory) does not include these buffers. Kestrel limits what waits in them for each connection, and an idle connection has none.
+- **After a peak.** Each pool keeps at most 16 unused buffers, and Kestrel has one pool for each processor, up to 16.
+
 Kestrel stops counting a connection for the limit of its listener when it becomes a WebSocket. A second limit covers the WebSockets of all listeners together.
 
 `TlsListener` in `Route127.Azure` puts the TLS middleware of Kestrel before the detection, so everything after it sees a decrypted connection.
