@@ -11,6 +11,8 @@
     <!-- Native AOT chooses the garbage collector when linking, not at start-up. Concurrent collection and adaptation are
          on by default. docs/performance.md has the measurements behind this choice. -->
     <ServerGarbageCollection>true</ServerGarbageCollection>
+    <!-- Idle thread pool threads sleep at once and do not spin first. docs/performance.md has the measurements. -->
+    <ThreadPoolSpinCount>0</ThreadPoolSpinCount>
     <!-- Keeps dotnet-counters and dotnet-trace usable. -->
     <EventSourceSupport>true</EventSourceSupport>
     <StackTraceSupport>true</StackTraceSupport>
