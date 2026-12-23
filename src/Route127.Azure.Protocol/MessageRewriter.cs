@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Runtime.CompilerServices;
 using Route127.Amqp;
 using Route127.Azure.Broker;
 
@@ -42,28 +43,16 @@ public sealed class MessageRewriter : IMessageRewriter
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(changes);
 
-        var system = new SystemChanges();
-        var hasSystemChanges = false;
-        var userChanges = 0;
-
-        // Enumerating the interface would allocate.
-        for (var i = 0; i < changes.Count; i++)
-        {
-            var change = changes[i];
-            if (change.IsSystem)
-            {
-                system.Add(change);
-                hasSystemChanges = true;
-            }
-            else
-            {
-                userChanges++;
-            }
-        }
-
-        if (!hasSystemChanges && userChanges == 0)
+        if (changes.Count == 0)
         {
             return new BrokerResult<EncodedMessage>(default, message);
+        }
+
+        // Enumerating the interface would allocate.
+        var userChanges = 0;
+        for (var i = 0; i < changes.Count; i++)
+        {
+            userChanges += changes[i].IsSystem ? 0 : 1;
         }
 
         var sections = message.Sections;
@@ -79,11 +68,9 @@ public sealed class MessageRewriter : IMessageRewriter
         var writer = new AmqpWriter(output);
         try
         {
-            if (hasSystemChanges)
+            if (userChanges < changes.Count)
             {
-                header = system.WriteHeader(ref writer, message.GetSection(sections.Header));
-                annotations = system.WriteAnnotations(ref writer, message.GetSection(sections.MessageAnnotations));
-                properties = system.WriteProperties(ref writer, message.GetSection(sections.Properties));
+                WriteSystemSections(ref writer, message, changes, out header, out annotations, out properties);
             }
 
             // The decoder leaves room for one action and for dead-lettering. A client that changes properties, or the actions of
@@ -110,6 +97,28 @@ public sealed class MessageRewriter : IMessageRewriter
             GetSection(message, sections.MessageAnnotations, changed, annotations),
             GetSection(message, sections.Properties, changed, properties),
             GetSection(message, sections.ApplicationProperties, changed, applicationProperties)));
+    }
+
+    /// <summary>Writes the sections with system properties that change.</summary>
+    /// <remarks>Never inlined, so that a message without such changes does not pay for clearing <see cref="SystemChanges"/>.</remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void WriteSystemSections(
+        ref AmqpWriter writer, EncodedMessage message, IReadOnlyList<PropertyChange> changes, out SectionRange? header,
+        out SectionRange? annotations, out SectionRange? properties)
+    {
+        var system = new SystemChanges();
+        for (var i = 0; i < changes.Count; i++)
+        {
+            if (changes[i].IsSystem)
+            {
+                system.Add(changes[i]);
+            }
+        }
+
+        var sections = message.Sections;
+        header = system.WriteHeader(ref writer, message.GetSection(sections.Header));
+        annotations = system.WriteAnnotations(ref writer, message.GetSection(sections.MessageAnnotations));
+        properties = system.WriteProperties(ref writer, message.GetSection(sections.Properties));
     }
 
     /// <summary>Returns the new form of a section, or the one of the message when it did not change.</summary>
