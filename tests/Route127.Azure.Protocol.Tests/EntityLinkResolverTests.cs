@@ -58,6 +58,28 @@ public class EntityLinkResolverTests
 
         await Assert.That(refusal?.Condition).IsEqualTo("amqp:not-found");
         await Assert.That(refusal?.Description).StartsWith("The messaging entity 'sb://localhost/missing' could not be found.");
+        await Assert.That(_fixture.GetRefusal(direction, "missing", hostName: "bus.example")?.Description)
+            .StartsWith("The messaging entity 'sb://bus.example/missing' could not be found.");
+    }
+
+    [Test]
+    [Arguments("Disabled", true)]
+    [Arguments("SendDisabled", true)]
+    [Arguments("ReceiveDisabled", false)]
+    [Arguments("Active", false)]
+    public async Task A_sender_to_an_entity_that_does_not_accept_messages_is_refused(string status, bool isRefused)
+    {
+        _fixture.Broker.Namespace.CreateQueue(new QueueDescription("queue") { MaxMessageSizeInKilobytes = 256, Status = status });
+        _fixture.Broker.Add(new FakeMessageEntity("queue"));
+        _fixture.Broker.Namespace.CreateTopic(new TopicDescription("topic") { MaxMessageSizeInKilobytes = 256, Status = status });
+        _fixture.Broker.Add(new FakeMessageEntity("topic", EntityKind.Topic));
+
+        foreach (var address in new[] { "queue", "topic" })
+        {
+            var refusal = _fixture.GetRefusal(LinkDirection.Incoming, address);
+
+            await Assert.That(refusal?.Condition).IsEqualTo(isRefused ? "com.microsoft:entity-disabled" : null);
+        }
     }
 
     [Test]

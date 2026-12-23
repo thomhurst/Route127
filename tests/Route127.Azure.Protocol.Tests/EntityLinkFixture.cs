@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Amqp;
 using Route127.Amqp.Server;
@@ -36,12 +37,13 @@ internal sealed class EntityLinkFixture
 
     /// <summary>Opens a link that the resolver should refuse, and returns the error.</summary>
     public AmqpErrorInfo? GetRefusal(
-        LinkDirection direction, string? address, bool isCoordinator = false, string? filter = null) =>
+        LinkDirection direction, string? address, bool isCoordinator = false, string? filter = null, string? hostName = null) =>
         Resolver.AttachAsync(
             new AttachContext
             {
                 Connection = Client.Connection,
                 SessionKey = new object(),
+                HostName = hostName,
                 Link = new FakeAmqpLink(),
                 Name = "link",
                 Direction = direction,
@@ -50,6 +52,13 @@ internal sealed class EntityLinkFixture
                 EncodedFilter = filter is null ? default : Map((filter, "40")),
             },
             CancellationToken.None).Result.Refusal;
+
+    /// <summary>Checks that the only entry of a level has the text of the error with its tracking id.</summary>
+    public async Task AssertLoggedAsync(LogLevel level, AmqpErrorInfo? error)
+    {
+        await Assert.That(error?.Description).Contains(" TrackingId:");
+        await Assert.That(Logger.GetTexts(level).Single()).Contains($"{error?.Condition}: {error?.Description}");
+    }
 
     /// <summary>Encodes a map with symbols as keys. The values are in hexadecimal.</summary>
     public static byte[] Map(params (string Key, string Value)[] entries) =>

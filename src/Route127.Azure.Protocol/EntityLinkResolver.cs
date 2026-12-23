@@ -32,7 +32,7 @@ internal sealed class EntityLinkResolver(IBroker broker, TimeProvider connection
         var path = LinkAddress.GetPath(context.Address ?? "");
         if (!broker.TryGetEntity(path, out var entity))
         {
-            return Refuse(new BrokerError(BrokerErrorCode.EntityNotFound), path);
+            return Refuse(context, new BrokerError(BrokerErrorCode.EntityNotFound), path);
         }
 
         return context.Direction == LinkDirection.Incoming ? AttachSender(context, entity) : AttachReceiver(context, entity);
@@ -43,23 +43,38 @@ internal sealed class EntityLinkResolver(IBroker broker, TimeProvider connection
         // Messages enter a subqueue only when the broker moves them, and a subscription only through its topic.
         if (entity.Kind is not (EntityKind.Queue or EntityKind.Topic))
         {
-            return Refuse(new BrokerError(BrokerErrorCode.NotAllowed, "Messages cannot be sent to a subscription or a subqueue."), entity.Path);
+            return Refuse(context, new BrokerError(BrokerErrorCode.NotAllowed, "Messages cannot be sent to a subscription or a subqueue."), entity.Path);
         }
 
-        var maxMessageSize = entity.Kind == EntityKind.Queue
-            ? broker.Namespace.GetQueue(entity.Path)?.MaxMessageSizeInKilobytes
-            : broker.Namespace.GetTopic(entity.Path)?.MaxMessageSizeInKilobytes;
+        long? maxMessageSize;
+        string? status;
+        if (entity.Kind == EntityKind.Queue)
+        {
+            var queue = broker.Namespace.GetQueue(entity.Path);
+            (maxMessageSize, status) = (queue?.MaxMessageSizeInKilobytes, queue?.Status);
+        }
+        else
+        {
+            var topic = broker.Namespace.GetTopic(entity.Path);
+            (maxMessageSize, status) = (topic?.MaxMessageSizeInKilobytes, topic?.Status);
+        }
+
         if (maxMessageSize is not { } kilobytes)
         {
             // Every description has a limit, so the entity was deleted after it was found.
-            return Refuse(new BrokerError(BrokerErrorCode.EntityNotFound), entity.Path);
+            return Refuse(context, new BrokerError(BrokerErrorCode.EntityNotFound), entity.Path);
+        }
+
+        if (status is "Disabled" or "SendDisabled")
+        {
+            return Refuse(context, new BrokerError(BrokerErrorCode.EntityDisabled), entity.Path);
         }
 
         var maxBytes = kilobytes * 1024;
         context.Link.GrantCredit(SendCredit);
         return new LinkAttachResult
         {
-            Incoming = new IncomingEntityLink(entity, context.Link, context.Connection.ConnectionId, connectionClock, logger),
+            Incoming = new IncomingEntityLink(entity, context, connectionClock, logger),
             MaxMessageSize = (ulong)maxBytes,
             EncodedProperties = EncodeSenderProperties(maxBytes),
         };
@@ -89,7 +104,7 @@ internal sealed class EntityLinkResolver(IBroker broker, TimeProvider connection
         {
             // https://github.com/thomhurst/Route127/issues/20 accepts sessions.
             return filters.KeyEquals(SessionFilter)
-                ? Refuse(new BrokerError(BrokerErrorCode.NotSupported, "Receiving from a session is not supported yet."), entity.Path)
+                ? Refuse(context, new BrokerError(BrokerErrorCode.NotSupported, "Receiving from a session is not supported yet."), entity.Path)
                 : new LinkAttachResult { Refusal = ErrorMapper.UnsupportedFilter(context.Name, connectionClock.GetUtcNow()).Error };
         }
 
@@ -100,14 +115,15 @@ internal sealed class EntityLinkResolver(IBroker broker, TimeProvider connection
 
         // Every SDK asks for receive-and-delete with this settle mode.
         var mode = context.SenderSettleMode == SenderSettleMode.Settled ? ReceiveMode.ReceiveAndDelete : ReceiveMode.PeekLock;
-        var link = new OutgoingEntityLink(entity, context.Link, mode, context.Connection.ConnectionId, connectionClock, logger);
+        var link = new OutgoingEntityLink(entity, context, mode, connectionClock, logger);
         var error = link.Open();
 
-        return error.IsSuccess ? new LinkAttachResult { Outgoing = link } : Refuse(error, entity.Path);
+        return error.IsSuccess ? new LinkAttachResult { Outgoing = link } : Refuse(context, error, entity.Path);
     }
 
-    private LinkAttachResult Refuse(in BrokerError error, string path) => new()
+    private LinkAttachResult Refuse(AttachContext context, in BrokerError error, string path) => new()
     {
-        Refusal = ErrorMapper.Map(error, new ErrorContext { EntityPath = path }, connectionClock.GetUtcNow()).Error,
+        Refusal = ErrorMapper.Map(
+            error, new ErrorContext { Host = context.HostName, EntityPath = path }, connectionClock.GetUtcNow()).Error,
     };
 }

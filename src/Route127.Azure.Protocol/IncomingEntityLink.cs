@@ -8,8 +8,10 @@ namespace Route127.Azure.Protocol;
 
 /// <summary>Stores the messages of one client link in an entity.</summary>
 internal sealed partial class IncomingEntityLink(
-    IMessageEntity entity, IAmqpLink link, string connectionId, TimeProvider connectionClock, ILogger logger) : IIncomingLink
+    IMessageEntity entity, AttachContext context, TimeProvider connectionClock, ILogger logger) : IIncomingLink
 {
+    private readonly IAmqpLink _link = context.Link;
+
     /// <inheritdoc/>
     /// <remarks>
     /// The answer to a message that is not settled is always accepted or rejected with an error. .NET handles nothing else, and
@@ -18,25 +20,36 @@ internal sealed partial class IncomingEntityLink(
     /// </remarks>
     public void OnMessage(in IncomingDelivery delivery)
     {
-        if (Store(delivery) is not { } error)
+        var reason = Store(delivery);
+        if (reason.IsSuccess)
         {
             if (!delivery.Settled)
             {
-                link.Settle(delivery.DeliveryId, new DeliveryOutcome { Kind = OutcomeKind.Accepted });
+                _link.Settle(delivery.DeliveryId, new DeliveryOutcome { Kind = OutcomeKind.Accepted });
             }
 
             return;
         }
 
-        LogRefused(logger, connectionId, entity.Path, error.Condition, error.Description);
+        var error = ErrorMapper.Map(
+            reason,
+            new ErrorContext { Host = context.HostName, EntityPath = entity.Path, EntityKind = entity.Kind },
+            connectionClock.GetUtcNow()).Error;
         if (delivery.Settled)
         {
             // A settled message has no outcome to carry the error, so the end of the link does.
-            link.Detach(error);
+            LogLost(logger, context.Connection.ConnectionId, entity.Path, error.Condition, error.Description);
+            _link.Detach(error);
             return;
         }
 
-        link.Settle(delivery.DeliveryId, new DeliveryOutcome { Kind = OutcomeKind.Rejected, Error = error });
+        LogRefused(logger, context.Connection.ConnectionId, entity.Path, error.Condition, error.Description);
+        _link.Settle(delivery.DeliveryId, new DeliveryOutcome { Kind = OutcomeKind.Rejected, Error = error });
+        if (reason.Code is BrokerErrorCode.EntityNotFound or BrokerErrorCode.EntityDisabled)
+        {
+            // The entity was deleted or disabled after the link had opened. A new link finds an entity that was created again.
+            _link.Detach(error);
+        }
     }
 
     /// <inheritdoc/>
@@ -44,39 +57,32 @@ internal sealed partial class IncomingEntityLink(
     {
     }
 
-    /// <summary>Returns the reason why the message, or the whole batch, was not stored, or null.</summary>
-    private AmqpErrorInfo? Store(in IncomingDelivery delivery)
+    /// <summary>Returns the reason why the message, or the whole batch, was not stored, or success.</summary>
+    private BrokerError Store(in IncomingDelivery delivery)
     {
         if (!delivery.TransactionId.IsEmpty)
         {
             // https://github.com/thomhurst/Route127/issues/35
-            return Map(new BrokerError(BrokerErrorCode.NotSupported, "Sending in a transaction is not supported yet."));
+            return new BrokerError(BrokerErrorCode.NotSupported, "Sending in a transaction is not supported yet.");
         }
 
         return delivery.MessageFormat switch
         {
             0 => StoreMessage(delivery.Payload),
             BatchDecoder.MessageFormat => StoreBatch(delivery.Payload),
-            _ => Map(new BrokerError(BrokerErrorCode.NotSupported, "The message format is not supported.")),
+            _ => new BrokerError(BrokerErrorCode.NotSupported, "The message format is not supported."),
         };
     }
 
-    private AmqpErrorInfo? StoreMessage(ReadOnlySpan<byte> payload)
-    {
-        if (!MessageDecoder.TryDecode(payload, out var item, out var invalid))
-        {
-            return Map(invalid);
-        }
+    private BrokerError StoreMessage(ReadOnlySpan<byte> payload) => MessageDecoder.TryDecode(payload, out var item, out var invalid)
+        ? entity.Enqueue(item.Message, item.Options).Error
+        : new BrokerError(invalid.Code, invalid.Text);
 
-        var error = entity.Enqueue(item.Message, item.Options).Error;
-        return error.IsSuccess ? null : Map(error);
-    }
-
-    private AmqpErrorInfo? StoreBatch(ReadOnlySpan<byte> payload)
+    private BrokerError StoreBatch(ReadOnlySpan<byte> payload)
     {
         if (!BatchDecoder.TryDecode(payload, out var batch, out var invalid))
         {
-            return Map(invalid);
+            return new BrokerError(invalid.Code, invalid.Text);
         }
 
         using (batch)
@@ -85,8 +91,7 @@ internal sealed partial class IncomingEntityLink(
             var numbers = ArrayPool<long>.Shared.Rent(batch.Items.Length);
             try
             {
-                var error = entity.EnqueueBatch(batch.Items, numbers);
-                return error.IsSuccess ? null : Map(error);
+                return entity.EnqueueBatch(batch.Items, numbers);
             }
             finally
             {
@@ -95,13 +100,9 @@ internal sealed partial class IncomingEntityLink(
         }
     }
 
-    private AmqpErrorInfo Map(in MessageDecodeError error) => error.Kind == MessageDecodeErrorKind.InvalidAmqp
-        ? new AmqpErrorInfo(ErrorConditions.DecodeError, error.Text)
-        : Map(new BrokerError(error.Code, error.Text));
-
-    private AmqpErrorInfo Map(in BrokerError error) => ErrorMapper.Map(
-        error, new ErrorContext { EntityPath = entity.Path, EntityKind = entity.Kind }, connectionClock.GetUtcNow()).Error;
-
     [LoggerMessage(EventId = 7, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: refused a message for {Entity} with {Condition}: {Description}")]
     private static partial void LogRefused(ILogger logger, string connectionId, string entity, string condition, string? description);
+
+    [LoggerMessage(EventId = 10, Level = LogLevel.Warning, Message = "Connection {ConnectionId}: a message for {Entity} that was sent settled is lost, and its link ends, with {Condition}: {Description}")]
+    private static partial void LogLost(ILogger logger, string connectionId, string entity, string condition, string? description);
 }

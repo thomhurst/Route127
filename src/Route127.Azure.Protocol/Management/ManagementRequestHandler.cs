@@ -78,7 +78,7 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
         }
 
         var context = new ReplyContext(
-            request.Connection.ConnectionId, request.EntityPath, null, trackingId.IsEmpty ? null : trackingId.ToArray());
+            request.Connection.ConnectionId, request.HostName, request.EntityPath, null, trackingId.IsEmpty ? null : trackingId.ToArray());
         if (Find(operationName) is not { } operation)
         {
             return new(Reply(NotSupported(operationName.IsEmpty
@@ -170,7 +170,10 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
 
         var error = ErrorMapper.Map(
             result.Error,
-            new ErrorContext { EntityPath = result.ErrorPath ?? context.EntityPath, EntityKind = context.EntityKind },
+            new ErrorContext
+            {
+                Host = context.HostName, EntityPath = result.ErrorPath ?? context.EntityPath, EntityKind = context.EntityKind,
+            },
             _connectionClock.GetUtcNow());
         LogRefused(_logger, context.ConnectionId, context.EntityPath, error.StatusCode, error.Error.Condition, error.Error.Description);
         return new NodeResponse(error.StatusCode, error.Error.Description ?? "")
@@ -247,5 +250,6 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
     private static partial void LogFailed(ILogger logger, Exception exception, string connectionId, string entityPath);
 
     /// <summary>What a reply needs from its request after the bytes of the request are gone.</summary>
-    private readonly record struct ReplyContext(string ConnectionId, string EntityPath, EntityKind? EntityKind, byte[]? TrackingId);
+    private readonly record struct ReplyContext(
+        string ConnectionId, string? HostName, string EntityPath, EntityKind? EntityKind, byte[]? TrackingId);
 }

@@ -1,6 +1,7 @@
 // Adapted from Azure/azure-sdk-for-net at 49790d3ee99e4327abe31819607cb6e2b62c3093
 //   sdk/servicebus/Azure.Messaging.ServiceBus/tests/Sender/SenderLiveTests.cs
-//   (SendConnStringWithSharedKey, CancellingSendDoesNotBlockSubsequentSends)
+//   (SendConnStringWithSharedKey, CannotSendLargerThanMaximumSize, SendNonSessionMessageToSessionfulEntityShouldThrow,
+//   CancellingSendDoesNotBlockSubsequentSends)
 // Copyright (c) Microsoft Corporation. Licensed under the MIT License.
 
 using System.Diagnostics;
@@ -36,6 +37,39 @@ public sealed class SenderTests(Route127Session broker)
         await Assert.That(received.ApplicationProperties["number"]).IsEqualTo(5);
         await Assert.That(received.SequenceNumber).IsEqualTo(1);
         await Assert.That(received.LockToken).IsNotEqualTo(Guid.Empty.ToString());
+    }
+
+    // The original ends after the exception. This also checks that the sender still works.
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Sender/SenderLiveTests.cs#L151-L164
+    [Test]
+    public async Task CannotSendLargerThanMaximumSize(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
+        await using var client = broker.CreateClient();
+        var sender = client.CreateSender(scope["queue"]);
+        using var batch = await sender.CreateMessageBatchAsync(ct);
+        var message = new ServiceBusMessage(new byte[batch.MaxSizeInBytes + 10]);
+
+        var exception = await Assert.That(async () => await sender.SendMessageAsync(message, ct)).Throws<ServiceBusException>();
+
+        await Assert.That(exception!.Reason).IsEqualTo(ServiceBusFailureReason.MessageSizeExceeded);
+        await sender.SendMessageAsync(new ServiceBusMessage(), ct);
+    }
+
+    // The original ends after the exception. This also checks that the sender still works.
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Sender/SenderLiveTests.cs#L385-L396
+    [Test]
+    public async Task SendNonSessionMessageToSessionfulEntityShouldThrow(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.SessionQueue, ct);
+        await using var client = broker.CreateClient();
+        var sender = client.CreateSender(scope["queue"]);
+
+        var exception = await Assert.That(async () => await sender.SendMessageAsync(new ServiceBusMessage(), ct))
+            .Throws<InvalidOperationException>();
+
+        await Assert.That(exception!.Message).Contains("TrackingId:");
+        await sender.SendMessageAsync(new ServiceBusMessage { SessionId = "session" }, ct);
     }
 
     // The original cancels one send of 300 messages. This repeats the send, in case the first one is fast enough.

@@ -190,7 +190,7 @@ public class IncomingLinkTests
     [Test]
     public async Task Rejects_a_message_that_is_too_large_and_keeps_the_link()
     {
-        var logger = new ListLogger();
+        var logger = new ListLogger(LogLevel.Warning);
         var server = await new LinkServer { MaxMessageSize = 10 }.BeginAsync(logger: logger);
         var inbox = await server.OpenSenderAsync(0);
 
@@ -210,7 +210,7 @@ public class IncomingLinkTests
 
         await Assert.That((await server.Received.ReadAsync(AmqpDescriptor.Disposition)).Disposition()).IsEqualTo(new DispositionFields(true, 3, 3, true, Accepted));
         await Assert.That(inbox.Messages.Single().Payload.Length).IsEqualTo(10);
-        await Assert.That(logger.Warnings.Count(text => text.Contains("delivery 2", StringComparison.Ordinal))).IsEqualTo(1);
+        await Assert.That(logger.Texts.Count(text => text.Contains("delivery 2", StringComparison.Ordinal))).IsEqualTo(1);
     }
 
     [Test]
@@ -308,17 +308,4 @@ public class IncomingLinkTests
 
     private static string DescribeRejection(byte[] body) =>
         Encoding.ASCII.GetString(AmqpError.Decode(AmqpRejected.Decode(AmqpDisposition.Decode(body).State).Error).Condition);
-
-    private sealed class ListLogger : ILogger
-    {
-        public ConcurrentQueue<string> Warnings { get; } = new();
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
-
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-            Warnings.Enqueue(formatter(state, exception));
-    }
 }

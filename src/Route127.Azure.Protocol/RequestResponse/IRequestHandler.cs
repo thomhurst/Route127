@@ -23,6 +23,9 @@ internal readonly ref struct NodeRequest
     /// <summary>The connection that sent the request.</summary>
     public required ConnectionInfo Connection { get; init; }
 
+    /// <summary>The host name that the client sent, or null. Only for the texts of errors.</summary>
+    public string? HostName { get; init; }
+
     /// <summary>Identifies the AMQP session. Compare it by reference.</summary>
     public required object SessionKey { get; init; }
 

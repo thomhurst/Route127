@@ -48,17 +48,24 @@ public sealed class ClientTests(Route127Session broker)
         await using var client = broker.CreateClient();
         var watch = Stopwatch.StartNew();
 
-        await AssertNotFoundAsync(client.CreateReceiver("non-existent-queue").ReceiveMessageAsync(cancellationToken: ct));
-        await AssertNotFoundAsync(client.CreateReceiver("non-existent-topic", "non-existent-subscription").PeekMessageAsync(cancellationToken: ct));
-        await AssertNotFoundAsync(client.CreateSender("non-existent-queue").SendMessageAsync(new ServiceBusMessage(), ct));
+        await AssertNotFoundAsync(
+            client, "non-existent-queue", client.CreateReceiver("non-existent-queue").ReceiveMessageAsync(cancellationToken: ct));
+        await AssertNotFoundAsync(
+            client, "non-existent-topic/Subscriptions/non-existent-subscription",
+            client.CreateReceiver("non-existent-topic", "non-existent-subscription").PeekMessageAsync(cancellationToken: ct));
+        await AssertNotFoundAsync(
+            client, "non-existent-queue", client.CreateSender("non-existent-queue").SendMessageAsync(new ServiceBusMessage(), ct));
 
         // Shorter than one try timeout, so the client neither waited nor tried again.
         await Assert.That(watch.Elapsed).IsLessThan(TimeSpan.FromSeconds(15));
     }
 
-    private static async Task AssertNotFoundAsync(Task operation)
+    // Java and JavaScript try again for a long time when the text is different.
+    // https://github.com/Azure/azure-sdk-for-java/blob/42eb155efac0f9c8d36eedc7357862382b5fb71d/sdk/core/azure-core-amqp/src/main/java/com/azure/core/amqp/implementation/ExceptionUtil.java#L19-L20
+    private static async Task AssertNotFoundAsync(ServiceBusClient client, string path, Task operation)
     {
         var exception = await Assert.That(async () => await operation).Throws<ServiceBusException>();
         await Assert.That(exception!.Reason).IsEqualTo(ServiceBusFailureReason.MessagingEntityNotFound);
+        await Assert.That(exception.Message).Contains($"The messaging entity 'sb://{client.FullyQualifiedNamespace}/{path}' could not be found. TrackingId:");
     }
 }

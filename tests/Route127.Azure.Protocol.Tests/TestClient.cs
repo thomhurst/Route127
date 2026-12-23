@@ -8,6 +8,9 @@ namespace Route127.Azure.Protocol.Tests;
 /// <summary>Plays the engine and one connected client: opens links and passes messages to their endpoints.</summary>
 internal sealed class TestClient(Func<AttachContext, LinkAttachResult> attach)
 {
+    /// <summary>The host name of the open frame.</summary>
+    public string? HostName { get; init; }
+
     public ConnectionInfo Connection { get; } = new("connection-1", null, false, false);
 
     public static TestClient For(ILinkEndpointResolver resolver) => new(context =>
@@ -56,6 +59,7 @@ internal sealed class TestClient(Func<AttachContext, LinkAttachResult> attach)
         {
             Connection = Connection,
             SessionKey = session,
+            HostName = HostName,
             Link = link,
             Name = name,
             Direction = direction,

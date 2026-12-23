@@ -53,6 +53,11 @@ public sealed class AttachContext
     /// </summary>
     public required IAmqpLink Link { get; init; }
 
+    /// <summary>
+    /// The host name from the client's <c>open</c>. Null when the client sent none, or one that is too long for a host.
+    /// </summary>
+    public string? HostName { get; init; }
+
     /// <summary>The name that the client gave the link.</summary>
     public required string Name { get; init; }
 

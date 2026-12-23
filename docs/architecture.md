@@ -137,3 +137,8 @@ Only links to the same node count. When several links match a rule, the most rec
 ## Errors
 
 Expected refusals are values: `BrokerError`, `BrokerResult<T>` or `LinkAttachResult.Refusal`. Exceptions are only for programming errors. `BrokerErrorCode` is the complete list of reasons for which the broker can refuse something. The broker never names an AMQP condition; the protocol layer translates the codes.
+
+- **One table.** `ErrorMapper` in `Route127.Azure.Protocol` has the condition, status code and text for each code. No other code in that project names a condition. Errors that the AMQP engine finds itself, such as a message above the size limit of its link, have their conditions in `Route127.Amqp.Server`.
+- **Permanent failures.** Never give them `amqp:internal-error` or a condition that is not in the table. The .NET SDK tries again after both.
+- **Tracking id.** Each text from the table ends with a new id, and the log entry about the failure contains the same text. Most of these entries have the level `Debug`.
+- **Senders.** A failed send leaves the link open, unless the entity was deleted or disabled. The link then ends, because it would otherwise stay connected to an entity that is gone, also after a new one with the same name exists.

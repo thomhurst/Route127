@@ -11,7 +11,8 @@ namespace Route127.Azure.Protocol.Errors;
 /// <remarks>
 /// The status codes are those of
 /// https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/AmqpExceptionHelper.cs#L19-L42.
-/// docs/compatibility.md lists the values and texts that no source confirms.
+/// docs/compatibility.md lists the values and texts that no source confirms. A permanent failure never gets a condition that is
+/// not in this table, such as <c>amqp:decode-error</c>, because .NET tries again after every condition that it does not know.
 /// </remarks>
 internal static class ErrorMapper
 {

@@ -35,7 +35,8 @@ internal sealed class ManagementNode : ILinkNode
         _connectionClock = connectionClock;
         var operations = ManagementOperations.CreateAll(broker.Namespace, new NoSessionLinks());
         var handler = new ManagementRequestHandler(broker, connectionClock, logger, operations);
-        _requests = new RequestResponseNode(handler, new RequestResponseOptions("statusCode", "statusDescription", MaxRequestSize), logger);
+        _requests = new RequestResponseNode(
+            handler, new RequestResponseOptions("statusCode", "statusDescription", MaxRequestSize), connectionClock, logger);
     }
 
     /// <inheritdoc/>
@@ -61,7 +62,9 @@ internal sealed class ManagementNode : ILinkNode
         }
 
         var error = ErrorMapper.Map(
-            new BrokerError(BrokerErrorCode.EntityNotFound), new ErrorContext { EntityPath = entityPath }, _connectionClock.GetUtcNow());
+            new BrokerError(BrokerErrorCode.EntityNotFound),
+            new ErrorContext { Host = context.HostName, EntityPath = entityPath },
+            _connectionClock.GetUtcNow());
         return new LinkAttachResult { Refusal = error.Error };
     }
 

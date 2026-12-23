@@ -194,11 +194,19 @@ public class OutgoingEntityLinkTests
 
         await Assert.That(receiver.Link.Settlements.Select(item => $"{item.Outcome.Kind} {item.Outcome.Error?.Condition}")).IsEquivalentTo(
         [
-            "Rejected amqp:not-implemented", "Rejected amqp:not-implemented", "Rejected amqp:decode-error",
+            "Rejected amqp:not-implemented", "Rejected amqp:not-implemented", "Rejected com.microsoft:argument-error",
             "Rejected com.microsoft:message-lock-lost",
         ]);
         await Assert.That(_fixture.Queue.Settlements).IsEmpty();
-        await Assert.That(_fixture.Logger.GetTexts(LogLevel.Debug).Length).IsEqualTo(4);
+        await Assert.That(receiver.Link.IsDetached).IsFalse();
+        var entries = _fixture.Logger.GetTexts(LogLevel.Debug);
+        await Assert.That(entries.Length).IsEqualTo(4);
+        for (var i = 0; i < entries.Length; i++)
+        {
+            var description = receiver.Link.Settlements[i].Outcome.Error?.Description;
+            await Assert.That(description).Contains(" TrackingId:");
+            await Assert.That(entries[i]).Contains(description!);
+        }
     }
 
     [Test]
@@ -217,7 +225,11 @@ public class OutgoingEntityLinkTests
     public async Task Delivering_does_not_allocate()
     {
         var link = new CountingLink();
-        var sink = new OutgoingEntityLink(_fixture.Queue, link, ReceiveMode.PeekLock, "connection", TimeProvider.System, _fixture.Logger);
+        var context = new AttachContext
+        {
+            Connection = _fixture.Client.Connection, SessionKey = this, Link = link, Name = "link", Direction = LinkDirection.Outgoing,
+        };
+        var sink = new OutgoingEntityLink(_fixture.Queue, context, ReceiveMode.PeekLock, TimeProvider.System, _fixture.Logger);
         var delivery = CreateDelivery() with { LockToken = LockToken };
         sink.TryDeliver(delivery);
 

@@ -137,6 +137,10 @@ public interface IMessageRewriter
     /// <paramref name="message"/> stays as it was.
     /// </summary>
     /// <remarks>Called by the thread that settles or sends, never while a lock is held.</remarks>
+    /// <exception cref="ArgumentException">
+    /// The message cannot have the changes, for example because it would have too many application properties. The request is
+    /// at fault, not the rewriter.
+    /// </exception>
     EncodedMessage Apply(EncodedMessage message, IReadOnlyList<PropertyChange> changes);
 }
 

@@ -297,7 +297,15 @@ internal sealed class MessageEntity : IMessageEntity
                 return error;
             }
 
-            changed = _rewriter.Apply(original!, changes);
+            try
+            {
+                changed = _rewriter.Apply(original!, changes);
+            }
+            catch (ArgumentException)
+            {
+                // The message keeps its lock, so the client can settle it in another way.
+                return new BrokerError(BrokerErrorCode.InvalidArgument, "The message would have too many application properties.");
+            }
         }
 
         var now = GetNow();

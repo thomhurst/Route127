@@ -40,7 +40,7 @@ internal sealed partial class CbsNode : ILinkNode, IRequestHandler
     {
         _logger = logger;
         _createTokens = connection => new ConnectionTokens(connection.ConnectionId, connectionClock, logger);
-        _requests = new RequestResponseNode(this, Options, logger);
+        _requests = new RequestResponseNode(this, Options, connectionClock, logger);
     }
 
     /// <summary>The number of AMQP sessions that have an open link to the node.</summary>
