@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace Route127.Azure.Broker;
@@ -12,12 +13,17 @@ namespace Route127.Azure.Broker;
 /// must not turn its own repetition into a duplicate.
 /// A send that finds no space looks once more, because the original can have filled the topic or the memory budget. Like any other send, it is still
 /// refused when the space belongs to a send that is not accepted yet.
+/// The topic holds a scheduled message until its time, and <see cref="PublishDue"/> then does the same without the checks. The
+/// subscriptions and rules of that moment apply.
 /// </remarks>
 internal sealed class TopicPublisher(
     TopicEntity topic, TimeProvider clock, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers)
 {
     // Lists that grew larger than this are not kept for the next send.
     private const int KeptEntries = 4_096;
+
+    // The time of a send without scheduled messages, so that it does not look at each message again.
+    private const long NoneHeld = long.MaxValue;
 
     // The lists of the last send. A send takes them, so that one that runs at the same time creates its own. When both return
     // theirs, one of the two is dropped.
@@ -31,9 +37,10 @@ internal sealed class TopicPublisher(
     {
         var now = clock.GetUtcNow().UtcTicks;
         var error = topic.CheckCanSend();
+        var hasHeld = false;
         if (error.IsSuccess)
         {
-            error = CheckOptions(items, transaction, now);
+            error = CheckOptions(items, transaction, now, out hasHeld);
         }
 
         if (!error.IsSuccess)
@@ -53,7 +60,7 @@ internal sealed class TopicPublisher(
                 topic.FindDuplicates(items, isDuplicate, now);
             }
 
-            error = StoreUnique(items, isDuplicate, sequenceNumbers, lists, ref reservation);
+            error = StoreUnique(items, isDuplicate, hasHeld ? now : NoneHeld, sequenceNumbers, lists, ref reservation);
         }
         finally
         {
@@ -61,27 +68,68 @@ internal sealed class TopicPublisher(
         }
 
         topic.Size.Memory.RecordRefusal(error.Code);
-        lists.Clear();
-        if (lists.Capacity <= KeptEntries)
-        {
-            Volatile.Write(ref _spare, lists);
-        }
+        Keep(lists);
 
         return error;
     }
 
-    private static BrokerError CheckOptions(ReadOnlySpan<EnqueueItem> items, IBrokerTransaction? transaction, long now)
+    /// <summary>
+    /// Gives scheduled messages to the subscriptions, now that their time has come. They were accepted before, so this cannot
+    /// fail, whatever the limits are. Called without a lock.
+    /// </summary>
+    public void PublishDue(DueMessages due)
     {
+        var lists = Interlocked.Exchange(ref _spare, null) ?? new Lists();
+        var reservation = TopicReservation.ForAccepted(topic.Size, due.Bytes, due.Overhead);
+        try
+        {
+            // The items have no scheduled time any more, so none of them is held again.
+            var error = Collect(due.Items, lists.StartDuplicates(due.Count), NoneHeld, lists, ref reservation);
+            Debug.Assert(error.IsSuccess, "A message that was accepted is refused.");
+            reservation.Commit();
+            Append(lists, due.FirstNumber, clock.GetUtcNow().UtcTicks, due.EnqueuedTicks);
+        }
+        finally
+        {
+            reservation.Release();
+        }
+
+        Keep(lists);
+    }
+
+    /// <summary>Whether the topic holds a message until its scheduled time.</summary>
+    /// <param name="item">The message.</param>
+    /// <param name="sentAt">
+    /// The time in UTC ticks. One send uses the same time for every decision, because it takes time and the message can become due. <see cref="NoneHeld"/> when it has no such message.
+    /// </param>
+    public static bool IsHeld(in EnqueueItem item, long sentAt) =>
+        sentAt != NoneHeld && MessageEntity.IsInFuture(item.Options.ScheduledEnqueueTime, sentAt);
+
+    /// <summary>Returns what holding the scheduled messages takes. A duplicate takes nothing.</summary>
+    private static (long Bytes, long Overhead) GetHeldCharge(ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<bool> isDuplicate, long sentAt)
+    {
+        var bytes = 0L;
+        var overhead = 0L;
+        for (var i = 0; sentAt != NoneHeld && i < items.Length; i++)
+        {
+            if (!isDuplicate[i] && IsHeld(items[i], sentAt))
+            {
+                bytes += items[i].Message.Bytes.Length;
+                overhead += TopicSchedule.GetOverhead(items[i].Options.SessionId);
+            }
+        }
+
+        return (bytes, overhead);
+    }
+
+    private static BrokerError CheckOptions(
+        ReadOnlySpan<EnqueueItem> items, IBrokerTransaction? transaction, long sentAt, out bool hasHeld)
+    {
+        hasHeld = false;
         foreach (ref readonly var item in items)
         {
+            hasHeld |= IsHeld(item, sentAt);
             var error = MessageEntity.CheckTransaction(transaction);
-            if (error.IsSuccess && MessageEntity.IsInFuture(item.Options.ScheduledEnqueueTime, now))
-            {
-                // The topic has to hold the message until its time, and then evaluate the rules.
-                // https://github.com/thomhurst/Route127/issues/172
-                error = MessageEntity.NotSupported("Scheduling messages on a topic");
-            }
-
             if (error.IsSuccess && item.Options.SessionId is { } sessionId)
             {
                 error = SessionManager.CheckSend(sessionId);
@@ -96,21 +144,32 @@ internal sealed class TopicPublisher(
         return default;
     }
 
+    /// <summary>Keeps the lists for the next send, unless they have grown too large.</summary>
+    private void Keep(Lists lists)
+    {
+        lists.Clear();
+        if (lists.Capacity <= KeptEntries)
+        {
+            Volatile.Write(ref _spare, lists);
+        }
+    }
+
     /// <summary>
     /// Decides which copies each subscription gets, and stores them. When they or the ids do not fit, it looks for messages that
     /// became duplicates meanwhile, and tries again without them. Each try has fewer messages, so it ends. Before that, it tries
     /// again for as long as expired messages can make room.
     /// </summary>
     private BrokerError StoreUnique(
-        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Span<long> sequenceNumbers, Lists lists, ref TopicReservation reservation)
+        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long sentAt, Span<long> sequenceNumbers, Lists lists,
+        ref TopicReservation reservation)
     {
         while (true)
         {
             var duplicates = isDuplicate.Count(true);
-            var error = Collect(items, isDuplicate, lists, ref reservation);
+            var error = Collect(items, isDuplicate, sentAt, lists, ref reservation);
             if (error.IsSuccess)
             {
-                error = Store(items, isDuplicate, sequenceNumbers, lists, ref reservation);
+                error = Store(items, isDuplicate, sentAt, sequenceNumbers, lists, ref reservation);
             }
 
             if (error.Code is not (BrokerErrorCode.QuotaExceeded or BrokerErrorCode.ServerBusy))
@@ -141,10 +200,18 @@ internal sealed class TopicPublisher(
         }
     }
 
-    /// <summary>Decides which copies each subscription gets. Stores nothing.</summary>
+    /// <summary>
+    /// Decides which copies each subscription gets, and reserves the space of the messages that the topic holds. Stores nothing.
+    /// </summary>
     private BrokerError Collect(
-        ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<bool> isDuplicate, Lists lists, ref TopicReservation reservation)
+        ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<bool> isDuplicate, long sentAt, Lists lists, ref TopicReservation reservation)
     {
+        var (heldBytes, heldOverhead) = GetHeldCharge(items, isDuplicate, sentAt);
+        if (heldOverhead > 0 && !reservation.TryAdd(heldBytes, heldOverhead))
+        {
+            return Refuse(reservation.Error);
+        }
+
         var messages = lists.StartMessages(items.Length);
         for (var i = 0; i < items.Length; i++)
         {
@@ -167,7 +234,7 @@ internal sealed class TopicPublisher(
             var start = lists.Copies.Count;
             for (var i = 0; i < messages.Length; i++)
             {
-                if (isDuplicate[i])
+                if (isDuplicate[i] || IsHeld(items[i], sentAt))
                 {
                     continue;
                 }
@@ -286,11 +353,14 @@ internal sealed class TopicPublisher(
 
     /// <summary>Accepts the messages and appends their copies, or stores nothing when it returns an error.</summary>
     private BrokerError Store(
-        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Span<long> sequenceNumbers, Lists lists, ref TopicReservation reservation)
+        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long sentAt, Span<long> sequenceNumbers, Lists lists,
+        ref TopicReservation reservation)
     {
+        var reserved = topic.Duplicates is null ? default : GetHeldCharge(items, isDuplicate, sentAt);
+
         // Read after the rules, because it also starts the locks of messages that are delivered at once.
         var now = clock.GetUtcNow().UtcTicks;
-        var error = topic.Accept(items, isDuplicate, now, out var firstNumber);
+        var error = topic.Accept(items, isDuplicate, sentAt, now, out var firstNumber);
         if (!error.IsSuccess)
         {
             return error;
@@ -301,20 +371,30 @@ internal sealed class TopicPublisher(
         if (topic.Duplicates is not null)
         {
             DropDuplicates(isDuplicate, lists);
+            var held = GetHeldCharge(items, isDuplicate, sentAt);
+            if (held != reserved)
+            {
+                topic.Size.Release(reserved.Bytes - held.Bytes, reserved.Overhead - held.Overhead);
+            }
         }
 
-        var copies = CollectionsMarshal.AsSpan(lists.Copies);
-        foreach (ref readonly var target in CollectionsMarshal.AsSpan(lists.Targets))
-        {
-            target.Entity.AddCopies(copies.Slice(target.Start, target.Count), firstNumber, now);
-        }
-
+        Append(lists, firstNumber, now, enqueuedTicks: default);
         for (var i = 0; i < items.Length; i++)
         {
             sequenceNumbers[i] = firstNumber + i;
         }
 
         return default;
+    }
+
+    /// <summary>Appends the copies to their subscriptions.</summary>
+    private static void Append(Lists lists, long firstNumber, long now, ReadOnlySpan<long> enqueuedTicks)
+    {
+        var copies = CollectionsMarshal.AsSpan(lists.Copies);
+        foreach (ref readonly var target in CollectionsMarshal.AsSpan(lists.Targets))
+        {
+            target.Entity.AddCopies(copies.Slice(target.Start, target.Count), firstNumber, now, enqueuedTicks);
+        }
     }
 
     /// <summary>Removes the copies of messages that became duplicates while the rules were evaluated, and returns what they reserved.</summary>

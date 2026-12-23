@@ -12,8 +12,7 @@ namespace Route127.Azure.Conformance.Administration;
 
 /// <summary>Counts and timestamps through <see cref="ServiceBusAdministrationClient"/>.</summary>
 /// <remarks>
-/// These tests list all the queues or topics. The original of the subscription test also schedules a message on the topic, which
-/// needs https://github.com/thomhurst/Route127/issues/172. Counts of transfers need https://github.com/thomhurst/Route127/issues/33.
+/// These tests list all the queues or topics. Counts of transfers need https://github.com/thomhurst/Route127/issues/33.
 /// </remarks>
 [NotInParallel(Route127Session.Exclusive)]
 [ClassDataSource<Route127Session>(Shared = SharedType.Keyed, Key = Route127Session.Exclusive)]
@@ -63,7 +62,9 @@ public sealed class RuntimePropertiesTests(Route127Session broker)
         subscription.AutoDeleteOnIdle = TimeSpan.FromMinutes(100);
         await admin.UpdateSubscriptionAsync(subscription, ct);
 
-        await SendTwoAndDeadLetterOneAsync(client.CreateSender(topic), client.CreateReceiver(topic, "sub"), ct);
+        var sender = client.CreateSender(topic);
+        await sender.SendMessageAsync(new ServiceBusMessage { MessageId = "3", ScheduledEnqueueTime = DateTimeOffset.UtcNow.AddDays(1) }, ct);
+        await SendTwoAndDeadLetterOneAsync(sender, client.CreateReceiver(topic, "sub"), ct);
 
         var listed = (await admin.GetSubscriptionsRuntimePropertiesAsync(topic, ct).ToListAsync(ct)).Single();
         await Assert.That((listed.TopicName, listed.SubscriptionName)).IsEqualTo((topic, "sub"));
@@ -76,7 +77,7 @@ public sealed class RuntimePropertiesTests(Route127Session broker)
         await Assert.That((single.CreatedAt, single.UpdatedAt, single.AccessedAt)).IsEqualTo((listed.CreatedAt, listed.UpdatedAt, listed.AccessedAt));
         await Assert.That((single.ActiveMessageCount, single.DeadLetterMessageCount, single.TotalMessageCount)).IsEqualTo((1, 1, 2));
 
-        await AssertTopicAsync(admin, topic, ct);
+        await AssertTopicAsync(admin, topic, scheduledCount: 1, ct);
         await admin.DeleteTopicAsync(topic, ct);
     }
 
@@ -88,7 +89,7 @@ public sealed class RuntimePropertiesTests(Route127Session broker)
         var topic = await CreateUpdatedTopicAsync(admin, ct);
         await admin.CreateSubscriptionAsync(topic, "sub", ct);
 
-        await AssertTopicAsync(admin, topic, ct);
+        await AssertTopicAsync(admin, topic, scheduledCount: 0, ct);
         await admin.DeleteTopicAsync(topic, ct);
     }
 
@@ -111,16 +112,16 @@ public sealed class RuntimePropertiesTests(Route127Session broker)
     }
 
     /// <summary>Checks a topic with one subscription, in the list and on its own.</summary>
-    private static async Task AssertTopicAsync(ServiceBusAdministrationClient admin, string name, CancellationToken ct)
+    private static async Task AssertTopicAsync(ServiceBusAdministrationClient admin, string name, long scheduledCount, CancellationToken ct)
     {
         var listed = (await admin.GetTopicsRuntimePropertiesAsync(ct).ToListAsync(ct)).Single(runtime => runtime.Name == name);
         await Assert.That(listed.CreatedAt).IsLessThan(listed.UpdatedAt);
         await Assert.That(listed.UpdatedAt).IsLessThan(listed.AccessedAt);
-        await Assert.That((listed.SubscriptionCount, listed.ScheduledMessageCount)).IsEqualTo((1, 0));
+        await Assert.That((listed.SubscriptionCount, listed.ScheduledMessageCount)).IsEqualTo((1, scheduledCount));
 
         TopicRuntimeProperties single = await admin.GetTopicRuntimePropertiesAsync(name, ct);
         await Assert.That((single.CreatedAt, single.UpdatedAt, single.AccessedAt, single.SizeInBytes))
             .IsEqualTo((listed.CreatedAt, listed.UpdatedAt, listed.AccessedAt, listed.SizeInBytes));
-        await Assert.That((single.SubscriptionCount, single.ScheduledMessageCount)).IsEqualTo((1, 0));
+        await Assert.That((single.SubscriptionCount, single.ScheduledMessageCount)).IsEqualTo((1, scheduledCount));
     }
 }

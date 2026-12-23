@@ -6,7 +6,7 @@ namespace Route127.Azure.Broker;
 /// <summary>A topic with its subscriptions, which store its messages. <see cref="TopicPublisher"/> distributes them.</summary>
 internal sealed class TopicEntity : IMessageEntity
 {
-    // Guards the times, the counts, the sequence numbers and the known message ids. The same rules apply as for the lock of a
+    // Guards the times, the counts, the sequence numbers, the scheduled messages and the known message ids. The same rules apply as for the lock of a
     // MessageEntity, and neither is taken while the other is held.
     private readonly Lock _lock = new();
 
@@ -16,6 +16,12 @@ internal sealed class TopicEntity : IMessageEntity
 
     private readonly SortedSnapshot<Subscription> _sorted;
     private readonly TopicPublisher _publisher;
+    private readonly TimeProvider _clock;
+
+    // Null until the first message is scheduled. Set once, under the lock. UpdateTimer reads it after the lock, as in a
+    // MessageEntity.
+    private TopicSchedule? _schedule;
+    private bool _isActivating;
     private volatile EntitySettings _settings;
     private volatile bool _isDeleted;
     private EntityTimes _times;
@@ -40,6 +46,7 @@ internal sealed class TopicEntity : IMessageEntity
         Path = settings.Description.Name;
         Size = new EntitySize(memory);
         _settings = settings;
+        _clock = clocks.Broker;
         _sorted = new SortedSnapshot<Subscription>(_subscriptions);
         _publisher = new TopicPublisher(this, clocks.Broker, rewriter, readers);
         _times = new EntityTimes(createdTicks);
@@ -69,11 +76,17 @@ internal sealed class TopicEntity : IMessageEntity
     /// <summary>The longest time-to-live of a message at this moment, also in the subscriptions.</summary>
     public TimeSpan DefaultMessageTimeToLive => _settings.DefaultMessageTimeToLive;
 
-    /// <summary>The size of what the subscriptions hold.</summary>
+    /// <summary>The size of the scheduled messages and of what the subscriptions hold.</summary>
     public EntitySize Size { get; }
 
     /// <summary>Null when the topic does not look for duplicates. Whether it does never changes.</summary>
     public DuplicateDetector? Duplicates { get; }
+
+    /// <summary>The number of scheduled messages and times that fit without new memory, for tests.</summary>
+    internal (int Messages, int Times) ScheduleCapacity
+    {
+        get { lock (_lock) { return _schedule?.Capacity ?? default; } }
+    }
 
     /// <summary>The subscriptions at this moment, sorted by name.</summary>
     public IReadOnlyList<Subscription> Subscriptions => _sorted.Get();
@@ -108,8 +121,22 @@ internal sealed class TopicEntity : IMessageEntity
         return _publisher.Publish(items, sequenceNumbers, transaction);
     }
 
-    public BrokerError CancelScheduled(ReadOnlySpan<long> sequenceNumbers, IBrokerTransaction? transaction = null) =>
-        Refuse(BrokerErrorCode.NotSupported, "Cancelling scheduled messages is not supported yet.");
+    public BrokerError CancelScheduled(ReadOnlySpan<long> sequenceNumbers, IBrokerTransaction? transaction = null)
+    {
+        var error = ScheduleTracker.CheckCancel(sequenceNumbers, transaction);
+        lock (_lock)
+        {
+            var stateError = CheckCanSend();
+            error = stateError.IsSuccess ? error : stateError;
+            if (error.IsSuccess)
+            {
+                error = _schedule?.Cancel(sequenceNumbers) ?? new BrokerError(BrokerErrorCode.MessageNotFound);
+            }
+        }
+
+        _schedule?.UpdateTimer();
+        return error;
+    }
 
     public SendResult EnqueueTransfer(string destinationPath, EncodedMessage message, in SendOptions options, IBrokerTransaction transaction) =>
         new(Refuse(BrokerErrorCode.NotSupported, "Sending via another entity is not supported yet."), 0);
@@ -154,7 +181,7 @@ internal sealed class TopicEntity : IMessageEntity
     }
 
     /// <summary>
-    /// Accepts messages whose copies are ready to be stored, which counts as an access. A refusal uses no sequence number and
+    /// Accepts messages whose copies are ready to be stored, which counts as an access, and holds the scheduled ones. A refusal uses no sequence number and
     /// remembers no message id. A duplicate is accepted too, and its number then belongs to no message.
     /// </summary>
     /// <param name="items">The messages, in order.</param>
@@ -162,9 +189,10 @@ internal sealed class TopicEntity : IMessageEntity
     /// The result of <see cref="FindDuplicates"/>. Receives true for a message that has become a duplicate since then, also
     /// when the messages are refused.
     /// </param>
+    /// <param name="sentAt">The time in UTC ticks that decides which messages are scheduled. See <see cref="TopicPublisher.IsHeld"/>.</param>
     /// <param name="now">The time in UTC ticks. Passed in, because the clock must not be read under the lock.</param>
     /// <param name="firstNumber">The number of the first message. The others follow it.</param>
-    public BrokerError Accept(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now, out long firstNumber)
+    public BrokerError Accept(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long sentAt, long now, out long firstNumber)
     {
         lock (_lock)
         {
@@ -178,6 +206,15 @@ internal sealed class TopicEntity : IMessageEntity
             firstNumber = _lastSequenceNumber + 1;
             if (error.IsSuccess)
             {
+                for (var i = 0; i < items.Length; i++)
+                {
+                    if (!isDuplicate[i] && TopicPublisher.IsHeld(items[i], sentAt))
+                    {
+                        _schedule ??= new TopicSchedule(_clock, Size, ActivateScheduled);
+                        _schedule.Add(firstNumber + i, items[i]);
+                    }
+                }
+
                 _lastSequenceNumber += items.Length;
                 _times.MarkAccessed(EntityTimes.ToMilliseconds(now));
                 Size.Memory.RecordTraffic();
@@ -187,8 +224,12 @@ internal sealed class TopicEntity : IMessageEntity
         }
     }
 
-    /// <summary>Passes changes to the timer. Called without any broker lock.</summary>
-    public void UpdateTimer() => Duplicates?.UpdateTimer();
+    /// <summary>Passes changes to the timers. Called without any broker lock.</summary>
+    public void UpdateTimer()
+    {
+        Duplicates?.UpdateTimer();
+        _schedule?.UpdateTimer();
+    }
 
     /// <summary>
     /// Removes the expired messages of all subscriptions, to make room for others. Returns whether there were any. Called without
@@ -304,6 +345,7 @@ internal sealed class TopicEntity : IMessageEntity
         {
             _isDeleted = true;
             Duplicates?.Clear();
+            _schedule?.Clear();
         }
     }
 
@@ -312,12 +354,58 @@ internal sealed class TopicEntity : IMessageEntity
     {
         lock (_lock)
         {
-            // Its subscriptions count the messages: https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-counters
+            // Its subscriptions count the messages, except the scheduled ones:
+            // https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-counters
             return _isDeleted
                 ? null
                 : new EntityRuntimeInfo(
-                    0, 0, 0, 0, 0, Size.Bytes, _subscriptionCount, _times.CreatedAt, _times.UpdatedAt, _times.AccessedAt,
+                    0, 0, _schedule?.Count ?? 0, 0, 0, Size.Bytes, _subscriptionCount, _times.CreatedAt, _times.UpdatedAt, _times.AccessedAt,
                     _sqlFilterCount, _correlationFilterCount);
+        }
+    }
+
+    /// <summary>Gives every scheduled message whose time has come to the subscriptions. The callback of the timer.</summary>
+    /// <remarks>
+    /// The status of the topic does not matter, because the messages were accepted before. The rules are evaluated between two
+    /// locks. A cancel in that time can set the timer, so it can ring again: that call leaves its messages to this one, since two
+    /// at once would mix up the order.
+    /// </remarks>
+    private void ActivateScheduled()
+    {
+        lock (_lock)
+        {
+            if (_isActivating)
+            {
+                return;
+            }
+
+            _isActivating = true;
+        }
+
+        var due = new DueMessages();
+        while (TakeDue(due))
+        {
+            _publisher.PublishDue(due);
+            due.Clear();
+        }
+
+        UpdateTimer();
+    }
+
+    /// <summary>
+    /// Takes the next group of due messages, which cannot be cancelled afterwards. Each gets a new number, as in a queue. Without
+    /// any, the activation ends, under the same lock that saw that there is none.
+    /// </summary>
+    private bool TakeDue(DueMessages due)
+    {
+        var now = _clock.GetUtcNow().UtcTicks;
+        lock (_lock)
+        {
+            _isActivating = _schedule!.TakeDue(now, due);
+            due.FirstNumber = _lastSequenceNumber + 1;
+            _lastSequenceNumber += due.Count;
+
+            return _isActivating;
         }
     }
 

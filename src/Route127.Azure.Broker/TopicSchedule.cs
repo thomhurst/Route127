@@ -1,0 +1,162 @@
+using System.Runtime.InteropServices;
+
+namespace Route127.Azure.Broker;
+
+/// <summary>
+/// The scheduled messages that a topic holds until their time. Not thread-safe: every member is called under the lock of the
+/// topic, except <see cref="UpdateTimer"/>.
+/// </summary>
+/// <remarks>
+/// A topic has no <see cref="MessageStore"/>, because nobody receives or peeks its messages. Between two scheduled messages it
+/// can number many that it does not hold, so they are in a dictionary, whose memory does not depend on the gaps.
+/// </remarks>
+internal sealed class TopicSchedule
+{
+    // How many messages become active before other threads get a turn.
+    private const int GroupSize = 256;
+
+    // Memory for this many messages is never given back, so that a small topic does not allocate it again and again.
+    private const int KeptMessages = 256;
+
+    private readonly EntitySize _size;
+    private readonly Dictionary<long, HeldMessage> _messages = [];
+    private readonly ScheduleTracker _times;
+    private long _bytes;
+    private long _overhead;
+
+    /// <summary>Creates a schedule without messages.</summary>
+    /// <param name="clock">The broker clock.</param>
+    /// <param name="size">Counts the messages. Whoever adds one has reserved its size.</param>
+    /// <param name="onDue">Called without a lock when a message may be due. It takes messages until there are none.</param>
+    public TopicSchedule(TimeProvider clock, EntitySize size, Action onDue)
+    {
+        _size = size;
+        _times = new ScheduleTracker(clock, onDue, _messages.ContainsKey);
+    }
+
+    /// <summary>The number of messages.</summary>
+    public int Count => _messages.Count;
+
+    /// <summary>The number of messages and times that fit without new memory, for tests.</summary>
+    internal (int Messages, int Times) Capacity => (_messages.Capacity, _times.Capacity);
+
+    /// <summary>Returns the overhead of holding a message, which is reserved with its bytes.</summary>
+    public static int GetOverhead(string? sessionId) => MemoryOverhead.GetHeldMessage(sessionId);
+
+    /// <summary>Holds a message until its scheduled time.</summary>
+    public void Add(long number, in EnqueueItem item)
+    {
+        _messages.Add(number, new HeldMessage(item.Message, item.Options.SessionId));
+        _bytes += item.Message.Bytes.Length;
+        _overhead += GetOverhead(item.Options.SessionId);
+        _times.Add(number, item.Options.ScheduledEnqueueTime.GetValueOrDefault().UtcTicks);
+    }
+
+    /// <summary>Removes all of these messages, or none when one of them is not here.</summary>
+    public BrokerError Cancel(ReadOnlySpan<long> numbers)
+    {
+        var (bytes, overhead) = (_bytes, _overhead);
+        var error = _times.Cancel(numbers, number => Remove(number));
+        _size.Release(bytes - _bytes, overhead - _overhead);
+        LimitMemory();
+
+        return error;
+    }
+
+    /// <summary>
+    /// Moves a group of due messages to an empty list, in the order in which they become active. They stay counted, and the
+    /// caller takes that over. When it finds none, it sets the timer for the next message.
+    /// </summary>
+    /// <returns>Whether it found any.</returns>
+    public bool TakeDue(long now, DueMessages due)
+    {
+        var (bytes, overhead) = (_bytes, _overhead);
+        while (due.Count < GroupSize && _times.TryTakeDue(now, out var number, out var scheduledTicks))
+        {
+            due.Add(Remove(number), ScheduleTracker.GetEnqueuedTicks(scheduledTicks));
+        }
+
+        due.Bytes = bytes - _bytes;
+        due.Overhead = overhead - _overhead;
+        LimitMemory();
+        if (due.Count == 0)
+        {
+            _times.RestartTimer();
+        }
+
+        return due.Count > 0;
+    }
+
+    /// <summary>Lets go of every message and turns the timer off, because the topic is deleted.</summary>
+    public void Clear()
+    {
+        _messages.Clear();
+        _messages.TrimExcess();
+        _times.Clear();
+        _size.Release(_bytes, _overhead);
+        _bytes = _overhead = 0;
+    }
+
+    /// <inheritdoc cref="ScheduleTracker.UpdateTimer"/>
+    public void UpdateTimer() => _times.UpdateTimer();
+
+    private HeldMessage Remove(long number)
+    {
+        _messages.Remove(number, out var message);
+        _bytes -= message.Message.Bytes.Length;
+        _overhead -= GetOverhead(message.SessionId);
+
+        return message;
+    }
+
+    /// <summary>Gives memory back after a peak. The messages that left since the last time pay for the copy.</summary>
+    private void LimitMemory()
+    {
+        if (_messages.Capacity > 4 * Math.Max(_messages.Count, KeptMessages))
+        {
+            _messages.TrimExcess(Math.Max(_messages.Count, KeptMessages));
+        }
+    }
+}
+
+/// <summary>A message that waits in a topic.</summary>
+/// <param name="Message">The message.</param>
+/// <param name="SessionId">Its session id, or null.</param>
+internal readonly record struct HeldMessage(EncodedMessage Message, string? SessionId);
+
+/// <summary>Messages that a <see cref="TopicSchedule"/> gave up because their time has come. Used by one thread.</summary>
+internal sealed class DueMessages
+{
+    private readonly List<EnqueueItem> _items = [];
+    private readonly List<long> _enqueuedTicks = [];
+
+    public int Count => _items.Count;
+
+    /// <summary>The messages, without their scheduled time.</summary>
+    public ReadOnlySpan<EnqueueItem> Items => CollectionsMarshal.AsSpan(_items);
+
+    /// <summary>The enqueued time of each message.</summary>
+    public ReadOnlySpan<long> EnqueuedTicks => CollectionsMarshal.AsSpan(_enqueuedTicks);
+
+    /// <summary>The number of the first message in the topic. The others follow it.</summary>
+    public long FirstNumber { get; set; }
+
+    /// <summary>The encoded size that is still counted for the messages.</summary>
+    public long Bytes { get; set; }
+
+    /// <summary>The overhead that is still counted for them.</summary>
+    public long Overhead { get; set; }
+
+    public void Add(in HeldMessage message, long enqueuedTicks)
+    {
+        _items.Add(new EnqueueItem(message.Message, new SendOptions { SessionId = message.SessionId }));
+        _enqueuedTicks.Add(enqueuedTicks);
+    }
+
+    /// <summary>Lets go of the messages, so that the next group can use the list.</summary>
+    public void Clear()
+    {
+        _items.Clear();
+        _enqueuedTicks.Clear();
+    }
+}

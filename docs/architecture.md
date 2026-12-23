@@ -114,10 +114,11 @@ A queue or topic that requires it has a `DuplicateDetector`, which uses the lock
 
 ## Scheduled messages
 
-A scheduled message is in the `MessageStore` of its entity with the state `Scheduled`, so counts, size and peek include it. `ScheduleTracker` holds only the times, in a heap. An entity creates it, with a timer of its own, when the first message is scheduled.
+A scheduled message of a queue is in its `MessageStore` with the state `Scheduled`, so counts, size and peek include it. `ScheduleTracker` holds only the times, in a heap. An entity creates it, with a timer of its own, when the first message is scheduled.
 
 - **Activation.** The callback of the timer takes at most 256 due messages under the entity lock, then releases it. `MessageStore.MoveToEnd` makes each one `Ready` under a new number at the end of the queue. It stays counted in the [memory budget](#memory), so activation is never refused. The callback then dispatches as a send does.
 - **Cancelling.** It takes the same lock, so either the cancel or the activation wins. The times of cancelled messages stay in the heap until they are half of it.
+- **Topics.** `TopicSchedule` holds the messages of a topic in a dictionary, under the lock of the topic. The callback takes a group of them under that lock, and `TopicPublisher.PublishDue` then evaluates the rules without it, so the subscriptions and rules of that moment apply. A message that was taken cannot be cancelled any more. Only one callback runs at a time, because two would mix up the order. It cannot fail or be refused: `TopicReservation.ForAccepted` gives what the topic counted for the messages to their copies, and adds what is missing whatever the limits are. An error that a sender would get dead-letters the copy instead.
 
 ## Message expiry
 

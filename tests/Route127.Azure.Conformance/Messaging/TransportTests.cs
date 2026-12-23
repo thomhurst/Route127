@@ -16,8 +16,7 @@ namespace Route127.Azure.Conformance.Messaging;
 
 /// <summary>The most used operations, over every transport. All other tests use TCP.</summary>
 /// <remarks>
-/// Scheduled messages are not here yet, because Route127 does not have them:
-/// https://github.com/thomhurst/Route127/issues/28.
+/// Scheduled messages are not here. <see cref="ScheduleTests"/> covers them over TCP.
 /// </remarks>
 [ClassDataSource<Route127Session>(Shared = SharedType.PerTestSession)]
 public sealed class TransportTests(Route127Session broker)

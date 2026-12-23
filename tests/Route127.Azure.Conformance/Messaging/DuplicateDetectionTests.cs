@@ -91,6 +91,35 @@ public sealed class DuplicateDetectionTests(Route127Session broker)
         await sender.CancelScheduledMessageAsync(scheduled, ct);
     }
 
+    // On a topic, no peek shows a scheduled message, so a later one with another id shows what arrived.
+    [Test]
+    [Category("Unconfirmed")]
+    public async Task Scheduled_and_direct_sends_to_a_topic_with_one_id_are_duplicates(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.DuplicateDetectionTopic, ct);
+        await using var client = broker.CreateClient();
+        var sender = client.CreateSender(scope["topic"]);
+        await sender.SendMessageAsync(new ServiceBusMessage("direct") { MessageId = "a" }, ct);
+        await sender.CancelScheduledMessageAsync(
+            await sender.ScheduleMessageAsync(new ServiceBusMessage("cancelled") { MessageId = "c" }, DateTimeOffset.UtcNow.AddHours(1), ct), ct);
+        var time = DateTimeOffset.UtcNow.AddSeconds(3);
+        var duplicate = await sender.ScheduleMessageAsync(new ServiceBusMessage("scheduled") { MessageId = "a" }, time, ct);
+        await sender.ScheduleMessageAsync(new ServiceBusMessage("scheduled") { MessageId = "b" }, time, ct);
+        await sender.SendMessageAsync(new ServiceBusMessage("direct") { MessageId = "b" }, ct);
+        await sender.SendMessageAsync(new ServiceBusMessage("direct") { MessageId = "c" }, ct);
+
+        await Assert.That(async () => await sender.CancelScheduledMessageAsync(duplicate, ct))
+            .Throws<ServiceBusException>().And.Member(exception => exception.Reason, reason => reason.IsEqualTo(ServiceBusFailureReason.MessageNotFound));
+        await sender.ScheduleMessageAsync(new ServiceBusMessage("end") { MessageId = "end" }, time.AddMilliseconds(500), ct);
+        foreach (var subscription in new[] { "first", "second" })
+        {
+            await using var receiver = client.CreateReceiver(scope["topic"], subscription);
+            await AssertNextAsync(receiver, "a", "direct", ct);
+            await AssertNextAsync(receiver, "b", "scheduled", ct);
+            await AssertNextAsync(receiver, "end", "end", ct);
+        }
+    }
+
     [Test]
     public async Task Each_subscription_gets_one_copy(CancellationToken ct)
     {

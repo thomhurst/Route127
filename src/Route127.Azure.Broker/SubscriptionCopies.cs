@@ -27,7 +27,7 @@ internal static class SubscriptionCopies
     /// Adds the copies to the end of <paramref name="copies"/>: first the unchanged copy, then the changed ones in the order of
     /// the rules, then the one for the dead-letter subqueue.
     /// </summary>
-    /// <remarks>Called by the thread that sends, never while a lock is held, because it evaluates rules and rewrites messages.</remarks>
+    /// <remarks>Called by the thread that sends or activates, never while a lock is held, because it evaluates rules and rewrites messages.</remarks>
     /// <param name="published">The message of the sender. Its content stays as it was.</param>
     /// <param name="rules">The rules of the subscription, sorted by name.</param>
     /// <param name="deadLetterOnError">
@@ -56,7 +56,7 @@ internal static class SubscriptionCopies
             }
 
             var name = rule.Description.Name;
-            var evaluation = rule.Evaluator.Evaluate(published.Properties);
+            var evaluation = Evaluate(rule, ref published, reservation.IsAccepted);
             var error = evaluation.Error;
             if (evaluation.Outcome == RuleOutcome.Match)
             {
@@ -100,6 +100,23 @@ internal static class SubscriptionCopies
         }
 
         return true;
+    }
+
+    /// <summary>Evaluates a rule. An exception is a defect of it, and the caller of a send gets to see that.</summary>
+    /// <remarks>
+    /// Nobody waits for scheduled messages that become active, and the exception would end the process from a timer. It then
+    /// counts as a failure of the rule, which also keeps the copies of the others.
+    /// </remarks>
+    private static RuleEvaluation Evaluate(StoredRule rule, ref PublishedMessage published, bool isAccepted)
+    {
+        try
+        {
+            return rule.Evaluator.Evaluate(published.Properties);
+        }
+        catch (Exception exception) when (isAccepted)
+        {
+            return new RuleEvaluation(RuleOutcome.Error, null, exception.Message);
+        }
     }
 
     private static bool TryRewrite(
