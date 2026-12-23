@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Time.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Broker.Tests;
 
@@ -216,6 +217,21 @@ public class MemoryTrimmerTests
         test.Clock.Advance(MemoryTrimmer.IdleTime);
 
         await Assert.That(test.Collections).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Watching_the_budget_does_not_allocate()
+    {
+        var test = new Fixture();
+
+        var allocated = Allocations.Measure(() =>
+        {
+            test.Budget.TryReserve(1000);
+            test.Budget.RecordTraffic();
+            test.Budget.Release(1000);
+        });
+
+        await Assert.That(allocated).IsEqualTo(0);
     }
 
     /// <summary>Releases on several threads never leave a drained budget without a timer.</summary>
