@@ -33,7 +33,7 @@ Performance is a feature, not a later clean-up:
 - Start quickly.
 - Keep memory use low.
 
-Numeric targets will be set from measurements and tracked in issues. Do not claim a performance improvement without a before-and-after measurement.
+The budgets, and the goals that are not met yet, are in [docs/performance.md](docs/performance.md#budgets). Do not claim a performance improvement without a before-and-after measurement.
 
 ### Scope of the first release
 
