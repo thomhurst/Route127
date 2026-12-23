@@ -120,6 +120,29 @@ public class FootprintBudgetsTests
     }
 
     [Test]
+    public async Task The_command_fails_for_a_larger_value_until_it_is_stored()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var budgets = Path.Combine(directory.FullName, "budgets.json");
+            var result = Path.Combine(directory.FullName, "result.json");
+            Budgets().Write(budgets);
+            Result(("binary-size", 11_000_000)).Write(result);
+            string[] check = ["check", "--result", result, "--budgets", budgets];
+
+            await Assert.That(await Program.Main(check)).IsEqualTo(1);
+            await Assert.That(await Program.Main([.. check, "--update"])).IsEqualTo(0);
+            await Assert.That(FootprintBudgets.Read(budgets)["x64"]).IsEqualTo(Stored with { BinarySize = 11_000_000 });
+            await Assert.That(await Program.Main(check)).IsEqualTo(0);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Test]
     public async Task The_idle_memory_is_the_median_of_the_servers()
     {
         MemoryRow[] rows = [Row(20, 9), Row(29, 12), Row(21, 8)];
