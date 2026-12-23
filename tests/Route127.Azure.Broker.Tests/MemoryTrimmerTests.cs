@@ -148,6 +148,19 @@ public class MemoryTrimmerTests
         await Assert.That(test.Collections).IsEqualTo(0);
     }
 
+    /// <summary>
+    /// A release just before the server stops can start the timer after it was disposed. The timer of the system then returns
+    /// false. An exception on that thread would end the process of the host.
+    /// </summary>
+    [Test]
+    public async Task Timer_can_be_started_after_the_trimmer_was_disposed()
+    {
+        var trimmer = new MemoryTrimmer(new MemoryBudget(long.MaxValue), TimeProvider.System, () => { });
+        trimmer.Dispose();
+
+        await Assert.That(((IThreadPoolWorkItem)trimmer).Execute).ThrowsNothing();
+    }
+
     [Test]
     public async Task Budget_without_a_trimmer_starts_no_timer()
     {

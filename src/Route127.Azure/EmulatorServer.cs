@@ -145,6 +145,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         catch
         {
             await app.DisposeAsync().ConfigureAwait(false);
+            trimmer?.Dispose();
             throw;
         }
     }
