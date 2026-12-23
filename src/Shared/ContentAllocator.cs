@@ -1,5 +1,3 @@
-using System.Buffers;
-
 namespace Route127.Buffers;
 
 /// <summary>Allocates arrays for the content of messages, which is most of what the server allocates.</summary>
@@ -13,11 +11,8 @@ internal static class ContentAllocator
     /// <summary>Returns a new array of exactly this length, with undefined content.</summary>
     public static byte[] Allocate(int length) => TryTwice(length, static size => GC.AllocateUninitializedArray<byte>(size));
 
-    /// <summary>Returns an array of at least this length from the shared pool, which allocates one when it has none.</summary>
-    public static byte[] Rent(int length) => TryTwice(length, static size => ArrayPool<byte>.Shared.Rent(size));
-
-    /// <summary>Takes the allocation as a parameter only so that tests can make it fail.</summary>
-    internal static byte[] TryTwice(int length, Func<int, byte[]> allocate)
+    /// <summary>Allocates with the given function, and calls it once more when it is out of memory.</summary>
+    public static byte[] TryTwice(int length, Func<int, byte[]> allocate)
     {
         try
         {

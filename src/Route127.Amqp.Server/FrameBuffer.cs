@@ -5,11 +5,17 @@ using Route127.Buffers;
 namespace Route127.Amqp.Server;
 
 /// <summary>Collects encoded frames in one pooled array. It holds no array while it is empty. Not thread-safe.</summary>
-internal sealed class FrameBuffer : IBufferWriter<byte>
+/// <param name="rent">Rents an array. It is a parameter only so that tests can make it fail.</param>
+internal sealed class FrameBuffer(Func<int, byte[]> rent) : IBufferWriter<byte>
 {
     private const int MinSize = 512;
 
     private byte[] _array = [];
+
+    public FrameBuffer()
+        : this(static size => ArrayPool<byte>.Shared.Rent(size))
+    {
+    }
 
     public int Length { get; private set; }
 
@@ -91,7 +97,8 @@ internal sealed class FrameBuffer : IBufferWriter<byte>
         }
 
         // A message of several frames is collected here, so this can be as large as a message.
-        var larger = ContentAllocator.Rent(Math.Max(MinSize, Math.Max(required, (int)Math.Min(2L * _array.Length, Array.MaxLength))));
+        var larger = ContentAllocator.TryTwice(
+            Math.Max(MinSize, Math.Max(required, (int)Math.Min(2L * _array.Length, Array.MaxLength))), rent);
         _array.AsSpan(0, Length).CopyTo(larger);
         if (_array.Length > 0)
         {

@@ -1,4 +1,3 @@
-using System.Buffers;
 using Route127.Buffers;
 
 namespace Route127.Azure.Protocol.Tests;
@@ -9,15 +8,6 @@ public class ContentAllocatorTests
     public async Task Allocates_the_requested_length()
     {
         await Assert.That(ContentAllocator.Allocate(1000).Length).IsEqualTo(1000);
-    }
-
-    [Test]
-    public async Task Rents_at_least_the_requested_length()
-    {
-        var array = ContentAllocator.Rent(1000);
-
-        await Assert.That(array.Length).IsGreaterThanOrEqualTo(1000);
-        ArrayPool<byte>.Shared.Return(array);
     }
 
     [Test]
