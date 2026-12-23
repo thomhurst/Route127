@@ -18,7 +18,9 @@ RUN dotnet restore src/Route127.Azure.Server
 
 COPY .editorconfig ./
 COPY src/ src/
-RUN dotnet publish src/Route127.Azure.Server -c Release --no-restore -o /publish
+# Extra MSBuild properties, for experiments such as bench/collector.sh. They do not change the label route127.gc-mode.
+ARG SERVER_PUBLISH_PROPERTIES
+RUN dotnet publish src/Route127.Azure.Server -c Release --no-restore -o /publish $SERVER_PUBLISH_PROPERTIES
 # Keeps the label route127.gc-mode below true.
 RUN test "$(dotnet msbuild src/Route127.Azure.Server -p:Configuration=Release -getProperty:ServerGarbageCollection)" = true \
   && test "$(dotnet msbuild src/Route127.Azure.Server -p:Configuration=Release -getProperty:ConcurrentGarbageCollection)" != false \
