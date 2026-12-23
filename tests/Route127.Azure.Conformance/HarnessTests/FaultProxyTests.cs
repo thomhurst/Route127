@@ -120,22 +120,24 @@ public sealed class FaultProxyTests
 
         var cut = test.Proxy.CutMidFrame();
         byte[] next = [.. Frame(100), .. Frame(100)];
+        var isReset = false;
         for (var i = 0; i < next.Length && !cut.IsCompleted; i += chunkSize)
         {
             try
             {
                 await test.Client.SendAsync(next.AsMemory(i, Math.Min(chunkSize, next.Length - i)), ct);
             }
-            catch (SocketException)
+            catch (SocketException exception)
             {
                 // The cut came before all bytes were sent.
+                isReset = exception.SocketErrorCode == SocketError.ConnectionReset;
                 break;
             }
         }
 
         await cut.WaitAsync(ct);
         // A reset can discard bytes that the client has not read, so it gets at most half of the frame.
-        await Assert.That(await CountUntilResetAsync(test.Client, ct)).IsLessThanOrEqualTo(50);
+        await Assert.That(await CountUntilResetAsync(test.Client, ct, isReset)).IsLessThanOrEqualTo(50);
         await Assert.That(await test.ServerEnd.WaitAsync(ct)).IsEqualTo(SocketError.ConnectionReset);
     }
 
@@ -222,7 +224,11 @@ public sealed class FaultProxyTests
         }
     }
 
-    private static async Task<int> CountUntilResetAsync(Socket socket, CancellationToken ct)
+    /// <summary>
+    /// Linux reports a reset only once. When a send has reported it, set <paramref name="isReset"/>, because the stream then
+    /// ends without an error.
+    /// </summary>
+    private static async Task<int> CountUntilResetAsync(Socket socket, CancellationToken ct, bool isReset = false)
     {
         var total = 0;
         var buffer = new byte[1_000];
@@ -238,7 +244,7 @@ public sealed class FaultProxyTests
             return total;
         }
 
-        throw new InvalidOperationException("The connection was closed without a reset.");
+        return isReset ? total : throw new InvalidOperationException("The connection was closed without a reset.");
     }
 
     /// <summary>An echo server, the proxy in front of it, and one client.</summary>

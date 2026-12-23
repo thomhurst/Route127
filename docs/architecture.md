@@ -21,6 +21,7 @@ The contracts are in `Route127.Amqp.Server` and `Route127.Azure.Broker`, with on
 |---|---|---|
 | `IAmqpConnectionHost` | The engine | The host |
 | `IAmqpLink` | The engine | The protocol layer |
+| `IMemoryBudget` | The protocol layer | The engine |
 | `ILinkEndpointResolver`, `IIncomingLink`, `IOutgoingLink` | The protocol layer | The engine |
 | `IDeliverySink` | The protocol layer | The broker |
 | `IBroker`, `IMessageEntity`, `IConsumer`, `ISessionManager`, `ISessionLock`, `ITransactionManager`, `IBrokerTransaction` | The broker | The protocol layer |
@@ -139,7 +140,7 @@ A pass does not prove that a library has no shared state. The test finds static 
 
 ## Memory
 
-`MemoryBudget` limits what the entities of one broker hold for clients. `EntitySize` counts for one queue, or for one topic with its subscriptions, and passes each change on to the budget with the overhead from `MemoryOverhead`.
+`MemoryBudget` limits what the entities and the connections of one broker hold for clients. `EntitySize` counts for one queue, or for one topic with its subscriptions, and passes each change on to the budget with the overhead from `MemoryOverhead`.
 
 - **Reserve, then store.** A send reserves the size of everything that it will store, without a lock and before it stores anything. If it is then refused for another reason, it gives the whole reservation back.
 - **A failed reservation is not a refusal.** A send can still succeed without it, because its message turns out to be a duplicate. Only an operation that ends with `server-busy` calls `RecordRefusal`, which refuses all others until usage is below 90%.
@@ -147,7 +148,15 @@ A pass does not prove that a library has no shared state. The test finds static 
 - **Never refuse the way out.** Receiving, settling, dead-lettering and accepting a session count with `EntitySize.Add`, which has no limit. The budget can therefore be exceeded by a little.
 - **New features** that keep data of clients reserve it in the same way. `MemoryBudgetTests` checks that the budget returns to zero, and `MemoryChargeTests` compares the counted bytes with the heap.
 
-What connections hold is not counted yet: [#182](https://github.com/thomhurst/Route127/issues/182).
+The engine counts partly received messages through its own contract, `IMemoryBudget`, because it knows nothing about the broker. `EngineMemory` connects the two.
+
+- **What counts.** Each frame of a message that is not complete, and 640 bytes for the message. The array that collects them can be up to twice as large as its content. A message of one frame is never kept, so it costs nothing here.
+- **No room.** The engine drops the message at once, and refuses it when its last frame arrives. It keeps reading, because only the connection's own frames can complete a message and make room.
+- **Limits.** `ConnectionMemory` allows 8 MB for each connection. A refusal because of that limit is not recorded in `MemoryBudget`, where it could stop other clients.
+- **Requests.** `LinkAttachResult.IgnoresMemoryBudget` is set for `$management` and `$cbs`: their messages count, but only the limit of the connection refuses them.
+- **Completion.** The bytes go back just before the endpoint gets the message. Otherwise the broker would need room for it twice.
+
+Unsettled deliveries and waiting responses are not counted yet: [#182](https://github.com/thomhurst/Route127/issues/182).
 
 ## Buffer ownership
 

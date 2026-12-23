@@ -49,6 +49,7 @@ public class LinkAllocationTests
         })).IsEqualTo(0);
 
         await Assert.That(bench.Settled).IsEqualTo(messages);
+        await Assert.That(bench.Memory.Calls).IsEqualTo(0);
     }
 
     /// <summary>A link whose read loop and writer both run on the thread of the test.</summary>
@@ -59,7 +60,7 @@ public class LinkAllocationTests
         public Bench(bool isReceiver)
         {
             var host = new AmqpConnectionHost(
-                new AmqpServerIdentity("Test", "1"), TimeProvider.System, NullLogger.Instance, session => new LinkRegistry(session, this));
+                new AmqpServerIdentity("Test", "1"), Memory, TimeProvider.System, NullLogger.Instance, session => new LinkRegistry(session, this));
             _connection = new AmqpConnection(host, new DuplexPipePair().Server, new ConnectionInfo("c1", null, false, false));
             Session = new AmqpSession(_connection, 0, new AmqpBegin { IncomingWindow = int.MaxValue });
             Session.OnAttach(Frames.Attach(0, isReceiver).AsSpan(8));
@@ -68,6 +69,8 @@ public class LinkAllocationTests
                 Session.OnFlow(Frames.Credit(0, int.MaxValue, incomingWindow: int.MaxValue).AsSpan(8));
             }
         }
+
+        public FakeMemoryBudget Memory { get; } = new();
 
         public AmqpSession Session { get; }
 

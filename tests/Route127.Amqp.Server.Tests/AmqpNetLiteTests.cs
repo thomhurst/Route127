@@ -106,7 +106,7 @@ public class AmqpNetLiteTests
     {
         using var client = await listener.AcceptTcpClientAsync();
         var stream = client.GetStream();
-        var host = new AmqpConnectionHost(new AmqpServerIdentity("Test", "1"), resolver, TimeProvider.System, NullLogger<AmqpConnectionHost>.Instance);
+        var host = new AmqpConnectionHost(new AmqpServerIdentity("Test", "1"), resolver, new FakeMemoryBudget(), TimeProvider.System, NullLogger<AmqpConnectionHost>.Instance);
         await host.RunAsync(
             new Transport(PipeReader.Create(stream), PipeWriter.Create(stream)),
             new ConnectionInfo("c1", client.Client.RemoteEndPoint?.ToString(), IsTls: false, IsWebSocket: false),

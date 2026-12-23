@@ -109,6 +109,12 @@ public sealed class LinkAttachResult
     /// </summary>
     public ulong MaxMessageSize { get; init; }
 
+    /// <summary>
+    /// Whether an incoming link accepts messages also when the <see cref="IMemoryBudget"/> is used. For requests with which a
+    /// client frees memory. They count, and the limit of the connection applies to them.
+    /// </summary>
+    public bool IgnoresMemoryBudget { get; init; }
+
     /// <summary>The filter to return to the client as an encoded AMQP map, or empty for none.</summary>
     public ReadOnlyMemory<byte> EncodedFilter { get; init; }
 

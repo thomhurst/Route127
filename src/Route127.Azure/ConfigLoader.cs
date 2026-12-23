@@ -8,9 +8,10 @@ namespace Route127.Azure;
 
 /// <summary>A broker with the entities of a <c>Config.json</c>.</summary>
 /// <param name="Broker">The broker.</param>
+/// <param name="Memory">The memory budget of the broker.</param>
 /// <param name="Clocks">The clocks of the broker.</param>
 /// <param name="NamespaceName">The name of the namespace.</param>
-internal sealed record ConfiguredBroker(IBroker Broker, BrokerClocks Clocks, string NamespaceName);
+internal sealed record ConfiguredBroker(IBroker Broker, MemoryBudget Memory, BrokerClocks Clocks, string NamespaceName);
 
 /// <summary>Creates a broker from the configuration in the options.</summary>
 internal static partial class ConfigLoader
@@ -47,7 +48,7 @@ internal static partial class ConfigLoader
         if (json is null)
         {
             LogMemoryBudget(logger, broker.Memory, options);
-            return new ConfiguredBroker(broker, clocks, DefaultNamespaceName);
+            return new ConfiguredBroker(broker, broker.Memory, clocks, DefaultNamespaceName);
         }
 
         var result = ConfigFileReader.Read(json);
@@ -77,7 +78,7 @@ internal static partial class ConfigLoader
         LogLoaded(logger, file.NamespaceName, file.Queues.Count, file.Topics.Count, file.Subscriptions.Count);
         LogMemoryBudget(logger, broker.Memory, options);
 
-        return new ConfiguredBroker(broker, clocks, file.NamespaceName);
+        return new ConfiguredBroker(broker, broker.Memory, clocks, file.NamespaceName);
     }
 
     // In a container with a memory limit, .NET reports its heap limit here, which is 75% of that by default.
