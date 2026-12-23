@@ -112,6 +112,17 @@ internal static class LoadResult
             parameters["held"] = Format(options.Held);
         }
 
+        // Parameters and not facts of the machine, because runs with other CPUs are not comparable.
+        if (options.ServerCpuSet is { } serverCpuSet)
+        {
+            parameters["serverCpuSet"] = serverCpuSet;
+        }
+
+        if (options.ClientCpuSet is { } clientCpuSet)
+        {
+            parameters["clientCpuSet"] = clientCpuSet;
+        }
+
         if (options.Mode == LoadMode.Latency)
         {
             parameters["rate"] = Format(options.Rate);

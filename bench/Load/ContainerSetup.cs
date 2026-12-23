@@ -21,7 +21,11 @@ internal static class ContainerSetup
     private const int ServerProcess = 1;
 
     public static Task<BenchResult> RunAsync(ServerContainer server, LoadOptions options, CancellationToken cancellationToken) =>
-        RunAsync(server, "client", JsonSerializer.Serialize(options, LoadJson.Default.LoadOptions), [], _ => [], cancellationToken);
+        RunAsync(
+            server, "client", JsonSerializer.Serialize(options, LoadJson.Default.LoadOptions),
+            CpuSetArguments(options.ServerCpuSet), _ => CpuSetArguments(options.ClientCpuSet), cancellationToken);
+
+    private static string[] CpuSetArguments(string? cpus) => cpus is null ? [] : ["--cpuset-cpus", cpus];
 
     /// <summary>Runs the mixed soak, with <c>/tmp</c> of the server shared, because its diagnostic socket is there.</summary>
     public static Task<BenchResult> RunMixedSoakAsync(ServerContainer server, MixedSoakOptions options, CancellationToken cancellationToken) =>

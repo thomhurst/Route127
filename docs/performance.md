@@ -51,9 +51,9 @@ These come from the first targets of the project, which were estimates. They sta
 
 | Goal | amd64 | arm64 | Notes |
 |---|---|---|---|
-| 200,000 messages/s or more, peek-lock and complete, raw client | **Not met:** 173,000 | **Not met:** 85,000 | With 64 clients on 64 queues it is 195,000 and 122,000. The client uses more CPU time than the server on the same 4 CPUs. [#306](https://github.com/thomhurst/Route127/issues/306) is to find out what the server reaches without that limit |
+| 200,000 messages/s or more, peek-lock and complete, raw client | **Not met:** 173,000 | **Not met:** 85,000 | With 64 clients on 64 queues it is 195,000 and 122,000. With [CPUs of its own](#cpus-for-the-server-alone), the server reaches it on two of seven processors. [#325](https://github.com/thomhurst/Route127/issues/325) is to reduce its CPU time |
 | 100,000 messages/s or more, sent in batches by the .NET SDK | **Not met:** 98,000 | **Not met:** 36,000 | It depends on the machine, and [a server that used less CPU time was not clearly faster](#batches-of-the-net-sdk) |
-| p50 latency of 0.3 ms or less at a low rate | Met: 0.19 ms | **Not met:** 0.36 ms | Raw client. With the .NET SDK it is 0.20 and 0.48 ms. The server is almost idle at this rate, so it is not a lack of CPU time. [#306](https://github.com/thomhurst/Route127/issues/306) |
+| p50 latency of 0.3 ms or less at a low rate | Met: 0.19 ms | **Not met:** 0.36 ms | Raw client. With the .NET SDK it is 0.20 and 0.48 ms. The server is almost idle at this rate, so it is not a lack of CPU time. It depends on the processor, and [some amd64 machines miss it too](#where-the-time-goes-at-a-low-rate). [#328](https://github.com/thomhurst/Route127/issues/328) is to reduce the server's share |
 
 The other first targets are met on both architectures: an image of 20 MB, a start in 50 ms, `docker run` in 250 ms, 35 MB when idle, 170 MB with 100,000 messages, 60 MB 30 seconds after they are settled, a p99 of 2 ms at a low rate, and allocations of the payload plus 200 bytes. The budgets above replace them.
 
@@ -108,7 +108,7 @@ The hosted machines do not all have the same processor, and a budget comes from 
 ## Known weak points
 
 - **Latency rises early.** At 30% of the peak, the raw client has a p99 of 4 to 5 ms. At 60%, the .NET SDK client has a p99 of about 1 second, and at 90% a queue builds up with both clients. The server and the client together use about 3.5 of the 4 CPUs in these runs, so this can be the machine and not the server.
-- **More CPUs give little more throughput on one queue.** Peek-lock and complete reaches 136,000 messages/s on amd64 with 1 CPU for the server, and 173,000 with 4. On arm64 it is 80,000 and 85,000. The shared machine has a part in this too, because the client needs about 2 CPUs. [#306](https://github.com/thomhurst/Route127/issues/306)
+- **More CPUs give little more throughput on one queue.** Peek-lock and complete reaches 136,000 messages/s on amd64 with 1 CPU for the server, and 173,000 with 4. On arm64 it is 80,000 and 85,000. The shared machine has a part in this too, because the client needs about 2 CPUs. But [with CPUs of its own](#cpus-for-the-server-alone), each message also costs the server over 50% more CPU time with 2 CPUs than with 1. [#325](https://github.com/thomhurst/Route127/issues/325)
 - **The sockets use much of the CPU time.** See [the profiles](#where-the-cpu-time-goes).
 - **Expiry costs memory.** A message in a queue with a time-to-live needs about 70 bytes more. [#304](https://github.com/thomhurst/Route127/issues/304)
 
@@ -320,6 +320,28 @@ Raw client, 8 clients, 1 KB. The server used all of its CPU.
 | Receive and delete | 198.5 (92.6 to 201.1) | 116.5 (110.7 to 219.2) |
 | Peek-lock and complete | 135.7 (62.4 to 138.5) | 79.7 (74.2 to 151.9) |
 
+#### CPUs for the server alone
+
+In the other measurements the client and the server share 4 CPUs. Here each has CPUs of its own, so that neither takes time from the other. Peek-lock and complete, raw client, 1 KB, from [5 machines of each architecture](https://github.com/thomhurst/Route127/actions/runs/51345988282) with [`limits.sh`](https://github.com/thomhurst/Route127/blob/main/bench/README.md#what-limits-peek-lock-and-complete). The values are medians in thousand messages/s:
+
+| Setup | Clients | amd64, AMD EPYC 9V45 | amd64, AMD EPYC 7763 | arm64, part 0xd49 | arm64, part 0xd84 |
+|---|---:|---:|---:|---:|---:|
+| Machines | | 3 | 2 | 3 | 2 |
+| All 4 CPUs shared | 8 | 146 | 79 | 84 | 156 |
+| 1 CPU for the server, 3 for the client | 8 | 126 | 72 | 93 | 176 |
+| 2 CPUs for each | 8 | 136 | 83 | 99 | 203 |
+| In one process, without sockets | 8 | 399 | 198 | 210 | 325 |
+| All 4 CPUs shared | 64 | 173 | 100 | 119 | 233 |
+| 1 CPU for the server, 3 for the client | 64 | 130 | 78 | 108 | 180 |
+| 2 CPUs for each | 64 | 139 | 81 | 90 | 223 |
+| In one process, without sockets | 64 | 506 | 262 | 376 | 468 |
+
+- **With 1 CPU, the server is the limit.** It uses 98% to 100% of its CPU, and the client 1.6 to 2.1 of its 3. This is what one CPU of the server reaches.
+- **With 2 CPUs, both are close to their limit.** The server uses 1.6 to 1.8 CPUs and the client 1.8 to 2.0. The value is the least that the server reaches, because a faster client could get more. A machine with 4 CPUs cannot show how much more. With 3 CPUs for the server, the client has only 1 and is the limit, at 15,000 to 60,000 messages/s.
+- **A second CPU helps little.** With 8 clients, throughput is 6% to 16% higher, but a message costs the server 54% to 65% more CPU time. [#325](https://github.com/thomhurst/Route127/issues/325) is to find out why.
+- **Other processors are similar.** [A second run](https://github.com/thomhurst/Route127/actions/runs/51352080373) had five arm64 machines with part 0xd49, and three other amd64 processors. With 2 CPUs and 8 clients, the server reached 200,000 messages/s on an Intel Xeon 6975P-C, 136,000 on an Intel Xeon 8573C and 112,000 on an AMD EPYC 9V74. The second CPU gave -2% to +4% on arm64 and +13% to +26% on amd64, for 45% to 73% more CPU time of the server for each message.
+- **The sockets cost more than the broker.** With 8 clients in one process, a message costs 6 to 11 µs of CPU time for the client and the server together, against 19 to 43 µs with shared CPUs and sockets. The first runs on the normal runtime and the second has a server with Native AOT, so this is not only the difference of the sockets.
+
 #### Many queues
 
 Raw client, 64 clients, each with a queue of its own, 1 KB. The CPU columns are for the server and the client.
@@ -432,6 +454,30 @@ Raw client:
 | arm64 | .NET SDK | 30% of the peak | 3.8 (3.3 to 12.0) | 0.52 (0.15 to 0.54) | 3.24 (2.83 to 17.8) | 6.66 (5.30 to 27.6) | 0.6 and 2.3 |
 | arm64 | .NET SDK | 60% of the peak | 7.6 (6.7 to 24.1) | 1.48 (1.13 to 1.56) | 950 (619 to 1,029) | 983 (652 to 1,047) | 0.8 and 2.5 |
 | arm64 | .NET SDK | 90% of the peak | 11.3 (10.0 to 32.6) | 996 (931 to 1,271) | 1,691 (1,514 to 1,963) | 1,691 (1,520 to 1,963) | 1.0 and 2.3 |
+
+#### Where the time goes at a low rate
+
+The raw client with 1 client at 500 messages/s, on [5 machines of each architecture](https://github.com/thomhurst/Route127/actions/runs/51352080373). [`limits.sh`](https://github.com/thomhurst/Route127/blob/main/bench/README.md#what-limits-peek-lock-and-complete) records the scheduler of the kernel, and follows each message from thread to thread. The values are medians in µs:
+
+| | arm64, part 0xd49 | amd64, AMD EPYC 9V74 | amd64, AMD EPYC 7763 | amd64, Intel Xeon 8573C | amd64, Intel Xeon 6975P-C |
+|---|---:|---:|---:|---:|---:|
+| Machines | 5 | 2 | 1 | 1 | 1 |
+| p50 without tracing | 384 | 230 | 309 | 302 | 170 |
+| p50 while tracing | 445 | 308 | 408 | 344 | 194 |
+| Client: code | 51 | 33 | 45 | 41 | 35 |
+| Client: system calls | 85 | 49 | 71 | 54 | 25 |
+| Client: woken threads that do not run yet | 65 | 50 | 75 | 62 | 29 |
+| Server: code | 82 | 44 | 56 | 55 | 28 |
+| Server: system calls | 98 | 55 | 78 | 54 | 23 |
+| Server: woken threads that do not run yet | 56 | 73 | 83 | 75 | 55 |
+| Threads that wake one after the other, client and server | 6.3 and 5.4 | 5.5 and 5.9 | 5.7 and 6.3 | 5.6 and 4.8 | 4.8 and 4.0 |
+
+- **The server has 53% to 57% of the time**, on every processor. The client has the rest, so the p50 is not the latency of the server alone.
+- **On arm64, no part stands out.** System calls are 41% of the time, code is 30%, and waiting for woken threads is 27%. On amd64, that waiting is 39% to 44%.
+- **Each message passes through 9 to 12 threads**, one after the other. [#328](https://github.com/thomhurst/Route127/issues/328) is to find out which of the server's are needed. The socket settings that remove some of them [did not help](#rejected-settings).
+- **The goal depends on the processor.** Two of the five amd64 machines are just above 0.3 ms too, and an earlier arm64 machine with part 0xd84 had 0.15 ms. The goal stays, because the server has more than half of the time.
+- **Tracing makes the latency 13% to 34% longer**, so use the parts for their shares and not as absolute times. On every machine, the p50 of the followed messages is within 1.5% of the p50 that the client measured in the same run. At most 0.5% of the messages could not be followed.
+- **Not confirmed on part 0xd84.** No machine of this run has it. An older version of the analysis found less time there than the client measured. Its defects are fixed, but the fixes were not checked on that part.
 
 ### Where the CPU time goes
 

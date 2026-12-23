@@ -58,6 +58,12 @@ internal sealed record LoadOptions
     /// <summary>Whether the clients use the port with TLS of the server container.</summary>
     public bool Tls { get; init; }
 
+    /// <summary>The CPUs that the server container may use, as <c>docker run --cpuset-cpus</c> takes them. Null means all.</summary>
+    public string? ServerCpuSet { get; init; }
+
+    /// <summary>The CPUs that the client container may use. Null means all.</summary>
+    public string? ClientCpuSet { get; init; }
+
     public const string HeldEntity = "bench-held-queue";
 
     /// <summary>How long the run waits for the remaining messages when none arrive. A pause of the tool itself hardly counts.</summary>

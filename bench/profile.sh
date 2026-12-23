@@ -14,10 +14,7 @@ if [ $# -eq 0 ]; then set -- --client raw --preset peek-lock-complete --clients 
 
 # The published image has no symbols, and perf cannot name a method without them. The code is the same.
 docker build -f docker/Dockerfile -t "$image" --build-arg SERVER_PUBLISH_PROPERTIES=-p:StripSymbols=false .
-docker build -t route127-perf:local - <<'DOCKERFILE'
-FROM ubuntu:24.04
-RUN apt-get update && apt-get install -y --no-install-recommends linux-tools-generic && ln -s /usr/lib/linux-tools/*/perf /usr/local/bin/perf
-DOCKERFILE
+bench/perf-image.sh
 
 binary=$(mktemp -d)
 container=$(docker create "$image")
