@@ -104,7 +104,8 @@ public sealed class Route127Container : IServerUnderTest
     public Uri HttpBaseAddress => new($"http://{_container.Hostname}:{_container.GetMappedPublicPort(HttpPort)}");
 
     /// <summary>
-    /// Starts a container for the current test, and waits until it is healthy. If the test fails, its output gets the log.
+    /// Starts a container for the current test, and waits until it is healthy and its AMQP port answers. If the test
+    /// fails, its output gets the log.
     /// </summary>
     public static async Task<Route127Container> StartAsync(Route127ContainerOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -126,26 +127,34 @@ public sealed class Route127Container : IServerUnderTest
             await container._container.StartAsync(cancellationToken);
             container.Id = container._container.Id;
             container._clock = await ServerClock.CompareAsync(container.HttpBaseAddress, cancellationToken);
+            await container.CheckAmqpPortAsync(cancellationToken);
             return container;
         }
         catch (Exception exception)
         {
             await container.DisposeAsync();
             cancellationToken.ThrowIfCancellationRequested();
-            throw new InvalidOperationException(
-                $"The Route127 container did not become healthy ({exception.GetType().Name}). Its log:\n{container._finalLog}", exception);
+            var problem = exception is AmqpPortException
+                ? exception.Message
+                : $"The Route127 container did not become healthy ({exception.GetType().Name}).";
+            throw new InvalidOperationException($"{problem} The log of the container:\n{container._finalLog}", exception);
         }
     }
 
     /// <summary>
-    /// Stops the server and starts it again in the same container, and waits until it is healthy. Docker can choose other
-    /// ports, so read the connection strings and end points again.
+    /// Stops the server and starts it again in the same container, and waits until it is healthy and its AMQP port
+    /// answers. Docker can choose other ports, so read the connection strings and end points again.
     /// </summary>
     public async Task RestartAsync(CancellationToken cancellationToken)
     {
         await _container.StopAsync(cancellationToken);
         await _container.StartAsync(cancellationToken);
+        await CheckAmqpPortAsync(cancellationToken);
     }
+
+    /// <summary>The wait strategy only checks the HTTP port.</summary>
+    private Task CheckAmqpPortAsync(CancellationToken cancellationToken) =>
+        AmqpPortCheck.RequireAsync(AmqpEndPoint, AmqpPortCheck.DefaultLimit, cancellationToken);
 
     /// <summary>Creates a client behind a proxy of its own, for a test that breaks connections.</summary>
     public ProxiedClient CreateProxiedClient(ServiceBusClientOptions options) =>
