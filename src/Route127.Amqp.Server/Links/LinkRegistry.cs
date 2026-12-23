@@ -18,6 +18,9 @@ internal sealed class LinkRegistry(AmqpSession session, ILinkEndpointResolver re
 
     public AmqpSession Session { get; } = session;
 
+    /// <summary>The number of links for which there is memory. For tests.</summary>
+    internal int LinkCapacity => _links.Capacity;
+
     /// <summary>The unsettled deliveries of one direction. Only for code that holds the outbox lock.</summary>
     public DeliveryTracker GetDeliveries(LinkDirection direction) =>
         direction == LinkDirection.Incoming ? _incoming : Session.Window.Unsettled;
@@ -120,6 +123,7 @@ internal sealed class LinkRegistry(AmqpSession session, ILinkEndpointResolver re
         if (_links.TryGetValue(key, out var current) && current == link)
         {
             _links.Remove(key);
+            LinkTable.Shrink(_links);
         }
 
         bool wasFull;

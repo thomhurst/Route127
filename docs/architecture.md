@@ -213,10 +213,21 @@ The engine counts partly received messages through its own contract, `IMemoryBud
 Three more things grow with what a client does. All count with `Add`, which never refuses, because a client frees memory by receiving, settling and sending requests. Their limits are per connection.
 
 - **Unsettled deliveries.** `UnsettledTotal` counts them for all sessions of a connection, one instance for each direction, under the outbox lock. It tells the budget only about blocks of 64, because all connections share that counter. At 262,144 a connection behaves as one AMQP session does at its own limit.
-- **Tables shrink.** A `DeliveryTracker` gives memory back when less than a quarter of it is used. Otherwise a client could fill one session after the other, and what it has settled would stay in memory uncounted.
 - **Waiting responses.** `WaitingResponses` counts what the `ResponseLink`s of a connection hold, for all nodes together. From 64 MiB on, further requests are refused as at the limit of one link. A response that can be sent at once is not counted.
 - **Settled deliveries in the outbox.** The broker lets go of a message when it hands it to a receive-and-delete client, so `ConnectionOutbox` counts it until its last frame is taken for writing. It counts the whole array of the message, because the payload is a slice of it. It tells the budget only about blocks of 8 KB, so small deliveries to a client that keeps reading cost no call. The count ends slightly before the memory is free, because the writer keeps the arrays until it has written the frames that it took. The marks of the outbox are the limit: 256 KB to write, and one delivery of any size.
-- **Not counted.** Unsettled responses in the outbox, which have the same limit. Empty queues and small tables also keep some memory: [#223](https://github.com/thomhurst/Route127/issues/223).
+- **Not counted.** Unsettled responses in the outbox, which have the same limit: [#316](https://github.com/thomhurst/Route127/issues/316).
+
+What a connection keeps when its queues and tables are empty again is not counted, but it has a limit. Otherwise a client could fill one link or session after the other, and each would keep its largest size. With 5,000 sessions and 10,000 links, the most that a connection can have, it is about 17 MB:
+
+| What | Kept | At most |
+|---|---|---:|
+| Items in the outbox (`QueuedItems`) | All links share one array. It is dropped when it is empty and has more than 1,024 places | 0.1 MB |
+| Unsettled deliveries (`DeliveryTracker`) | 7 for each table. In each direction, the larger tables of which less than a quarter is used share 16,384 places (`UnsettledTotal.MaxSparseCapacity`). Above that, a table shrinks sooner | 7.0 MB |
+| Links of a session (`LinkTable`), and those that wait for its window | 17 in each of two tables, and 16 | 6.1 MB |
+| Waiting responses (`ResponseLink`) | 16 for each link | 3.9 MB |
+
+- **Shrinking.** A table that is above its size gives memory back when less than a quarter of it is used. Half of the new table is free, so this does not repeat for each message.
+- **Steady use.** A client with a usual load keeps its tables, so that its messages need no new memory. `LinkAllocationTests` and `IdleSessionMemoryTests` check that.
 
 `MemoryTrimmer` gives memory back after a load peak, because the garbage collector keeps it otherwise. It is off unless `EmulatorServerOptions.TrimMemory` is set, and the container sets it.
 

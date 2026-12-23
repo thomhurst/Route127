@@ -19,7 +19,14 @@ internal abstract class TransferQueue(SessionWindow session, uint handle)
 
     public uint Handle { get; } = handle;
 
-    internal Queue<Item> Items { get; } = new();
+    /// <summary>The number of items that wait. <see cref="QueuedItems"/> has the items, and sets this and their places.</summary>
+    internal int ItemCount { get; set; }
+
+    /// <summary>The place of the first item in <see cref="QueuedItems"/>. Has no meaning when there is none.</summary>
+    internal int FirstItem { get; set; }
+
+    /// <summary>The place of the last item in <see cref="QueuedItems"/>. Has no meaning when there is none.</summary>
+    internal int LastItem { get; set; }
 
     /// <summary>Counts the deliveries, or null. Set before the first one.</summary>
     internal ILinkObserver? Observer { get; private protected set; }
@@ -27,7 +34,7 @@ internal abstract class TransferQueue(SessionWindow session, uint handle)
     /// <summary>The deliveries that were written and not reported to <see cref="Observer"/>. Only for the writer.</summary>
     internal int UnreportedDeliveries { get; set; }
 
-    /// <summary>The flow frame at the end of <see cref="Items"/>. Null when the last item is something else.</summary>
+    /// <summary>The flow frame at the end of the queue. Null when the last item is something else.</summary>
     internal TrailingFrame.Flow? LastFlow { get; set; }
 
     /// <summary>The number of bytes of the first item that have been handed to the writer.</summary>

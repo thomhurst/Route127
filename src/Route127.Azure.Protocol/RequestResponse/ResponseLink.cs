@@ -28,6 +28,9 @@ internal sealed class ResponseLink : IOutgoingLink
     /// </remarks>
     public const int MaxWaitingBytes = 32 * 1024 * 1024;
 
+    /// <summary>A queue up to this size is kept when it is empty.</summary>
+    public const int KeptCapacity = 16;
+
     private readonly RequestResponseNode _node;
     private readonly LinkGroup _group;
     private readonly IAmqpLink _link;
@@ -63,6 +66,9 @@ internal sealed class ResponseLink : IOutgoingLink
 
     /// <summary>The largest message in bytes that the client accepts, or <see cref="long.MaxValue"/> when it set no limit.</summary>
     public long MaxMessageSize { get; }
+
+    /// <summary>The number of waiting responses for which there is memory. For tests.</summary>
+    internal int WaitingCapacity => _responses.Capacity;
 
     /// <summary>Cancelled when the link ends.</summary>
     public CancellationToken Ended => _ended.Token;
@@ -174,6 +180,13 @@ internal sealed class ResponseLink : IOutgoingLink
             _responses.Dequeue();
             _waitingBytes -= response.Bytes.Length;
             _connection.Release(response.Bytes);
+        }
+
+        // A client could otherwise fill the queue of one link after the other. Responses that do not wait never get here with a
+        // large queue.
+        if (_responses.Capacity > KeptCapacity && _responses.Count < _responses.Capacity / 4)
+        {
+            _responses.TrimExcess(Math.Max(2 * _responses.Count, KeptCapacity));
         }
     }
 

@@ -31,7 +31,7 @@ internal sealed class ConnectionOutbox
     public const int HighWaterDeliveries = 1000;
 
     /// <summary>
-    /// What a queued settled delivery costs besides the content of its two arrays: its item, in a queue that can be half empty,
+    /// What a queued settled delivery costs besides the content of its two arrays: its item, in an array that can be half empty,
     /// and the headers of the arrays. Rounded up.
     /// </summary>
     public const int SettledDeliveryCost = 200;
@@ -72,6 +72,7 @@ internal sealed class ConnectionOutbox
     private readonly string _connectionId;
     private readonly FrameBuffer _control = new();
     private readonly DispositionBatcher _dispositions = new();
+    private readonly QueuedItems _items = new();
     private readonly Queue<TransferQueue> _ready = new();
     private readonly List<TransferQueue> _refused = [];
     // Belongs to the writer. Created for the first transfer, so an idle connection does not have it.
@@ -139,6 +140,18 @@ internal sealed class ConnectionOutbox
             lock (_lock)
             {
                 return _isAboveMark;
+            }
+        }
+    }
+
+    /// <summary>The number of queued items for which there is memory. For tests.</summary>
+    internal int ItemCapacity
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _items.Capacity;
             }
         }
     }
@@ -289,7 +302,7 @@ internal sealed class ConnectionOutbox
             }
 
             var item = CreateItem(transfer);
-            queue.Items.Enqueue(item);
+            _items.Enqueue(queue, item);
             queue.LastFlow = null;
             queue.Session.QueuedDeliveries++;
             if (!transfer.Settled)
@@ -326,7 +339,7 @@ internal sealed class ConnectionOutbox
             }
 
             queue.IsClosed = frame is TrailingFrame.Detach;
-            if (queue.Items.Count == 0)
+            if (queue.ItemCount == 0)
             {
                 AppendTrailing(queue, frame);
                 UpdateControlFull();
@@ -337,7 +350,7 @@ internal sealed class ConnectionOutbox
             }
             else
             {
-                queue.Items.Enqueue(new TransferQueue.Item { Trailing = frame });
+                _items.Enqueue(queue, new TransferQueue.Item { Trailing = frame });
                 queue.LastFlow = frame as TrailingFrame.Flow;
             }
         }
@@ -370,7 +383,7 @@ internal sealed class ConnectionOutbox
         lock (_lock)
         {
             queue.IsClosed = true;
-            queue.Session.Parked.Remove(queue);
+            queue.Session.Unpark(queue);
             _refused.Remove(queue);
             var wasFull = queue.Session.IsUnsettledFull;
             DropItems(queue);
@@ -817,7 +830,7 @@ internal sealed class ConnectionOutbox
         var count = 0;
         while (count < MaxPicks && budget > 0 && _ready.TryDequeue(out var queue))
         {
-            if (!queue.Items.TryPeek(out var item))
+            if (!_items.TryPeek(queue, out var item))
             {
                 // The items were dropped.
                 queue.IsScheduled = false;
@@ -826,7 +839,7 @@ internal sealed class ConnectionOutbox
 
             if (item.Trailing is { } trailing)
             {
-                queue.Items.Dequeue();
+                _items.Dequeue(queue);
                 if (ReferenceEquals(trailing, queue.LastFlow))
                 {
                     queue.LastFlow = null;
@@ -854,7 +867,7 @@ internal sealed class ConnectionOutbox
             _queuedBytes -= pick.Count;
             if (pick.IsLast)
             {
-                queue.Items.Dequeue();
+                _items.Dequeue(queue);
                 queue.Offset = 0;
                 session.QueuedDeliveries--;
                 _queuedDeliveries--;
@@ -929,7 +942,7 @@ internal sealed class ConnectionOutbox
 
     private void Reschedule(TransferQueue queue)
     {
-        queue.IsScheduled = queue.Items.Count > 0;
+        queue.IsScheduled = queue.ItemCount > 0;
         if (queue.IsScheduled)
         {
             _ready.Enqueue(queue);
@@ -1004,8 +1017,9 @@ internal sealed class ConnectionOutbox
     {
         // The first delivery is no longer counted as queued once it has started.
         var isStarted = queue.IsStarted;
-        foreach (var item in queue.Items)
+        while (_items.TryPeek(queue, out var item))
         {
+            _items.Dequeue(queue);
             if (item.Trailing is null)
             {
                 _queuedBytes -= item.Length;
@@ -1032,7 +1046,6 @@ internal sealed class ConnectionOutbox
         queue.Offset = 0;
         queue.IsStarted = false;
         queue.LastFlow = null;
-        queue.Items.Clear();
     }
 
     private void DropSession(SessionWindow session)

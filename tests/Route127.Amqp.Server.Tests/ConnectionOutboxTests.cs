@@ -95,7 +95,7 @@ public class ConnectionOutboxTests
         }
 
         // The delivery and one answer.
-        await Assert.That(link.Items.Count).IsEqualTo(2);
+        await Assert.That(link.ItemCount).IsEqualTo(2);
 
         test.Start();
         await Assert.That((await test.Received.ReadAsync(AmqpDescriptor.Transfer)).Transfer().More).IsTrue();
@@ -542,6 +542,50 @@ public class ConnectionOutboxTests
         await Assert.That(errors).IsEmpty();
     }
 
+    // The outbox accepts 1,000 deliveries, and they can all be on one link. Each link must not keep the memory for that.
+    [Test]
+    [Arguments("written")]
+    [Arguments("discard")]
+    public async Task Links_that_were_full_keep_no_memory_for_their_items(string end)
+    {
+        const int Links = 50;
+        var test = new OutboxTest(window: 1_000_000);
+        test.Start();
+        for (var handle = 0u; handle < Links; handle++)
+        {
+            var link = test.CreateLink(handle);
+
+            // The lock keeps the writer away until the queue is full.
+            int peak;
+            lock (test.Outbox.Lock)
+            {
+                for (var i = 0; i < ConnectionOutbox.HighWaterDeliveries; i++)
+                {
+                    test.Send(link, "a");
+                    test.Outbox.SendAfterTransfers(link, new TrailingFrame.Flow(new LinkFlow(handle, (uint)i, LinkCredit: 0, Drain: true)));
+                }
+
+                peak = test.Outbox.ItemCapacity;
+                if (end == "discard")
+                {
+                    // Also the case that the writer has the lock next and finds nothing.
+                    test.Outbox.Discard(link);
+                }
+            }
+
+            if (end == "written")
+            {
+                await test.ReadCodesAsync(2 * ConnectionOutbox.HighWaterDeliveries);
+            }
+
+            await Assert.That(peak).IsGreaterThanOrEqualTo(2 * ConnectionOutbox.HighWaterDeliveries);
+            await Assert.That(link.ItemCount).IsEqualTo(0);
+            await Assert.That(test.Outbox.ItemCapacity).IsLessThanOrEqualTo(QueuedItems.KeptCapacity);
+        }
+
+        await test.CompleteAsync();
+    }
+
     // The broker lets go of a message that it sends settled, so only the outbox can count it.
     [Test]
     [Arguments("written")]
@@ -668,8 +712,8 @@ public class ConnectionOutboxTests
         // The header, the method table and the length, on a 64-bit runtime.
         const int ArrayHeader = 24;
 
-        // The queue doubles its array when it is full, so up to half of the array is empty.
-        var needed = (2 * Unsafe.SizeOf<TransferQueue.Item>()) + (2 * ArrayHeader);
+        // The array of the items doubles when it is full, so up to half of it is empty.
+        var needed = (2 * Unsafe.SizeOf<QueuedItems.Slot>()) + (2 * ArrayHeader);
 
         await Assert.That(needed).IsBetween(ConnectionOutbox.SettledDeliveryCost / 2, ConnectionOutbox.SettledDeliveryCost);
     }

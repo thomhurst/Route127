@@ -386,6 +386,27 @@ public class RequestResponseNodeTests
         await Assert.That(sender.Outcomes[^1]).IsEqualTo("Accepted");
     }
 
+    // A connection can have 10,000 links, and could fill the queue of one after the other.
+    [Test]
+    public async Task Link_keeps_no_large_queue_when_its_responses_have_left()
+    {
+        var (sender, receiver) = OpenPair(credit: 0);
+        for (var i = 0; i < ResponseLink.MaxPending; i++)
+        {
+            sender.Send(Request("53 01"));
+        }
+
+        var link = (ResponseLink)receiver.Endpoint;
+        await Assert.That(link.WaitingCapacity).IsGreaterThanOrEqualTo(ResponseLink.MaxPending);
+
+        // One that still waits does not keep the queue large.
+        receiver.Flow(ResponseLink.MaxPending - 1);
+        await Assert.That(link.WaitingCapacity).IsLessThanOrEqualTo(ResponseLink.KeptCapacity);
+
+        receiver.Flow(1);
+        await Assert.That(receiver.Link.Transfers.Count).IsEqualTo(ResponseLink.MaxPending);
+    }
+
     [Test]
     public async Task Bytes_of_waiting_responses_are_limited()
     {
