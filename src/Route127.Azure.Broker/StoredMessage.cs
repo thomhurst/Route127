@@ -62,6 +62,12 @@ internal struct StoredMessage
     /// <summary>Whether the message has a time-to-live of its own, and not only that of the entity. A peek shows only the first.</summary>
     public bool HasOwnTimeToLive;
 
+    /// <summary>
+    /// Whether <see cref="MessageDeadlines"/> finds the deadline of the message by its place in the store, without a heap. A store
+    /// clears it when it adds the message.
+    /// </summary>
+    public bool HasOrderedDeadline;
+
     /// <summary>How often the message was forwarded to get here.</summary>
     public byte HopCount;
 

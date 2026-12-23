@@ -4,7 +4,7 @@ The performance budgets of the Docker image, the measurements behind them, and t
 
 ## Budgets
 
-A budget is the worst of 5 rounds with a margin of at least 10%, rounded. There are three exceptions: the compressed image and idle memory use the limits of the CI check, memory with messages has a margin of at least 6% because it varies by about 1%, and the p99 on amd64 covers a machine of [an earlier run](https://github.com/thomhurst/Route127/actions/runs/51236088086) that had 0.95 ms. Messages are 1 KB, and the server has 4 CPUs and 512 MB unless the table says otherwise.
+A budget is the worst of 5 rounds with a margin of at least 10%, rounded. There are exceptions: the compressed image and idle memory use the limits of the CI check, memory with messages has a margin of at least 6% because it varies by about 1% and comes from 3 rounds of [a later run](#memory-of-the-deadlines), and the p99 on amd64 covers a machine of [an earlier run](https://github.com/thomhurst/Route127/actions/runs/51236088086) that had 0.95 ms. Messages are 1 KB, and the server has 4 CPUs and 512 MB unless the table says otherwise.
 
 | Item | Client | Measured, amd64 | Measured, arm64 | Budget, amd64 | Budget, arm64 |
 |---|---|---:|---:|---:|---:|
@@ -12,7 +12,7 @@ A budget is the worst of 5 rounds with a margin of at least 10%, rounded. There 
 | Process start to ready, p50, ms | | 23.5 (22.8 to 36.0) | 22.3 (16.5 to 25.6) | 40 or less | 29 or less |
 | `docker run` to ready, p50, ms | | 132 (123 to 218) | 145 (97 to 164) | 250 or less | 185 or less |
 | Memory when idle, MB | | 26.1 (26.1 to 26.2) | 27.5 (27.4 to 27.5) | 28.8 or less | 30.1 or less |
-| Memory holding 100,000 messages, MB | .NET SDK | 157.5 (157.4 to 159.1) | 159.7 (158.8 to 159.9) | 170 or less | 170 or less |
+| Memory holding 100,000 messages, MB | .NET SDK | 153.0 (152.8 to 153.0) | 154.2 (154.1 to 154.2) | 165 or less | 165 or less |
 | Memory 30 seconds after they are settled, MB | .NET SDK | 24.9 (24.8 to 24.9) | 26.0 (25.9 to 26.1) | 28 or less | 28 or less |
 | Latency at 500 messages/s, p50, ms | Raw | 0.19 (0.15 to 0.32) | 0.36 (0.15 to 0.41) | 0.35 or less | 0.45 or less |
 | Latency at 500 messages/s, p99, ms | Raw | 0.57 (0.37 to 0.59) | 0.50 (0.24 to 0.57) | 1.1 or less | 0.63 or less |
@@ -31,7 +31,7 @@ Processors, sessions, topics and many queues have [results](#throughput) but no 
 
 ### Why memory with messages has grown
 
-Holding 100,000 messages takes about 17 MB more than in [the first measurements](https://github.com/thomhurst/Route127/actions/runs/51236088086). An arm64 laptop measured the image of several commits, once each, in MB:
+When the budgets were first set, holding 100,000 messages took about 17 MB more than in [the first measurements](https://github.com/thomhurst/Route127/actions/runs/51236088086). An arm64 laptop measured the image of several commits, once each, in MB:
 
 | Server | Idle | Holding 100,000 messages | After they are settled |
 |---|---:|---:|---:|
@@ -42,8 +42,22 @@ Holding 100,000 messages takes about 17 MB more than in [the first measurements]
 | [582d761](https://github.com/thomhurst/Route127/commit/582d761), the measured server | 25.4 | 159.0 | 24.4 |
 
 - **Message ids** cost about 66 bytes for each message, because the .NET SDK does not set an id and this load does not either. The id is stored with the message.
-- **Expiry** costs about 70 bytes for each message in a queue with a time-to-live, such as the one of this load. [#304](https://github.com/thomhurst/Route127/issues/304) has an idea to reduce it.
+- **Expiry** cost about 70 bytes for each message in a queue with a time-to-live, such as the one of this load. [Most of that is gone](#memory-of-the-deadlines) since.
 - **The rest** is memory that the server also needs when it is idle, most of it for TLS. It is also why more memory is left after the messages are settled.
+
+### Memory of the deadlines
+
+A message with the time-to-live of its entity [has no entry in a heap](https://github.com/thomhurst/Route127/blob/main/docs/architecture.md#message-expiry), only a mark in the store. This saves 50 to 64 bytes for each message. Resident memory holding 100,000 messages of 1 KB in `bench-queue`, which has a time-to-live, in MB. Each value is the median of 3 rounds with the lowest and highest value in brackets, [before](https://github.com/thomhurst/Route127/actions/runs/51343632292) and [after](https://github.com/thomhurst/Route127/actions/runs/51343627571):
+
+| Architecture | CPUs | Before | After |
+|---|---:|---:|---:|
+| amd64 | 1 | 155.4 (155.0 to 155.7) | 149.7 (149.2 to 149.7) |
+| amd64 | 4 | 158.0 (157.7 to 158.2) | 153.0 (152.8 to 153.0) |
+| arm64 | 1 | 157.1 (156.5 to 157.6) | 150.7 (150.4 to 153.6) |
+| arm64 | 4 | 160.0 (159.9 to 160.0) | 154.2 (154.1 to 154.2) |
+
+- **Machines:** the two versions ran on different machines, but the ranges do not overlap in any row. Idle memory and the memory after the messages are settled did not change clearly.
+- **Speed:** no load of [`bench/compare.sh`](https://github.com/thomhurst/Route127/blob/main/bench/README.md#comparing) was clearly slower or faster in [5 rounds on each architecture](https://github.com/thomhurst/Route127/actions/runs/51343622943), in the groups `main`, `limits`, `contention` and `sdk`.
 
 ### Goals that are not met
 
@@ -111,7 +125,7 @@ The hosted machines do not all have the same processor, and a budget comes from 
 - **More CPUs give little more throughput on one queue.** Peek-lock and complete reaches 136,000 messages/s on amd64 with 1 CPU for the server, and 173,000 with 4. On arm64 it is 80,000 and 85,000. The shared machine has a part in this too, because the client needs about 2 CPUs. But [with CPUs of its own](#cpus-for-the-server-alone), each message also costs the server over 50% more CPU time with 2 CPUs than with 1, [partly because it then works in smaller pieces](#why-a-message-costs-more-with-2-cpus).
 - **The sockets use much of the CPU time.** See [the profiles](#where-the-cpu-time-goes).
 - **The server can run out of memory** when clients keep a full budget busy. It is more likely with a larger budget than [the default](#the-default-memory-budget). A [limit for the number of heaps](#the-number-of-heaps) made it rare: it happened in 1 of 180 runs, with a budget of 60%. When it happens in a small object, the client usually loses [only the session](architecture.md#errors) that needed it, and not its connection.
-- **Expiry costs memory.** A message in a queue with a time-to-live needs about 70 bytes more. [#304](https://github.com/thomhurst/Route127/issues/304)
+- **A time-to-live of its own costs memory.** A message with a shorter time-to-live than that of its entity needs an entry in a heap. That is 50 to 64 bytes more than for [one with the time-to-live of the entity](#memory-of-the-deadlines).
 
 ## Many clients on one queue
 

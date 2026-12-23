@@ -1,7 +1,7 @@
 namespace Route127.Azure.Broker;
 
 /// <summary>
-/// The deadlines of the messages of one entity that can expire. Not thread-safe: every member is called under the entity lock.
+/// Deadlines of messages of one entity, in any order. Not thread-safe: every member is called under the entity lock.
 /// Times are UTC ticks of the broker clock.
 /// </summary>
 /// <remarks>
@@ -10,6 +10,7 @@ namespace Route127.Azure.Broker;
 /// search. A stale entry is skipped when it comes first, and all of them are dropped when they exceed half of the heap.
 /// </para>
 /// <para>
+/// <see cref="MessageDeadlines"/> uses it for the messages that do not expire in the order in which they arrived.
 /// <see cref="ScheduleTracker"/> uses it for scheduled times, where a message that is no longer scheduled counts as removed.
 /// </para>
 /// <para>
@@ -97,10 +98,20 @@ internal sealed class ExpiryTracker
         return count;
     }
 
-    /// <summary>Returns the earliest deadline of a stored message, or <see cref="ExpiryTime.Never"/> when there is none.</summary>
-    public long GetNextTicks()
+    /// <summary>Takes the message that <see cref="GetNext"/> has just returned, and forgets its deadline.</summary>
+    public void TakeNext()
     {
-        while (_deadlines.TryPeek(out var sequenceNumber, out var deadline))
+        _deadlines.Dequeue();
+        LimitMemory();
+    }
+
+    /// <summary>Returns the earliest deadline of a stored message, or <see cref="ExpiryTime.Never"/> when there is none.</summary>
+    public long GetNextTicks() => GetNext(out _);
+
+    /// <summary>The same as <see cref="GetNextTicks"/>, with the number of the message, or 0 when there is none.</summary>
+    public long GetNext(out long sequenceNumber)
+    {
+        while (_deadlines.TryPeek(out sequenceNumber, out var deadline))
         {
             if (_isStored(sequenceNumber))
             {

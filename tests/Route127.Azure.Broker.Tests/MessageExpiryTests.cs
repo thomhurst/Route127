@@ -446,6 +446,72 @@ public class MessageExpiryTests
     }
 
     [Test]
+    public async Task Only_messages_that_expire_out_of_order_need_an_entry()
+    {
+        var fixture = new EntityFixture();
+        fixture.Update(queue => queue with { DefaultMessageTimeToLive = TimeSpan.FromHours(1) });
+        for (var i = 0; i < 1_000; i++)
+        {
+            Send(fixture, null);
+            Send(fixture, TimeSpan.FromHours(2));
+        }
+
+        await Assert.That((fixture.Entity.OrderedDeadlineCount, fixture.Entity.ExpiryCounts)).IsEqualTo((2_000L, (0, 0)));
+
+        Send(fixture, Minute);
+        await Assert.That((fixture.Entity.OrderedDeadlineCount, fixture.Entity.ExpiryCounts.Entries)).IsEqualTo((2_000L, 1));
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Messages_expire_in_time_after_the_time_to_live_of_the_entity_became_shorter(bool isScheduled)
+    {
+        var fixture = new EntityFixture();
+        fixture.Update(queue => queue with { DefaultMessageTimeToLive = 3 * Minute });
+        fixture.AddConsumer(new RecordingDeliverySink());
+        Send(fixture, null);
+        fixture.Update(queue => queue with { DefaultMessageTimeToLive = Minute });
+        if (isScheduled)
+        {
+            var options = new SendOptions { ScheduledEnqueueTime = fixture.Clock.GetUtcNow() + Minute };
+            BrokerFixture.Require(fixture.Entity.Enqueue(TestMessages.CreateText(), options).Error);
+            fixture.Clock.Advance(Minute);
+        }
+        else
+        {
+            Send(fixture, null);
+        }
+
+        await Assert.That(fixture.Peek().Length).IsEqualTo(2);
+        fixture.Clock.Advance(Minute);
+        await Assert.That(fixture.Peek().Numbers()).IsEquivalentTo([1L]);
+        fixture.Clock.Advance(2 * Minute);
+        await Assert.That(fixture.Peek()).IsEmpty();
+        await Assert.That(fixture.Entity.OrderedDeadlineCount).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Dead_lettered_and_locked_messages_leave_no_deadline_behind()
+    {
+        var fixture = new EntityFixture();
+        fixture.Update(queue => queue with { DefaultMessageTimeToLive = Minute, DeadLetteringOnMessageExpiration = true });
+        fixture.AddConsumer(new RecordingDeliverySink());
+        Send(fixture, null);
+        Send(fixture, null);
+        var locked = fixture.Lock().Single();
+
+        // The lock ends at the same time as the time-to-live, so it is settled just before.
+        fixture.Clock.Advance(Minute - Tick);
+        await Assert.That(fixture.Settle(locked, SettlementKind.DeadLetter)).IsEqualTo(BrokerErrorCode.None);
+        fixture.Clock.Advance(Tick);
+
+        await Assert.That(fixture.Peek()).IsEmpty();
+        await Assert.That(fixture.Entity.GetRuntimeInfo()!.Value.DeadLetterMessageCount).IsEqualTo(2);
+        await Assert.That((fixture.Entity.OrderedDeadlineCount, fixture.DeadLetterQueue.OrderedDeadlineCount)).IsEqualTo((0L, 0L));
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task Expired_messages_make_room_in_a_full_queue_unless_they_are_dead_lettered(bool isDeadLettered)
