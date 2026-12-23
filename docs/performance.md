@@ -58,7 +58,7 @@ Measure the budgets again before each release, and after a change that moves one
 
 - **Latency rises early.** At 30% of the peak, p99 is 3 to 5 ms. At 60%, the .NET SDK client has a p99 of about 1 second, and at 90% a queue builds up with both clients. The server and the client together use 3 to 4 of the 4 CPUs in these runs, so this can be the machine and not the server.
 - **More CPUs give little more throughput on one queue.** Peek-lock and complete reaches 94,000 messages/s on amd64 with 1 CPU for the server, and 101,000 with 4. On arm64 it is 73,000 and 72,000. The shared machine has a part in this too, because the client needs about 2 CPUs.
-- **Idle threads use CPU time.** In a CPU profile of peek-lock and complete, 17% to 19% of the server's samples are thread pool threads that wait for work, most of them spinning. Sending on the sockets is 15% to 19%, and receiving is 14% to 16%.
+- **The sockets use much of the CPU time.** In a CPU profile of peek-lock and complete, sending on the sockets is 15% to 19% of the server's samples, and receiving is 14% to 16%. Another 17% to 19% were idle thread pool threads, most of them spinning. They [no longer spin](#thread-pool-and-sockets), and the profile was not repeated.
 
 [#41](https://github.com/thomhurst/Route127/issues/41) works on the largest costs.
 
@@ -82,6 +82,51 @@ The old and the new tool measured the same server image in turns, on one machine
 With the raw client, one shared queue is 2% to 8% slower than a queue for each client. Do not compare rows, because they come from different machines.
 
 The budgets and all other throughput and latency results on this page were measured with the old tool. They are too low, most of all with 64 clients and small messages. [#41](https://github.com/thomhurst/Route127/issues/41) measures them again.
+
+## Thread pool and sockets
+
+**Decision:** idle thread pool threads of the server do not spin. `Route127.Azure.Server` sets `ThreadPoolSpinCount` to 0. The sockets keep the defaults of Kestrel. The NuGet package changes neither, because the thread pool belongs to the application that embeds it.
+
+By default, a thread pool thread without work [spins for about 35 microseconds](https://github.com/dotnet/runtime/blob/v11.0.1/src/libraries/System.Private.CoreLib/src/System/Threading/LowLevelLifoSemaphore.cs) before it sleeps. With 1 CPU it never spins, so the setting changes nothing there. `DOTNET_ThreadPool_UnfairSemaphoreSpinLimit` overrides it for one container. The value is hexadecimal, and the default of .NET is `400`.
+
+Each setting was compared with the defaults in [one workflow run](https://github.com/thomhurst/Route127/actions/runs/51293104603), before the change of the load tool for [many clients](#many-clients-on-one-queue). All settings took turns on the same machine, in 8 rounds of 10 seconds, with the raw client and messages of 1 KB. Each cell is the median change from the default in the same round. It is **bold** when all 8 rounds changed in the same direction. Compare only within a column, because the columns come from different machines.
+
+### No spinning
+
+With 4 CPUs for the server:
+
+| Load | Metric | amd64 | arm64 |
+|---|---|---:|---:|
+| Send, 8 clients | Throughput | **+3%** | **+5%** |
+| | CPU time of the server | **-7%** | **-5%** |
+| Peek-lock and complete, 8 clients | Throughput | -1% | -2% |
+| | CPU time of the server | **-21%** | **-23%** |
+| Peek-lock and complete, 5,000 messages/s | p50 | **-13%** | **-10%** |
+| | p99 | **-32%** | +2% |
+| | CPU time of the server | **-40%** | **-32%** |
+| Peek-lock and complete, 500 messages/s, 1 client | p50 | **-37%** | **+4%** |
+| | p99 | +12% | **-7%** |
+| | CPU time of the server | **-65%** | **-40%** |
+
+The cost is a p50 that is 4% higher at 500 messages/s on arm64, about 0.01 ms, which is within the [budget](#budgets). The p99 of +12% on amd64 is noise: the rounds were between -48% and +112%.
+
+A limit of 128 instead of 0 uses 8% to 38% more CPU time for peek-lock and complete, and about the same when sending. Its p50 at 500 messages/s is 31% higher on amd64 and 3% lower on arm64, and at 5,000 messages/s it is 4% lower on amd64. Throughput shows no clear difference.
+
+With 1 CPU, throughput changed by -1% to -2%. On arm64, peek-lock and complete was lower in all 8 rounds. The setting has no effect there, so this is noise: `IOQueueCount=1`, which is the default with 1 CPU, also changed by 0% to -2%.
+
+### Rejected settings
+
+| Setting | What it does | Why it was rejected |
+|---|---|---|
+| Spin limit of 128 | Shorter spinning | Uses more CPU time than no spinning, for a p50 that is at most 4% lower |
+| `IOQueueCount=0` | Socket work goes straight to the thread pool | With 1 CPU, sending is **8%** slower on arm64, and peek-lock and complete **6%** slower on amd64. With 4 CPUs the gain is 2% to 3% |
+| `IOQueueCount=1` | One queue for the work of all sockets. The default is one for each CPU, up to 16 | With 4 CPUs, throughput is 2% to 3% lower |
+| `UnsafePreferInlineScheduling` | The socket thread runs our code | With 1 CPU, sending is **7%** to **10%** slower. With 4 CPUs on arm64, p50 is **11%** higher. It is also unsafe: a link can wake the read loop while its caller holds a lock, and the read loop would then run inside that lock |
+| The same, with `DOTNET_SYSTEM_NET_SOCKETS_INLINE_COMPLETIONS=1` | The event loop of the sockets runs our code | With 1 CPU, throughput is **24%** to **40%** lower |
+| `WaitForDataBeforeAllocatingBuffer=false` | No empty receive before each real one | No clear difference in throughput or latency, and each idle connection would keep a buffer |
+| One wake-up of the writer for each received buffer | Fewer and larger writes, without a timer | No clear difference in throughput. It saved **3%** of the CPU time in one of the 8 throughput results, which does not justify the extra state |
+
+The options of the sockets are those of [`SocketTransportOptions`](https://github.com/dotnet/aspnetcore/blob/v11.0.1/src/Servers/Kestrel/Transport.Sockets/src/SocketTransportOptions.cs).
 
 ## The cost of TLS
 
