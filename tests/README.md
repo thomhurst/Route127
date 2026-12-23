@@ -59,6 +59,8 @@ public sealed class QueueTests(Route127Session broker)
 
 When a test fails, its output includes the debug log of the container from the time of the test. Tests that ran at the same time also wrote to that log. The output also says when the clocks of Docker and the tests differ by more than two seconds, because tests of lock renewal then fail in a confusing way. Restart Docker to correct it.
 
+The message `is the AMQP port of the server, but it did not answer with an AMQP header` means that the tests reached something else on the port that Docker chose, usually another application that listens on `127.0.0.1`. The message shows the port and the answer. Run the tests again to get other ports.
+
 ## Break the network
 
 `broker.CreateProxiedClient()` gives a test a client with a [`FaultProxy`](Route127.Azure.Conformance/Harness/FaultProxy.cs) of its own between it and the broker. Never break the connection of a shared client.
