@@ -194,6 +194,25 @@ public class ManagementNodeTests
         await client.CloseAsync();
     }
 
+    // The maximum message size is in part 2, section 2.7.3 of the specification.
+    [Test]
+    [Arguments(null, 3)]
+    [Arguments(0ul, 3)]
+    [Arguments(3000ul, 2)]
+    [Arguments(10ul, 1)]
+    public async Task Peek_stops_at_the_maximum_message_size_of_the_reply_link(ulong? limit, int expected)
+    {
+        var client = await _harness.ConnectAsync();
+        await client.EnqueueAsync(new byte[1000], new byte[1000], new byte[1000]);
+        await client.AttachAsync(maxReplySize: limit);
+
+        var reply = await client.SendAsync(Peek, PeekBody(1, 100));
+
+        await Assert.That(ReadMessages(reply).Count).IsEqualTo(expected);
+        await Assert.That(expected == 1 || limit is null or 0 || (ulong)reply.Length <= limit).IsTrue();
+        await client.CloseAsync();
+    }
+
     [Test]
     public async Task Requests_that_are_sent_together_are_answered_in_order()
     {

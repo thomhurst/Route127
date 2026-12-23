@@ -19,7 +19,8 @@ internal sealed class ManagementFixture
     public const string NothingFound = "statusCode=71 00 00 00 cc;statusDescription=a1 02 4f 4b";
     public const string EmptyMap = "00 53 77 c1 01 00";
 
-    private readonly TestReceiver _receiver;
+    private readonly object _session = new();
+    private TestReceiver _receiver;
 
     public ManagementFixture(params IManagementOperation[] furtherOperations)
         : this(new FakeBroker(), new FakeMessageEntity("orders"), furtherOperations)
@@ -41,9 +42,8 @@ internal sealed class ManagementFixture
             broker, clock, Logger, [.. ManagementOperations.CreateAll(broker.Namespace, SessionLinks), .. furtherOperations]);
         var node = new RequestResponseNode(handler, new RequestResponseOptions("statusCode", "statusDescription", 1 << 20), new WaitingResponses(new MemoryBudget(long.MaxValue)), clock, Logger);
         Client = new TestClient(context => node.Attach(context, path)) { HostName = "bus.example" };
-        var session = new object();
-        Sender = Client.OpenSender(session);
-        _receiver = Client.OpenReceiver(session, credit: 100_000);
+        Sender = Client.OpenSender(_session);
+        _receiver = Client.OpenReceiver(_session, credit: 100_000);
     }
 
     public FakeBroker Broker { get; } = new();
@@ -63,6 +63,10 @@ internal sealed class ManagementFixture
 
     /// <summary>The bytes of the last reply.</summary>
     public byte[] LastReply => [.. _receiver.Link.Transfers[^1].Prefix, .. _receiver.Link.Transfers[^1].Payload.Span];
+
+    /// <summary>Opens a new link for the replies, on which the client accepts messages up to a size. The next requests use it.</summary>
+    public void LimitReplies(int maxMessageSize) =>
+        _receiver = Client.OpenReceiver(_session, credit: 100_000, maxMessageSize: (ulong)maxMessageSize);
 
     /// <summary>Sends a request with a map as its body, and returns the reply.</summary>
     public TestResponse Send(string operation, params (string Key, string Value)[] body) =>

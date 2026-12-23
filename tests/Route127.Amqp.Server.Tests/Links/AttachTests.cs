@@ -112,6 +112,30 @@ public class AttachTests
         await Assert.That(sender.Connection.ConnectionId).IsEqualTo("c1");
     }
 
+    // Zero means no limit: part 2, section 2.7.3 of the specification.
+    [Test]
+    [Arguments(null, null)]
+    [Arguments(0ul, null)]
+    [Arguments(1ul, 1ul)]
+    [Arguments(ulong.MaxValue, ulong.MaxValue)]
+    public async Task Gives_the_resolver_the_maximum_message_size_of_the_client(ulong? sent, ulong? expected)
+    {
+        var server = await new LinkServer().BeginAsync();
+
+        await server.SendAsync(Frames.Encode(new AmqpAttach
+        {
+            Name = "link"u8,
+            Handle = 1,
+            IsReceiver = true,
+            Source = Terminus(AmqpDescriptor.Source, "q", null),
+            Target = Terminus(AmqpDescriptor.Target, "client", null),
+            MaxMessageSize = sent,
+        }));
+        await server.ExpectAttachesAsync(1);
+
+        await Assert.That(server.Attaches.Single().MaxMessageSize).IsEqualTo(expected);
+    }
+
     [Test]
     public async Task Returns_the_filter_and_properties_of_the_resolver()
     {

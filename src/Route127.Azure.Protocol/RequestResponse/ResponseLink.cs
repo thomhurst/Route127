@@ -45,6 +45,7 @@ internal sealed class ResponseLink : IOutgoingLink
         _link = context.Link;
         _connection = connection;
         _sendsSettled = context.SenderSettleMode == SenderSettleMode.Settled;
+        MaxMessageSize = (long)Math.Min(context.MaxMessageSize ?? long.MaxValue, long.MaxValue);
         Name = Encoding.UTF8.GetBytes(context.Name);
         PeerAddress = context.PeerAddress is { } address ? Encoding.UTF8.GetBytes(address) : null;
     }
@@ -54,6 +55,9 @@ internal sealed class ResponseLink : IOutgoingLink
 
     /// <summary>The address of the client's end in UTF-8, or null.</summary>
     public byte[]? PeerAddress { get; }
+
+    /// <summary>The largest message in bytes that the client accepts, or <see cref="long.MaxValue"/> when it set no limit.</summary>
+    public long MaxMessageSize { get; }
 
     /// <summary>Cancelled when the link ends.</summary>
     public CancellationToken Ended => _ended.Token;

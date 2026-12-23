@@ -8,7 +8,10 @@ namespace Route127.Azure.Protocol.Management;
 /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-browsing</remarks>
 internal sealed class PeekMessageOperation : IManagementOperation
 {
-    /// <summary>The size in bytes at which a reply ends, unless its first message alone is larger. Our own choice.</summary>
+    /// <summary>
+    /// The size in bytes at which a reply ends, unless its first message alone is larger. Our own choice. The limit of the client
+    /// counts when it is lower.
+    /// </summary>
     internal const int MaxReplySize = 1024 * 1024;
 
     // https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas
@@ -56,7 +59,8 @@ internal sealed class PeekMessageOperation : IManagementOperation
 
             // The messages are immutable, so they can be encoded later, without the entity lock.
             var messages = buffer.AsSpan(0, result.Value).ToArray();
-            return ManagementResult.Ok((ref writer) => WriteMessages(ref writer, messages, omitBody));
+            var maxReplySize = Math.Min(MaxReplySize, request.MaxReplySize);
+            return ManagementResult.Ok((ref writer) => WriteMessages(ref writer, messages, omitBody, maxReplySize));
         }
         finally
         {
@@ -65,7 +69,7 @@ internal sealed class PeekMessageOperation : IManagementOperation
     }
 
     /// <summary>Writes as many messages as fit, and at least one. Clients continue behind the last one.</summary>
-    private static void WriteMessages(ref AmqpWriter writer, OutgoingDelivery[] messages, bool omitBody)
+    private static void WriteMessages(ref AmqpWriter writer, OutgoingDelivery[] messages, bool omitBody, long maxReplySize)
     {
         Span<byte> prefixBuffer = stackalloc byte[MessageEntryWriter.PrefixBufferSize];
         var map = writer.BeginMap();
@@ -74,7 +78,7 @@ internal sealed class PeekMessageOperation : IManagementOperation
         var count = 0;
         while (count < messages.Length
             && MessageEntryWriter.TryWrite(
-                ref writer, in messages[count], omitBody, count == 0 ? long.MaxValue : MaxReplySize - MaxContainerGrowth, prefixBuffer))
+                ref writer, in messages[count], omitBody, count == 0 ? long.MaxValue : maxReplySize - MaxContainerGrowth, prefixBuffer))
         {
             count++;
         }

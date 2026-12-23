@@ -35,10 +35,11 @@ internal sealed class TestClient(Func<AttachContext, LinkAttachResult> attach)
         string address = "$cbs",
         string? target = null,
         SenderSettleMode mode = SenderSettleMode.Mixed,
-        uint credit = 100)
+        uint credit = 100,
+        ulong? maxMessageSize = null)
     {
         var link = new FakeAmqpLink();
-        var result = Attach(session, link, name, LinkDirection.Outgoing, address, target, mode);
+        var result = Attach(session, link, name, LinkDirection.Outgoing, address, target, mode, maxMessageSize);
         var receiver = new TestReceiver(link, result.Outgoing ?? throw new InvalidOperationException(result.Refusal?.Condition));
         if (credit > 0)
         {
@@ -55,7 +56,8 @@ internal sealed class TestClient(Func<AttachContext, LinkAttachResult> attach)
         LinkDirection direction,
         string? address,
         string? peerAddress = null,
-        SenderSettleMode mode = SenderSettleMode.Mixed) => attach(new AttachContext
+        SenderSettleMode mode = SenderSettleMode.Mixed,
+        ulong? maxMessageSize = null) => attach(new AttachContext
         {
             Connection = Connection,
             SessionKey = session,
@@ -66,6 +68,7 @@ internal sealed class TestClient(Func<AttachContext, LinkAttachResult> attach)
             Address = address,
             PeerAddress = peerAddress,
             SenderSettleMode = mode,
+            MaxMessageSize = maxMessageSize,
         });
 }
 

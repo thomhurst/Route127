@@ -17,6 +17,9 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
     // Longer than the name of any operation, so a longer one is unknown.
     private const int MaxOperationNameLength = 128;
 
+    // The key "com.microsoft:tracking-id" and the start of a string.
+    private const int MaxTrackingIdOverhead = 28 + 5;
+
     // The longest time that a .NET timer accepts, about 49.7 days.
     private const long MaxTimeoutMilliseconds = uint.MaxValue - 1;
 
@@ -121,6 +124,8 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
             Connection = request.Connection,
             Entity = entity,
             Body = new ManagementBody(request.Body),
+            MaxReplySize = request.MaxReplySize,
+            MaxBodySize = request.MaxBodySize - (trackingId.IsEmpty ? 0 : MaxTrackingIdOverhead + trackingId.Length),
             Timeout = serverTimeout,
             AssociatedLinkName = hasAssociatedLinkName ? ReadText(associatedLinkName) : default,
             HasAssociatedLinkName = hasAssociatedLinkName,

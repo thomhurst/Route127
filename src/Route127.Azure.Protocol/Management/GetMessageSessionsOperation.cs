@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using Route127.Amqp;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Errors;
@@ -13,9 +14,13 @@ namespace Route127.Azure.Protocol.Management;
 internal sealed class GetMessageSessionsOperation : IManagementOperation
 {
     /// <summary>
-    /// The largest number of ids in one reply. Our own choice. An id has at most 128 characters, so a reply stays below 4 MB.
+    /// The largest number of ids in one reply. Our own choice. An id has at most 128 characters, so a reply stays below 4 MB. The
+    /// client can set a lower limit for the size.
     /// </summary>
     internal const int MaxSessions = 10_000;
+
+    // Everything in the map except the ids: its start, the key "sessions-ids", the start of the array, the key "skip" and an int.
+    private const int MaxFixedLength = 9 + 14 + 10 + 6 + 5;
 
     /// <summary>The last millisecond of the year 9999. This time and later ones ask for every session.</summary>
     /// <remarks>The SDKs send <see cref="AmqpTimestamp.MaxValue"/>, which is one more.</remarks>
@@ -79,6 +84,15 @@ internal sealed class GetMessageSessionsOperation : IManagementOperation
                     $"One reply can have at most {MaxSessions} sessions, and more match. Ask for fewer sessions with 'top'."));
         }
 
+        if (GetMaxLength(ids) > request.MaxBodySize)
+        {
+            return new BrokerError(
+                BrokerErrorCode.MessageSizeExceeded,
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"The sessions do not fit into one reply of at most {request.MaxReplySize} bytes. Ask for fewer sessions with 'top'."));
+        }
+
         var nextSkip = skip + ids.Length;
         return ManagementResult.Ok((ref writer) =>
         {
@@ -91,5 +105,17 @@ internal sealed class GetMessageSessionsOperation : IManagementOperation
             writer.WriteInt32(nextSkip);
             writer.EndMap(map, 2);
         });
+    }
+
+    /// <summary>Returns a size that is enough for the map of the reply.</summary>
+    private static long GetMaxLength(string[] ids)
+    {
+        var length = (long)MaxFixedLength;
+        foreach (var id in ids)
+        {
+            length += sizeof(int) + Encoding.UTF8.GetByteCount(id);
+        }
+
+        return length;
     }
 }
