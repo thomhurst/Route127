@@ -80,6 +80,22 @@ internal sealed class SessionWindow
     /// </summary>
     public bool IsUnsettledFull => QueuedUnsettled + Unsettled.Count >= MaxUnsettledDeliveries || _total.IsFull;
 
+    /// <summary>
+    /// The same for a delivery that has to wait if this is true. The outbox is then also woken when other connections make room.
+    /// Only for code that holds the outbox lock.
+    /// </summary>
+    public bool MustWaitForUnsettled(ConnectionOutbox outbox)
+    {
+        if (!IsUnsettledFull)
+        {
+            return false;
+        }
+
+        // Whatever the reason is, because it can be another one by the time that this session has room.
+        _total.AddWaiting(outbox);
+        return IsUnsettledFull;
+    }
+
     /// <summary>Whether the session has ended, so that nothing may be sent for it. Only for code that holds the outbox lock.</summary>
     public bool IsEnded { get; set; }
 

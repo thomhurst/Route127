@@ -45,7 +45,7 @@ The executable then writes the readiness line that container tools wait for to s
 
 ## Threads and locks
 
-1. **Lock order.** Namespace manager, then transaction, then entity, then connection outbox. The outbox is the queue of frames that one connection still has to write. It is always the last lock taken, and no code calls the broker while holding it. `MemoryWaiters` has a lock for its lists of forwarders, and `MemoryBudget` one for its ceilings. Both can be taken under an entity lock. `TransactionManager` has locks for its lists, which can be taken under the lock of a transaction. No other lock is taken while holding one of these.
+1. **Lock order.** Namespace manager, then transaction, then entity, then connection outbox. The outbox is the queue of frames that one connection still has to write. It is always the last lock taken, and no code calls the broker while holding it. `MemoryWaiters` has a lock for its lists of forwarders, and `MemoryBudget` one for its ceilings. Both can be taken under an entity lock. `SharedConnectionMemory` has one for its list of waiting connections, which can be taken under an outbox lock. `TransactionManager` has locks for its lists, which can be taken under the lock of a transaction. No other lock is taken while holding one of these.
 2. **One short lock per entity.** Each entity has one `System.Threading.Lock`. While it is held there is no `await`, I/O, logging, filter evaluation or message rewriting, and no call to a `TimeProvider` or a timer. Adding a forwarder to the queue of the thread pool is allowed, because it only starts later on another thread. A clock that a test controls, such as `FakeTimeProvider`, can run timer callbacks inside `GetUtcNow`, and those take entity locks. So read the time before taking the lock, and set timers after releasing it. Do not read the time in work that you queue only for a log event either: while another thread is inside `GetUtcNow` or `GetTimestamp`, `FakeTimeProvider.Advance` returns before the timers have rung. Pass the time to that work. A message lock therefore ends earlier by the time that its caller waited for the entity lock. To settle with changed properties: read the message under the lock, rewrite it outside, take the lock again, check that the lock token is still valid, and commit.
 3. **Several entity locks.** Hold more than one only to commit a transaction, to move a message from an entity to one of its own dead-letter subqueues, to count the messages of all of them at the same moment, or to delete an idle entity. Take them in ascending internal entity id. A subqueue always has a higher id than its parent. Auto-forwarding claims, delivers and removes in separate steps, so it needs one lock at a time.
 4. **Delivery.** The broker calls `IDeliverySink.TryDeliver` while it holds the entity lock, so the order of delivery is the order of assignment. The sink may only append to its outbox. The connection writer is signalled afterwards.
@@ -214,7 +214,7 @@ The engine counts partly received messages through its own contract, `IMemoryBud
 - **Requests.** `LinkAttachResult.IgnoresMemoryBudget` is set for `$management` and `$cbs`: their messages count, but only the limit of the connection refuses them.
 - **Completion.** The bytes go back just before the endpoint gets the message. Otherwise the broker would need room for it twice.
 
-Three more things grow with what a client does. All count with `Add`, which never refuses, because a client frees memory by receiving, settling and sending requests. Their limits are per connection, and [depend on the budget](#limits-of-one-connection).
+Three more things grow with what a client does. All count with `Add`, which never refuses, because a client frees memory by receiving, settling and sending requests. They have limits [per connection](#limits-of-one-connection) and [for all connections together](#limits-of-all-connections-together), which depend on the budget.
 
 - **Unsettled deliveries.** `UnsettledTotal` counts them for all sessions of a connection, one instance for each direction, under the outbox lock. It tells the budget only about blocks of 64, because all connections share that counter. At its limit, a connection behaves as one AMQP session does at 65,536.
 - **Waiting responses.** `WaitingResponses` counts what the `ResponseLink`s of a connection hold, for all nodes together. From the limit of the connection on, further requests are refused as at the limit of one link. A response that can be sent at once is only counted in the outbox.
@@ -222,7 +222,7 @@ Three more things grow with what a client does. All count with `Add`, which neve
 
 ### Limits of one connection
 
-What counts with `Add` is never refused, so only the limit of the connection stops it. With fixed limits, one client that did not read or settle could fill the budget of a small container, and the sends of all others were refused. Each limit is therefore a part of the budget:
+What counts with `Add` is never refused, so only these limits stop it. With fixed limits, one client that did not read or settle could fill the budget of a small container, and the sends of all others were refused. Each limit is therefore a part of the budget:
 
 | What | Limit | Lowest | Highest | With 77 MiB | With 153 MiB |
 |---|---|---:|---:|---:|---:|
@@ -235,6 +235,26 @@ What counts with `Add` is never refused, so only the limit of the connection sto
 - **Usual clients.** With 153 MiB, which is 40% of what .NET gets in a container of 512 MB, one session can still have 65,536 unsettled deliveries. A request is always accepted when no response waits, so the largest response fits in any budget.
 - **The lowest values.** A client that passes the limit for its own unsettled messages loses its link, so it is above the credit of one link, which is 1,000. A message that does not fit into the limit for partly received messages could never arrive, and the largest has 1 MB.
 - **Checked by** `ConnectionMemoryTests`. One client reaches a limit, and another one then sends a quarter of the budget. With the fixed limits, its sends were refused as `server-busy` in every test. The first client then held 65 MiB of responses, 6 MiB of unsettled deliveries or 8 MiB of partly received messages. Now it holds 20, 1 and 2 MiB, or 3 MiB of responses with a budget of 8 MiB.
+
+### Limits of all connections together
+
+A client can open several connections, so the limits above do not protect the budget alone: four connections with a quarter of it in responses would use all of it. Two totals therefore count over all connections, and each has a quarter of the budget:
+
+| Total | Counts | What a connection can still keep when it is used |
+|---|---|---|
+| `SharedConnectionMemory` | Unsettled deliveries in both directions, and partly received messages | 1,024 unsettled deliveries in each direction, and 2 MiB of partly received messages |
+| `WaitingResponses` | Waiting responses | 256 KiB, and the response that reaches this |
+
+- **Why something is left for each.** Without it, a few clients that keep too much would stop all others. A client that settles and reads as usual needs little: it goes on, but with a large prefetch count it gets fewer messages in advance.
+- **What the totals do not prevent.** The small amounts add up. With 77 MiB, each further connection can use up to about 2.5 MiB, and more with one large response, so a client with many connections can still fill the budget. A total without exceptions would need to refuse usual clients, because the server cannot tell them apart before they keep something. The outbox is not in a total either: its own marks limit it.
+- **Waking.** Deliveries to a client that wait because of the total have to go on when other connections make room, also when their own client sends nothing. `SharedConnectionMemory` has a list of the outboxes that wait, and wakes them from the thread pool. An outbox adds itself before it checks the total for the last time, so it cannot miss the change. Requests and partly received messages do not wait, because they are refused.
+- **Checked by** `ConnectionMemoryTests`, where several connections keep as much as they can. Another client then sends a quarter of the budget, and peeks, receives and completes messages. Before the totals, its sends were refused as `server-busy` in each case:
+
+| Budget | Connections | Keep | Held before | Held now |
+|---:|---:|---|---:|---:|
+| 77 MiB | 8 | Waiting responses of 1 MB | 157 MiB | 27 MiB |
+| 77 MiB | 10 | Partly received messages | 77 MiB | 33 MiB |
+| 8 MiB | 8 | Unsettled responses, and small waiting ones | 7 MiB | 5 MiB |
 
 ### What an empty connection keeps
 

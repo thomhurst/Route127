@@ -260,8 +260,8 @@ public class DispositionTests
         // The writer is not running, so everything waits.
         var pipe = new System.IO.Pipelines.Pipe();
         var outbox = new ConnectionOutbox(TimeProvider.System, new FakeMemoryBudget(), () => { }, NullLogger.Instance, "c1");
-        var session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: 10, new UnsettledTotal(new FakeMemoryBudget()));
-        var other = new SessionWindow(channel: 1, nextIncomingId: 0, remoteIncomingWindow: 10, new UnsettledTotal(new FakeMemoryBudget()));
+        var session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: 10, new UnsettledTotal(new SharedConnectionMemory(new FakeMemoryBudget())));
+        var other = new SessionWindow(channel: 1, nextIncomingId: 0, remoteIncomingWindow: 10, new UnsettledTotal(new SharedConnectionMemory(new FakeMemoryBudget())));
         Settle(session, false, 1, OutcomeKind.Accepted);
         Settle(session, false, 2, OutcomeKind.Accepted);
         Settle(session, false, 3, OutcomeKind.Accepted);

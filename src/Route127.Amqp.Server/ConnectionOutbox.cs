@@ -574,7 +574,7 @@ internal sealed class ConnectionOutbox
 
     /// <summary>
     /// Makes the read loop call <see cref="NotifyWritable"/> if a link waits for that. Called without the lock, after unsettled
-    /// deliveries were removed from a full session.
+    /// deliveries were removed from a full session, or when other connections made room.
     /// </summary>
     public void WakeRefused()
     {
@@ -991,7 +991,7 @@ internal sealed class ConnectionOutbox
     // Counting whole deliveries is enough to keep them out of the outbox while the window is closed. The writer checks the
     // window again for every frame.
     private bool CanAccept(SessionWindow session, bool isUnsettled) =>
-        !_isAboveMark && session.RemoteWindow > (uint)session.QueuedDeliveries && !(isUnsettled && session.IsUnsettledFull);
+        !_isAboveMark && session.RemoteWindow > (uint)session.QueuedDeliveries && !(isUnsettled && session.MustWaitForUnsettled(this));
 
     private void Schedule(TransferQueue queue)
     {

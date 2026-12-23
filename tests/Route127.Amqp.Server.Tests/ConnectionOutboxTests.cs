@@ -290,7 +290,7 @@ public class ConnectionOutboxTests
     public async Task Calculates_the_window_from_the_clients_flow(uint? nextIncomingId, uint incomingWindow, uint expected)
     {
         // The id of the next frame is 11, except in the cases in which nothing has been sent yet.
-        var session = new SessionWindow(0, 0, 0, new UnsettledTotal(new FakeMemoryBudget())) { NextOutgoingId = nextIncomingId == 1 ? 1u : 11u };
+        var session = new SessionWindow(0, 0, 0, new UnsettledTotal(new SharedConnectionMemory(new FakeMemoryBudget()))) { NextOutgoingId = nextIncomingId == 1 ? 1u : 11u };
 
         session.UpdateRemoteWindow(nextIncomingId, incomingWindow);
 
@@ -397,7 +397,7 @@ public class ConnectionOutboxTests
     public async Task Ending_a_session_drops_its_transfers_and_keeps_the_others()
     {
         var test = new OutboxTest();
-        var other = new SessionWindow(channel: 1, nextIncomingId: 0, remoteIncomingWindow: 100, new UnsettledTotal(new FakeMemoryBudget()));
+        var other = new SessionWindow(channel: 1, nextIncomingId: 0, remoteIncomingWindow: 100, new UnsettledTotal(new SharedConnectionMemory(new FakeMemoryBudget())));
         var link = test.CreateLink(0);
         var otherLink = new TestQueue(other, 0);
         test.Send(link, "a");
@@ -890,7 +890,7 @@ public class ConnectionOutboxTests
         {
             Outbox = new ConnectionOutbox(new FakeTimeProvider(), Memory, () => Interlocked.Increment(ref _wakes), NullLogger.Instance, "c1");
             Outbox.SetMaxFrameSize(maxFrameSize);
-            Session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: window, new UnsettledTotal(new FakeMemoryBudget()));
+            Session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: window, new UnsettledTotal(new SharedConnectionMemory(new FakeMemoryBudget())));
             Received = new FrameStream(_pipe.Reader);
         }
 

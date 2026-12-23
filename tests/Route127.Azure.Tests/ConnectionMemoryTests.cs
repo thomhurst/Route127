@@ -8,7 +8,7 @@ using Route127.Amqp.ProtocolTests.Smoke;
 
 namespace Route127.Azure.Tests;
 
-/// <summary>One client makes the server keep as much as it can. The others must still be able to send.</summary>
+/// <summary>One client, or several, make the server keep as much as they can. The others must still be able to send.</summary>
 /// <remarks>The client sends raw frames, because no SDK behaves like this. The others use the .NET SDK without retries.</remarks>
 public class ConnectionMemoryTests
 {
@@ -34,7 +34,74 @@ public class ConnectionMemoryTests
         await using var server = await StartAsync(budgetMegabytes, cancellationToken);
         await SendAsync(server, "queue", count: 5, cancellationToken);
         using var transport = await ConnectAsync(server, cancellationToken);
-        var client = transport.CreateClient();
+        await FillWithResponsesAsync(transport.CreateClient());
+
+        await AssertOthersCanSendAsync(server, budgetMegabytes, cancellationToken);
+    }
+
+    [Test]
+    public async Task Others_can_send_while_a_client_does_not_settle(CancellationToken cancellationToken)
+    {
+        const int BudgetMegabytes = 8;
+        await using var server = await StartAsync(BudgetMegabytes, cancellationToken);
+        using var transport = await ConnectAsync(server, cancellationToken);
+        await FillWithUnsettledDeliveriesAsync(transport.CreateClient());
+
+        await AssertOthersCanSendAsync(server, BudgetMegabytes, cancellationToken);
+    }
+
+    [Test]
+    public async Task Others_can_send_while_a_client_does_not_complete_its_messages(CancellationToken cancellationToken)
+    {
+        const int BudgetMegabytes = 8;
+        await using var server = await StartAsync(BudgetMegabytes, cancellationToken);
+        using var transport = await ConnectAsync(server, cancellationToken);
+        await FillWithPartialMessagesAsync(transport.CreateClient());
+
+        await AssertOthersCanSendAsync(server, BudgetMegabytes, cancellationToken);
+    }
+
+    // Each of these connections goes to its own limit, or to what is left for it. The limits of the connections alone would fill the budget.
+    [Test]
+    [Arguments("responses", 77, 8)]
+    [Arguments("unsettled", 8, 8)]
+    [Arguments("partial", 77, 10)]
+    public async Task Others_can_work_while_several_clients_keep_as_much_as_they_can(
+        string kind, int budgetMegabytes, int connections, CancellationToken cancellationToken)
+    {
+        await using var server = await StartAsync(budgetMegabytes, cancellationToken);
+        if (kind == "responses")
+        {
+            await SendAsync(server, "queue", count: 5, cancellationToken);
+        }
+
+        var transports = new List<TcpTransport>();
+        try
+        {
+            for (var i = 0; i < connections; i++)
+            {
+                transports.Add(await ConnectAsync(server, cancellationToken));
+                var client = transports[^1].CreateClient();
+                await (kind switch
+                {
+                    "responses" => FillWithResponsesAsync(client),
+                    "unsettled" => FillWithUnsettledDeliveriesAsync(client),
+                    _ => FillWithPartialMessagesAsync(client),
+                });
+            }
+
+            await AssertOthersCanSendAsync(server, budgetMegabytes, cancellationToken);
+            await AssertOthersCanReceiveAsync(server, cancellationToken);
+        }
+        finally
+        {
+            transports.ForEach(transport => transport.Dispose());
+        }
+    }
+
+    /// <summary>Asks for responses that wait, because no link gets credit, until each of three links is refused.</summary>
+    private static async Task FillWithResponsesAsync(ProtocolClient client)
+    {
         await client.BeginAsync();
         await client.AttachSenderAsync(attach: Frames.AttachSender(RequestHandle, address: "queue/$management"));
 
@@ -53,19 +120,13 @@ public class ConnectionMemoryTests
 
             await Assert.That(answer.Error.Condition).IsEqualTo("com.microsoft:server-busy");
         }
-
-        await AssertOthersCanSendAsync(server, budgetMegabytes, cancellationToken);
     }
 
-    [Test]
-    public async Task Others_can_send_while_a_client_does_not_settle(CancellationToken cancellationToken)
+    /// <summary>Takes responses without settling them, until a request is refused.</summary>
+    private static async Task FillWithUnsettledDeliveriesAsync(ProtocolClient client)
     {
-        const int BudgetMegabytes = 8;
         const int Requests = 65_000;
         const int Batch = 50;
-        await using var server = await StartAsync(BudgetMegabytes, cancellationToken);
-        using var transport = await ConnectAsync(server, cancellationToken);
-        var client = transport.CreateClient();
         await client.BeginAsync(begin: Frames.Begin(incomingWindow: 100_000));
         await client.AttachSenderAsync(attach: Frames.AttachSender(RequestHandle, address: "queue/$management"));
         await AttachReplyLinkAsync(client, FirstReplyHandle);
@@ -83,17 +144,11 @@ public class ConnectionMemoryTests
                 isRefused |= answer.Error is not null;
             }
         }
-
-        await AssertOthersCanSendAsync(server, BudgetMegabytes, cancellationToken);
     }
 
-    [Test]
-    public async Task Others_can_send_while_a_client_does_not_complete_its_messages(CancellationToken cancellationToken)
+    /// <summary>Sends about 9 MB in messages that are never complete.</summary>
+    private static async Task FillWithPartialMessagesAsync(ProtocolClient client)
     {
-        const int BudgetMegabytes = 8;
-        await using var server = await StartAsync(BudgetMegabytes, cancellationToken);
-        using var transport = await ConnectAsync(server, cancellationToken);
-        var client = transport.CreateClient();
         await client.BeginAsync();
         var part = new byte[60 * 1024];
         for (var handle = 0u; handle < 50; handle++)
@@ -105,8 +160,6 @@ public class ConnectionMemoryTests
         }
 
         await client.ExpectNothingElseAsync();
-
-        await AssertOthersCanSendAsync(server, BudgetMegabytes, cancellationToken);
     }
 
     private static Task<EmulatorServer> StartAsync(int budgetMegabytes, CancellationToken cancellationToken) => EmulatorServer.StartAsync(
@@ -124,17 +177,33 @@ public class ConnectionMemoryTests
         await Assert.That(memory.UsedInBytes).IsLessThan(memory.LimitInBytes);
     }
 
+    /// <summary>Peeks, receives and completes messages as an application does.</summary>
+    private static async Task AssertOthersCanReceiveAsync(EmulatorServer server, CancellationToken cancellationToken)
+    {
+        await using var client = CreateClient(server);
+        await using var receiver = client.CreateReceiver("others");
+        for (var i = 0; i < 5; i++)
+        {
+            await Assert.That(await receiver.PeekMessageAsync(cancellationToken: cancellationToken)).IsNotNull();
+            var message = await receiver.ReceiveMessageAsync(cancellationToken: cancellationToken);
+            await receiver.RenewMessageLockAsync(message, cancellationToken);
+            await receiver.CompleteMessageAsync(message, cancellationToken);
+        }
+    }
+
     private static async Task SendAsync(EmulatorServer server, string queue, int count, CancellationToken cancellationToken)
     {
-        await using var client = new ServiceBusClient(
-            $"Endpoint=sb://localhost:{server.AmqpPort};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
-            new ServiceBusClientOptions { RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0 } });
+        await using var client = CreateClient(server);
         await using var sender = client.CreateSender(queue);
         for (var i = 0; i < count; i++)
         {
             await sender.SendMessageAsync(new ServiceBusMessage(new byte[MessageSize]), cancellationToken);
         }
     }
+
+    private static ServiceBusClient CreateClient(EmulatorServer server) => new(
+        $"Endpoint=sb://localhost:{server.AmqpPort};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
+        new ServiceBusClientOptions { RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0 } });
 
     private static async Task AttachReplyLinkAsync(ProtocolClient client, uint handle)
     {

@@ -65,7 +65,7 @@ public class QueuedItemsTests
 
     private static Queue[] CreateQueues(int count)
     {
-        var session = new SessionWindow(0, 0, 0, new UnsettledTotal(new FakeMemoryBudget()));
+        var session = new SessionWindow(0, 0, 0, new UnsettledTotal(new SharedConnectionMemory(new FakeMemoryBudget())));
         return [.. Enumerable.Range(0, count).Select(_ => new Queue(session))];
     }
 

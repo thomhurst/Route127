@@ -621,6 +621,58 @@ public class RequestResponseNodeTests
     }
 
     [Test]
+    public async Task Bytes_of_waiting_responses_are_limited_for_all_connections_together()
+    {
+        const int Megabyte = 1024 * 1024;
+        var memory = new MemoryBudget(64 * Megabyte);
+        var node = new RequestResponseNode(
+            _handler, new RequestResponseOptions("statusCode", "statusDescription", 1000), new WaitingResponses(memory), TimeProvider.System, _logger);
+
+        // The links of three connections that do not read. The first two use a quarter of the budget.
+        _handler.Answer = _ => new(LargeResponse(8 * Megabyte));
+        var full = Enumerable.Range(0, 2).Select(_ => Open(credit: 0)).ToList();
+        foreach (var (sender, _) in full)
+        {
+            sender.Send(Request("53 01"));
+            await Assert.That(sender.Outcomes).IsEquivalentTo(["Accepted"]);
+        }
+
+        // One that does not read either can keep a small amount.
+        _handler.Answer = _ => new(LargeResponse(100 * 1024));
+        var late = Open(credit: 0);
+        late.Sender.Send(Request("53 01"));
+        late.Sender.Send(Request("53 02"));
+        late.Sender.Send(Request("53 03"));
+        await Assert.That(late.Sender.Outcomes).IsEquivalentTo(["Accepted", "Accepted", "Rejected com.microsoft:server-busy"]);
+
+        // One that reads is not refused.
+        var usual = Open(credit: 100);
+        for (var i = 0; i < 100; i++)
+        {
+            usual.Sender.Send(Request("53 01"));
+        }
+
+        await Assert.That(usual.Sender.Outcomes.Count(outcome => outcome == "Accepted")).IsEqualTo(100);
+
+        // The others make room.
+        full[0].Receiver.Endpoint.OnDetached();
+        late.Sender.Send(Request("53 04"));
+        await Assert.That(late.Sender.Outcomes[^1]).IsEqualTo("Accepted");
+
+        full[1].Receiver.Endpoint.OnDetached();
+        late.Receiver.Endpoint.OnDetached();
+        await Assert.That(memory.UsedInBytes).IsEqualTo(0);
+
+        (TestSender Sender, TestReceiver Receiver) Open(uint credit)
+        {
+            var client = new TestClient(context => node.Attach(context, context.Address!));
+            var session = new object();
+            var receiver = client.OpenReceiver(session, address: Path, credit: credit);
+            return (client.OpenSender(session, address: Path), receiver);
+        }
+    }
+
+    [Test]
     public async Task Drain_is_answered_after_the_waiting_responses()
     {
         var (sender, receiver) = OpenPair(credit: 0);

@@ -94,7 +94,7 @@ internal sealed partial class AmqpConnection
         _logger = host.Logger;
         _lastReceived = _clock.GetTimestamp();
         Outbox = new ConnectionOutbox(_clock, host.Memory, Wake, _logger, info.ConnectionId);
-        Memory = new ConnectionMemory(host.Memory);
+        Memory = new ConnectionMemory(host.SharedMemory);
     }
 
     private enum Phase
@@ -171,6 +171,9 @@ internal sealed partial class AmqpConnection
         // The writer gets the same time as the client's answer to write what is left.
         StartCloseLimit();
         Outbox.Complete();
+
+        // No link can wait after that.
+        Host.SharedMemory.RemoveWaiting(Outbox);
         if (await writer.ConfigureAwait(false) is { } failure)
         {
             LogTransportFailed(failure, Info.ConnectionId);

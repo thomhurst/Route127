@@ -66,7 +66,7 @@ public class UnsettledLimitTests
     {
         var wakes = 0;
         var outbox = new ConnectionOutbox(TimeProvider.System, new FakeMemoryBudget(), () => Interlocked.Increment(ref wakes), NullLogger.Instance, "c1");
-        var session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: 100, new UnsettledTotal(new FakeMemoryBudget()));
+        var session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: 100, new UnsettledTotal(new SharedConnectionMemory(new FakeMemoryBudget())));
         var first = new Queue(session, 0);
         var second = new Queue(session, 1);
         var third = new Queue(session, 2);
