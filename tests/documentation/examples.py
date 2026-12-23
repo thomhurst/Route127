@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import uuid
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
@@ -38,7 +39,12 @@ REPLACEMENTS = {
 }
 IMAGE_NAME = re.compile(r"(?:[\w.-]+/)*route127-azure:[\w.-]+")
 LOCAL_BUILD = "docker build -f docker/Dockerfile -t route127-azure:local ."
+# The name of the container and the host ports in the examples. A run uses others, so that it shares nothing with another
+# run or with a server of the user.
 CONTAINER = "route127"
+CONTAINER_NAME = re.compile(rf"(?<![\w./-]){CONTAINER}(?![\w./-])")
+AMQP_PORT = 5672
+MANAGEMENT_PORT = 5300
 
 
 def section(page: str, heading: str) -> str:
@@ -124,18 +130,39 @@ def sdk_version() -> str:
     return next(package.attrib["Version"] for package in packages if package.attrib["Include"] == "Azure.Messaging.ServiceBus")
 
 
-def for_test(command: str, image: str) -> str:
-    """The command with the image under test, and with the version of the SDK that the other tests use."""
-    command = command.replace(IMAGE, image)
+def for_test(command: str, image: str, container: str) -> str:
+    """The command with the image under test, a container name of its own, host ports that the operating system chooses,
+    and the version of the SDK that the other tests use."""
+    command = CONTAINER_NAME.sub(container, command.replace(IMAGE, image))
+    if "docker run" in command:
+        if f"--name {container} " not in command:
+            raise ValueError(f"the command does not name the container {CONTAINER}: {command}")
+        for port in (AMQP_PORT, MANAGEMENT_PORT):
+            if f"-p {port}:{port} " not in command:
+                raise ValueError(f"the command does not publish the port {port}: {command}")
+            command = command.replace(f"-p {port}:{port} ", f"-p 127.0.0.1::{port} ")
     return re.sub(r"^(dotnet add package \S+)$", rf"\1 --version {sdk_version()}", command, flags=re.MULTILINE)
 
 
-def wait_until_healthy() -> None:
+def program_for_test(code: str, address: str) -> str:
+    """The program with the address of the server under test."""
+    documented = f"sb://localhost:{AMQP_PORT};"
+    if documented not in code:
+        raise ValueError(f"the program does not connect to {documented}")
+    return code.replace(documented, f"sb://{address};")
+
+
+def host_address(container: str, port: int) -> str:
+    """The address on the host, such as 127.0.0.1:49153, of a port of the container."""
+    return subprocess.run(["docker", "port", container, f"{port}/tcp"], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def wait_until_healthy(address: str) -> None:
     # The time only stops a server that never becomes ready.
     deadline = time.monotonic() + 300
     while True:
         try:
-            with urllib.request.urlopen("http://localhost:5300/health", timeout=10):
+            with urllib.request.urlopen(f"http://{address}/health", timeout=10):
                 return
         except OSError:
             if time.monotonic() > deadline:
@@ -143,17 +170,17 @@ def wait_until_healthy() -> None:
             time.sleep(0.1)
 
 
-def container_exists() -> bool:
+def container_exists(container: str) -> bool:
     names = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}"], check=True, capture_output=True, text=True).stdout
-    return CONTAINER in names.split()
+    return container in names.split()
 
 
-def wait_until_removed() -> None:
+def wait_until_removed(container: str) -> None:
     # Docker removes a container with --rm after `docker stop` has returned. The time only stops a wait that never ends.
     deadline = time.monotonic() + 300
-    while container_exists():
+    while container_exists(container):
         if time.monotonic() > deadline:
-            raise RuntimeError(f"Docker did not remove the container {CONTAINER}")
+            raise RuntimeError(f"Docker did not remove the container {container}")
         time.sleep(0.1)
 
 
@@ -169,19 +196,20 @@ def run_shell(command: str, directory: Path) -> str:
     return result.stdout
 
 
-def run_blocks(blocks: list[tuple[str, str]], directory: Path, image: str) -> None:
+def run_blocks(blocks: list[tuple[str, str]], directory: Path, image: str, container: str) -> None:
     output = ""
     for language, code in blocks:
         code = code.strip("\n")
         if language == "shell":
-            output = run_shell(for_test(code, image), directory)
+            output = run_shell(for_test(code, image, container), directory)
             # The next block starts where this one ended.
             for target in re.findall(r"^cd (\S+)$", code, re.MULTILINE):
                 directory /= target
             if "docker run" in code:
-                wait_until_healthy()
+                wait_until_healthy(host_address(container, MANAGEMENT_PORT))
         elif language == "csharp":
-            (directory / "Program.cs").write_text(code + "\n", encoding="utf-8")
+            program = program_for_test(code, host_address(container, AMQP_PORT))
+            (directory / "Program.cs").write_text(program + "\n", encoding="utf-8")
         elif language == "text":
             if code not in output.splitlines():
                 raise RuntimeError(f"the output does not have the line: {code}")
@@ -190,21 +218,19 @@ def run_blocks(blocks: list[tuple[str, str]], directory: Path, image: str) -> No
 
 
 def run(pages: dict[str, str], image: str) -> None:
-    if container_exists():
-        raise RuntimeError(f"a container has the name {CONTAINER}, which the examples use")
-
+    container = f"route127-examples-{uuid.uuid4().hex}"
     # Outside the repository, whose settings for .NET projects would otherwise apply.
     work = Path(tempfile.mkdtemp(prefix="route127-examples-"))
     try:
-        run_blocks(quick_start_blocks(pages), work, image)
-        wait_until_removed()
+        run_blocks(quick_start_blocks(pages), work, image, container)
+        wait_until_removed(container)
         print("passed: the quick start", flush=True)
 
         shutil.copy(ROOT / "tests" / "integrations" / "Config.json", work)
         (work / "Config.json").chmod(0o644)
-        run_blocks([("shell", docker_run_command(pages))], work, image)
+        run_blocks([("shell", docker_run_command(pages))], work, image, container)
         request = urllib.request.Request(
-            "http://localhost:5300/orders?api-version=2021-05",
+            f"http://{host_address(container, MANAGEMENT_PORT)}/orders?api-version=2021-05",
             headers={"Authorization": "SharedAccessSignature sr=x&sig=x&se=9999999999&skn=x"},
         )
         with urllib.request.urlopen(request, timeout=60) as response:
@@ -212,8 +238,7 @@ def run(pages: dict[str, str], image: str) -> None:
                 raise RuntimeError("the server does not have the queue of Config.json")
         print("passed: docker run with a Config.json", flush=True)
     finally:
-        # The check above makes sure that a container with this name is ours.
-        subprocess.run(["docker", "rm", "-f", CONTAINER], check=False, capture_output=True)
+        subprocess.run(["docker", "rm", "-f", container], check=False, capture_output=True)
         shutil.rmtree(work, ignore_errors=True)
 
 

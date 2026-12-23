@@ -60,11 +60,26 @@ class ExamplesTests(unittest.TestCase):
             with self.subTest(image):
                 self.assertEqual(1, len(examples.find_wrong_images({"README.md": image})))
 
-    def test_pins_the_sdk_and_changes_the_image(self):
+    def test_pins_the_sdk(self):
         self.assertEqual(
-            f"docker run test:1\ndotnet add package A --version {examples.sdk_version()}",
-            examples.for_test(f"docker run {examples.IMAGE}\ndotnet add package A", "test:1"),
+            f"dotnet add package A --version {examples.sdk_version()}", examples.for_test("dotnet add package A", "test:1", "mine")
         )
+
+    def test_changes_what_a_run_would_share(self):
+        self.assertEqual(
+            "docker run --name mine -p 127.0.0.1::5672 -p 127.0.0.1::5300 test:1\ndocker stop mine",
+            examples.for_test(
+                f"docker run --name route127 -p 5672:5672 -p 5300:5300 {examples.IMAGE}\ndocker stop route127", "test:1", "mine"
+            ),
+        )
+        self.assertEqual("sb://127.0.0.1:49153;", examples.program_for_test("sb://localhost:5672;", "127.0.0.1:49153"))
+
+    def test_refuses_to_run_what_it_cannot_change(self):
+        for options in ("-p 5672:5672 -p 5300:5300", "--name route127 -p 5672:5672", "--name route127 -p 5673:5672 -p 5300:5300"):
+            with self.subTest(options), self.assertRaises(ValueError):
+                examples.for_test(f"docker run {options} {examples.IMAGE}", "test:1", "mine")
+        with self.assertRaises(ValueError):
+            examples.program_for_test("sb://localhost:5673;", "127.0.0.1:49153")
 
     def test_refuses_a_line_that_is_not_part_of_a_diff(self):
         with self.assertRaises(ValueError):
