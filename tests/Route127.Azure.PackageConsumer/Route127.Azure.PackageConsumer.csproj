@@ -16,6 +16,9 @@
 
   <ItemGroup>
     <AssemblyMetadata Include="PackageDirectory" Value="$(PkgRoute127_Azure)" />
+    <!-- DocumentationTests compares the code in both. -->
+    <AssemblyMetadata Include="ExamplesDirectory" Value="$(MSBuildThisFileDirectory)Examples" />
+    <AssemblyMetadata Include="DocumentationDirectory" Value="$(MSBuildThisFileDirectory)../../docs" />
   </ItemGroup>
 
 </Project>
