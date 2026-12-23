@@ -10,7 +10,7 @@ namespace Route127.Azure.Broker;
 /// Between two calls, either no message is ready or no consumer is waiting. Whatever changes one of them therefore ends with
 /// <see cref="Dispatch"/>. When the entity requires sessions, this holds for each session with its consumer.
 /// </remarks>
-internal sealed class MessageEntity : IMessageEntity
+internal sealed class MessageEntity : IMessageEntity, IIdleEntity
 {
     // How many locks that ended are handled before other threads get a turn.
     private const int ExpiryGroupSize = 64;
@@ -50,8 +50,6 @@ internal sealed class MessageEntity : IMessageEntity
     // Null when the entity does not require sessions. Whether it does never changes.
     private readonly SessionManager? _sessions;
 
-    // For a subscription: its topic, which has the size limit of messages.
-    private readonly TopicEntity? _topic;
     private readonly TimeProvider _clock;
     private readonly IMessageRewriter _rewriter;
 
@@ -64,6 +62,9 @@ internal sealed class MessageEntity : IMessageEntity
     // Written under the lock. Volatile, so that a description can be read without it.
     private volatile EntitySettings _settings;
     private EntityTimes _times;
+
+    // When a client last used this entity, in UTC ticks. More counts here than for the time of the last access in _times.
+    private long _lastActivity;
     private bool _isDeleted;
 
     /// <summary>Creates an empty queue or subscription, with its dead-letter subqueue.</summary>
@@ -82,7 +83,7 @@ internal sealed class MessageEntity : IMessageEntity
         EntitySize size, TopicEntity? topic = null, IExpiryObserver? expiryObserver = null)
         : this(id, path, kind, settings, clocks, rewriter, createdTicks, size, parent: null)
     {
-        _topic = topic;
+        Topic = topic;
         _expiryObserver = expiryObserver;
         if (settings.RequiresSession)
         {
@@ -119,6 +120,7 @@ internal sealed class MessageEntity : IMessageEntity
         _parent = parent;
         _locks = new LockTracker(_clock, ExpireLocks);
         _times = new EntityTimes(createdTicks);
+        _lastActivity = createdTicks;
         if (kind == EntityKind.Subscription)
         {
             _times.StartAccessedAtCreation();
@@ -133,6 +135,13 @@ internal sealed class MessageEntity : IMessageEntity
     public EntityKind Kind { get; }
 
     public ISessionManager? Sessions => _sessions;
+
+    /// <summary>For a subscription: its topic, which has the size limit of messages.</summary>
+    public TopicEntity? Topic { get; }
+
+    public TimeSpan? IdleTimeout => _settings.IdleTimeout;
+
+    public long PlannedTicks { get; set; }
 
     /// <summary>The dead-letter subqueue. Null for a subqueue, because its messages stay until a client removes them.</summary>
     public MessageEntity? DeadLetterQueue { get; }
@@ -150,17 +159,19 @@ internal sealed class MessageEntity : IMessageEntity
     // delivery. A subqueue has no settings of its own.
     private EntitySettings Settings => (_parent ?? this)._settings;
 
-    /// <summary>The lock of the entity, for its <see cref="SessionManager"/>, under the same rules.</summary>
+    /// <summary>
+    /// The lock of the entity, for its <see cref="SessionManager"/> and for <see cref="IdleDeletion"/>, under the same rules.
+    /// </summary>
     internal Lock SyncRoot => _lock;
 
     /// <summary>How long a new or renewed lock lasts.</summary>
     internal TimeSpan LockDuration => Settings.LockDuration;
 
     /// <summary>The size limit of one message, which is also that of the state of a session.</summary>
-    internal long MaxMessageSizeInBytes => _topic?.MaxMessageSizeInBytes ?? Settings.MaxMessageSizeInBytes;
+    internal long MaxMessageSizeInBytes => Topic?.MaxMessageSizeInBytes ?? Settings.MaxMessageSizeInBytes;
 
     /// <summary>The size limit of the whole entity, or of the topic of a subscription.</summary>
-    internal long MaxSizeInBytes => _topic?.MaxSizeInBytes ?? Settings.MaxSizeInBytes;
+    internal long MaxSizeInBytes => Topic?.MaxSizeInBytes ?? Settings.MaxSizeInBytes;
 
     /// <summary>Whether a subscription gets the messages of its topic. A disabled one does. Takes no lock.</summary>
     internal bool IsCollecting => _settings.CanSend;
@@ -201,7 +212,7 @@ internal sealed class MessageEntity : IMessageEntity
         {
             var own = _settings.DefaultMessageTimeToLive;
 
-            return _topic?.DefaultMessageTimeToLive is { } shared && shared < own ? shared : own;
+            return Topic?.DefaultMessageTimeToLive is { } shared && shared < own ? shared : own;
         }
     }
 
@@ -454,6 +465,7 @@ internal sealed class MessageEntity : IMessageEntity
 
     public BrokerResult<int> Peek(long fromSequenceNumber, string? sessionId, Span<OutgoingDelivery> destination)
     {
+        var now = GetActivityTime();
         lock (_lock)
         {
             var error = CheckCanReceive();
@@ -466,6 +478,8 @@ internal sealed class MessageEntity : IMessageEntity
             {
                 return new BrokerResult<int>(error, 0);
             }
+
+            RecordActivity(now);
 
             return new BrokerResult<int>(default, sessionId is null
                 ? PeekScan.Read(_store, fromSequenceNumber, destination)
@@ -580,6 +594,7 @@ internal sealed class MessageEntity : IMessageEntity
                 if (!hasMore)
                 {
                     error = ReceiveDeferred(sequenceNumbers, mode, sessionId, destination, now, ref followUp);
+                    RecordReceive(error, now);
                 }
             }
 
@@ -621,6 +636,7 @@ internal sealed class MessageEntity : IMessageEntity
                 {
                     error = StartReceive(now);
                     count = error.IsSuccess ? BatchDeletion.Remove(this, _store, maxCount, before) : 0;
+                    RecordReceive(error, now);
                 }
             }
 
@@ -647,6 +663,7 @@ internal sealed class MessageEntity : IMessageEntity
         {
             _settings = settings;
             _times.MarkUpdated(nowTicks);
+            RecordActivity(nowTicks);
             if (settings.DuplicateDetectionWindow is { } window)
             {
                 Duplicates?.SetWindow(window, nowTicks);
@@ -676,6 +693,50 @@ internal sealed class MessageEntity : IMessageEntity
 
         return new DeletedEntity(this, consumers, DeadLetterQueue!.Clear());
     }
+
+    /// <summary>
+    /// Returns when a client last used the entity or its subqueue. A forwarding entity counts as one with a receiver, and a
+    /// receiver keeps an entity in use for as long as it can receive a message.
+    /// </summary>
+    /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-expiration#idleness</remarks>
+    public long GetLastActivity(long now) => _settings.IsForwarding
+        ? now
+        : Math.Max(GetOwnActivity(now), DeadLetterQueue!.GetOwnActivity(now));
+
+    private long GetOwnActivity(long now)
+    {
+        lock (_lock)
+        {
+            if (_sessions is { HasWaiters: true })
+            {
+                return now;
+            }
+
+            foreach (var consumer in _consumers)
+            {
+                if (consumer.Credit > 0)
+                {
+                    return now;
+                }
+            }
+
+            return _lastActivity;
+        }
+    }
+
+    /// <summary>Records that a client changed something that belongs to the entity, such as a rule. Called without its lock.</summary>
+    internal void MarkUsed(long now)
+    {
+        lock (_lock)
+        {
+            RecordActivity(now);
+        }
+    }
+
+    /// <summary>
+    /// Records that a client uses the entity, which postpones its deletion by <see cref="IdleDeletion"/>. Called under the lock.
+    /// </summary>
+    internal void RecordActivity(long now) => _lastActivity = Math.Max(_lastActivity, now);
 
     /// <summary>
     /// Finishes what expiry left for after the lock, and passes changes to the timers of this entity and its subqueue. Every
@@ -822,7 +883,7 @@ internal sealed class MessageEntity : IMessageEntity
     /// <summary>Implements <see cref="IConsumer.UpdateCredit"/>.</summary>
     internal void UpdateCredit(Consumer consumer, uint credit, bool drain)
     {
-        var now = credit > 0 ? GetNow() : 0;
+        var now = credit > 0 ? GetNow() : GetActivityTime();
         bool isDone;
         lock (_lock)
         {
@@ -831,11 +892,12 @@ internal sealed class MessageEntity : IMessageEntity
                 return;
             }
 
+            RecordEndOfReceive(consumer, now);
             SetCredit(consumer, credit);
             if (credit > 0)
             {
                 // A request to receive is an access, also when there is no message for it.
-                _times.MarkAccessed(EntityTimes.ToMilliseconds(now));
+                RecordAccess(now);
                 Dispatch(now);
             }
 
@@ -897,8 +959,11 @@ internal sealed class MessageEntity : IMessageEntity
     /// <summary>Implements <see cref="IConsumer.Close"/>.</summary>
     internal void Close(Consumer consumer)
     {
+        var now = GetActivityTime();
         lock (_lock)
         {
+            RecordEndOfReceive(consumer, now);
+
             // Messages that this consumer holds in peek-lock stay locked until they are settled or their locks end.
             RemoveConsumer(consumer);
         }
@@ -912,6 +977,13 @@ internal sealed class MessageEntity : IMessageEntity
     /// </summary>
     internal long GetNow() => _clock.GetUtcNow().UtcTicks;
 
+    /// <summary>
+    /// Returns the time for an operation that needs it only for <see cref="RecordActivity"/>, or zero, which records nothing, when
+    /// neither the entity nor its topic can become idle. An update that changes that is an activity itself. Called without a lock.
+    /// </summary>
+    private long GetActivityTime() =>
+        Settings.IdleTimeout is not null || (_parent ?? this).Topic?.IdleTimeout is not null ? GetNow() : 0;
+
     /// <summary>Checks that the entity was not deleted. Called under the lock.</summary>
     internal BrokerError CheckExists() => _isDeleted ? EntityErrors.NotFound(Path) : default;
 
@@ -921,8 +993,8 @@ internal sealed class MessageEntity : IMessageEntity
     internal BrokerError CheckCanReceive() => CheckState(_parent is not null || _settings.CanReceive);
 
     /// <summary>
-    /// Checks that a session can be accepted, or messages received by number or deleted, and counts it as an access. Called under
-    /// the lock.
+    /// Checks that a session can be accepted, or messages received by number or deleted, and counts it as an access. The caller
+    /// then reports the result to <see cref="RecordReceive"/>. Called under the lock.
     /// </summary>
     internal BrokerError StartReceive(long now)
     {
@@ -935,8 +1007,31 @@ internal sealed class MessageEntity : IMessageEntity
         return error;
     }
 
+    /// <summary>
+    /// Records an activity when a receive succeeded or found nothing, but not when it was refused. Called under the lock.
+    /// </summary>
+    internal void RecordReceive(BrokerError error, long now)
+    {
+        if (error.IsSuccess || error.Code is BrokerErrorCode.Timeout or BrokerErrorCode.MessageNotFound)
+        {
+            RecordActivity(now);
+        }
+    }
+
     /// <summary>Gives a consumer a turn if it can receive messages. Called under the lock, and followed by a dispatch.</summary>
     internal void Resume(Consumer consumer) => SetCredit(consumer, consumer.Credit);
+
+    /// <summary>
+    /// Records an activity when a consumer that could receive messages is about to change, because it kept the entity in use until
+    /// now. Called under the lock.
+    /// </summary>
+    internal void RecordEndOfReceive(Consumer consumer, long now)
+    {
+        if (consumer is { IsClosed: false, Credit: > 0 })
+        {
+            RecordActivity(now);
+        }
+    }
 
     /// <summary>Removes a consumer, without telling it. Does nothing when it was removed. Called under the lock.</summary>
     internal void RemoveConsumer(Consumer consumer)
@@ -1817,8 +1912,15 @@ internal sealed class MessageEntity : IMessageEntity
         _size.Memory.RecordTraffic();
         if (Dispatch(now) || Kind != EntityKind.Subscription)
         {
-            _times.MarkAccessed(EntityTimes.ToMilliseconds(now));
+            RecordAccess(now);
         }
+    }
+
+    /// <summary>Records a send or a receive, which clients see as the time of the last access. Called under the lock.</summary>
+    private void RecordAccess(long now)
+    {
+        _times.MarkAccessed(EntityTimes.ToMilliseconds(now));
+        RecordActivity(now);
     }
 
     /// <summary>Dispatches after a message or a consumer became available again. Called under the lock.</summary>
@@ -1826,7 +1928,7 @@ internal sealed class MessageEntity : IMessageEntity
     {
         if (Dispatch(now))
         {
-            _times.MarkAccessed(EntityTimes.ToMilliseconds(now));
+            RecordAccess(now);
         }
     }
 

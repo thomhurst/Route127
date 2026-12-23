@@ -17,3 +17,22 @@ internal readonly record struct DeletedEntity(MessageEntity Entity, ClosedConsum
         DeadLetterConsumers.Notify();
     }
 }
+
+/// <summary>
+/// What is left to do for everything that one deletion removed. Whoever deleted it calls <see cref="Finish"/> after releasing
+/// every lock.
+/// </summary>
+/// <param name="Topic">The topic, when it was deleted.</param>
+/// <param name="Entities">The queue, or the subscriptions.</param>
+internal readonly record struct DeletedEntities(TopicEntity? Topic, DeletedEntity[] Entities)
+{
+    /// <inheritdoc cref="DeletedEntity.Finish"/>
+    public void Finish()
+    {
+        Topic?.UpdateTimer();
+        foreach (var entity in Entities)
+        {
+            entity.Finish();
+        }
+    }
+}

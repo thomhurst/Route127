@@ -4,10 +4,10 @@ using System.Diagnostics.CodeAnalysis;
 namespace Route127.Azure.Broker;
 
 /// <summary>A topic with its subscriptions, which store its messages. <see cref="TopicPublisher"/> distributes them.</summary>
-internal sealed class TopicEntity : IMessageEntity
+internal sealed class TopicEntity : IMessageEntity, IIdleEntity
 {
     // Guards the times, the counts, the sequence numbers, the scheduled messages and the known message ids. The same rules apply as for the lock of a
-    // MessageEntity, and neither is taken while the other is held.
+    // MessageEntity. Neither is taken while the other is held, except by IdleDeletion, which takes this one first.
     private readonly Lock _lock = new();
 
     // Changes under the namespace lock, so one internal lock is enough. Lookups take none.
@@ -25,6 +25,9 @@ internal sealed class TopicEntity : IMessageEntity
     private volatile EntitySettings _settings;
     private volatile bool _isDeleted;
     private EntityTimes _times;
+
+    // When a client last used the topic itself, in UTC ticks. Each subscription has its own time.
+    private long _lastActivity;
     private long _lastSequenceNumber;
     private int _subscriptionCount;
     private int _sqlFilterCount;
@@ -50,6 +53,7 @@ internal sealed class TopicEntity : IMessageEntity
         _sorted = new SortedSnapshot<Subscription>(_subscriptions);
         _publisher = new TopicPublisher(this, clocks.Broker, rewriter, readers);
         _times = new EntityTimes(createdTicks);
+        _lastActivity = createdTicks;
         if (settings.DuplicateDetectionWindow is { } window)
         {
             Duplicates = new DuplicateDetector(window, clocks.Broker, _lock, memory);
@@ -64,6 +68,13 @@ internal sealed class TopicEntity : IMessageEntity
     public EntityKind Kind => EntityKind.Topic;
 
     public ISessionManager? Sessions => null;
+
+    public TimeSpan? IdleTimeout => _settings.IdleTimeout;
+
+    public long PlannedTicks { get; set; }
+
+    /// <summary>The lock of the topic, for <see cref="IdleDeletion"/>, under the same rules.</summary>
+    internal Lock SyncRoot => _lock;
 
     public TopicDescription Description => (TopicDescription)_settings.Description;
 
@@ -217,11 +228,32 @@ internal sealed class TopicEntity : IMessageEntity
 
                 _lastSequenceNumber += items.Length;
                 _times.MarkAccessed(EntityTimes.ToMilliseconds(now));
+                RecordActivity(now);
                 Size.Memory.RecordTraffic();
             }
 
             return error;
         }
+    }
+
+    /// <summary>
+    /// Returns when a client last used the topic or one of its subscriptions, because using a subscription uses its topic.
+    /// </summary>
+    /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-expiration#idleness</remarks>
+    public long GetLastActivity(long now)
+    {
+        long last;
+        lock (_lock)
+        {
+            last = _lastActivity;
+        }
+
+        foreach (var subscription in Subscriptions)
+        {
+            last = Math.Max(last, subscription.Entity.GetLastActivity(now));
+        }
+
+        return last;
     }
 
     /// <summary>Passes changes to the timers. Called without any broker lock.</summary>
@@ -282,6 +314,7 @@ internal sealed class TopicEntity : IMessageEntity
         lock (_lock)
         {
             _times.MarkAccessed(nowTicks);
+            RecordActivity(nowTicks);
             _subscriptionCount++;
             foreach (var rule in subscription.Rules)
             {
@@ -293,19 +326,35 @@ internal sealed class TopicEntity : IMessageEntity
         _sorted.Invalidate();
     }
 
-    /// <summary>Removes a subscription of this topic. Called under the namespace lock.</summary>
-    public void RemoveSubscription(Subscription subscription)
+    /// <summary>Removes a subscription of this topic and deletes it. Called under the namespace lock.</summary>
+    /// <param name="entity">The entity of the subscription.</param>
+    /// <param name="lastActivity">
+    /// The last use that the caller knows of, which counts for the topic. For a deletion by a client, that is the deletion.
+    /// </param>
+    public DeletedEntities DeleteSubscription(MessageEntity entity, long lastActivity)
     {
+        if (!TryGetSubscription(((SubscriptionDescription)entity.Description).Name, out var subscription))
+        {
+            throw new ArgumentException("The subscription does not belong to this topic.", nameof(entity));
+        }
+
         _subscriptions.TryRemove(subscription.Description.Name, out _);
         _sorted.Invalidate();
+
+        // First, because a client can use the subscription until then, also after the caller has read the clock.
+        var deleted = entity.Delete();
+        lastActivity = Math.Max(lastActivity, entity.GetLastActivity(lastActivity));
         lock (_lock)
         {
+            RecordActivity(lastActivity);
             _subscriptionCount--;
             foreach (var rule in subscription.Rules)
             {
                 CountFilter(rule, -1);
             }
         }
+
+        return new DeletedEntities(null, [deleted]);
     }
 
     /// <summary>Counts the filter of a changed rule in one step. Called under the namespace lock.</summary>
@@ -327,6 +376,7 @@ internal sealed class TopicEntity : IMessageEntity
         {
             _settings = settings;
             _times.MarkUpdated(nowTicks);
+            RecordActivity(nowTicks);
             if (settings.DuplicateDetectionWindow is { } window)
             {
                 Duplicates?.SetWindow(window, nowTicks);
@@ -440,6 +490,8 @@ internal sealed class TopicEntity : IMessageEntity
             return _isActivating;
         }
     }
+
+    private void RecordActivity(long now) => _lastActivity = Math.Max(_lastActivity, now);
 
     // The service counts the filters that match everything or nothing as SQL filters.
     private static bool IsCorrelation(StoredRule rule) => rule.Description.Filter is CorrelationFilter;

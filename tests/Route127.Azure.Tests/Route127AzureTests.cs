@@ -126,6 +126,30 @@ public class Route127AzureTests
         await Assert.That((await admin.GetQueueRuntimePropertiesAsync("queue", cancellationToken)).Value.ActiveMessageCount).IsEqualTo(2);
     }
 
+    // https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-expiration#idleness
+    [Test]
+    [Timeout(HangLimit)]
+    public async Task Idle_queue_is_deleted_when_the_clock_advances(CancellationToken cancellationToken)
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        await using var bus = await StartAsync(time, _ => { });
+        await using var client = new ServiceBusClient(bus.ConnectionString);
+        var admin = new ServiceBusAdministrationClient(bus.AdministrationConnectionString);
+        await admin.CreateQueueAsync(new CreateQueueOptions("queue") { AutoDeleteOnIdle = TimeSpan.FromMinutes(5) }, cancellationToken);
+
+        time.Advance(TimeSpan.FromMinutes(3));
+        await SendAsync(client, "queue", new ServiceBusMessage("body"), cancellationToken);
+        time.Advance(TimeSpan.FromMinutes(3));
+        await Assert.That((await admin.QueueExistsAsync("queue", cancellationToken)).Value).IsTrue();
+
+        time.Advance(TimeSpan.FromMinutes(2));
+
+        await Assert.That((await admin.QueueExistsAsync("queue", cancellationToken)).Value).IsFalse();
+        var error = await Assert.ThrowsAsync<ServiceBusException>(
+            () => SendAsync(client, "queue", new ServiceBusMessage("body"), cancellationToken));
+        await Assert.That(error!.Reason).IsEqualTo(ServiceBusFailureReason.MessagingEntityNotFound);
+    }
+
     [Test]
     [Timeout(HangLimit)]
     public async Task Connection_stays_open_when_the_clock_advances_by_an_hour(CancellationToken cancellationToken)
