@@ -13,6 +13,12 @@
 
   <ItemGroup>
     <ProjectReference Include="../Common/Route127.Bench.Common.csproj" />
+    <!-- Not Route127.Azure, because it needs ASP.NET Core, which the image of the client container does not have. -->
+    <ProjectReference Include="../../src/Route127.Amqp/Route127.Amqp.csproj" />
+    <ProjectReference Include="../../src/Route127.Amqp.Server/Route127.Amqp.Server.csproj" />
+    <ProjectReference Include="../../src/Route127.Azure.Broker/Route127.Azure.Broker.csproj" />
+    <ProjectReference Include="../../src/Route127.Azure.Filters/Route127.Azure.Filters.csproj" />
+    <ProjectReference Include="../../src/Route127.Azure.Protocol/Route127.Azure.Protocol.csproj" />
   </ItemGroup>
 
 </Project>

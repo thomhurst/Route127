@@ -119,7 +119,11 @@ internal sealed class LoadRun
         catch (Exception exception)
         {
             Interlocked.CompareExchange(ref _error, exception, null);
-            await abort.CancelAsync();
+            if (!abort.IsCancellationRequested)
+            {
+                // An operation can end after the run, when the source is cancelled and disposed.
+                await abort.CancelAsync();
+            }
         }
     }
 
@@ -424,16 +428,20 @@ internal sealed class LoadRun
         // An open loop also counts what finishes after the end, so its throughput covers the time until the last of them.
         // Without that time, a server that falls behind would seem to keep up with the rate.
         var countedSeconds = _time.GetElapsedTime(measurement.From, Math.Max(measurement.Until, Volatile.Read(ref _lastCounted))).TotalSeconds;
+        var unknownServer = _target.ContainsServer
+            ? "The server runs in the process of the tool, so the values of the tool include it."
+            : "The tool cannot see the server process.";
         var metrics = new List<Metric>
         {
             new("throughput", "messages/s", counted / countedSeconds, _options.Mode == LoadMode.Latency ? Better.Neither : Better.Higher,
                 _options.Mode == LoadMode.Latency ? "What was measured at the fixed rate, not what the server can reach." : null),
             new("messages", "messages", counted, Better.Neither),
-            new("tool-cpu", "CPUs", measurement.ToolCpu.TotalSeconds / seconds, Better.Neither),
+            new("tool-cpu", "CPUs", measurement.ToolCpu.TotalSeconds / seconds, Better.Neither,
+                _target.ContainsServer ? "Includes the server, which runs in the process of the tool." : null),
             new("server-cpu", "CPUs", measurement.ServerCpu?.TotalSeconds / seconds,
                 // At a fixed rate, less is better. In a closed loop, a faster server uses more.
                 _options.Mode == LoadMode.Latency ? Better.Lower : Better.Neither,
-                measurement.ServerCpu is null ? "The tool cannot see the server process." : null),
+                measurement.ServerCpu is null ? unknownServer : null),
         };
 
         if (_options.Mode == LoadMode.Latency)
@@ -456,8 +464,8 @@ internal sealed class LoadRun
 
         if (measurement.Samples is { Count: > 0 } samples)
         {
-            AddMemory(metrics, "server-rss", samples, sample => sample.ServerRssBytes);
-            AddMemory(metrics, "server-cgroup", samples, sample => sample.ServerCgroupBytes);
+            AddMemory(metrics, "server-rss", samples, sample => sample.ServerRssBytes, unknownServer);
+            AddMemory(metrics, "server-cgroup", samples, sample => sample.ServerCgroupBytes, unknownServer);
         }
 
         if (Interlocked.Read(ref _foreign) is > 0 and var foreign)
@@ -470,9 +478,9 @@ internal sealed class LoadRun
 
     private double? ToMicroseconds(double percentile) => _latency.Count == 0 ? null : _latency.Percentile(percentile).TotalMicroseconds;
 
-    private static void AddMemory(List<Metric> metrics, string name, IReadOnlyList<MemorySample> samples, Func<MemorySample, long?> read)
+    private static void AddMemory(List<Metric> metrics, string name, IReadOnlyList<MemorySample> samples, Func<MemorySample, long?> read, string unknownServer)
     {
-        var note = read(samples[0]) is null ? "The tool cannot see the server process." : null;
+        var note = read(samples[0]) is null ? unknownServer : null;
         metrics.Add(new Metric($"{name}-first", "bytes", read(samples[0]), Better.Lower, note));
         metrics.Add(new Metric($"{name}-last", "bytes", read(samples[^1]), Better.Lower, note));
         metrics.Add(new Metric($"{name}-max", "bytes", samples.Max(read), Better.Lower, note));

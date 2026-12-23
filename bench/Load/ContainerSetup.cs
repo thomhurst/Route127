@@ -73,7 +73,7 @@ internal static class ContainerSetup
         }
 
         return await LoadResult.RunAsync(
-            new SdkTarget($"Endpoint=sb://{host};SharedAccessKeyName=bench;SharedAccessKey=bench;UseDevelopmentEmulator=true"),
+            ClientTypes.Create(options.Client, $"Endpoint=sb://{host};SharedAccessKeyName=bench;SharedAccessKey=bench;UseDevelopmentEmulator=true"),
             options,
             serverMode,
             facts,

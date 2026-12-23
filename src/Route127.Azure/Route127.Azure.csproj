@@ -8,6 +8,8 @@
     <!-- The assembly name of Route127.Azure.Server. -->
     <InternalsVisibleTo Include="route127-azure" />
     <InternalsVisibleTo Include="Route127.Azure.Server.Tests" />
+    <!-- Its tests run the load tool against the real server. -->
+    <InternalsVisibleTo Include="Route127.Bench.Tests" />
   </ItemGroup>
 
   <ItemGroup>
