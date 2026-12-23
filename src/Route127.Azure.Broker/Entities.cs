@@ -70,7 +70,9 @@ public interface IMessageEntity
     /// </remarks>
     BrokerResult<long> GetSendLimit();
 
-    /// <summary>Stores a message. A topic gives it to each subscription whose rules match.</summary>
+    /// <summary>
+    /// Stores a message. A topic gives it to each subscription whose rules match. A duplicate succeeds, but is not stored.
+    /// </summary>
     /// <remarks>Called on any thread, normally the read loop of a connection. Rules are evaluated before a lock is taken.</remarks>
     SendResult Enqueue(EncodedMessage message, in SendOptions options, IBrokerTransaction? transaction = null);
 

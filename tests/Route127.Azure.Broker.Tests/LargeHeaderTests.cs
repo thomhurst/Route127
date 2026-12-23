@@ -101,7 +101,7 @@ public class LargeHeaderTests
         await Assert.That(TopicFixture.Peek(subscription.DeadLetterQueue!).Length).IsEqualTo(1);
     }
 
-    private static EncodedMessage Create(int headerSize, int bodySize = 1)
+    internal static EncodedMessage Create(int headerSize, int bodySize = 1)
     {
         var part = new byte[headerSize / 4];
         return TestMessages.Create(part, part, part, new byte[headerSize - (3 * part.Length)], new byte[bodySize]);

@@ -87,6 +87,7 @@ internal sealed class NamespaceManager(
             closed = entity.Update(new EntitySettings(updated), now);
         }
 
+        entity.UpdateTimers();
         closed.Notify();
 
         return new BrokerResult<QueueDescription>(default, updated);
@@ -148,6 +149,8 @@ internal sealed class NamespaceManager(
             updated = EntityUpdates.Merge(topic, entity.Description);
             entity.Update(new EntitySettings(updated), now);
         }
+
+        entity.UpdateTimer();
 
         return new BrokerResult<TopicDescription>(default, updated);
     }
@@ -323,9 +326,10 @@ internal sealed class NamespaceManager(
     public BrokerError DeleteTopic(string name)
     {
         List<DeletedEntity> deleted = [];
+        TopicEntity? topic;
         lock (_lock)
         {
-            if (!registry.TryGet<TopicEntity>(name, out var topic))
+            if (!registry.TryGet(name, out topic))
             {
                 return EntityErrors.NotFound(name);
             }
@@ -338,6 +342,7 @@ internal sealed class NamespaceManager(
             }
         }
 
+        topic.UpdateTimer();
         foreach (var entity in deleted)
         {
             entity.Finish();

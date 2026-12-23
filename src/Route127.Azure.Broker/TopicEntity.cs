@@ -6,8 +6,8 @@ namespace Route127.Azure.Broker;
 /// <summary>A topic with its subscriptions, which store its messages. <see cref="TopicPublisher"/> distributes them.</summary>
 internal sealed class TopicEntity : IMessageEntity
 {
-    // Guards the times, the counts and the sequence numbers. The same rules apply as for the lock of a MessageEntity, and neither is taken while
-    // the other is held.
+    // Guards the times, the counts, the sequence numbers and the known message ids. The same rules apply as for the lock of a
+    // MessageEntity, and neither is taken while the other is held.
     private readonly Lock _lock = new();
 
     // Changes under the namespace lock, so one internal lock is enough. Lookups take none.
@@ -41,6 +41,10 @@ internal sealed class TopicEntity : IMessageEntity
         _sorted = new SortedSnapshot<Subscription>(_subscriptions);
         _publisher = new TopicPublisher(this, clocks.Broker, rewriter, readers);
         _times = new EntityTimes(createdTicks);
+        if (settings.DuplicateDetectionWindow is { } window)
+        {
+            Duplicates = new DuplicateDetector(Path, window, clocks.Broker, _lock);
+        }
     }
 
     /// <summary>The internal id. Entity locks are taken in ascending order of it.</summary>
@@ -62,6 +66,9 @@ internal sealed class TopicEntity : IMessageEntity
 
     /// <summary>The size of the messages that the subscriptions hold.</summary>
     public TopicSize Size { get; } = new();
+
+    /// <summary>Null when the topic does not look for duplicates. Whether it does never changes.</summary>
+    public DuplicateDetector? Duplicates { get; }
 
     /// <summary>The subscriptions at this moment, sorted by name.</summary>
     public IReadOnlyList<Subscription> Subscriptions => _sorted.Get();
@@ -122,27 +129,60 @@ internal sealed class TopicEntity : IMessageEntity
         _isDeleted ? EntityErrors.NotFound(Path) : _settings.CanSend ? default : EntityErrors.Disabled(Path);
 
     /// <summary>
-    /// Accepts messages whose copies are ready to be stored, which counts as an access. A refusal uses no sequence number.
+    /// Finds the messages whose ids the topic knows already, so that no rules are evaluated for them. Remembers nothing, because
+    /// the send can still fail. Called without a lock.
     /// </summary>
-    /// <param name="count">The number of messages.</param>
+    /// <param name="items">The messages, in order.</param>
+    /// <param name="isDuplicate">One value per message. Receives true for a duplicate. A message that has it already is skipped.</param>
+    /// <param name="now">The time in UTC ticks.</param>
+    /// <returns>How many more duplicates there are now.</returns>
+    public int FindDuplicates(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now)
+    {
+        if (Duplicates is null)
+        {
+            return 0;
+        }
+
+        lock (_lock)
+        {
+            return Duplicates.Find(items, isDuplicate, now);
+        }
+    }
+
+    /// <summary>
+    /// Accepts messages whose copies are ready to be stored, which counts as an access. A refusal uses no sequence number and
+    /// remembers no message id. A duplicate is accepted too, and its number then belongs to no message.
+    /// </summary>
+    /// <param name="items">The messages, in order.</param>
+    /// <param name="isDuplicate">
+    /// The result of <see cref="FindDuplicates"/>. Receives true for a message that has become a duplicate since then.
+    /// </param>
     /// <param name="now">The time in UTC ticks. Passed in, because the clock must not be read under the lock.</param>
     /// <param name="firstNumber">The number of the first message. The others follow it.</param>
-    public BrokerError Accept(int count, long now, out long firstNumber)
+    public BrokerError Accept(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now, out long firstNumber)
     {
         lock (_lock)
         {
             // Checked again, because evaluating the rules took time.
             var error = CheckCanSend();
+            if (error.IsSuccess && Duplicates is not null)
+            {
+                error = Duplicates.Add(items, isDuplicate, now);
+            }
+
             firstNumber = _lastSequenceNumber + 1;
             if (error.IsSuccess)
             {
-                _lastSequenceNumber += count;
+                _lastSequenceNumber += items.Length;
                 _times.MarkAccessed(EntityTimes.ToMilliseconds(now));
             }
 
             return error;
         }
     }
+
+    /// <summary>Passes changes to the timer. Called without any broker lock.</summary>
+    public void UpdateTimer() => Duplicates?.UpdateTimer();
 
     /// <summary>Finds a subscription. Takes no lock and does not allocate.</summary>
     public bool TryGetSubscription(ReadOnlySpan<char> name, [NotNullWhen(true)] out Subscription? subscription) =>
@@ -218,23 +258,31 @@ internal sealed class TopicEntity : IMessageEntity
         }
     }
 
-    /// <summary>Replaces the settings. Called under the namespace lock.</summary>
+    /// <summary>Replaces the settings. Called under the namespace lock, and followed by <see cref="UpdateTimer"/>.</summary>
     public void Update(EntitySettings settings, long nowTicks)
     {
         lock (_lock)
         {
             _settings = settings;
             _times.MarkUpdated(nowTicks);
+            if (settings.DuplicateDetectionWindow is { } window)
+            {
+                Duplicates?.SetWindow(window, nowTicks);
+            }
         }
     }
 
-    /// <summary>Makes every later operation fail. The subscriptions are deleted one by one. Called under the namespace lock.</summary>
+    /// <summary>
+    /// Makes every later operation fail. The subscriptions are deleted one by one. Called under the namespace lock, and followed
+    /// by <see cref="UpdateTimer"/>.
+    /// </summary>
     public void Delete()
     {
         // Under the lock, so that no message is accepted afterwards.
         lock (_lock)
         {
             _isDeleted = true;
+            Duplicates?.Clear();
         }
     }
 

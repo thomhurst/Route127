@@ -1,0 +1,530 @@
+using Route127.Testing;
+using TUnit.Assertions.Enums;
+
+namespace Route127.Azure.Broker.Tests;
+
+/// <summary>
+/// The rules of https://github.com/thomhurst/Route127/issues/30. <see cref="DedupIndexTests"/> has the history itself. Most tests
+/// run against a queue, and against a topic with one subscription.
+/// </summary>
+public class DuplicateDetectionTests
+{
+    private static readonly TimeSpan Window = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan Tick = TimeSpan.FromTicks(1);
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task First_message_survives_and_the_duplicate_succeeds(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic);
+        var first = TestMessages.CreateText("first");
+
+        var numbers = new[] { fixture.Send("a", first), fixture.Send("a", TestMessages.CreateText("second")), fixture.Send("b") };
+
+        // The duplicate has a number of its own, which belongs to no message.
+        await Assert.That(numbers).IsEquivalentTo([1L, 2L, 3L], CollectionOrdering.Matching);
+        await Assert.That(fixture.Stored().Length).IsEqualTo(2);
+        await Assert.That(fixture.Stored()[0].Message).IsSameReferenceAs(first);
+        await Assert.That(fixture.Stored().Select(message => message.EnqueuedSequenceNumber is 0 ? message.SequenceNumber : message.EnqueuedSequenceNumber))
+            .IsEquivalentTo([1L, 3L], CollectionOrdering.Matching);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Id_is_free_when_its_window_ends_and_a_duplicate_does_not_extend_it(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic);
+        fixture.Send("a");
+
+        fixture.Clock.Advance(Window - Tick);
+        fixture.Send("a");
+        await Assert.That(fixture.Stored().Length).IsEqualTo(1);
+
+        fixture.Clock.Advance(Tick);
+        fixture.Send("a");
+        await Assert.That(fixture.Stored().Length).IsEqualTo(2);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Id_stays_known_after_the_message_is_gone(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic);
+        fixture.Send("completed");
+        fixture.Send("dead-lettered");
+        var (sink, consumer) = BrokerFixture.Receive(fixture.Store, credit: 2, ReceiveMode.PeekLock);
+        BrokerFixture.Require(fixture.Store.Settle(sink.Deliveries[0].LockToken, new Settlement(SettlementKind.Complete)));
+        BrokerFixture.Require(fixture.Store.Settle(sink.Deliveries[1].LockToken, new Settlement(SettlementKind.DeadLetter)));
+        consumer.Close();
+
+        fixture.Send("completed");
+        fixture.Send("dead-lettered");
+
+        await Assert.That(fixture.Stored()).IsEmpty();
+        await Assert.That(TopicFixture.Peek(fixture.Store.DeadLetterQueue!).Length).IsEqualTo(1);
+    }
+
+    // Unconfirmed: the comparison with regard to case, and that a message without an id is always stored.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Ids_that_differ_in_case_and_missing_ids_are_no_duplicates(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic);
+
+        foreach (var id in new[] { "a", "A", null, null, "", "" })
+        {
+            fixture.Send(id);
+        }
+
+        await Assert.That(fixture.Stored().Length).IsEqualTo(6);
+        await Assert.That(fixture.Detector.SizeInBytes).IsEqualTo(2 * ChargeOf("a"));
+    }
+
+    // Unconfirmed: that only the duplicate is dropped.
+    [Test]
+    [Arguments(false, 1)]
+    [Arguments(true, 1)]
+    [Arguments(false, 100)]
+    [Arguments(true, 100)]
+    public async Task Batch_drops_only_its_duplicates(bool isTopic, int repeats)
+    {
+        var fixture = new Fixture(isTopic);
+        fixture.Send("known");
+        EnqueueItem[] items = [.. Enumerable.Repeat<string[]>(["a", "known", "b", "a"], repeats).SelectMany(ids => ids).Select(id => CreateItem(id))];
+        var numbers = new long[items.Length];
+
+        BrokerFixture.Require(fixture.Target.EnqueueBatch(items, numbers));
+
+        await Assert.That(fixture.Stored().Select(message => message.Message))
+            .IsEquivalentTo([fixture.Stored()[0].Message, items[0].Message, items[2].Message], CollectionOrdering.Matching);
+        await Assert.That(numbers).IsEquivalentTo(DeliveryExtensions.Range(2, items.Length + 1), CollectionOrdering.Matching);
+
+        // Each duplicate uses a number too, so the stored messages have a gap where "known" was.
+        await Assert.That(fixture.Stored().Select(message => message.EnqueuedSequenceNumber is 0 ? message.SequenceNumber : message.EnqueuedSequenceNumber))
+            .IsEquivalentTo([1L, 2L, 4L], CollectionOrdering.Matching);
+
+        // The next batch must not see the marks of this one.
+        BrokerFixture.Require(fixture.Target.EnqueueBatch([CreateItem("c"), CreateItem("d"), CreateItem("e"), CreateItem("f")], new long[4]));
+        await Assert.That(fixture.Stored().Length).IsEqualTo(7);
+    }
+
+    [Test]
+    public async Task Message_with_a_large_header_is_dead_lettered_once()
+    {
+        var fixture = new Fixture(isTopic: false);
+        var large = new EnqueueItem(LargeHeaderTests.Create(65_537), new SendOptions { MessageId = "a" });
+
+        BrokerFixture.Require(fixture.Target.Enqueue(large.Message, large.Options).Error);
+        BrokerFixture.Require(fixture.Target.Enqueue(large.Message, large.Options).Error);
+        BrokerFixture.Require(fixture.Target.EnqueueBatch([large, large], new long[2]));
+
+        await Assert.That(fixture.Stored()).IsEmpty();
+        await Assert.That(TopicFixture.Peek(fixture.Store.DeadLetterQueue!).Length).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Refused_send_does_not_record_its_id(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic);
+        var expiring = new SendOptions { MessageId = "b", TimeToLive = TimeSpan.FromMinutes(1) };
+
+        // Until https://github.com/thomhurst/Route127/issues/27, a time-to-live refuses the whole batch.
+        await Assert.That(fixture.Target.EnqueueBatch(
+            [CreateItem("a"), new EnqueueItem(TestMessages.CreateText(), expiring)], new long[2]).Code).IsEqualTo(BrokerErrorCode.NotSupported);
+        fixture.SetStatus("SendDisabled");
+        await Assert.That(fixture.Target.Enqueue(TestMessages.CreateText(), new SendOptions { MessageId = "a" }).Error.Code)
+            .IsEqualTo(BrokerErrorCode.EntityDisabled);
+        fixture.SetStatus("Active");
+
+        await Assert.That(fixture.Detector.SizeInBytes).IsEqualTo(0);
+        fixture.Send("a");
+        await Assert.That(fixture.Stored().Length).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Shorter_window_frees_old_ids_and_a_longer_one_keeps_only_the_others(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic);
+        fixture.Send("old");
+        fixture.Clock.Advance(TimeSpan.FromSeconds(30));
+        fixture.Send("new");
+
+        fixture.SetWindow(TimeSpan.FromSeconds(20));
+        fixture.SetWindow(TimeSpan.FromMinutes(5));
+        fixture.Clock.Advance(TimeSpan.FromMinutes(5) - Tick);
+        fixture.Send("new");
+        await Assert.That(fixture.Stored().Length).IsEqualTo(2);
+        fixture.Send("old");
+        await Assert.That(fixture.Stored().Length).IsEqualTo(3);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Shorter_window_gives_memory_back_without_a_send(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic);
+        fixture.Send("a");
+
+        fixture.SetWindow(TimeSpan.FromSeconds(20));
+        fixture.Clock.Advance(TimeSpan.FromSeconds(20));
+
+        await Assert.That(fixture.Detector.SizeInBytes).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Idle_entity_gives_all_memory_back(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic);
+        for (var i = 0; i < 1000; i++)
+        {
+            fixture.Send($"{i}");
+            fixture.Clock.Advance(TimeSpan.FromMilliseconds(10));
+        }
+
+        var timer = fixture.Broker.Timers.Created.Single();
+        fixture.Clock.Advance(Window);
+
+        // The timer takes the ids of a second together, instead of ringing for each.
+        await Assert.That(fixture.Detector.SizeInBytes).IsEqualTo(0);
+        await Assert.That(timer.Rings).IsLessThanOrEqualTo(12);
+        await Assert.That(timer.IsSet).IsFalse();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Deleted_entity_forgets_its_ids_and_stops_its_timer(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic);
+        fixture.Send("a");
+        var timer = fixture.Broker.Timers.Created.Single();
+        await Assert.That(timer.IsSet).IsTrue();
+
+        BrokerFixture.Require(isTopic ? fixture.Broker.Namespace.DeleteTopic("entity") : fixture.Broker.Namespace.DeleteQueue("entity"));
+
+        await Assert.That(fixture.Detector.SizeInBytes).IsEqualTo(0);
+        await Assert.That(timer.IsSet).IsFalse();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Full_history_refuses_new_ids_until_old_ones_expire(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic);
+        BrokerFixture.Receive(fixture.Store, credit: uint.MaxValue);
+        var padding = new string('x', 120);
+        var capacity = (int)(DuplicateDetector.MaximumBytes / ChargeOf($"{padding}{0:D8}"));
+        var message = TestMessages.CreateText();
+        for (var i = 0; i < capacity - 1; i++)
+        {
+            BrokerFixture.Require(fixture.Target.Enqueue(message, new SendOptions { MessageId = $"{padding}{i:D8}" }).Error);
+        }
+
+        // One id fits, so all of a batch with two is refused.
+        var charged = fixture.Detector.SizeInBytes;
+        EnqueueItem[] batch = [CreateItem($"{padding}batch--1"), CreateItem($"{padding}batch--2")];
+        await Assert.That(fixture.Target.EnqueueBatch(batch, new long[2]).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+        await Assert.That(fixture.Detector.SizeInBytes).IsEqualTo(charged);
+        fixture.Send($"{padding}batch--1");
+        await Assert.That(fixture.Target.Enqueue(message, batch[1].Options).Error.Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+
+        // A known id is still a duplicate, and a message without an id needs no room.
+        var last = fixture.Store.SizeInBytes;
+        fixture.Send($"{padding}{0:D8}");
+        fixture.Send(id: null);
+        await Assert.That(fixture.Store.SizeInBytes).IsEqualTo(last);
+        await Assert.That(fixture.Detector.SizeInBytes).IsLessThanOrEqualTo(DuplicateDetector.MaximumBytes);
+
+        fixture.Clock.Advance(Window);
+        fixture.Send(batch[1].Options.MessageId);
+        await Assert.That(fixture.Detector.SizeInBytes).IsEqualTo(ChargeOf(batch[1].Options.MessageId!));
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Parallel_sends_of_one_id_store_one_message(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic);
+        const int Rounds = 500;
+        var threads = Enumerable.Range(0, 8).Select(_ => Task.Factory.StartNew(
+            () =>
+            {
+                for (var i = 0; i < Rounds; i++)
+                {
+                    fixture.Send($"{i}");
+                }
+            },
+            TaskCreationOptions.LongRunning));
+
+        await Task.WhenAll(threads);
+
+        if (isTopic)
+        {
+            await Assert.That(((TopicEntity)fixture.Target).Size.Bytes).IsEqualTo(fixture.Store.SizeInBytes);
+        }
+
+        // A peek returns fewer messages than this.
+        var (sink, _) = BrokerFixture.Receive(fixture.Store, credit: 8 * Rounds);
+        await Assert.That(sink.Deliveries.Count).IsEqualTo(Rounds);
+    }
+
+    [Test]
+    public async Task Entity_without_duplicate_detection_stores_every_message()
+    {
+        var broker = new BrokerFixture();
+        broker.CreateQueue();
+        var queue = (MessageEntity)broker.GetEntity();
+
+        BrokerFixture.Require(queue.EnqueueBatch([CreateItem("a"), CreateItem("a")], new long[2]));
+
+        await Assert.That(TopicFixture.Peek(queue).Length).IsEqualTo(2);
+        await Assert.That(queue.Duplicates).IsNull();
+        await Assert.That(broker.Timers.Created).IsEmpty();
+    }
+
+    [Test]
+    public async Task Topic_evaluates_no_rules_for_a_duplicate_and_gives_one_copy_to_each_subscription()
+    {
+        var evaluations = 0;
+        var fixture = new TopicFixture(change: topic => topic with { RequiresDuplicateDetection = true });
+        var first = fixture.Subscribe("first");
+        var second = fixture.Subscribe("second", ("r", FakeRuleEvaluator.MatchWhen(_ => ++evaluations > 0)));
+
+        Send(fixture, "a");
+        Send(fixture, "a");
+
+        await Assert.That(evaluations).IsEqualTo(1);
+        await Assert.That(TopicFixture.Peek(first).Length).IsEqualTo(1);
+        await Assert.That(TopicFixture.Peek(second).Length).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Rule_action_that_changes_the_message_id_starts_no_second_check()
+    {
+        var fixture = new TopicFixture(change: topic => topic with { RequiresDuplicateDetection = true });
+        var subscription = fixture.Subscribe("sub", ("a", TopicFixture.Set("MessageId", "same", isSystem: true)));
+
+        Send(fixture, "a");
+        Send(fixture, "b");
+        Send(fixture, "same");
+
+        await Assert.That(TopicFixture.Peek(subscription).Length).IsEqualTo(3);
+    }
+
+    // A retry must succeed also when its original has filled the topic.
+    [Test]
+    public async Task Full_topic_accepts_a_duplicate_and_does_not_record_what_it_refuses()
+    {
+        var fixture = new TopicFixture(change: topic => topic with { RequiresDuplicateDetection = true });
+        var subscription = fixture.Subscribe("sub");
+        var half = TopicFixture.CreateLarge(512);
+        var a = new EnqueueItem(half, new SendOptions { MessageId = "a" });
+        var b = new EnqueueItem(half, new SendOptions { MessageId = "b" });
+        var c = new EnqueueItem(half, new SendOptions { MessageId = "c" });
+
+        // The duplicate in the batch takes no space either.
+        BrokerFixture.Require(fixture.Topic.EnqueueBatch([a, b, b], new long[3]));
+        BrokerFixture.Require(fixture.Topic.Enqueue(a.Message, a.Options).Error);
+        await Assert.That(fixture.Topic.Enqueue(c.Message, c.Options).Error.Code).IsEqualTo(BrokerErrorCode.QuotaExceeded);
+
+        BrokerFixture.Receive(subscription, credit: 1);
+        BrokerFixture.Require(fixture.Topic.Enqueue(c.Message, c.Options).Error);
+        await Assert.That(TopicFixture.Peek(subscription).Select(message => message.EnqueuedSequenceNumber))
+            .IsEquivalentTo([2L, 5L], CollectionOrdering.Matching);
+    }
+
+    [Test]
+    public async Task Repeated_id_in_a_batch_needs_no_space_and_no_rules()
+    {
+        var fixture = new TopicFixture(change: topic => topic with { RequiresDuplicateDetection = true });
+        var evaluations = 0;
+        var subscription = fixture.Subscribe("sub", ("r", FakeRuleEvaluator.MatchWhen(_ =>
+        {
+            evaluations++;
+            return true;
+        })));
+        var half = TopicFixture.CreateLarge(512);
+        var a = new EnqueueItem(half, new SendOptions { MessageId = "a" });
+        var b = new EnqueueItem(half, new SendOptions { MessageId = "b" });
+
+        // The topic has room for two of these messages.
+        BrokerFixture.Require(fixture.Topic.EnqueueBatch([a, a, b, a, b], new long[5]));
+
+        await Assert.That(evaluations).IsEqualTo(2);
+        await Assert.That(TopicFixture.Peek(subscription).Select(message => message.EnqueuedSequenceNumber))
+            .IsEquivalentTo([1L, 3L], CollectionOrdering.Matching);
+
+        // A batch that is refused can be repeated, so no id of it is left anywhere.
+        EnqueueItem[] next = [new(half, new SendOptions { MessageId = "c" }), new(half, new SendOptions { MessageId = "d" })];
+        await Assert.That(fixture.Topic.EnqueueBatch(next, new long[2]).Code).IsEqualTo(BrokerErrorCode.QuotaExceeded);
+        BrokerFixture.Receive(subscription, credit: 2);
+        BrokerFixture.Require(fixture.Topic.EnqueueBatch(next, new long[2]));
+        await Assert.That(TopicFixture.Peek(subscription).Length).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task Message_that_becomes_a_duplicate_during_a_publish_is_dropped_everywhere()
+    {
+        var fixture = new TopicFixture(change: topic => topic with { RequiresDuplicateDetection = true });
+        var isNested = false;
+        var first = fixture.Subscribe("first");
+        var second = fixture.Subscribe("second", ("r", FakeRuleEvaluator.MatchWhen(_ =>
+        {
+            if (!isNested)
+            {
+                isNested = true;
+                Send(fixture, "b");
+            }
+
+            return true;
+        })));
+        EnqueueItem[] items = [CreateItem("a"), CreateItem("b"), CreateItem("c")];
+
+        BrokerFixture.Require(fixture.Topic.EnqueueBatch(items, new long[3]));
+
+        // The nested send has number 1, and the batch 2 to 4.
+        foreach (var subscription in new[] { first, second })
+        {
+            await Assert.That(TopicFixture.Peek(subscription).Select(message => message.EnqueuedSequenceNumber))
+                .IsEquivalentTo([1L, 2L, 4L], CollectionOrdering.Matching);
+        }
+
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(first.SizeInBytes);
+        BrokerFixture.Receive(first, credit: 3);
+        BrokerFixture.Receive(second, credit: 3);
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
+    }
+
+    // The original arrives on another connection while the rules are evaluated for its repetition, and takes the last space.
+    [Test]
+    public async Task Message_that_becomes_a_duplicate_during_a_publish_needs_no_space()
+    {
+        var fixture = new TopicFixture(change: topic => topic with { RequiresDuplicateDetection = true });
+        var half = TopicFixture.CreateLarge(512);
+        var a = new EnqueueItem(half, new SendOptions { MessageId = "a" });
+        var b = new EnqueueItem(half, new SendOptions { MessageId = "b" });
+        var c = new EnqueueItem(half, new SendOptions { MessageId = "c" });
+        var nested = new Queue<EnqueueItem>();
+        var subscription = fixture.Subscribe("sub", ("r", FakeRuleEvaluator.MatchWhen(_ =>
+        {
+            if (nested.TryDequeue(out var item))
+            {
+                BrokerFixture.Require(fixture.Topic.Enqueue(item.Message, item.Options).Error);
+            }
+
+            return true;
+        })));
+
+        // Only one of the two still needs space, and exactly that much is left.
+        nested.Enqueue(a);
+        BrokerFixture.Require(fixture.Topic.EnqueueBatch([a, b], new long[2]));
+        await Assert.That(TopicFixture.Peek(subscription).Length).IsEqualTo(2);
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(2 * (long)half.Bytes.Length);
+
+        // The other message of this batch does not fit, so the batch is refused and its id is not remembered.
+        BrokerFixture.Receive(subscription, credit: 1);
+        var d = new EnqueueItem(half, new SendOptions { MessageId = "d" });
+        nested.Enqueue(c);
+        await Assert.That(fixture.Topic.EnqueueBatch([c, d], new long[2]).Code).IsEqualTo(BrokerErrorCode.QuotaExceeded);
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(2 * (long)half.Bytes.Length);
+        await Assert.That(fixture.Topic.Duplicates!.SizeInBytes).IsEqualTo(3 * ChargeOf("a"));
+
+        // A single message that became a duplicate succeeds although the topic is full.
+        BrokerFixture.Receive(subscription, credit: 1);
+        nested.Enqueue(d);
+        BrokerFixture.Require(fixture.Topic.Enqueue(d.Message, d.Options).Error);
+        await Assert.That(TopicFixture.Peek(subscription).Length).IsEqualTo(2);
+        BrokerFixture.Receive(subscription, credit: 2);
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Send_that_does_not_fit_leaves_no_timer_behind()
+    {
+        var fixture = new TopicFixture(change: topic => topic with { RequiresDuplicateDetection = true });
+        fixture.Subscribe("sub");
+        var tooLarge = TopicFixture.CreateLarge(1025);
+
+        await Assert.That(fixture.Topic.Enqueue(tooLarge, new SendOptions { MessageId = "a" }).Error.Code)
+            .IsEqualTo(BrokerErrorCode.QuotaExceeded);
+
+        await Assert.That(fixture.Topic.Duplicates!.SizeInBytes).IsEqualTo(0);
+        await Assert.That(fixture.Broker.Timers.Created.Any(timer => timer.IsSet)).IsFalse();
+    }
+
+    private static long ChargeOf(string id) => (id.Length * sizeof(char)) + DedupIndex.EntryOverhead;
+
+    private static EnqueueItem CreateItem(string id) => new(TestMessages.CreateText(), new SendOptions { MessageId = id });
+
+    private static void Send(TopicFixture fixture, string id) =>
+        BrokerFixture.Require(fixture.Topic.Enqueue(TestMessages.CreateText(), new SendOptions { MessageId = id }).Error);
+
+    /// <summary>A queue, or a topic with one subscription, that detects duplicates.</summary>
+    private sealed class Fixture
+    {
+        private readonly bool _isTopic;
+
+        public Fixture(bool isTopic)
+        {
+            _isTopic = isTopic;
+            if (isTopic)
+            {
+                BrokerFixture.Require(Broker.Namespace.CreateTopic(
+                    new TopicDescription("entity") { RequiresDuplicateDetection = true, DuplicateDetectionHistoryTimeWindow = Window }));
+                Broker.CreateSubscription("entity");
+            }
+            else
+            {
+                BrokerFixture.Require(Broker.Namespace.CreateQueue(
+                    new QueueDescription("entity") { RequiresDuplicateDetection = true, DuplicateDetectionHistoryTimeWindow = Window }));
+            }
+
+            Target = Broker.GetEntity("entity");
+            Store = (MessageEntity)Broker.GetEntity(isTopic ? "entity/Subscriptions/sub" : "entity");
+            Detector = (Target as TopicEntity)?.Duplicates ?? Store.Duplicates!;
+        }
+
+        public BrokerFixture Broker { get; } = new();
+
+        public Microsoft.Extensions.Time.Testing.FakeTimeProvider Clock => Broker.Clock;
+
+        /// <summary>Where messages are sent.</summary>
+        public IMessageEntity Target { get; }
+
+        /// <summary>Where they are stored.</summary>
+        public MessageEntity Store { get; }
+
+        public DuplicateDetector Detector { get; }
+
+        public long Send(string? id, EncodedMessage? message = null)
+        {
+            var result = Target.Enqueue(message ?? TestMessages.CreateText(), new SendOptions { MessageId = id });
+            BrokerFixture.Require(result.Error);
+
+            return result.SequenceNumber;
+        }
+
+        public OutgoingDelivery[] Stored() => TopicFixture.Peek(Store);
+
+        public void SetWindow(TimeSpan window) => Update(status: null, window);
+
+        public void SetStatus(string status) => Update(status, window: null);
+
+        private void Update(string? status, TimeSpan? window) => BrokerFixture.Require(_isTopic
+            ? Broker.Namespace.UpdateTopic(new TopicDescription("entity") { Status = status, DuplicateDetectionHistoryTimeWindow = window }).Error
+            : Broker.Namespace.UpdateQueue(new QueueDescription("entity") { Status = status, DuplicateDetectionHistoryTimeWindow = window }).Error);
+    }
+}

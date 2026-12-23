@@ -22,6 +22,12 @@ internal sealed class EntitySettings
         }
 
         RequiresSession = description is ReceivableDescription { RequiresSession: true };
+        DuplicateDetectionWindow = description switch
+        {
+            QueueDescription { RequiresDuplicateDetection: true } queue => queue.DuplicateDetectionHistoryTimeWindow,
+            TopicDescription { RequiresDuplicateDetection: true } topic => topic.DuplicateDetectionHistoryTimeWindow,
+            _ => null,
+        };
         MaxSizeInBytes = 1024 * 1024 * ((description as TopicDescription)?.MaxSizeInMegabytes ?? 0);
         MaxMessageSizeInBytes = 1024 * description switch
         {
@@ -48,6 +54,9 @@ internal sealed class EntitySettings
 
     /// <summary>Whether consumers need the lock of a session.</summary>
     public bool RequiresSession { get; }
+
+    /// <summary>How long message ids are remembered. Null when the entity does not look for duplicates.</summary>
+    public TimeSpan? DuplicateDetectionWindow { get; }
 
     /// <summary>
     /// The size limit of a topic. Zero for other entities: that of a queue is https://github.com/thomhurst/Route127/issues/24.

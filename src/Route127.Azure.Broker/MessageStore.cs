@@ -68,6 +68,9 @@ internal sealed class MessageStore
         return number;
     }
 
+    /// <summary>Uses the next sequence number without a message, and returns that number.</summary>
+    public long SkipNumber() => _nextNumber++;
+
     /// <summary>Removes a message in any state.</summary>
     /// <exception cref="InvalidOperationException">There is no message with this number.</exception>
     public void Remove(long sequenceNumber)

@@ -1,5 +1,10 @@
 {
   "in-process-jit": {
+    "DuplicateDetectionBenchmarks.SendBatchToTopic": 72,
+    "DuplicateDetectionBenchmarks.SendDuplicateToTopic": 0,
+    "DuplicateDetectionBenchmarks.SendToQueue": 0,
+    "DuplicateDetectionBenchmarks.SendToTopic": 40,
+    "DuplicateDetectionBenchmarks.SendToTopicAfterLargeBatch": 40,
     "LatencyHistogramBenchmarks.Record": 0,
     "MessageBenchmarks.Decode": 1336,
     "MessageBenchmarks.EncodePrefix": 0,
@@ -18,6 +23,11 @@
     "TopicPublishBenchmarks.Publish[Subscriptions=100, SqlFilter=True]": 3264
   },
   "in-process-native-aot": {
+    "DuplicateDetectionBenchmarks.SendBatchToTopic": 72,
+    "DuplicateDetectionBenchmarks.SendDuplicateToTopic": 0,
+    "DuplicateDetectionBenchmarks.SendToQueue": 0,
+    "DuplicateDetectionBenchmarks.SendToTopic": 40,
+    "DuplicateDetectionBenchmarks.SendToTopicAfterLargeBatch": 40,
     "LatencyHistogramBenchmarks.Record": 0,
     "MessageBenchmarks.Decode": 1336,
     "MessageBenchmarks.EncodePrefix": 0,
