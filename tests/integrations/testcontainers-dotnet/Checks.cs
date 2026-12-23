@@ -40,18 +40,35 @@ internal static class Checks
     }
 
     /// <summary>Stops and removes the container. Testcontainers removes SQL Server a few seconds after the run.</summary>
+    /// <remarks>
+    /// Docker stops the server, because Testcontainers for .NET kills it after about 3 seconds, which a busy machine can need.
+    /// Docker kills a server that ignores the signal, which gives exit code 137. The time only stops a server that hangs.
+    /// </remarks>
     public static async Task StopAsync(IContainer container, CancellationToken ct)
     {
         var id = container.Id;
         var started = Stopwatch.GetTimestamp();
-        await container.StopAsync(ct);
-        var elapsed = Stopwatch.GetElapsedTime(started);
-        Console.WriteLine($"stopped in {elapsed.TotalMilliseconds:0} ms");
-        await Assert.That(await container.GetExitCodeAsync(ct)).IsEqualTo(0);
-        await Assert.That(elapsed).IsLessThan(TimeSpan.FromSeconds(2));
+        await DockerAsync(["stop", "-t", "60", id], ct);
+        Console.WriteLine($"stopped in {Stopwatch.GetElapsedTime(started).TotalMilliseconds:0} ms");
+        var exitCode = (await DockerAsync(["inspect", "-f", "{{.State.ExitCode}}", id], ct)).Trim();
+        if (exitCode != "0")
+        {
+            Assert.Fail($"The server stopped with exit code {exitCode}:\n{await DockerAsync(["logs", id], ct)}");
+        }
 
         await container.DisposeAsync();
-        using var docker = Process.Start(new ProcessStartInfo("docker", ["ps", "-aq", "--filter", $"id={id}"]) { RedirectStandardOutput = true })!;
-        await Assert.That(await docker.StandardOutput.ReadToEndAsync(ct)).IsEmpty();
+        await Assert.That(await DockerAsync(["ps", "-aq", "--filter", $"id={id}"], ct)).IsEmpty();
+    }
+
+    /// <summary>Runs a Docker command, and returns its output and errors.</summary>
+    private static async Task<string> DockerAsync(string[] arguments, CancellationToken ct)
+    {
+        using var docker = Process.Start(new ProcessStartInfo("docker", arguments) { RedirectStandardOutput = true, RedirectStandardError = true })!;
+        var output = docker.StandardOutput.ReadToEndAsync(ct);
+        var error = docker.StandardError.ReadToEndAsync(ct);
+        await docker.WaitForExitAsync(ct);
+        var text = await output + await error;
+        await Assert.That(docker.ExitCode).IsEqualTo(0).Because(text);
+        return text;
     }
 }

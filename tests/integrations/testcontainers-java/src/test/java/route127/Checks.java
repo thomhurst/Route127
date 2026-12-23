@@ -2,7 +2,6 @@ package route127;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.azure.messaging.servicebus.ServiceBusClientBuilder;
 import com.azure.messaging.servicebus.ServiceBusMessage;
@@ -39,14 +38,16 @@ final class Checks {
         assertEquals(0, process.waitFor());
     }
 
-    /** Stops the container the way Docker does. Testcontainers for Java kills it, which says nothing about the server. */
+    /**
+     * Stops the container the way Docker does. Testcontainers for Java kills it, which says nothing about the server.
+     * Docker kills a server that ignores the signal, which gives exit code 137. The time only stops a server that hangs.
+     */
     static void stop(GenericContainer<?> container) throws Exception {
         String id = container.getContainerId();
         long started = System.nanoTime();
-        container.getDockerClient().stopContainerCmd(id).exec();
-        long elapsed = milliseconds(started);
-        System.out.println("stopped in " + elapsed + " ms");
-        assertTrue(elapsed < 2000);
+        container.getDockerClient().stopContainerCmd(id).withTimeout(60).exec();
+        System.out.println("stopped in " + milliseconds(started) + " ms");
+        assertEquals(0L, container.getCurrentContainerInfo().getState().getExitCodeLong(), container::getLogs);
 
         container.stop();
         Process process = new ProcessBuilder("docker", "ps", "-aq", "--filter", "id=" + id).start();
