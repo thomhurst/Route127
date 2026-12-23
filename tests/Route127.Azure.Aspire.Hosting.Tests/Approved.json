@@ -11,6 +11,7 @@
               "DefaultMessageTimeToLive": "PT2H",
               "DuplicateDetectionHistoryTimeWindow": "PT5M",
               "ForwardDeadLetteredMessagesTo": "plain",
+              "ForwardTo": "events-topic",
               "LockDuration": "PT30.5S",
               "MaxDeliveryCount": 7,
               "RequiresDuplicateDetection": true,
@@ -31,10 +32,10 @@
               {
                 "Name": "audit-subscription",
                 "Properties": {
-                  "DeadLetteringOnMessageExpiration": false,
+                  "DeadLetteringOnMessageExpiration": true,
                   "DefaultMessageTimeToLive": "PT5M",
                   "ForwardDeadLetteredMessagesTo": "plain",
-                  "ForwardTo": "plain",
+                  "ForwardTo": "orders-queue",
                   "LockDuration": "PT2M",
                   "MaxDeliveryCount": 4,
                   "RequiresSession": false
