@@ -452,14 +452,20 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     {
         var error = default(BrokerError);
         var (bytes, overhead) = GetCharge(items, isDuplicate, now);
-        var isReserved = TryReserve(bytes, overhead, forwarded.Credit, ref error);
+
+        // Usually there is room for everything, and one step reserves it. Otherwise each id looks for its own room under the lock,
+        // where it can take that of expired ids.
+        var idCharge = Duplicates is null ? 0 : DuplicateDetector.GetCharge(items, isDuplicate);
+        var isIdReserved = idCharge > 0 && _size.TryReserve(bytes, overhead + idCharge, MaxSizeInBytes, forwarded.Credit).IsSuccess;
+        var isReserved = isIdReserved || TryReserve(bytes, overhead, forwarded.Credit, ref error);
+        var found = 0;
         lock (_lock)
         {
             var stateError = CheckCanSend();
             error = stateError.IsSuccess ? error : stateError;
             if (error.IsSuccess && Duplicates is not null)
             {
-                error = Duplicates.Add(items, isDuplicate, now, forwarded.Credit?.Use(bytes + overhead));
+                error = Duplicates.Add(items, isDuplicate, now, forwarded.Credit?.Use(bytes + overhead), isIdReserved, out found);
             }
 
             if (error.IsSuccess)
@@ -477,13 +483,16 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         }
 
         // Give back what was not stored.
-        if (isReserved && (!error.IsSuccess || Duplicates is not null))
+        if (isReserved && (!error.IsSuccess || found > 0))
         {
             var (storedBytes, storedOverhead) = error.IsSuccess ? GetCharge(items, isDuplicate, now) : default;
-            if ((bytes, overhead) != (storedBytes, storedOverhead))
+            if (isIdReserved)
             {
-                _size.Release(bytes - storedBytes, overhead - storedOverhead);
+                overhead += idCharge;
+                storedOverhead += error.IsSuccess ? DuplicateDetector.GetCharge(items, isDuplicate) : 0;
             }
+
+            _size.Release(bytes - storedBytes, overhead - storedOverhead);
         }
 
         return error;

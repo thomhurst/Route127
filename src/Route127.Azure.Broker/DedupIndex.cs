@@ -109,11 +109,15 @@ internal sealed class DedupIndex
     /// <param name="id">The id.</param>
     /// <param name="nowTicks">The current time.</param>
     /// <param name="credit">See <see cref="MemoryBudget.TryReserve(long, ForwardingCredit?)"/>.</param>
-    public DedupResult Add(string id, long nowTicks, ForwardingCredit? credit = null)
+    /// <param name="isReserved">
+    /// Whether the caller has reserved <see cref="ChargeOf"/> for the id already. The entry takes that over when the result is
+    /// <see cref="DedupResult.Added"/>. Otherwise the caller releases it.
+    /// </param>
+    public DedupResult Add(string id, long nowTicks, ForwardingCredit? credit = null, bool isReserved = false)
     {
         ArgumentNullException.ThrowIfNull(id);
         var charge = ChargeOf(id);
-        while (!_memory.TryReserve(charge, credit))
+        while (!isReserved && !_memory.TryReserve(charge, credit))
         {
             if (!IsFirstExpired(nowTicks))
             {
@@ -121,7 +125,7 @@ internal sealed class DedupIndex
                 return _positions.ContainsKey(id) ? DedupResult.Duplicate : DedupResult.NoRoom;
             }
 
-            RemoveFirst();
+            _memory.Release(RemoveFirst());
         }
 
         // A stored id is a duplicate or takes the place of its expired entry, so only an unknown one needs a larger buffer.
@@ -144,7 +148,10 @@ internal sealed class DedupIndex
         }
         else
         {
-            _memory.Release(charge);
+            if (!isReserved)
+            {
+                _memory.Release(charge);
+            }
 
             return DedupResult.Duplicate;
         }
@@ -170,7 +177,7 @@ internal sealed class DedupIndex
         while (_tail > position && _tail > _head)
         {
             ref var last = ref Slot(--_tail);
-            Forget(last.Id);
+            _memory.Release(Forget(last.Id));
             last = default;
         }
 
@@ -184,10 +191,16 @@ internal sealed class DedupIndex
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maximumCount);
         var removed = 0;
+        var charge = 0L;
         while (removed < maximumCount && IsFirstExpired(nowTicks))
         {
-            RemoveFirst();
+            charge += RemoveFirst();
             removed++;
+        }
+
+        if (removed > 0)
+        {
+            _memory.Release(charge);
         }
 
         return removed;
@@ -209,7 +222,8 @@ internal sealed class DedupIndex
         _windowTicks = window.Ticks;
     }
 
-    private static long ChargeOf(string id) => ((long)id.Length * sizeof(char)) + EntryOverhead;
+    /// <summary>Returns the bytes charged for an entry with this id.</summary>
+    public static long ChargeOf(string id) => ((long)id.Length * sizeof(char)) + EntryOverhead;
 
     private ref Entry Slot(long position) => ref _entries[(int)position & (_entries.Length - 1)];
 
@@ -218,25 +232,25 @@ internal sealed class DedupIndex
 
     private bool IsFirstExpired(long nowTicks) => _head < _tail && IsExpired(Slot(_head).AddedTicks, nowTicks);
 
-    private void RemoveFirst()
+    /// <summary>Removes the first entry, and returns its charge, which the caller releases.</summary>
+    private long RemoveFirst()
     {
         ref var first = ref Slot(_head++);
-        Forget(first.Id);
+        var charge = Forget(first.Id);
         first = default;
         Shrink();
+
+        return charge;
     }
 
-    private void Forget(string id)
+    /// <summary>Removes an id from the dictionary, and returns its charge, which the caller releases.</summary>
+    private long Forget(string id)
     {
         _positions.Remove(id);
-        Release(id);
-    }
-
-    private void Release(string id)
-    {
         var charge = ChargeOf(id);
         SizeInBytes -= charge;
-        _memory.Release(charge);
+
+        return charge;
     }
 
     /// <summary>Frees the place of an expired entry whose id is about to be added again.</summary>
@@ -249,7 +263,9 @@ internal sealed class DedupIndex
         ref var expired = ref Slot(position);
         ref var first = ref Slot(_head);
         _forgottenTicks = Math.Max(_forgottenTicks, expired.AddedTicks);
-        Release(expired.Id);
+        var charge = ChargeOf(expired.Id);
+        SizeInBytes -= charge;
+        _memory.Release(charge);
         if (position != _head)
         {
             expired = first;
