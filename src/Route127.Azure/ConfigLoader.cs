@@ -94,18 +94,9 @@ internal static partial class ConfigLoader
         {
             return await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (UnreadableFile.IsReadError(exception))
         {
-            var reason = exception switch
-            {
-                // Its own error only says that access is denied.
-                _ when Directory.Exists(path) =>
-                    "It is a directory. Docker creates one when the file to mount does not exist on the host, so check that path.",
-                FileNotFoundException or DirectoryNotFoundException => "The file does not exist.",
-                UnauthorizedAccessException => "The user that runs the server is not allowed to read it.",
-                _ => exception.Message.ReplaceLineEndings(" "),
-            };
-            throw new ConfigFileException(path, reason, exception);
+            throw new ConfigFileException(path, UnreadableFile.GetReason(path, exception), exception);
         }
     }
 

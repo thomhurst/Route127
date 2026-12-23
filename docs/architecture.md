@@ -125,7 +125,7 @@ Everything that reads the time takes a `TimeProvider`. The `Now`, `UtcNow` and `
 | Clock | Used for |
 |---|---|
 | Broker | Message and session locks, time-to-live, scheduled messages, duplicate detection, auto-delete on idle, transaction time-outs, and every timestamp that a client sees on a message or an entity |
-| Connection | AMQP idle time-outs and heartbeats, time limits on sockets, waiting for a session, token expiry, retries and trimming under memory pressure, and timestamps in logs and error texts |
+| Connection | AMQP idle time-outs and heartbeats, time limits on sockets, waiting for a session, token expiry, retries and trimming under memory pressure, the validity period of the TLS certificate, and timestamps in logs and error texts |
 
 A test can inject and advance the broker clock. If both were one clock, moving it by an hour would also pass the idle time-out and drop every connection. `Route127.Amqp.Server` only ever gets the connection clock. In the container, both are the system clock.
 
