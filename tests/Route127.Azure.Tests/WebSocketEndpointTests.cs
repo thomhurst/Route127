@@ -25,6 +25,9 @@ public class WebSocketEndpointTests
     private static readonly TimeSpan DetectionLimit = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan CloseLimit = TimeSpan.FromSeconds(2);
 
+    // Twice the idle time-out that the engine announces. It holds also when the client asks for none.
+    private static readonly TimeSpan SilenceLimit = TimeSpan.FromSeconds(240);
+
     public enum Listener
     {
         Amqp,
@@ -164,7 +167,7 @@ public class WebSocketEndpointTests
             await first.CloseAsync(WebSocketCloseStatus.NormalClosure, null, hang.Token);
         }
 
-        // Kestrel frees the place just after the close.
+        // Kestrel frees the place after the request has ended, and has no event for it. Only another upgrade shows it.
         var deadline = DateTime.UtcNow + HangLimit;
         while (true)
         {
@@ -176,6 +179,55 @@ public class WebSocketEndpointTests
 
             await Assert.That(DateTime.UtcNow).IsLessThan(deadline);
             await Task.Delay(20);
+        }
+    }
+
+    [Test]
+    public async Task Refused_upgrades_are_logged_at_most_once_a_minute()
+    {
+        var time = new FakeTimeProvider();
+        using var log = new RecordingLoggerFactory();
+        await using var server = await EmulatorServer.StartAsync(
+            new EmulatorServerOptions { MaxWebSocketConnections = 1, ConnectionTime = time, LoggerFactory = log });
+        using var first = await ConnectWebSocketAsync(server.HttpPort);
+
+        for (var i = 0; i < 3; i++)
+        {
+            await RefuseAsync();
+        }
+
+        await Assert.That(GetWarnings().Length).IsEqualTo(1);
+
+        time.Advance(TimeSpan.FromMinutes(1));
+        await RefuseAsync();
+
+        var warnings = GetWarnings();
+        await Assert.That(warnings.Length).IsEqualTo(2);
+        await Assert.That(warnings[0]).EndsWith(": 0.");
+        await Assert.That(warnings[1]).EndsWith(": 2.");
+
+        async Task RefuseAsync()
+        {
+            using var refused = await ConnectAsync(server.HttpPort);
+            await Assert.That((await SendRequestAsync(refused, Path, [])).Status).IsEqualTo(503);
+        }
+
+        string[] GetWarnings() => [.. log.Entries.Where(entry => entry.Contains("Refused the WebSocket", StringComparison.Ordinal))];
+    }
+
+    [Test]
+    public async Task Silent_websocket_is_closed_by_the_limit_of_the_engine()
+    {
+        var time = new TimerRecordingTimeProvider();
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConnectionTime = time });
+        using var webSocket = await ConnectWebSocketAsync(server.HttpPort);
+        await time.WaitForTimerAsync(SilenceLimit);
+
+        time.Advance(SilenceLimit);
+
+        using var hang = new CancellationTokenSource(HangLimit);
+        while ((await webSocket.ReceiveAsync(new byte[1024], hang.Token)).MessageType != WebSocketMessageType.Close)
+        {
         }
     }
 
@@ -419,6 +471,7 @@ public class WebSocketEndpointTests
 
     private static Task WaitForNoConnectionAsync(EmulatorServer server) => WaitUntilAsync(() => server.Amqp.Resolver.ConnectionCount == 0);
 
+    /// <summary>Waits for a condition that has no event. The pause only sets how often it looks, so no result depends on it.</summary>
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
         using var hang = new CancellationTokenSource(HangLimit);
@@ -428,7 +481,10 @@ public class WebSocketEndpointTests
         }
     }
 
-    /// <summary>Waits until a number is above zero and has been the same for a while.</summary>
+    /// <summary>
+    /// Waits until a number is above zero and has been the same for a while. Nothing reports that the server is blocked. On a slow
+    /// machine this can return too early, when the number is still lower, so callers may only assert an upper limit.
+    /// </summary>
     private static async Task WaitUntilStableAsync(Func<int> number)
     {
         var last = -1;
