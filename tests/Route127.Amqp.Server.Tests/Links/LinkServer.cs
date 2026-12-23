@@ -16,6 +16,11 @@ internal sealed class LinkServer : ILinkEndpointResolver
 
     public ulong MaxMessageSize { get; init; } = 1_000_000;
 
+    public bool IgnoresMemoryBudget { get; init; }
+
+    /// <summary>The budget of the server. Two servers with the same one act like two connections of one server.</summary>
+    public FakeMemoryBudget Memory { get; init; } = new();
+
     /// <summary>Replaces the answer to an attach.</summary>
     public Func<AttachContext, CancellationToken, ValueTask<LinkAttachResult>>? Answer { get; init; }
 
@@ -35,7 +40,7 @@ internal sealed class LinkServer : ILinkEndpointResolver
 
     public async Task<LinkServer> BeginAsync(byte[]? begin = null, byte[]? open = null, ILogger? logger = null)
     {
-        Connection = await TestConnection.OpenAsync(session => new LinkRegistry(session, this), open: open, logger: logger);
+        Connection = await TestConnection.OpenAsync(session => new LinkRegistry(session, this), open: open, logger: logger, memory: Memory);
         await Connection.SendAsync(begin ?? Frames.Begin());
         await Received.ReadAsync(AmqpDescriptor.Begin);
         return this;
@@ -99,7 +104,7 @@ internal sealed class LinkServer : ILinkEndpointResolver
 
         var inbox = new Inbox(context.Link) { AcceptsAtOnce = AcceptsAtOnce };
         Inboxes.Enqueue(inbox);
-        return new LinkAttachResult { Incoming = inbox, MaxMessageSize = MaxMessageSize };
+        return new LinkAttachResult { Incoming = inbox, MaxMessageSize = MaxMessageSize, IgnoresMemoryBudget = IgnoresMemoryBudget };
     }
 
     public ValueTask<LinkAttachResult> AttachAsync(AttachContext context, CancellationToken ct)

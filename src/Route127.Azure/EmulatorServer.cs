@@ -77,7 +77,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         var loggerFactory = options.LoggerFactory ?? NullLoggerFactory.Instance;
         // First, so that no client can connect before all entities exist.
         var configured = await ConfigLoader.LoadAsync(options, loggerFactory, cancellationToken).ConfigureAwait(false);
-        var amqp = new AmqpConnectionHandler(configured.Broker, configured.Clocks.Connection, loggerFactory);
+        var amqp = new AmqpConnectionHandler(configured.Broker, configured.Memory, configured.Clocks.Connection, loggerFactory);
         var webSockets = new WebSocketEndpoint(amqp, configured.Clocks.Connection, loggerFactory.CreateLogger<WebSocketEndpoint>());
         var readiness = new ReadinessState();
         var http = new HttpEndpoints(

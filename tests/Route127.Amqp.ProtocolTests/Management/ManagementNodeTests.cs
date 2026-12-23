@@ -64,6 +64,23 @@ public class ManagementNodeTests
         await client.CloseAsync();
     }
 
+    // A client must be able to settle and renew when nothing more can be sent, also with a request that needs several frames.
+    [Test]
+    public async Task Request_of_several_frames_works_while_the_memory_budget_is_used()
+    {
+        var client = await _harness.ConnectAsync();
+        await client.AttachAsync();
+        _harness.Server.Memory.Limit = 0;
+
+        var transfer = AmqpTransfer.Decode(client.Request(Peek, PeekBody(1, 1)).AsSpan(8), out var payload);
+        var first = Frames.Transfer(transfer.Handle, transfer.DeliveryId, "", payload[..10], settled: true, more: true);
+        await client.Protocol.SendAsync(first, Frames.Transfer(transfer.Handle, null, null, payload[10..]));
+
+        await Assert.That(Describe(await client.ReadReplyAsync())).EndsWith(Normalize(EmptyMap));
+        await Assert.That(_harness.Server.Memory.Used).IsEqualTo(0);
+        await client.CloseAsync();
+    }
+
     [Test]
     public async Task Renewal_reads_uuid_in_network_order_and_returns_an_array_of_timestamps()
     {

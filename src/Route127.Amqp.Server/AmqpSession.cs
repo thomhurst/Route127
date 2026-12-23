@@ -33,6 +33,9 @@ internal sealed class AmqpSession
 
     public ConnectionOutbox Outbox => _connection.Outbox;
 
+    /// <inheritdoc cref="AmqpConnection.Memory"/>
+    public ConnectionMemory Memory => _connection.Memory;
+
     public ILogger Logger => _connection.Host.Logger;
 
     /// <inheritdoc cref="AmqpConnection.PendingAttaches"/>

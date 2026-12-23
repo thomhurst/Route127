@@ -20,6 +20,7 @@ public sealed class AmqpConnectionHost : IAmqpConnectionHost
 
     private readonly TimeProvider _connectionClock;
     private readonly ILogger _logger;
+    private readonly IMemoryBudget _memory;
     private readonly Func<AmqpSession, ISessionHandler> _createHandler;
     private readonly byte[] _containerId;
     private readonly byte[] _openProperties;
@@ -27,28 +28,33 @@ public sealed class AmqpConnectionHost : IAmqpConnectionHost
     /// <summary>Creates the engine.</summary>
     /// <param name="identity">The name and version that clients see.</param>
     /// <param name="resolver">Finds the endpoint of each link.</param>
+    /// <param name="memory">Counts what the engine keeps for clients.</param>
     /// <param name="connectionClock">The clock for idle timeouts, heartbeats and time limits. Never the broker clock.</param>
     /// <param name="logger">Receives state changes at debug level and frames at trace level, without their content.</param>
     public AmqpConnectionHost(
         AmqpServerIdentity identity,
         ILinkEndpointResolver resolver,
+        IMemoryBudget memory,
         TimeProvider connectionClock,
         ILogger<AmqpConnectionHost> logger)
-        : this(identity, connectionClock, logger, session => new LinkRegistry(session, resolver))
+        : this(identity, memory, connectionClock, logger, session => new LinkRegistry(session, resolver))
     {
         ArgumentNullException.ThrowIfNull(resolver);
     }
 
     internal AmqpConnectionHost(
         AmqpServerIdentity identity,
+        IMemoryBudget memory,
         TimeProvider connectionClock,
         ILogger logger,
         Func<AmqpSession, ISessionHandler> createHandler)
     {
         ArgumentNullException.ThrowIfNull(identity);
+        ArgumentNullException.ThrowIfNull(memory);
         ArgumentNullException.ThrowIfNull(connectionClock);
         ArgumentNullException.ThrowIfNull(logger);
 
+        _memory = memory;
         _connectionClock = connectionClock;
         _logger = logger;
         _createHandler = createHandler;
@@ -71,6 +77,8 @@ public sealed class AmqpConnectionHost : IAmqpConnectionHost
     internal TimeProvider ConnectionClock => _connectionClock;
 
     internal ILogger Logger => _logger;
+
+    internal IMemoryBudget Memory => _memory;
 
     internal ReadOnlySpan<byte> ContainerId => _containerId;
 

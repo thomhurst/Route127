@@ -21,17 +21,21 @@ internal sealed class TestConnection
     private readonly CancellationTokenSource _shutdown = new();
     private readonly IDuplexPipe _client;
 
-    public TestConnection(Func<AmqpSession, ISessionHandler>? createHandler = null, PipeOptions? pipeOptions = null, ILogger? logger = null, AmqpServerIdentity? identity = null)
+    public TestConnection(Func<AmqpSession, ISessionHandler>? createHandler = null, PipeOptions? pipeOptions = null, ILogger? logger = null, AmqpServerIdentity? identity = null,
+        FakeMemoryBudget? memory = null)
     {
+        Memory = memory ?? new FakeMemoryBudget();
         var pair = new DuplexPipePair(pipeOptions);
         _client = pair.Client;
         Received = new FrameStream(_client.Input);
         var host = new AmqpConnectionHost(
-            identity ?? new AmqpServerIdentity("Test", "1.2.3"), Clock, logger ?? NullLogger.Instance, createHandler ?? RefuseLinks);
+            identity ?? new AmqpServerIdentity("Test", "1.2.3"), Memory, Clock, logger ?? NullLogger.Instance, createHandler ?? RefuseLinks);
         Completion = host.RunAsync(pair.Server, new ConnectionInfo("c1", null, IsTls: false, IsWebSocket: false), _shutdown.Token);
     }
 
     public FakeTimeProvider Clock { get; } = new();
+
+    public FakeMemoryBudget Memory { get; }
 
     /// <summary>Creates a session that refuses every link.</summary>
     public static ISessionHandler RefuseLinks(AmqpSession session) =>
@@ -44,9 +48,10 @@ internal sealed class TestConnection
 
     /// <summary>Creates a connection on which AMQP is open, without SASL.</summary>
     public static async Task<TestConnection> OpenAsync(
-        Func<AmqpSession, ISessionHandler>? createHandler = null, PipeOptions? pipeOptions = null, byte[]? open = null, ILogger? logger = null)
+        Func<AmqpSession, ISessionHandler>? createHandler = null, PipeOptions? pipeOptions = null, byte[]? open = null, ILogger? logger = null,
+        FakeMemoryBudget? memory = null)
     {
-        var connection = new TestConnection(createHandler, pipeOptions, logger);
+        var connection = new TestConnection(createHandler, pipeOptions, logger, memory: memory);
         await connection.SendAsync(Frames.AmqpHeader, open ?? Frames.Open());
         await connection.Received.ReadBytesAsync(8);
         await connection.Received.ReadAsync(AmqpDescriptor.Open);

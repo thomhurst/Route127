@@ -39,7 +39,8 @@ internal sealed class InProcessTarget : ILoadTarget
         }
 
         _resolver = new ServiceBusLinkResolver(broker, clock, NullLoggerFactory.Instance);
-        _engine = new AmqpConnectionHost(new AmqpServerIdentity("Route127.Azure", "0.0.0"), _resolver, clock, NullLogger<AmqpConnectionHost>.Instance);
+        _engine = new AmqpConnectionHost(new AmqpServerIdentity("Route127.Azure", "0.0.0"), _resolver, new EngineMemory(broker.Memory, clock), clock,
+            NullLogger<AmqpConnectionHost>.Instance);
     }
 
     public string ClientType => ClientTypes.Raw;

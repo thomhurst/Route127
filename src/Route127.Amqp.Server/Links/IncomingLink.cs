@@ -5,12 +5,22 @@ namespace Route127.Amqp.Server.Links;
 /// <summary>A link on which the client sends. Collects the frames of each delivery and keeps the client supplied with credit.</summary>
 internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachRequest request) : Link(registry, handle, request)
 {
+    /// <summary>
+    /// What a partly received message costs besides its content: the smallest array of a <see cref="FrameBuffer"/>, and roughly
+    /// the object with the tag.
+    /// </summary>
+    public const int PartialOverhead = 512 + 128;
+
     private IIncomingLink? _endpoint;
     private int _maxMessageSize;
+    private bool _ignoresMemoryBudget;
 
     // The delivery that has started and is not complete. There is at most one.
     private readonly FrameBuffer _content = new();
     private Delivery? _partial;
+
+    // What is counted for it.
+    private long _charge;
 
     // The deliveries that have started, which is the client's delivery count. Written by the read loop.
     private uint _deliveryCount = request.InitialDeliveryCount;
@@ -30,6 +40,12 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
 
         /// <summary>The client has sent it before it had our reply, and so without any credit.</summary>
         NotAttached,
+
+        /// <summary>It did not fit into the memory budget while it arrived.</summary>
+        BudgetUsed,
+
+        /// <summary>The connection has too many partly received messages.</summary>
+        ConnectionFull,
     }
 
     /// <summary>Whether half of the credit is used. The client can also have used more than all of it.</summary>
@@ -110,6 +126,7 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
 
         _endpoint = result.Incoming;
         _maxMessageSize = (int)result.MaxMessageSize;
+        _ignoresMemoryBudget = result.IgnoresMemoryBudget;
     }
 
     protected override void OnReplySent()
@@ -155,7 +172,7 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
         if (transfer.More)
         {
             _partial = new Delivery(deliveryId, transfer.DeliveryTag.Value.ToArray(), transfer.MessageFormat ?? 0);
-            Collect(_partial, transfer, payload);
+            Collect(_partial, transfer, payload, PartialOverhead);
             return;
         }
 
@@ -189,7 +206,7 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
             return;
         }
 
-        Collect(partial, transfer, payload);
+        Collect(partial, transfer, payload, overhead: 0);
         if (transfer.More)
         {
             return;
@@ -197,6 +214,9 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
 
         _partial = null;
         var content = _content.Take();
+
+        // Before the endpoint reserves room for the whole message. Otherwise it would have to fit into the budget twice.
+        ReleaseCharge();
         try
         {
             Complete(
@@ -217,27 +237,60 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
         }
     }
 
-    private void Collect(Delivery partial, in AmqpTransfer transfer, ReadOnlySpan<byte> payload)
+    private void Collect(Delivery partial, in AmqpTransfer transfer, ReadOnlySpan<byte> payload, int overhead)
     {
         partial.IsSettled |= transfer.Settled ?? false;
         var transactionId = GetTransactionId(transfer);
-        if (!transactionId.IsEmpty)
+        if (partial.Problem != Problem.None)
+        {
+            // Nothing more is kept for it.
+            return;
+        }
+
+        // Every frame can repeat the id of the transaction.
+        var isNewTransactionId = !transactionId.IsEmpty && !transactionId.SequenceEqual(partial.TransactionId);
+        partial.Problem = FindProblem((long)_content.Length + payload.Length);
+        if (partial.Problem == Problem.None)
+        {
+            partial.Problem = Charge(overhead + payload.Length + (isNewTransactionId ? transactionId.Length : 0));
+        }
+
+        if (partial.Problem != Problem.None)
+        {
+            partial.TransactionId = [];
+            Return(_content.Take());
+            ReleaseCharge();
+            return;
+        }
+
+        if (isNewTransactionId)
         {
             partial.TransactionId = transactionId.ToArray();
         }
 
-        if (partial.Problem == Problem.None)
-        {
-            partial.Problem = FindProblem((long)_content.Length + payload.Length);
-        }
+        _content.AppendBytes(payload);
+    }
 
-        if (partial.Problem == Problem.None)
+    private Problem Charge(long bytes)
+    {
+        switch (Owner.Memory.AddPartial(bytes, _ignoresMemoryBudget))
         {
-            _content.AppendBytes(payload);
+            case MemoryLimit.Budget:
+                return Problem.BudgetUsed;
+            case MemoryLimit.Connection:
+                return Problem.ConnectionFull;
+            default:
+                _charge += bytes;
+                return Problem.None;
         }
-        else
+    }
+
+    private void ReleaseCharge()
+    {
+        if (_charge > 0)
         {
-            Return(_content.Take());
+            Owner.Memory.ReleasePartial(_charge);
+            _charge = 0;
         }
     }
 
@@ -277,6 +330,12 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
 
     private void Refuse(in IncomingDelivery delivery, Problem problem)
     {
+        if (problem is Problem.BudgetUsed or Problem.ConnectionFull)
+        {
+            RefuseForMemory(delivery, problem == Problem.BudgetUsed ? MemoryLimit.Budget : MemoryLimit.Connection);
+            return;
+        }
+
         LinkLog.DeliveryRefused(Owner, Handle, delivery.DeliveryId, problem == Problem.TooLarge ? "It is too large." : "The link is not attached yet.");
         if (delivery.Settled)
         {
@@ -290,6 +349,21 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
                 Error = new AmqpErrorInfo(AmqpErrorConditions.MessageSizeExceeded, "The message is larger than the link accepts."),
             }
             : new DeliveryOutcome { Kind = OutcomeKind.Released });
+    }
+
+    private void RefuseForMemory(in IncomingDelivery delivery, MemoryLimit limit)
+    {
+        var error = Owner.Memory.Refuse(limit);
+        LinkLog.DeliveryRefused(Owner, Handle, delivery.DeliveryId, error);
+        if (delivery.Settled)
+        {
+            // A settled message has no outcome to carry the error, so the end of the link does.
+            End(error);
+            return;
+        }
+
+        Outbox.SendDisposition(
+            Session, isReceiver: true, delivery.DeliveryId, new DeliveryOutcome { Kind = OutcomeKind.Rejected, Error = error });
     }
 
     /// <summary>Restores the full credit.</summary>
@@ -311,6 +385,7 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
     {
         _partial = null;
         Return(_content.Take());
+        ReleaseCharge();
     }
 
     private static void Return(ArraySegment<byte> content)

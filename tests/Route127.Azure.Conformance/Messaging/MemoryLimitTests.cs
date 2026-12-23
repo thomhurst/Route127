@@ -196,7 +196,10 @@ public sealed class MemoryLimitTests
         Route127Container container, IReadOnlyCollection<string> accepted, IReadOnlyList<string> received, int refusals, CancellationToken ct)
     {
         var log = await container.GetLogAsync(cancellationToken: ct);
-        var refusedByServer = log.Split('\n').Count(line => line.Contains("refused a message for queue with com.microsoft:server-busy"));
+        // The second text is for a batch of several frames that had no room while it arrived.
+        var refusedByServer = log.Split('\n').Count(line =>
+            line.Contains("refused a message for queue with com.microsoft:server-busy")
+            || line.Contains("was refused with com.microsoft:server-busy"));
         var missing = accepted.Except(received).Count();
         var unexpected = received.Except(accepted).Count();
         await Assert.That((received.Count, missing, unexpected))

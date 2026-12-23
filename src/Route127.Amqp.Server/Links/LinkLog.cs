@@ -17,6 +17,10 @@ internal static partial class LinkLog
     public static void DeliveryRefused(AmqpSession session, uint handle, uint deliveryId, string reason) =>
         DeliveryRefused(session.Logger, session.Connection.ConnectionId, session.Window.Channel, handle, deliveryId, reason);
 
+    public static void DeliveryRefused(AmqpSession session, uint handle, uint deliveryId, AmqpErrorInfo error) =>
+        DeliveryRefusedForMemory(
+            session.Logger, session.Connection.ConnectionId, session.Window.Channel, handle, deliveryId, error.Condition, error.Description);
+
     [LoggerMessage(EventId = 14, Level = LogLevel.Debug, Message = "Connection {ConnectionId}, session {Channel}: link {Handle} attached ({Direction}).")]
     private static partial void Attached(ILogger logger, string connectionId, ushort channel, uint handle, LinkDirection direction);
 
@@ -28,4 +32,9 @@ internal static partial class LinkLog
 
     [LoggerMessage(EventId = 17, Level = LogLevel.Warning, Message = "Connection {ConnectionId}, session {Channel}: delivery {DeliveryId} on link {Handle} was refused. {Reason}")]
     private static partial void DeliveryRefused(ILogger logger, string connectionId, ushort channel, uint handle, uint deliveryId, string reason);
+
+    // At debug level, because a client that sends fast can cause many.
+    [LoggerMessage(EventId = 18, Level = LogLevel.Debug, Message = "Connection {ConnectionId}, session {Channel}: delivery {DeliveryId} on link {Handle} was refused with {Condition}: {Description}")]
+    private static partial void DeliveryRefusedForMemory(
+        ILogger logger, string connectionId, ushort channel, uint handle, uint deliveryId, string condition, string? description);
 }

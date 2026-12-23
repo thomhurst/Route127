@@ -94,6 +94,7 @@ internal sealed partial class AmqpConnection
         _logger = host.Logger;
         _lastReceived = _clock.GetTimestamp();
         Outbox = new ConnectionOutbox(_clock, Wake);
+        Memory = new ConnectionMemory(host.Memory);
     }
 
     private enum Phase
@@ -131,6 +132,9 @@ internal sealed partial class AmqpConnection
     public string? HostName { get; private set; }
 
     public ConnectionOutbox Outbox { get; }
+
+    /// <summary>Counts the partly received messages of all links. Used only by the read loop.</summary>
+    public ConnectionMemory Memory { get; }
 
     /// <summary>The links of all sessions, with those that wait for the client's detach. Used only by the read loop.</summary>
     public int LinkCount { get; set; }

@@ -3,8 +3,8 @@ using System.Globalization;
 namespace Route127.Azure.Broker;
 
 /// <summary>
-/// The memory that the entities of one broker may hold for clients. Whatever stores something reserves its bytes first, and
-/// releases the same number when it lets go.
+/// The memory that the entities and connections of one broker may hold for clients. Whatever stores something reserves its bytes
+/// first, and releases the same number when it lets go.
 /// </summary>
 /// <remarks>
 /// Any thread can use it without a lock. Once an operation was refused, all reservations fail until usage is below 90% of the
@@ -55,10 +55,10 @@ public sealed class MemoryBudget
     public long RefusalCount => Interlocked.Read(ref _refusals);
 
     /// <summary>The error for an operation that has to be refused.</summary>
-    internal BrokerError Refusal => new(BrokerErrorCode.ServerBusy, _refusal);
+    public BrokerError Refusal => new(BrokerErrorCode.ServerBusy, _refusal);
 
     /// <summary>Reserves bytes that are about to be stored, or returns false and changes nothing.</summary>
-    internal bool TryReserve(long bytes)
+    public bool TryReserve(long bytes)
     {
         var used = UsedInBytes;
         if (IsFullAt(used))
@@ -84,7 +84,7 @@ public sealed class MemoryBudget
     /// Counts an operation that ends with this error, and refuses others until usage is below 90%. Does nothing unless the error
     /// is <see cref="BrokerErrorCode.ServerBusy"/>. Called once for each operation, when it no longer tries again.
     /// </summary>
-    internal void RecordRefusal(BrokerErrorCode code)
+    public void RecordRefusal(BrokerErrorCode code)
     {
         if (code == BrokerErrorCode.ServerBusy)
         {
@@ -111,9 +111,10 @@ public sealed class MemoryBudget
     }
 
     /// <summary>Counts bytes whatever the limit is.</summary>
-    internal void Add(long bytes) => Interlocked.Add(ref _used, bytes);
+    public void Add(long bytes) => Interlocked.Add(ref _used, bytes);
 
-    internal void Release(long bytes) => Interlocked.Add(ref _used, -bytes);
+    /// <summary>Gives back bytes that were reserved or added.</summary>
+    public void Release(long bytes) => Interlocked.Add(ref _used, -bytes);
 
     private bool IsFullAt(long used)
     {

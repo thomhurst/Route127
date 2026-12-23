@@ -63,6 +63,9 @@ internal sealed partial class RequestResponseNode(
         {
             Incoming = new RequestLink(this, group, context, entityPath),
             MaxMessageSize = options.MaxRequestSize,
+
+            // Requests settle messages and renew locks, which is how a client frees memory.
+            IgnoresMemoryBudget = true,
         };
     }
 

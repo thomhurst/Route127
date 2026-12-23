@@ -28,10 +28,12 @@ internal sealed class ProtocolServer
     private ProtocolServer(ILinkEndpointResolver resolver, TestNode node)
     {
         Node = node;
-        _host = new AmqpConnectionHost(new AmqpServerIdentity("Test", "1.0"), resolver, Clock, _logger);
+        _host = new AmqpConnectionHost(new AmqpServerIdentity("Test", "1.0"), resolver, Memory, Clock, _logger);
     }
 
     public TestNode Node { get; }
+
+    public FakeMemoryBudget Memory { get; } = new();
 
     /// <summary>The connection clock. It stands still unless a test advances it.</summary>
     public FakeTimeProvider Clock { get; } = new();
