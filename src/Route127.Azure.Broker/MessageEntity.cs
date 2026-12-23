@@ -702,12 +702,6 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
 
     public BrokerResult<int> DeleteMessages(int maxCount, DateTimeOffset enqueuedBefore, string? sessionId)
     {
-        if (sessionId is not null)
-        {
-            // https://github.com/thomhurst/Route127/issues/49
-            return new BrokerResult<int>(RefuseUnsupported("Deleting the messages of one session"), 0);
-        }
-
         // A message that is due must reach the dead-letter subqueue if the entity asks for that.
         ExpireBeforeReceive();
         var before = EntityTimes.ToMilliseconds(enqueuedBefore.UtcTicks);
@@ -725,7 +719,18 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
                 if (!hasMore)
                 {
                     error = StartReceive(now);
-                    count = error.IsSuccess ? BatchDeletion.Remove(this, _store, maxCount, before) : 0;
+                    if (error.IsSuccess && _sessions is null)
+                    {
+                        error = CheckNoSession(isNamed: sessionId is not null);
+                    }
+
+                    if (error.IsSuccess)
+                    {
+                        count = sessionId is null
+                            ? BatchDeletion.Remove(this, _store, maxCount, before)
+                            : BatchDeletion.Remove(this, _store, _sessions!.FindFirstReady(sessionId), maxCount, before);
+                    }
+
                     RecordReceive(error, now);
                 }
             }
@@ -1606,10 +1611,6 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
 
     private static BrokerError CheckNoSession(bool isNamed) =>
         isNamed ? new BrokerError(BrokerErrorCode.NotAllowed, "The entity does not require sessions.") : default;
-
-    /// <summary>Refuses an operation that does not exist yet.</summary>
-    private BrokerError RefuseUnsupported(string operation) =>
-        Refuse(new BrokerError(BrokerErrorCode.NotSupported, $"{operation} is not supported yet."));
 
     /// <summary>Returns an error, or that the entity does not exist when it was deleted.</summary>
     private BrokerError Refuse(in BrokerError error)

@@ -415,9 +415,31 @@ public class ManagementNodeTests
         await other.CloseAsync();
     }
 
-    // Until https://github.com/thomhurst/Route127/issues/49. Ignoring it would delete the messages of other sessions.
     [Test]
-    public async Task Batch_delete_with_a_session_id_is_refused_and_deletes_nothing()
+    public async Task Batch_delete_with_a_session_id_leaves_other_sessions_alone()
+    {
+        _harness.Broker.TryGetEntity("sessions", out var queue);
+        foreach (var id in (string[])["s", "other", "s"])
+        {
+            var sent = queue!.Enqueue(new EncodedMessage(Hex("00 53 75 a0 01 01"), default), new SendOptions { SessionId = id });
+            await Assert.That(sent.Error.IsSuccess).IsTrue();
+        }
+
+        var client = await _harness.ConnectAsync();
+        await client.AttachAsync("sessions/$management");
+
+        var deleted = await client.SendAsync(BatchDelete, DeleteBody(500, 0x0190_0000_0001, "s"));
+
+        // {"message-count": 2}
+        await Assert.That(Describe(deleted)).EndsWith(
+            $"{Normalize(Ok200)} | {Normalize("00 53 77 c1 12 02 a1 0d 6d 65 73 73 61 67 65 2d 63 6f 75 6e 74 54 02")}");
+        await Assert.That(CountMessages("sessions")).IsEqualTo(1);
+        await client.CloseAsync();
+    }
+
+    // Ignoring the id would delete messages that the client did not mean.
+    [Test]
+    public async Task Batch_delete_with_a_session_id_is_refused_without_sessions_and_deletes_nothing()
     {
         var client = await _harness.ConnectAsync();
         await client.EnqueueAsync([1]);
@@ -426,8 +448,8 @@ public class ManagementNodeTests
         var refused = await client.SendAsync(BatchDelete, DeleteBody(500, 0x0190_0000_0001, "s"));
         var peeked = await client.SendAsync(Peek, PeekBody(1, 1));
 
-        await Assert.That(Describe(refused)).Contains(Normalize("a1 0a 73 74 61 74 75 73 43 6f 64 65 71 00 00 01 f5"));
-        await Assert.That(Describe(refused)).Contains(String("errorCondition") + Symbol("amqp:not-implemented"));
+        await Assert.That(Describe(refused)).Contains(Normalize("a1 0a 73 74 61 74 75 73 43 6f 64 65 71 00 00 01 90"));
+        await Assert.That(Describe(refused)).Contains(String("errorCondition") + Symbol("amqp:not-allowed"));
         await Assert.That(Describe(peeked)).Contains(Normalize(Ok200));
         await client.CloseAsync();
     }

@@ -254,6 +254,11 @@ internal sealed partial class SessionManager(MessageEntity entity, LockTracker e
         return true;
     }
 
+    /// <summary>
+    /// Returns the first message of a session that can be delivered, or null. The session can be locked. Called under the lock.
+    /// </summary>
+    public SessionMessage? FindFirstReady(string sessionId) => _table.Find(sessionId)?.Ready.First;
+
     /// <summary>Checks the session id of a message that is sent. Called without a lock.</summary>
     public static BrokerError CheckSend(string? sessionId) => sessionId switch
     {

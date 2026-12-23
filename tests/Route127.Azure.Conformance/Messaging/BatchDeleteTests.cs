@@ -7,7 +7,8 @@
 //   sdk/servicebus/azure-servicebus/tests/test_queues.py (test_queue_batch_delete_and_purge_wire_contract)
 // Copyright (c) Microsoft Corporation. Licensed under the MIT License.
 // Adapted from Azure/azure-sdk-for-js at e280a953df3c08ff06a810cb9d1320421d6604ee
-//   sdk/servicebus/service-bus/test/internal/deleteMessages.spec.ts (deleteMessages above the Standard limit returns the service range)
+//   sdk/servicebus/service-bus/test/internal/deleteMessages.spec.ts (deleteMessages above the Standard limit returns the service range,
+//   deleteMessages (session), purgeMessages (session))
 // Copyright (c) Microsoft Corporation. Licensed under the MIT License.
 
 using Azure.Messaging.ServiceBus;
@@ -177,6 +178,56 @@ public sealed class BatchDeleteTests(Route127Session broker)
         await Assert.That(await deadLetterReceiver.PeekMessageAsync(cancellationToken: ct)).IsNull();
     }
 
+    // The original has one session. The other one here shows that its messages stay. The original also waits for 10 seconds.
+    // https://github.com/Azure/azure-sdk-for-js/blob/e280a953df3c08ff06a810cb9d1320421d6604ee/sdk/servicebus/service-bus/test/internal/deleteMessages.spec.ts#L173-L207
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DeleteMessagesOfASession(bool isSubscription, CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(isSubscription ? Topologies.SessionTopic : Topologies.SessionQueue, ct);
+        await using var client = broker.CreateClient();
+        await using var sender = client.CreateSender(scope[isSubscription ? "topic" : "queue"]);
+        await sender.SendMessagesAsync(CreateForSession("other", 2), ct);
+        await sender.SendMessagesAsync(CreateForSession("session", 3), ct);
+        await using var receiver = await AcceptAsync("session");
+        await using var other = await AcceptAsync("other");
+        await Assert.That((await receiver.PeekMessagesAsync(13, cancellationToken: ct)).Count).IsEqualTo(3);
+
+        await Assert.That(await receiver.DeleteBatchAsync(2, Later, ct)).IsEqualTo(2);
+        await Assert.That(await receiver.DeleteBatchAsync(3, Later, ct)).IsEqualTo(1);
+        await Assert.That(await receiver.DeleteBatchAsync(3, Later, ct)).IsEqualTo(0);
+
+        await Assert.That(await receiver.PeekMessagesAsync(10, fromSequenceNumber: 1, ct)).IsEmpty();
+        await Assert.That((await other.ReceiveManyAsync(2, ct)).All(message => message.SessionId == "other")).IsTrue();
+
+        Task<ServiceBusSessionReceiver> AcceptAsync(string id) => isSubscription
+            ? client.AcceptSessionAsync(scope["topic"], "first", id, cancellationToken: ct)
+            : client.AcceptSessionAsync(scope["queue"], id, cancellationToken: ct);
+    }
+
+    // https://github.com/Azure/azure-sdk-for-js/blob/e280a953df3c08ff06a810cb9d1320421d6604ee/sdk/servicebus/service-bus/test/internal/deleteMessages.spec.ts#L209-L258
+    [Test]
+    public async Task PurgeMessagesOfASession(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.SessionQueue, ct);
+        await using var client = broker.CreateClient();
+        await using var sender = client.CreateSender(scope["queue"]);
+        await sender.SendMessagesAsync(CreateForSession("other", 1), ct);
+        for (var i = 0; i < 3; i++)
+        {
+            await sender.SendMessagesAsync(CreateForSession("session", MaxMessages), ct);
+        }
+
+        await using var receiver = await client.AcceptSessionAsync(scope["queue"], "session", cancellationToken: ct);
+
+        await Assert.That(await receiver.PurgeAsync(Later, ct)).IsEqualTo(3 * MaxMessages);
+
+        await Assert.That(await receiver.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
+        await using var other = await client.AcceptNextSessionAsync(scope["queue"], cancellationToken: ct);
+        await Assert.That(other.SessionId).IsEqualTo("other");
+    }
+
     /// <summary>Sends messages in batches that are not too large.</summary>
     private static async Task SendAsync(ServiceBusSender sender, int count, CancellationToken ct)
     {
@@ -185,4 +236,7 @@ public sealed class BatchDeleteTests(Route127Session broker)
             await sender.SendManyAsync(Math.Min(left, MaxMessages), ct);
         }
     }
+
+    private static IEnumerable<ServiceBusMessage> CreateForSession(string sessionId, int count) =>
+        Enumerable.Range(0, count).Select(_ => new ServiceBusMessage { SessionId = sessionId });
 }

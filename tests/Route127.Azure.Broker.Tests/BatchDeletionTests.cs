@@ -155,9 +155,10 @@ public class BatchDeletionTests
     }
 
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task Deleted_messages_leave_no_count_size_or_memory(bool requiresSession)
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task Deleted_messages_leave_no_count_size_or_memory(bool requiresSession, bool isBySession)
     {
         var fixture = new BrokerFixture();
         BrokerFixture.Require(fixture.Namespace.CreateQueue(new QueueDescription("queue") { RequiresSession = requiresSession }));
@@ -169,7 +170,8 @@ public class BatchDeletionTests
                 TestMessages.CreateText(), new SendOptions { SessionId = requiresSession ? $"{i % 3}" : null }).Error);
         }
 
-        await Assert.That(Delete(entity)).IsEqualTo(10);
+        var deleted = isBySession ? Enumerable.Range(0, 3).Sum(id => Delete(entity, sessionId: $"{id}")) : Delete(entity);
+        await Assert.That(deleted).IsEqualTo(10);
 
         var info = fixture.Namespace.GetRuntimeInfo("queue")!.Value;
         await Assert.That((info.ActiveMessageCount, info.DeadLetterMessageCount, info.SizeInBytes)).IsEqualTo((0L, 0L, 0L));
@@ -232,19 +234,128 @@ public class BatchDeletionTests
         await Assert.That(fixture.TryAccept("other").IsSuccess).IsTrue();
     }
 
-    // https://github.com/thomhurst/Route127/issues/49
     [Test]
     [Arguments("session")]
     [Arguments("")]
-    public async Task Session_id_is_refused_and_nothing_is_deleted(string sessionId)
+    public async Task Session_id_leaves_other_sessions_untouched(string sessionId)
+    {
+        var fixture = new SessionFixture();
+        foreach (var id in (string[])[sessionId, "other", sessionId, "SESSION", sessionId])
+        {
+            fixture.Send(id);
+        }
+
+        await Assert.That(Delete(fixture.Entity, maxCount: 2, sessionId: sessionId)).IsEqualTo(2);
+        await Assert.That(fixture.Peek().Numbers()).IsEquivalentTo([2L, 4L, 5L], CollectionOrdering.Matching);
+        await Assert.That(Delete(fixture.Entity, sessionId: sessionId)).IsEqualTo(1);
+        await Assert.That(Delete(fixture.Entity, sessionId: sessionId)).IsEqualTo(0);
+
+        await Assert.That(fixture.Peek().Numbers()).IsEquivalentTo([2L, 4L], CollectionOrdering.Matching);
+        await Assert.That(fixture.List()).IsEquivalentTo(["SESSION", "other"], CollectionOrdering.Matching);
+        await Assert.That(fixture.Sessions.Count).IsEqualTo(2);
+        await Assert.That(fixture.TryAccept(null).Value!.SessionId).IsEqualTo("other");
+    }
+
+    [Test]
+    public async Task Session_without_messages_has_nothing_to_delete()
+    {
+        var fixture = new SessionFixture();
+        fixture.Send("other");
+        fixture.Accept("locked");
+
+        await Assert.That(Delete(fixture.Entity, sessionId: "unknown")).IsEqualTo(0);
+        await Assert.That(Delete(fixture.Entity, sessionId: "locked")).IsEqualTo(0);
+
+        await Assert.That(fixture.Peek().Length).IsEqualTo(1);
+        await Assert.That(fixture.Sessions.Count).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task Locked_deferred_and_scheduled_messages_of_the_session_stay()
+    {
+        var fixture = new SessionFixture();
+        fixture.SendMany(4);
+        var held = fixture.Accept();
+        var (sink, consumer) = fixture.Receive(held, credit: 2);
+        fixture.Settle(sink.Deliveries[0], SettlementKind.Defer);
+        BrokerFixture.Require(fixture.Entity.Enqueue(
+            TestMessages.CreateText(),
+            new SendOptions { SessionId = "session", ScheduledEnqueueTime = fixture.Clock.GetUtcNow().AddHours(1) }).Error);
+
+        await Assert.That(Delete(fixture.Entity, sessionId: "session")).IsEqualTo(2);
+
+        await Assert.That(fixture.Peek().Numbers()).IsEquivalentTo([1L, 2L, 5L], CollectionOrdering.Matching);
+        await Assert.That(fixture.Settle(sink.Deliveries[1])).IsEqualTo(BrokerErrorCode.None);
+        var next = fixture.Send();
+        consumer.UpdateCredit(1, drain: false);
+        await Assert.That(sink.Deliveries[^1].SequenceNumber).IsEqualTo(next);
+    }
+
+    [Test]
+    public async Task Newer_messages_of_the_session_stay_and_are_delivered_in_order()
+    {
+        var fixture = new SessionFixture();
+        fixture.SendMany(2);
+        fixture.Clock.Advance(Millisecond);
+        var time = fixture.Clock.GetUtcNow();
+        fixture.SendMany(2);
+
+        await Assert.That(Delete(fixture.Entity, before: time, sessionId: "session")).IsEqualTo(2);
+        await Assert.That(Delete(fixture.Entity, before: time, sessionId: "session")).IsEqualTo(0);
+
+        var (sink, _) = fixture.Receive(fixture.Accept(), credit: 10);
+        await Assert.That(sink.Numbers()).IsEquivalentTo([3L, 4L], CollectionOrdering.Matching);
+    }
+
+    [Test]
+    public async Task Message_whose_session_lock_is_over_is_deleted_before_the_timer_rings()
+    {
+        var clock = new SilentClock();
+        var fixture = new SessionFixture(clock: clock);
+        fixture.Send();
+        fixture.Receive(fixture.Accept(), credit: 1);
+        await Assert.That(Delete(fixture.Entity, sessionId: "session")).IsEqualTo(0);
+
+        clock.Now += SessionFixture.LockDuration;
+
+        await Assert.That(Delete(fixture.Entity, sessionId: "session")).IsEqualTo(1);
+        await Assert.That(fixture.Sessions.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task State_of_a_session_survives_the_deletion_of_its_messages()
     {
         var fixture = new SessionFixture();
         fixture.Send();
+        var held = fixture.Accept();
+        BrokerFixture.Require(fixture.Sessions.SetState("session", new byte[1], held));
+        held.Release();
 
-        var result = fixture.Entity.DeleteMessages(1, DateTimeOffset.MaxValue, sessionId);
+        await Assert.That(Delete(fixture.Entity, sessionId: "session")).IsEqualTo(1);
 
-        await Assert.That(result.Error.Code).IsEqualTo(BrokerErrorCode.NotSupported);
-        await Assert.That(fixture.Peek().Length).IsEqualTo(1);
+        await Assert.That(fixture.List()).IsEquivalentTo(["session"]);
+        await Assert.That(fixture.TryAccept(null).Error.Code).IsEqualTo(BrokerErrorCode.Timeout);
+        fixture.Accept();
+        await Assert.That(fixture.Sessions.GetState("session").State!.Value.Length).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Session_id_is_refused_without_sessions_and_nothing_is_deleted(bool isDeadLetterQueue)
+    {
+        var fixture = new EntityFixture();
+        fixture.Send();
+        if (isDeadLetterQueue)
+        {
+            fixture.Settle(fixture.Lock()[0], SettlementKind.DeadLetter);
+        }
+
+        var entity = isDeadLetterQueue ? fixture.DeadLetterQueue : fixture.Entity;
+        var result = entity.DeleteMessages(1, DateTimeOffset.MaxValue, "session");
+
+        await Assert.That(result.Error.Code).IsEqualTo(BrokerErrorCode.NotAllowed);
+        await Assert.That(BrokerFixture.Peek(entity).Length).IsEqualTo(1);
     }
 
     [Test]
@@ -308,6 +419,6 @@ public class BatchDeletionTests
         await Assert.That(fixture.Entity.SizeInBytes).IsEqualTo(0);
     }
 
-    private static int Delete(IMessageEntity entity, int maxCount = 5_000, DateTimeOffset? before = null) =>
-        BrokerFixture.Require(entity.DeleteMessages(maxCount, before ?? DateTimeOffset.MaxValue, sessionId: null));
+    private static int Delete(IMessageEntity entity, int maxCount = 5_000, DateTimeOffset? before = null, string? sessionId = null) =>
+        BrokerFixture.Require(entity.DeleteMessages(maxCount, before ?? DateTimeOffset.MaxValue, sessionId));
 }
