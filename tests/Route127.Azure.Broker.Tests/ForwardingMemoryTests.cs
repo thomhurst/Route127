@@ -100,6 +100,71 @@ public class ForwardingMemoryTests
         await Assert.That(fixture.Broker.ConnectionTimers.Created.Any(timer => timer.IsSet)).IsFalse();
     }
 
+    // Usage can stay above the limit, and a source that is still in the list would stay in memory for as long. Memory that returns
+    // makes work only when a forwarder is in the list.
+    [Test]
+    [Arguments("delete")]
+    [Arguments("clear")]
+    [Arguments("delete via")]
+    public async Task Source_that_stops_forwarding_no_longer_waits_for_memory(string change)
+    {
+        var fixture = CreateWithoutMemory();
+        if (change == "delete via")
+        {
+            BrokerFixture.Require(fixture.Get("via").AddTransfer("target", fixture.CreateMessage(messageId: "2"), default));
+        }
+
+        fixture.Forward();
+        switch (change)
+        {
+            case "clear":
+                fixture.Update("source", queue => queue with { ForwardTo = "" });
+                break;
+            case "delete via":
+                BrokerFixture.Require(fixture.Namespace.DeleteQueue("via"));
+                goto default;
+            default:
+                BrokerFixture.Require(fixture.Namespace.DeleteQueue("source"));
+                break;
+        }
+
+        fixture.Broker.Memory.Release(2 * Limit);
+
+        await Assert.That(fixture.Broker.WaitingForwarders).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Source_that_is_deleted_during_an_attempt_does_not_wait_for_memory()
+    {
+        var fixture = CreateWithoutMemory();
+
+        // The destination reads the clock before it reserves, and the forwarder after it was refused.
+        fixture.Broker.Timers.OnNextRead = () => fixture.Broker.Timers.OnNextRead =
+            () => BrokerFixture.Require(fixture.Namespace.DeleteQueue("source"));
+        fixture.Forward();
+        await Assert.That(fixture.Broker.Broker.TryGetEntity("source", out _)).IsFalse();
+        fixture.Broker.Memory.Release(2 * Limit);
+
+        await Assert.That(fixture.Broker.WaitingForwarders).IsEqualTo(0);
+    }
+
+    // The timer can end the wait before memory returns, and the forwarder then has nothing to do but is still in the list.
+    [Test]
+    public async Task Source_that_is_deleted_after_its_wait_no_longer_waits_for_memory()
+    {
+        var fixture = CreateWithoutMemory();
+        fixture.Forward();
+        BrokerFixture.Require(fixture.Namespace.DeleteQueue("target"));
+        fixture.Broker.ConnectionClock.Advance(TimeSpan.FromSeconds(1));
+        fixture.Forward();
+        await Assert.That(ForwardingFixture.Peek(fixture.GetFailed("source")).Length).IsEqualTo(1);
+
+        BrokerFixture.Require(fixture.Namespace.DeleteQueue("source"));
+        fixture.Broker.Memory.Release(2 * Limit);
+
+        await Assert.That(fixture.Broker.WaitingForwarders).IsEqualTo(0);
+    }
+
     // Neither subscription gives the message back before the other one has forwarded it, and nobody can receive it from them.
     [Test]
     public async Task Large_message_that_forwarding_subscriptions_share_reaches_both_destinations()
@@ -302,6 +367,19 @@ public class ForwardingMemoryTests
         }
 
         await Assert.That(fixture.Broker.Memory.RefusalCount).IsGreaterThan(0);
+    }
+
+    /// <summary>Creates a source with a message that its destination has no memory for.</summary>
+    private static ForwardingFixture CreateWithoutMemory()
+    {
+        var fixture = new ForwardingFixture(memoryBudgetInBytes: Limit);
+        fixture.CreateQueue(new QueueDescription("target") { RequiresDuplicateDetection = true });
+        fixture.CreateQueue("source", "target");
+        fixture.CreateQueue("via");
+        fixture.Send("source", messageId: "1");
+        fixture.Broker.Memory.Add(2 * Limit);
+
+        return fixture;
     }
 
     private static EncodedMessage Create() => new(new byte[MessageCharge - StoredMessage.OwnedOverhead], default);

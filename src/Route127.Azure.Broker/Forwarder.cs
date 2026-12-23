@@ -20,11 +20,8 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     private readonly Lock _lock;
     private readonly LockTimer _retryTimer;
 
-    // These four change under the lock of the source.
+    // These three change under the lock of the source.
     private ForwarderState _state;
-
-    // Whether it is in the list of MemoryWaiters. It can stay there after its wait has ended.
-    private bool _isInMemoryWaiters;
     private bool _hasNewSettings;
     private TimeSpan _nextRetry = FirstRetry;
 
@@ -77,6 +74,8 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     /// <summary>Ends a wait. Called under the lock of the source, and followed by <see cref="UpdateTimer"/>.</summary>
     public void Stop()
     {
+        // Whatever the state is: it stays there when the timer ends a wait.
+        Forwarding.MemoryWaiters.Remove(this);
         _nextRetry = FirstRetry;
         if (_state == ForwarderState.Waiting)
         {
@@ -93,7 +92,6 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     {
         lock (_lock)
         {
-            _isInMemoryWaiters = false;
             if (_state == ForwarderState.Waiting)
             {
                 EndWait();
@@ -204,7 +202,7 @@ internal abstract class Forwarder : IThreadPoolWorkItem
                 // The answer can be that of an old destination. Returning the message wakes the forwarder if it still has one.
                 _state = ForwarderState.Idle;
             }
-            else if (isMemoryUsed && !WaitForMemory(memoryVersion))
+            else if (isMemoryUsed && !Forwarding.MemoryWaiters.Add(this, memoryVersion))
             {
                 // Memory was freed during the attempt, so it stays Running.
                 Forwarding.Queue(this);
@@ -246,22 +244,6 @@ internal abstract class Forwarder : IThreadPoolWorkItem
         }
 
         UpdateTimer();
-    }
-
-    /// <summary>
-    /// Asks to be woken when memory is freed. Returns false when that happened since the version was read. Called under the lock of
-    /// the source.
-    /// </summary>
-    private bool WaitForMemory(int version)
-    {
-        if (_isInMemoryWaiters)
-        {
-            return Forwarding.MemoryWaiters.IsCurrent(version);
-        }
-
-        _isInMemoryWaiters = true;
-
-        return Forwarding.MemoryWaiters.Add(this, version);
     }
 
     private void EndWait()
