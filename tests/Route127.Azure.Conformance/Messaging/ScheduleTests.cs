@@ -4,6 +4,7 @@
 // Adapted from Azure/azure-sdk-for-python at e8924c9a16d17c7e2691e0d4546b6815a212ad4a
 //   sdk/servicebus/azure-servicebus/tests/test_queues.py
 //   (test_queue_schedule_message, test_queue_schedule_multiple_messages, test_queue_cancel_scheduled_messages, test_state_scheduled)
+//   sdk/servicebus/azure-servicebus/tests/test_sessions.py (test_session_schedule_message, test_session_schedule_multiple_messages)
 // Copyright (c) Microsoft Corporation. Licensed under the MIT License.
 // Adapted from Azure/azure-sdk-for-js at e280a953df3c08ff06a810cb9d1320421d6604ee
 //   sdk/servicebus/service-bus/test/public/sendAndSchedule.spec.ts (Schedule multiple messages, Cancel multiple Scheduled messages)
@@ -20,7 +21,6 @@ using TUnit.Assertions.Enums;
 namespace Route127.Azure.Conformance.Messaging;
 
 /// <summary>Messages that become active later, from the schedule call and from a normal send.</summary>
-/// <remarks>The originals for sessions need https://github.com/thomhurst/Route127/issues/20.</remarks>
 [ClassDataSource<Route127Session>(Shared = SharedType.PerTestSession)]
 public sealed class ScheduleTests(Route127Session broker)
 {
@@ -124,6 +124,61 @@ public sealed class ScheduleTests(Route127Session broker)
             await Assert.That((message.Subject, message.ContentType, message.CorrelationId, message.To, message.ReplyTo))
                 .IsEqualTo(("label", "application/text", "cid", "to", "reply_to"));
             await Assert.That(message.ApplicationProperties["key"]).IsEqualTo("value");
+        }
+    }
+
+    // The first original sends one message, and the second schedules two. The receiver has the session before the messages exist.
+    // https://github.com/Azure/azure-sdk-for-python/blob/e8924c9a16d17c7e2691e0d4546b6815a212ad4a/sdk/servicebus/azure-servicebus/tests/test_sessions.py#L1161-L1200
+    // https://github.com/Azure/azure-sdk-for-python/blob/e8924c9a16d17c7e2691e0d4546b6815a212ad4a/sdk/servicebus/azure-servicebus/tests/test_sessions.py#L1209-L1255
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ScheduleSessionMessages(bool useScheduleOperation, CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.SessionQueue, ct);
+        await using var client = broker.CreateClient();
+        var sender = client.CreateSender(scope["queue"]);
+        await using var receiver = await client.AcceptSessionAsync(scope["queue"], "session", cancellationToken: ct);
+        var sent = CreateMessages(2);
+        foreach (var message in sent)
+        {
+            message.SessionId = "session";
+        }
+
+        // As above, a message with a distant time opens the link before the short time starts.
+        var distant = new ServiceBusMessage("distant") { SessionId = "session", ScheduledEnqueueTime = GetTime(TimeSpan.FromHours(10)) };
+        if (useScheduleOperation)
+        {
+            await sender.ScheduleMessageAsync(distant, distant.ScheduledEnqueueTime, ct);
+        }
+        else
+        {
+            await sender.SendMessageAsync(distant, ct);
+        }
+
+        var time = GetTime(TimeSpan.FromSeconds(3));
+        if (useScheduleOperation)
+        {
+            await sender.ScheduleMessagesAsync(sent, time, ct);
+        }
+        else
+        {
+            foreach (var message in sent)
+            {
+                message.ScheduledEnqueueTime = time;
+            }
+
+            await sender.SendMessagesAsync(sent, ct);
+        }
+
+        var received = await receiver.ReceiveManyAsync(2, ct);
+
+        await MessagingExtensions.AssertSameAsync(received, sent);
+        foreach (var message in received)
+        {
+            await Assert.That(message.SessionId).IsEqualTo("session");
+            await AssertActivatedAsync(message, time);
+            await receiver.CompleteMessageAsync(message, ct);
         }
     }
 
