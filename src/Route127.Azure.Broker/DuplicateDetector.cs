@@ -44,6 +44,11 @@ internal sealed class DuplicateDetector
         _ids = new DedupIndex(window, memory);
     }
 
+    /// <summary>
+    /// Runs after a queue has looked for known ids, without a lock. For tests, which cannot send something at this point otherwise.
+    /// </summary>
+    internal Action? AfterFind { get; set; }
+
     /// <summary>The memory charged for the ids. Called without the entity lock.</summary>
     public long SizeInBytes
     {

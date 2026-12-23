@@ -617,6 +617,58 @@ public class DuplicateDetectionTests
         await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(fixture.Topic.Duplicates!.SizeInBytes);
     }
 
+    // The first budget has room for the batch but then not for the id of b, and the second has no room for the batch.
+    [Test]
+    [Arguments(1_100, false)]
+    [Arguments(1_100, true)]
+    [Arguments(900, false)]
+    [Arguments(900, true)]
+    public async Task Message_that_becomes_a_duplicate_after_the_lookup_of_a_queue_leaves_room_for_the_others(int budget, bool isDuplicateLast)
+    {
+        var fixture = new Fixture(isTopic: false, memoryBudgetInBytes: budget);
+        var queue = (MessageEntity)fixture.Target;
+        var original = new EncodedMessage(new byte[1], default);
+        var message = new EncodedMessage(new byte[150], default);
+        var a = new EnqueueItem(message, new SendOptions { MessageId = "a" });
+        var b = new EnqueueItem(message, new SendOptions { MessageId = "b" });
+        var lookups = 0;
+        queue.Duplicates!.AfterFind = () =>
+        {
+            if (++lookups == 1)
+            {
+                fixture.Send("a", original);
+            }
+        };
+
+        BrokerFixture.Require(queue.EnqueueBatch(isDuplicateLast ? [b, a] : [a, b], new long[2]));
+
+        await Assert.That(lookups).IsEqualTo(2);
+        await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(0);
+        await Assert.That(queue.Duplicates.SizeInBytes).IsEqualTo(ChargeOf("a") + ChargeOf("b"));
+        await Assert.That(fixture.Stored().Length).IsEqualTo(2);
+
+        // Nothing is left of the first try.
+        BrokerFixture.Receive(queue, credit: 2);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(queue.Duplicates.SizeInBytes);
+    }
+
+    [Test]
+    public async Task Batch_of_a_queue_that_still_does_not_fit_is_refused_once_and_leaves_nothing_behind()
+    {
+        var fixture = new Fixture(isTopic: false, memoryBudgetInBytes: 1_100);
+        var queue = (MessageEntity)fixture.Target;
+        fixture.Send("a", new EncodedMessage(new byte[1], default));
+        var used = fixture.Broker.Memory.UsedInBytes;
+        var large = new EncodedMessage(new byte[600], default);
+        EnqueueItem[] batch = [new(large, new SendOptions { MessageId = "b" }), new(large, new SendOptions { MessageId = "c" })];
+
+        await Assert.That(queue.EnqueueBatch(batch, new long[2]).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+
+        await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(1);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(used);
+        await Assert.That(queue.Duplicates!.SizeInBytes).IsEqualTo(ChargeOf("a"));
+    }
+
     [Test]
     public async Task Send_that_does_not_fit_leaves_no_timer_behind()
     {

@@ -268,24 +268,78 @@ internal sealed class MessageEntity : IMessageEntity
         // Empty when the entity does not look for duplicates.
         var isDuplicate = Duplicates is null ? [] : items.Length <= StackedFlags ? stackalloc bool[items.Length] : new bool[items.Length];
         Duplicates?.FindRepetitions(items, isDuplicate);
-        var isChecked = error.IsSuccess;
-        if (isChecked && items.Length > 1)
+        if (error.IsSuccess)
         {
-            // Room for a known duplicate could be missing for the ids of the other messages. One message has no others, so it is
-            // only looked up when it finds no room.
-            FindDuplicates(items, isDuplicate, now);
+            if (items.Length > 1)
+            {
+                // Room for a known duplicate could be missing for the ids of the other messages. One message has no others, so it is
+                // only looked up when it finds no room.
+                FindDuplicates(items, isDuplicate, now);
+            }
+
+            error = StoreUnique(items, isDuplicate, sequenceNumbers, now);
+        }
+        else
+        {
+            // A deleted entity does not exist, whatever the messages ask for.
+            lock (_lock)
+            {
+                var stateError = CheckCanSend();
+                error = stateError.IsSuccess ? error : stateError;
+            }
         }
 
+        if (!error.IsSuccess)
+        {
+            _size.Memory.RecordRefusal(error.Code);
+
+            return error;
+        }
+
+        _locks.UpdateTimer();
+        Duplicates?.UpdateTimer();
+        _schedule?.UpdateTimer();
+        for (var i = 0; hasLargeHeader && i < items.Length; i++)
+        {
+            if (IsDeadLetteredAtOnce(items[i].Message, items[i].Options, now) && (isDuplicate.IsEmpty || !isDuplicate[i]))
+            {
+                DeadLetterLargeHeader(sequenceNumbers[i], items[i].Message);
+            }
+        }
+
+        return default;
+    }
+
+    /// <summary>
+    /// Stores the messages of a batch that are not duplicates. When they or their ids do not fit, it looks for messages that became
+    /// duplicates meanwhile, and tries again without them. Each try has fewer messages, so it ends.
+    /// </summary>
+    private BrokerError StoreUnique(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Span<long> sequenceNumbers, long now)
+    {
+        while (true)
+        {
+            var duplicates = isDuplicate.Count(true);
+            var error = Store(items, isDuplicate, sequenceNumbers, now);
+            if (error.Code is not (BrokerErrorCode.QuotaExceeded or BrokerErrorCode.ServerBusy) || Duplicates is null)
+            {
+                return error;
+            }
+
+            // A refused store can have found some of the duplicates already, so all of them are counted.
+            FindDuplicates(items, isDuplicate, now);
+            if (isDuplicate.Count(true) == duplicates)
+            {
+                return error;
+            }
+        }
+    }
+
+    /// <summary>Reserves room for the messages that are not duplicates and stores them, or changes nothing when it returns an error.</summary>
+    private BrokerError Store(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Span<long> sequenceNumbers, long now)
+    {
+        var error = default(BrokerError);
         var (bytes, overhead) = GetCharge(items, isDuplicate, now);
         var isReserved = TryReserve(bytes, overhead, ref error);
-        if (isChecked && !isReserved && FindDuplicates(items, isDuplicate, now))
-        {
-            // Known duplicates need no room, so they are accepted when nothing else fits. The original can have used it meanwhile.
-            (bytes, overhead) = GetCharge(items, isDuplicate, now);
-            error = default;
-            isReserved = overhead > 0 && TryReserve(bytes, overhead, ref error);
-        }
-
         lock (_lock)
         {
             var stateError = CheckCanSend();
@@ -319,25 +373,7 @@ internal sealed class MessageEntity : IMessageEntity
             }
         }
 
-        if (!error.IsSuccess)
-        {
-            _size.Memory.RecordRefusal(error.Code);
-
-            return error;
-        }
-
-        _locks.UpdateTimer();
-        Duplicates?.UpdateTimer();
-        _schedule?.UpdateTimer();
-        for (var i = 0; hasLargeHeader && i < items.Length; i++)
-        {
-            if (IsDeadLetteredAtOnce(items[i].Message, items[i].Options, now) && (isDuplicate.IsEmpty || !isDuplicate[i]))
-            {
-                DeadLetterLargeHeader(sequenceNumbers[i], items[i].Message);
-            }
-        }
-
-        return default;
+        return error;
     }
 
     public BrokerResult<IConsumer> AddConsumer(IDeliverySink sink, in ConsumerOptions options)
@@ -948,18 +984,20 @@ internal sealed class MessageEntity : IMessageEntity
         return (bytes, overhead);
     }
 
-    /// <summary>Marks the messages whose ids are known, and returns whether there are any. Called without a lock.</summary>
-    private bool FindDuplicates(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now)
+    /// <summary>Marks the messages whose ids are known, when the entity looks for duplicates. Called without a lock.</summary>
+    private void FindDuplicates(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now)
     {
         if (Duplicates is null)
         {
-            return false;
+            return;
         }
 
         lock (_lock)
         {
-            return Duplicates.Find(items, isDuplicate, now) > 0;
+            Duplicates.Find(items, isDuplicate, now);
         }
+
+        Duplicates.AfterFind?.Invoke();
     }
 
     private static BrokerError CheckNoSession(bool isNamed) =>

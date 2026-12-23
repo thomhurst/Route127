@@ -109,7 +109,7 @@ A queue or topic that requires it has a `DuplicateDetector`, which uses the lock
 - **Batches.** `FindRepetitions` marks the messages that repeat an id of their own batch before anything is reserved, for queues and topics alike. It needs no lock.
 - **Topics.** The topic checks before it evaluates rules, so that a duplicate costs no work and no space, but records nothing. It checks again when it accepts the messages, because the same id can arrive on another connection in between. The copies of such a message are dropped. A send that finds no space for its copies or its ids also checks once more, and tries again without the new duplicates, because the original can have filled the topic, and the copies of a duplicate can hold the memory that the other ids need.
 - **Removal.** Each send removes up to 64 expired ids. The timer removes the rest, at most once a second, so an entity without traffic gives its memory back.
-- **Limit.** The ids use the [memory budget](#memory) of the broker. When it is used, new ids are refused, and none is forgotten early. A duplicate needs no room, so a batch looks for known ids before it reserves any, and a send that finds no room looks once more before it is refused.
+- **Limit.** The ids use the [memory budget](#memory) of the broker. When it is used, new ids are refused, and none is forgotten early. A duplicate needs no room, so a batch looks for known ids before it reserves any. A send that finds no room, for its messages or for their ids, returns what it reserved, looks again, and tries again as long as it finds new duplicates.
 
 ## Scheduled messages
 
