@@ -18,14 +18,13 @@ public sealed class LoggingTests
         await new ServiceBusAdministrationClient(container.AdministrationConnectionString).CreateQueueAsync("orders", ct);
         await using var client = new ServiceBusClient(container.ConnectionString);
         await SendAndCompleteAsync(client, 1, "warm-up", ct);
-        var before = await container.GetLogAsync(cancellationToken: ct);
+        var before = await WaitForLogAsync(container, "Created Queue orders.", ct);
 
         await SendAndCompleteAsync(client, MessageCount, "body", ct);
 
         // This line comes after everything that the messages could have logged.
         await new ServiceBusAdministrationClient(container.AdministrationConnectionString).CreateQueueAsync("marker", ct);
         var after = await WaitForLogAsync(container, "Created Queue marker.", ct);
-        await Assert.That(before).Contains("Created Queue orders.");
         await Assert.That(CountLines(after)).IsEqualTo(CountLines(before) + 1);
     }
 
