@@ -165,7 +165,10 @@ public interface IMessageEntity
     /// <remarks>Called on any thread.</remarks>
     /// <param name="maxCount">The largest number to remove.</param>
     /// <param name="enqueuedBefore">Only messages with an earlier enqueued time. Compared in whole milliseconds.</param>
-    /// <param name="sessionId">Only messages of this session, or null for all.</param>
+    /// <param name="sessionId">
+    /// Only messages of this session, or null for all. The session does not have to be locked. An entity that does not require
+    /// sessions refuses an id as <see cref="BrokerErrorCode.NotAllowed"/>.
+    /// </param>
     /// <returns>The number of messages removed.</returns>
     BrokerResult<int> DeleteMessages(int maxCount, DateTimeOffset enqueuedBefore, string? sessionId);
 }

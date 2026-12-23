@@ -18,19 +18,6 @@ namespace Route127.Azure.Conformance.Messaging;
 [ClassDataSource<Route127Session>(Shared = SharedType.PerTestSession)]
 public sealed class UnsupportedTests(Route127Session broker)
 {
-    // https://github.com/thomhurst/Route127/issues/49
-    [Test]
-    public async Task Deleting_the_messages_of_one_session(CancellationToken ct)
-    {
-        await using var scope = await broker.CreateAsync(Topologies.SessionQueue, ct);
-        await using var client = broker.CreateClient();
-        await client.CreateSender(scope["queue"]).SendMessageAsync(new ServiceBusMessage { SessionId = "session" }, ct);
-        await using var receiver = await client.AcceptSessionAsync(scope["queue"], "session", cancellationToken: ct);
-
-        await Assert.That(async () => await receiver.DeleteBatchAsync(1, DateTimeOffset.UtcNow.AddHours(1), ct)).Throws<NotSupportedException>();
-        await Assert.That(await receiver.PeekMessageAsync(cancellationToken: ct)).IsNotNull();
-    }
-
     // The SDK opens a link to the transaction coordinator before it sends. The server refuses that link, which the SDK cannot miss.
     // https://github.com/thomhurst/Route127/issues/35
     [Test]

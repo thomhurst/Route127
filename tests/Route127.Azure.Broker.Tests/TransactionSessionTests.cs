@@ -262,6 +262,29 @@ public class TransactionSessionTests
     }
 
     [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Deleting_the_messages_of_a_session_leaves_those_of_a_transaction(bool commits)
+    {
+        var fixture = new TransactionFixture();
+        var queue = Create(fixture);
+        var options = new SendOptions { SessionId = Session };
+        fixture.Send("queue", null, "settled", options);
+        fixture.Send("queue", null, "ready", options);
+        var held = await AcceptAsync(queue.Sessions!);
+        var sink = Receive(queue, held, credit: 1);
+        var transaction = fixture.Begin();
+        await Assert.That(TransactionFixture.Settle(queue, sink.Deliveries.Single(), transaction)).IsEqualTo(BrokerErrorCode.None);
+        fixture.Send("queue", transaction, "sent", options);
+
+        await Assert.That(BrokerFixture.Require(queue.DeleteMessages(10, DateTimeOffset.MaxValue, Session))).IsEqualTo(1);
+
+        await Assert.That(TransactionFixture.Bodies(queue)).IsEquivalentTo(["settled"]);
+        fixture.End(transaction, commits);
+        await Assert.That(TransactionFixture.Bodies(queue)).IsEquivalentTo([commits ? "sent" : "settled"]);
+    }
+
+    [Test]
     public async Task Deleted_queue_ends_everything()
     {
         var fixture = new TransactionFixture();
@@ -320,10 +343,10 @@ public class TransactionSessionTests
     private static async Task<ISessionLock> AcceptAsync(ISessionManager sessions) =>
         BrokerFixture.Require(await sessions.AcceptAsync(Session, TimeSpan.Zero, CancellationToken.None));
 
-    private static RecordingDeliverySink Receive(MessageEntity queue, ISessionLock held)
+    private static RecordingDeliverySink Receive(MessageEntity queue, ISessionLock held, uint credit = 10)
     {
         var sink = new RecordingDeliverySink();
-        BrokerFixture.Require(queue.AddConsumer(sink, new ConsumerOptions(ReceiveMode.PeekLock, held))).UpdateCredit(10, drain: false);
+        BrokerFixture.Require(queue.AddConsumer(sink, new ConsumerOptions(ReceiveMode.PeekLock, held))).UpdateCredit(credit, drain: false);
 
         return sink;
     }

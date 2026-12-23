@@ -222,17 +222,6 @@ public class MessageEntityTests
     }
 
     [Test]
-    public async Task Deleting_the_messages_of_one_session_is_refused()
-    {
-        var fixture = new EntityFixture();
-        fixture.Send();
-
-        await Assert.That(fixture.Entity.DeleteMessages(1, DateTimeOffset.MaxValue, "session").Error.Code)
-            .IsEqualTo(BrokerErrorCode.NotSupported);
-        await Assert.That(fixture.Peek().Numbers()).IsEquivalentTo([1L]);
-    }
-
-    [Test]
     public async Task Transaction_of_another_implementation_is_unknown()
     {
         var fixture = new BrokerFixture();
