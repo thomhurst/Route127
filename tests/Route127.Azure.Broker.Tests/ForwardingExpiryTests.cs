@@ -157,4 +157,65 @@ public class ForwardingExpiryTests
         await Assert.That(ForwardingFixture.Peek(target)).IsEmpty();
         await Assert.That(fixture.Broker.ConnectionTimers.Created.Any(timer => timer.IsSet)).IsFalse();
     }
+
+    // A send on another thread can add the first message that expires while the forwarder waits for the lock of the source.
+    [Test]
+    public async Task First_message_that_expires_is_not_forwarded_when_it_comes_just_before_the_claim()
+    {
+        var fixture = new ForwardingFixture();
+        fixture.CreateQueue("target");
+        var source = fixture.CreateQueue(new QueueDescription("source") { ForwardTo = "target", DeadLetteringOnMessageExpiration = true });
+        var forwarder = new InterruptedForwarder(fixture, source, () =>
+        {
+            fixture.Send("source", timeToLive: Minute);
+            fixture.Broker.Clock.Advance(Minute);
+        });
+
+        forwarder.Execute();
+
+        await Assert.That(forwarder.Claimed).IsEqualTo(0);
+        await Assert.That(fixture.GetInfo("source").DeadLetterMessageCount).IsEqualTo(1);
+    }
+
+    /// <summary>Claims from an entity, and runs an action between its first look at the entity and the claim.</summary>
+    private sealed class InterruptedForwarder(ForwardingFixture fixture, MessageEntity source, Action action)
+        : Forwarder(CreateForwarding(fixture), source.SyncRoot)
+    {
+        private Action? _action = action;
+
+        public int Claimed { get; private set; }
+
+        protected override bool CanExpire
+        {
+            get
+            {
+                var canExpire = source.CanExpire;
+                Interlocked.Exchange(ref _action, null)?.Invoke();
+
+                return canExpire;
+            }
+        }
+
+        protected override bool TryClaim(long now, out ClaimedMessage transfer)
+        {
+            var isClaimed = source.TryClaimTransfer(now, out transfer);
+            Claimed += isClaimed ? 1 : 0;
+
+            return isClaimed;
+        }
+
+        protected override void Remove(in ClaimedMessage transfer) => source.RemoveTransferred(transfer.Number);
+
+        protected override bool Return(in ClaimedMessage transfer, long now) => source.ReturnTransfer(transfer.Number, now);
+
+        protected override void UpdateSourceTimers() => source.UpdateTimers();
+
+        protected override void Fail(in ClaimedMessage transfer, EncodedMessage message, bool isUndeliverable) =>
+            source.FailTransfer(transfer.Number, message, isUndeliverable, Forwarding.GetNow());
+
+        // Without entities, because this forwarder must not deliver anything.
+        private static Forwarding CreateForwarding(ForwardingFixture fixture) => new(
+            new EntityRegistry(), fixture.Broker.Properties, BrokerFixture.CreateRewriter(),
+            new BrokerClocks(fixture.Broker.Timers, fixture.Broker.ConnectionTimers), new MemoryBudget(long.MaxValue), _ => { });
+    }
 }

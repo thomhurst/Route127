@@ -306,6 +306,7 @@ public class ForwardingTests
         await Assert.That(source.AddConsumer(new RecordingDeliverySink(), default).Error.Code).IsEqualTo(BrokerErrorCode.NotAllowed);
         await Assert.That(source.ReceiveBySequenceNumber([1], ReceiveMode.PeekLock, null, new OutgoingDelivery[1]).Error.Code)
             .IsEqualTo(BrokerErrorCode.NotAllowed);
+        await Assert.That(source.DeleteMessages(1, DateTimeOffset.MaxValue, null).Error.Code).IsEqualTo(BrokerErrorCode.NotAllowed);
         await Assert.That(ForwardingFixture.Peek(source).Length).IsEqualTo(1);
 
         // The other setting has the same effect on the dead-letter subqueue, and only there.

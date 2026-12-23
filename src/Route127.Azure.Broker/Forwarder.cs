@@ -106,31 +106,7 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     {
         for (var i = 0; i < GroupSize; i++)
         {
-            // Most sources have no message that expires, and then need no time.
-            var canExpire = CanExpire;
-            var now = canExpire ? Forwarding.GetNow() : 0;
-            ClaimedMessage transfer;
-            bool isClaimed;
-            lock (_lock)
-            {
-                isClaimed = TryClaim(now, out transfer);
-                if (isClaimed)
-                {
-                    _hasNewSettings = false;
-                }
-                else
-                {
-                    _state = ForwarderState.Idle;
-                }
-            }
-
-            if (canExpire)
-            {
-                // Dead-letters the expired messages that the claim met.
-                UpdateSourceTimers();
-            }
-
-            if (!isClaimed || !Forward(transfer))
+            if (!TryClaimNext(out var transfer) || !Forward(transfer))
             {
                 return;
             }
@@ -139,7 +115,10 @@ internal abstract class Forwarder : IThreadPoolWorkItem
         Forwarding.Queue(this);
     }
 
-    /// <summary>Whether the source had a message that expires. Read without a lock.</summary>
+    /// <summary>
+    /// Whether the source had a message that expires. Never false again after it was true. Read with and without the lock of the
+    /// source.
+    /// </summary>
     protected abstract bool CanExpire { get; }
 
     /// <summary>
@@ -173,6 +152,44 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     /// <param name="message">The message with the reason.</param>
     /// <param name="isUndeliverable">The value of <see cref="TransferFailure.IsUndeliverable"/>.</param>
     protected abstract void Fail(in ClaimedMessage transfer, EncodedMessage message, bool isUndeliverable);
+
+    /// <summary>Claims the next message. Returns false, and becomes idle, when there is none. Called without a lock.</summary>
+    private bool TryClaimNext(out ClaimedMessage transfer)
+    {
+        while (true)
+        {
+            // Most sources have no message that expires, and then need no time.
+            var canExpire = CanExpire;
+            var now = canExpire ? Forwarding.GetNow() : 0;
+            bool isClaimed;
+            lock (_lock)
+            {
+                if (!canExpire && CanExpire)
+                {
+                    // The first message that expires came before the lock was taken. The clock is not read under it, so start again.
+                    continue;
+                }
+
+                isClaimed = TryClaim(now, out transfer);
+                if (isClaimed)
+                {
+                    _hasNewSettings = false;
+                }
+                else
+                {
+                    _state = ForwarderState.Idle;
+                }
+            }
+
+            if (canExpire)
+            {
+                // Dead-letters the expired messages that the claim met.
+                UpdateSourceTimers();
+            }
+
+            return isClaimed;
+        }
+    }
 
     /// <summary>Handles one claimed message. Returns false when this run ends.</summary>
     private bool Forward(in ClaimedMessage transfer)
