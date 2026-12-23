@@ -224,9 +224,25 @@ internal sealed partial class CbsNode : ILinkNode, IRequestHandler
     private static string GetAudience(ReadOnlySpan<byte> name)
     {
         var audience = Encoding.UTF8.GetString(name);
-        return audience.Length <= MaxAudienceLength
-            ? audience
-            : string.Concat(audience.AsSpan(0, MaxAudienceLength), "#", Convert.ToHexString(SHA256.HashData(name)));
+        if (audience.Length <= MaxAudienceLength)
+        {
+            return audience;
+        }
+
+        // A URI that is cut before its path can lose the at sign after a password. LogAddress could then not find the password, so
+        // only the scheme is kept.
+        const string SchemeEnd = "://";
+        var start = audience.AsSpan(0, MaxAudienceLength);
+        if (start.IndexOf(SchemeEnd, StringComparison.Ordinal) is >= 0 and var schemeEnd)
+        {
+            var authority = schemeEnd + SchemeEnd.Length;
+            if (!start[authority..].Contains('/'))
+            {
+                start = start[..authority];
+            }
+        }
+
+        return string.Concat(start, "#", Convert.ToHexString(SHA256.HashData(name)));
     }
 
     /// <summary>

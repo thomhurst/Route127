@@ -468,6 +468,35 @@ public class CbsNodeTests
     }
 
     [Test]
+    [Arguments("sb://user:", "@localhost/queue.1")]
+    [Arguments("sb://", "@localhost")]
+    [Arguments("sb://localhost?sig=", "")]
+    public async Task Password_and_query_of_a_very_long_audience_are_not_logged(string start, string end)
+    {
+        // The audience is cut inside the secret, before the at sign that shows what it is.
+        await Assert.That(Send(Request(audience: start + new string('p', 2000) + end)).Properties).IsEqualTo(Accepted);
+        await Assert.That(Tokens.Count).IsEqualTo(1);
+        _clock.Advance(TimeSpan.FromDays(1));
+
+        var entries = _logger.GetTexts(LogLevel.Debug).ToList();
+        await Assert.That(entries.Count).IsEqualTo(2);
+        await Assert.That(entries[0]).Contains(": accepted a token for sb://");
+        await Assert.That(entries[1]).Contains(": the token for sb://").And.Contains(" expired.");
+        await Assert.That(entries.Where(entry => entry.Contains("ppp", StringComparison.Ordinal))).IsEmpty();
+    }
+
+    [Test]
+    public async Task Very_long_audiences_without_a_path_stay_distinct()
+    {
+        var start = "sb://user:" + new string('p', 2000);
+
+        await Assert.That(Send(Request(audience: start + "1@localhost")).Properties).IsEqualTo(Accepted);
+        await Assert.That(Send(Request(audience: start + "2@localhost")).Properties).IsEqualTo(Accepted);
+
+        await Assert.That(Tokens.Count).IsEqualTo(2);
+    }
+
+    [Test]
     public async Task Token_is_never_logged()
     {
         var client = TestClient.For(new ServiceBusLinkResolver(BrokerWithQueue(), new MemoryBudget(long.MaxValue), _clock, _logger));
