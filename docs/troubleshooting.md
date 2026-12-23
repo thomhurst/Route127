@@ -33,9 +33,9 @@ The error texts on this page can differ a little between SDK versions.
   Endpoint=sb://route127;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
   ```
 
-  If the server's port is published on the host, `host.docker.internal` also works in Docker Desktop.
+  If the server's port is published on the host, `host.docker.internal` also works in Docker Desktop. [From another container](connecting.md#from-another-container) lists the limits of some SDKs.
 - **The error names port 5671.** The client is using TLS. See [TLS errors](#tls-errors).
-- **The error names port 80 or 443.** An administration client, or a client that uses WebSockets, needs a port in the connection string: see [Run from source](run-from-source.md#docker-image). The administration client of Java always uses port 443: see [TLS](run-from-source.md#tls).
+- **The error names port 80 or 443.** An administration client, or a client that uses WebSockets, needs a [port in the connection string](connecting.md#when-a-port-is-needed). The administration client of Java always uses port 443, unless you [change the address of its requests](connecting.md#administration-in-java).
 - **The server is not running or not ready.** Look at its log, and check that `docker ps` shows the published ports.
 
 ## TLS errors
@@ -53,7 +53,7 @@ The error texts on this page can differ a little between SDK versions.
 
 - **`UseDevelopmentEmulator=true` is missing.** Without it, every client uses TLS, but ports 5672 and 5300 do not. Add it to the end of the connection string.
 - **The SDK is too old to know that setting.** Python 7.13.0 and Java 7.17.7 ignore it and use TLS. .NET 7.17.5 accepts it only for the local machine, and otherwise says `The Service Bus emulator is only available locally. The endpoint must reference to the local host.` Update the SDK: Java needs [7.17.8](https://github.com/Azure/azure-sdk-for-java/blob/42eb155efac0f9c8d36eedc7357862382b5fb71d/sdk/servicebus/azure-messaging-servicebus/CHANGELOG.md), Python [7.14.0](https://github.com/Azure/azure-sdk-for-python/blob/e8924c9a16d17c7e2691e0d4546b6815a212ad4a/sdk/servicebus/azure-servicebus/CHANGELOG.md), and Go [1.7.1](https://github.com/Azure/azure-sdk-for-go/blob/534275c0903d028c52e654a4208bd4b8eadc3b21/sdk/messaging/azservicebus/CHANGELOG.md) for a host other than `localhost`.
-- **The client always uses TLS.** Some clients do so even with that setting, for example the administration clients of Java, Python and Go. Turn on the [port with TLS](run-from-source.md#tls).
+- **The client always uses TLS.** Some clients do so even with that setting, for example the administration clients of Java, Python and Go. [Connect with an SDK](connecting.md) shows how to use those without TLS. Otherwise turn on the [port with TLS](run-from-source.md#tls).
 
 If you use the port with TLS, the client must also trust its certificate. Otherwise the error is about the certificate:
 
@@ -65,7 +65,7 @@ If you use the port with TLS, the client must also trust its certificate. Otherw
 | JavaScript | `DEPTH_ZERO_SELF_SIGNED_CERT`: `self-signed certificate` |
 | Go | `x509: certificate signed by unknown authority` |
 
-[TLS](run-from-source.md#tls) says how each client trusts it. A certificate that the server creates is new after each start, so download it again after a restart.
+[Connect with TLS](connecting.md#tls) says how each client trusts it. A certificate that the server creates is new after each start, so download it again after a restart.
 
 ## An entity is not found
 
