@@ -101,7 +101,7 @@ A queue or topic that requires it has a `DuplicateDetector`, which uses the lock
 - **When an id is recorded.** In the same lock as the acceptance of the message, and after everything else that can refuse it. A send that fails can therefore be repeated.
 - **Topics.** The topic checks before it evaluates rules, so that a duplicate costs no work and no space, but records nothing. It checks again when it accepts the messages, because the same id can arrive on another connection in between. The copies of such a message are dropped. A send that finds no space also checks once more, and tries again without the new duplicates, because the original can have filled the topic.
 - **Removal.** Each send removes up to 64 expired ids. The timer removes the rest, at most once a second, so an entity without traffic gives its memory back.
-- **Limit.** `DuplicateDetector.MaximumBytes`. A full history refuses new ids and never forgets one early.
+- **Limit.** `DuplicateDetector.MaximumBytes`, for each entity, until [#24](https://github.com/thomhurst/Route127/issues/24) adds a budget for the whole broker. A full history refuses new ids and never forgets one early.
 
 ## Clocks
 
