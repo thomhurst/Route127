@@ -18,4 +18,13 @@
     <Compile Include="../Route127.Azure.Tests/Tls/TestCertificates.cs" LinkBase="Configuration" />
   </ItemGroup>
 
+  <!-- The client of the raw protocol tests, and the codec that it uses. The server under test is still the one in the container. -->
+  <ItemGroup>
+    <ProjectReference Include="../../src/Route127.Amqp/Route127.Amqp.csproj" />
+    <Compile Include="../Route127.Amqp.ProtocolTests/Harness/Frames.cs" LinkBase="Protocol" />
+    <Compile Include="../Route127.Amqp.ProtocolTests/Harness/ProtocolClient.cs" LinkBase="Protocol" />
+    <Compile Include="../Route127.Amqp.ProtocolTests/Harness/ServerFrames.cs" LinkBase="Protocol" />
+    <Compile Include="../Route127.Amqp.ProtocolTests/Smoke/TcpTransport.cs" LinkBase="Protocol" />
+  </ItemGroup>
+
 </Project>

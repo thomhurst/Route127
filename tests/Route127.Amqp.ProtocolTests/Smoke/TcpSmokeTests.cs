@@ -2,7 +2,8 @@ namespace Route127.Amqp.ProtocolTests.Smoke;
 
 /// <summary>The same client over TCP, where frames are split and joined by the network.</summary>
 /// <remarks>
-/// The engine runs in this process. The container does not use it before issue #16. Issue #124 then runs these tests against it.
+/// The engine runs in this process, so these tests need no Docker. <c>RawProtocolTests</c> in <c>Route127.Azure.Conformance</c> runs
+/// the same scenarios against the container.
 /// </remarks>
 public class TcpSmokeTests
 {

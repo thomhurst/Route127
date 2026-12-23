@@ -1,3 +1,4 @@
+using System.Net;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using TUnit.Core.Interfaces;
@@ -28,6 +29,9 @@ public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITest
     /// <summary>For <c>ServiceBusAdministrationClient</c>.</summary>
     public string AdministrationConnectionString => Container.AdministrationConnectionString;
 
+    /// <summary>For a test that sends raw frames instead of using the SDK.</summary>
+    public DnsEndPoint AmqpEndPoint => Container.AmqpEndPoint;
+
     private Route127Container Container => _container ?? throw new InvalidOperationException("The session has not started.");
 
     /// <summary>Stops the run before the first test when the image is missing.</summary>
@@ -57,6 +61,10 @@ public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITest
     /// <param name="options">The same defaults as for <see cref="CreateClient"/>. The idle timeout is replaced.</param>
     public ProxiedClient CreateProxiedClient(ServiceBusClientOptions? options = null) =>
         Container.CreateProxiedClient(options ?? CreateDefaultOptions());
+
+    /// <summary>Returns the connections that the debug log of the server shows since a moment.</summary>
+    internal async Task<IReadOnlyList<LoggedConnection>> ReadConnectionsAsync(DateTimeOffset since, CancellationToken cancellationToken) =>
+        ServerLog.ReadConnections(await Container.GetLogSinceAsync(since, cancellationToken));
 
     /// <summary>Creates a client that reaches the broker in one of the ways that it supports. The test disposes it.</summary>
     public ServiceBusClient CreateClientFor(ClientRoute route) => new(
