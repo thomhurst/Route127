@@ -692,7 +692,7 @@ Throughput and latency showed no clear difference in 5 rounds on each architectu
 
 The collection stops every thread. **Decision:** it stays aggressive. The longest measured pause was 0.23 seconds, with close to 25% of a large peak still held, which is the most that can be left when it runs. It comes only after 10 seconds without a message and at most once a minute, and the time limits of clients are much longer.
 
-"Drained" is a peak of 100,000 messages of 1 KB that were all settled, with 512 MB for the server. "Held" is a peak of 600,000 of which 144,000 stay, with 2 GB. Each value is the median of 3 rounds with the lowest and highest value in brackets. The longest wait is that of a client that asked for `/health` every 10 ms, for 25 seconds after the last message was settled. Memory is resident memory in MB.
+"Drained" is a peak of 100,000 messages of 1 KB that were all settled, with 512 MB for the server. "Held" is a peak of 600,000 of which 144,000 stay, with 2 GB. The default memory budget was 60% then. With the 40% of today, that peak needs a server with 3 GB. Each value is the median of 3 rounds with the lowest and highest value in brackets. The longest wait is that of a client that asked for `/health` every 10 ms, for 25 seconds after the last message was settled. Memory is resident memory in MB.
 
 | Peak | Architecture | Collection | Collection time, ms | Longest wait, ms | Memory before | Memory after |
 |---|---|---|---:|---:|---:|---:|

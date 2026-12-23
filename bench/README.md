@@ -198,7 +198,7 @@ The container gives memory back [when a load peak is over](../docs/performance.m
 
 ```shell
 dotnet run --project bench/Footprint -c Release -- pause --image route127-azure:local --server-config bench/Config.json --output results/pause.json
-dotnet run --project bench/Footprint -c Release -- pause --image route127-azure:local --server-config bench/Config.json --messages 600000 --keep 144000 --server-memory 2g --output results/pause-held.json
+dotnet run --project bench/Footprint -c Release -- pause --image route127-azure:local --server-config bench/Config.json --messages 600000 --keep 144000 --server-memory 3g --output results/pause-held.json
 ```
 
 | Metric | How it is measured |
