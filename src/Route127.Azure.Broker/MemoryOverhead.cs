@@ -10,7 +10,7 @@ internal static class MemoryOverhead
     /// <remarks>
     /// Its slot in the store needs about 35 bytes, and its lock another 110 while a receiver holds it. This is between the two,
     /// because counting each lock would cost every delivery two more interlocked operations. The entry of a scheduled message in
-    /// its <see cref="ScheduleTracker"/> also fits in it.
+    /// its <see cref="ScheduleTracker"/>, or of one that expires in its <see cref="ExpiryTracker"/> and in the store, also fits in it.
     /// </remarks>
     public const int Record = 80;
 

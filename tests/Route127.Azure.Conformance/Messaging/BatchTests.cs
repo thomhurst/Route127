@@ -153,7 +153,6 @@ public sealed class BatchTests(Route127Session broker)
         await Assert.That(exception!.Reason).IsEqualTo(ServiceBusFailureReason.MessagingEntityNotFound);
     }
 
-    // The original also sets a time-to-live, which is https://github.com/thomhurst/Route127/issues/27.
     // https://github.com/Azure/azure-sdk-for-python/blob/e8924c9a16d17c7e2691e0d4546b6815a212ad4a/sdk/servicebus/azure-servicebus/tests/test_queues.py#L1995-L2052
     [Test]
     public async Task Every_message_of_a_batch_keeps_its_order_and_properties(CancellationToken ct)
@@ -170,6 +169,7 @@ public sealed class BatchTests(Route127Session broker)
             PartitionKey = $"partition {i}",
             To = "to",
             ReplyTo = "reply_to",
+            TimeToLive = TimeSpan.FromSeconds(60),
         });
 
         await client.CreateSender(scope["queue"]).SendMessagesAsync(messages, ct);
@@ -191,6 +191,7 @@ public sealed class BatchTests(Route127Session broker)
             await Assert.That(message.ReplyTo).IsEqualTo("reply_to");
             await Assert.That(message.SequenceNumber).IsEqualTo(i + 1);
             await Assert.That(message.EnqueuedTime).IsGreaterThan(DateTimeOffset.UnixEpoch);
+            await Assert.That(message.ExpiresAt).IsEqualTo(message.EnqueuedTime.AddSeconds(60));
             await receiver.CompleteMessageAsync(message, ct);
         }
     }

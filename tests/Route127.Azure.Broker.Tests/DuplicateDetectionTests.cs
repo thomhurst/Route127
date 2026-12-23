@@ -132,11 +132,10 @@ public class DuplicateDetectionTests
     public async Task Refused_send_does_not_record_its_id(bool isTopic)
     {
         var fixture = new Fixture(isTopic);
-        var expiring = new SendOptions { MessageId = "b", TimeToLive = TimeSpan.FromMinutes(1) };
 
-        // Until https://github.com/thomhurst/Route127/issues/27, a time-to-live refuses the whole batch.
+        // Until https://github.com/thomhurst/Route127/issues/34, a transaction refuses the whole batch.
         await Assert.That(fixture.Target.EnqueueBatch(
-            [CreateItem("a"), new EnqueueItem(TestMessages.CreateText(), expiring)], new long[2]).Code).IsEqualTo(BrokerErrorCode.NotSupported);
+            [CreateItem("a"), CreateItem("b")], new long[2], new FakeBrokerTransaction(this)).Code).IsEqualTo(BrokerErrorCode.NotSupported);
         fixture.SetStatus("SendDisabled");
         await Assert.That(fixture.Target.Enqueue(TestMessages.CreateText(), new SendOptions { MessageId = "a" }).Error.Code)
             .IsEqualTo(BrokerErrorCode.EntityDisabled);

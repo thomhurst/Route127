@@ -20,6 +20,10 @@ internal sealed class MessageSegment
 
     private readonly StoredMessage[]?[] _blocks = new StoredMessage[BlockCount][];
 
+    // The expiry times in UTC ticks, in blocks like those of the messages. Zero for a message that never expires. Null until the
+    // first message that expires, so that others cost nothing.
+    private long[]?[]? _expiryBlocks;
+
     // One bitmap per state, one after the other. A block has one word in each. A slot without a bit in any of them is free.
     private readonly ulong[] _bits = new ulong[StateCount * BlockCount];
 
@@ -34,6 +38,26 @@ internal sealed class MessageSegment
 
     /// <summary>The slot of a stored message.</summary>
     public ref StoredMessage this[int slot] => ref _blocks[slot / BlockSize]![slot % BlockSize];
+
+    /// <summary>Returns when a stored message expires, in UTC ticks, or <see cref="ExpiryTime.Never"/>.</summary>
+    public long GetExpiryTicks(int slot) =>
+        _expiryBlocks?[slot / BlockSize]?[slot % BlockSize] is { } ticks and not 0 ? ticks : ExpiryTime.Never;
+
+    /// <summary>Sets when a stored message expires, which is not <see cref="ExpiryTime.Never"/>.</summary>
+    /// <param name="slot">The slot.</param>
+    /// <param name="expiryTicks">The time in UTC ticks.</param>
+    /// <param name="spareBlock">An empty block to use when a new one is needed. Null afterwards if it was used.</param>
+    public void SetExpiryTicks(int slot, long expiryTicks, ref long[]? spareBlock)
+    {
+        ref var block = ref (_expiryBlocks ??= new long[BlockCount][])[slot / BlockSize];
+        if (block is null)
+        {
+            block = spareBlock ?? new long[BlockSize];
+            spareBlock = null;
+        }
+
+        block[slot % BlockSize] = expiryTicks;
+    }
 
     /// <summary>Stores a message in a free slot.</summary>
     /// <param name="slot">The slot.</param>
@@ -58,7 +82,8 @@ internal sealed class MessageSegment
     /// <param name="slot">The slot of the message.</param>
     /// <param name="state">Its current state.</param>
     /// <param name="spareBlock">Receives the block of the message if that is now empty and there is no spare one.</param>
-    public void Remove(int slot, StoredState state, ref StoredMessage[]? spareBlock)
+    /// <param name="spareExpiryBlock">The same for the block of its expiry time.</param>
+    public void Remove(int slot, StoredState state, ref StoredMessage[]? spareBlock, ref long[]? spareExpiryBlock)
     {
         ref var block = ref _blocks[slot / BlockSize];
         block![slot % BlockSize] = default;
@@ -69,6 +94,11 @@ internal sealed class MessageSegment
         {
             spareBlock ??= block;
             block = null;
+        }
+
+        if (_expiryBlocks is not null)
+        {
+            RemoveExpiry(_expiryBlocks, slot, ref spareExpiryBlock);
         }
     }
 
@@ -129,6 +159,22 @@ internal sealed class MessageSegment
         }
 
         return (word * BlockSize) + BitOperations.TrailingZeroCount(bits);
+    }
+
+    private void RemoveExpiry(long[]?[] blocks, int slot, ref long[]? spareBlock)
+    {
+        ref var block = ref blocks[slot / BlockSize];
+        if (block is null)
+        {
+            return;
+        }
+
+        block[slot % BlockSize] = 0;
+        if (OccupiedWord(slot / BlockSize) == 0)
+        {
+            spareBlock ??= block;
+            block = null;
+        }
     }
 
     private static ulong Mask(int slot) => 1UL << (slot % BlockSize);

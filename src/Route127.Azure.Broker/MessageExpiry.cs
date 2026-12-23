@@ -1,0 +1,185 @@
+namespace Route127.Azure.Broker;
+
+/// <summary>A message that expired and is on its way to the dead-letter subqueue. No consumer can receive it meanwhile.</summary>
+/// <param name="SequenceNumber">Its number in the entity that it leaves.</param>
+/// <param name="Message">The message.</param>
+internal readonly record struct ExpiredMessage(long SequenceNumber, EncodedMessage Message);
+
+/// <summary>
+/// Removes the expired messages of a queue or subscription. Shares the lock of its entity, which calls the members that say so
+/// while it holds that lock.
+/// </summary>
+/// <remarks>
+/// It only clears up. The guarantee that no expired message is delivered comes from the entity, which compares the expiry time of
+/// every message with the clock before it offers the message. The timer runs only while somebody listens to the entity.
+/// </remarks>
+internal sealed class MessageExpiry
+{
+    /// <summary>How many messages expire before other threads get a turn.</summary>
+    public const int GroupSize = 256;
+
+    private readonly MessageEntity _entity;
+    private readonly LockTimer _timer;
+    private ExpiryTracker _deadlines;
+
+    // Dead-lettering rewrites a message, so it happens after the lock.
+    private List<ExpiredMessage>? _setAside;
+    private bool _isDispatchStopped;
+
+    // Whether one of the two fields above has something. Written under the lock and read without it: the thread that wrote it
+    // sees it, and any other thread has nothing to do.
+    private volatile bool _hasFollowUp;
+
+    public MessageExpiry(MessageEntity entity, TimeProvider clock)
+    {
+        _entity = entity;
+        _timer = new LockTimer(clock, OnRing);
+        _deadlines = CreateTracker();
+    }
+
+    /// <summary>The number of heap entries, with the stale ones, and of those that fit without new memory, for tests.</summary>
+    internal (int Entries, int Capacity) Counts => (_deadlines.EntryCount, _deadlines.Capacity);
+
+    /// <summary>Whether a dispatch stopped early and <see cref="Complete"/> still has to continue it. Read under the lock.</summary>
+    public bool IsDispatchStopped => _isDispatchStopped;
+
+    /// <summary>Adds a message that has a deadline. Called under the lock.</summary>
+    public void Add(long number, long expiryTicks)
+    {
+        _deadlines.Add(number, expiryTicks);
+        if (expiryTicks < _timer.RequestedTicks && _entity.IsListenedTo)
+        {
+            _timer.Request(expiryTicks);
+        }
+    }
+
+    /// <summary>Reports that a message with a deadline was removed from the store. Called under the lock.</summary>
+    public void OnRemoved(long expiryTicks)
+    {
+        _deadlines.OnRemoved(expiryTicks);
+        if (_timer.RequestedTicks != LockTimer.Never && _deadlines.GetNextTicks() == ExpiryTime.Never)
+        {
+            _timer.Request(LockTimer.Never);
+        }
+    }
+
+    /// <summary>Leaves a message that nobody can receive any more to <see cref="Complete"/>. Called under the lock.</summary>
+    public void SetAside(in ExpiredMessage message)
+    {
+        (_setAside ??= []).Add(message);
+        _hasFollowUp = true;
+    }
+
+    /// <summary>
+    /// Reports that a dispatch stopped early because it met <see cref="GroupSize"/> expired messages. <see cref="Complete"/>
+    /// continues it. Called under the lock.
+    /// </summary>
+    public void OnDispatchStopped() => _isDispatchStopped = _hasFollowUp = true;
+
+    /// <summary>Turns the timer off after the last listener has gone. Called under the lock.</summary>
+    public void StopTimer()
+    {
+        if (_timer.RequestedTicks != LockTimer.Never)
+        {
+            _timer.Request(LockTimer.Never);
+        }
+    }
+
+    /// <summary>Forgets every message and turns the timer off, because the entity is deleted. Called under the lock.</summary>
+    public void Clear()
+    {
+        _deadlines = CreateTracker();
+        _setAside = null;
+        _isDispatchStopped = _hasFollowUp = false;
+        StopTimer();
+    }
+
+    /// <summary>Passes a change to the timer. Called without a lock.</summary>
+    public void UpdateTimer() => _timer.Apply();
+
+    /// <summary>Does what the last operation left for after the lock. Called without a lock, at the end of every operation.</summary>
+    public void Complete()
+    {
+        if (_hasFollowUp)
+        {
+            Expire(always: false, isRing: false);
+        }
+
+        _timer.Apply();
+    }
+
+    /// <summary>
+    /// Expires everything that is due, also when nobody listens. Called without a lock. Returns whether a message expired.
+    /// </summary>
+    public bool ExpireDue()
+    {
+        var hasExpired = Expire(always: true, isRing: false);
+        _entity.UpdateTimers();
+
+        return hasExpired;
+    }
+
+    private void OnRing()
+    {
+        Expire(always: false, isRing: true);
+        _entity.UpdateTimers();
+    }
+
+    private bool Expire(bool always, bool isRing)
+    {
+        Span<long> numbers = stackalloc long[GroupSize];
+        var hasExpired = false;
+        bool hasMore;
+        do
+        {
+            var now = _entity.GetNow();
+            List<ExpiredMessage>? setAside;
+            lock (_entity.SyncRoot)
+            {
+                var count = always || _entity.IsListenedTo ? _deadlines.TakeDue(now, numbers) : 0;
+                foreach (var number in numbers[..count])
+                {
+                    hasExpired |= _entity.TryExpire(number);
+                }
+
+                hasMore = count == GroupSize;
+                if (!hasMore && _isDispatchStopped)
+                {
+                    _isDispatchStopped = false;
+                    _entity.ContinueDispatch(now);
+                    hasMore = _isDispatchStopped;
+                }
+
+                if (!hasMore)
+                {
+                    SetTimer(isRing);
+                }
+
+                setAside = _setAside;
+                _setAside = null;
+                _hasFollowUp = _isDispatchStopped;
+            }
+
+            foreach (var message in setAside ?? [])
+            {
+                _entity.DeadLetter(
+                    message.SequenceNumber, message.Message, DeadLettering.TimeToLiveExpired, DeadLettering.TimeToLiveExpiredDescription);
+            }
+        }
+        while (hasMore);
+
+        return hasExpired;
+    }
+
+    /// <summary>Sets the timer to the next deadline. After it rang, it has to be set again even for the same time.</summary>
+    private void SetTimer(bool isRing)
+    {
+        var next = _entity.IsListenedTo ? _deadlines.GetNextTicks() : LockTimer.Never;
+        if (isRing || next != _timer.RequestedTicks)
+        {
+            _timer.Request(next);
+        }
+    }
+
+    private ExpiryTracker CreateTracker() => new(_entity.IsStored);
+}

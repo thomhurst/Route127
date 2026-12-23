@@ -66,6 +66,9 @@ internal sealed class TopicEntity : IMessageEntity
     /// <summary>The size limit of all messages at this moment.</summary>
     public long MaxSizeInBytes => _settings.MaxSizeInBytes;
 
+    /// <summary>The longest time-to-live of a message at this moment, also in the subscriptions.</summary>
+    public TimeSpan DefaultMessageTimeToLive => _settings.DefaultMessageTimeToLive;
+
     /// <summary>The size of what the subscriptions hold.</summary>
     public EntitySize Size { get; }
 
@@ -186,6 +189,21 @@ internal sealed class TopicEntity : IMessageEntity
 
     /// <summary>Passes changes to the timer. Called without any broker lock.</summary>
     public void UpdateTimer() => Duplicates?.UpdateTimer();
+
+    /// <summary>
+    /// Removes the expired messages of all subscriptions, to make room for others. Returns whether there were any. Called without
+    /// a lock.
+    /// </summary>
+    public bool RemoveExpired()
+    {
+        var hasRemoved = false;
+        foreach (var subscription in Subscriptions)
+        {
+            hasRemoved |= subscription.Entity.RemoveExpired();
+        }
+
+        return hasRemoved;
+    }
 
     /// <summary>Finds a subscription. Takes no lock and does not allocate.</summary>
     public bool TryGetSubscription(ReadOnlySpan<char> name, [NotNullWhen(true)] out Subscription? subscription) =>

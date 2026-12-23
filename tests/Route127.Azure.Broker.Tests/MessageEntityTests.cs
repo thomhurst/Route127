@@ -39,11 +39,11 @@ public class MessageEntityTests
     {
         var fixture = new EntityFixture();
         var message = TestMessages.CreateText();
-        var expiring = new SendOptions { TimeToLive = TimeSpan.FromHours(1) };
+        var transaction = new FakeBrokerTransaction(this);
         var numbers = new long[2];
 
-        var single = fixture.Entity.Enqueue(message, expiring);
-        var batch = fixture.Entity.EnqueueBatch([new(message, default), new(message, expiring)], numbers);
+        var single = fixture.Entity.Enqueue(message, default, transaction);
+        var batch = fixture.Entity.EnqueueBatch([new(message, default), new(message, default)], numbers, transaction);
 
         await Assert.That(single.Error.Code).IsEqualTo(BrokerErrorCode.NotSupported);
         await Assert.That(batch.Code).IsEqualTo(BrokerErrorCode.NotSupported);
@@ -136,9 +136,9 @@ public class MessageEntityTests
         var before = fixture.Entity.GetRuntimeInfo();
         var item = new EnqueueItem(TestMessages.CreateText(), default);
         var scheduled = item with { Options = new SendOptions { ScheduledEnqueueTime = fixture.Clock.GetUtcNow().AddHours(1) } };
-        var refused = item with { Options = new SendOptions { TimeToLive = TimeSpan.FromHours(1) } };
+        var expiring = item with { Options = new SendOptions { TimeToLive = TimeSpan.FromHours(1) } };
 
-        var error = fixture.Entity.EnqueueBatch([item, scheduled, refused], new long[3]);
+        var error = fixture.Entity.EnqueueBatch([item, scheduled, expiring], new long[3], new FakeBrokerTransaction(this));
 
         await Assert.That(error.IsSuccess).IsFalse();
         await Assert.That(fixture.Entity.GetRuntimeInfo()).IsEqualTo(before);

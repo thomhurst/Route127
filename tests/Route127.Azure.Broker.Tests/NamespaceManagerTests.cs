@@ -388,7 +388,7 @@ public class NamespaceManagerTests
         fixture.Clock.Advance(TimeSpan.FromMinutes(1));
         BrokerFixture.Receive(fixture.GetEntity(), credit: 0);
         BrokerFixture.Peek(fixture.GetEntity());
-        fixture.GetEntity().Enqueue(TestMessages.CreateText(), new SendOptions { TimeToLive = TimeSpan.FromMinutes(1) });
+        fixture.GetEntity().Enqueue(TestMessages.CreateText(), default, new FakeBrokerTransaction(this));
         await Assert.That(AccessedAt()).IsEqualTo(start.AddMinutes(3));
 
         // For a subscription only receiving counts, not a message that arrives.

@@ -247,6 +247,7 @@ internal sealed class NamespaceManager(
             closed = existing.Entity.Update(new EntitySettings(updated), now);
         }
 
+        existing.Entity.UpdateTimers();
         closed.Notify();
 
         return new BrokerResult<SubscriptionDescription>(default, updated);

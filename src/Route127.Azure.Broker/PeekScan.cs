@@ -28,10 +28,18 @@ internal static class PeekScan
     }
 
     /// <summary>Copies one message that exists. Called under the entity lock.</summary>
+    /// <remarks>
+    /// Without an expiry time, the client sees the values of the sender. That is right for a time-to-live that comes from the
+    /// entity, which a peek does not show, and for a scheduled message, whose time-to-live has not started.
+    /// https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-browsing
+    /// </remarks>
     public static OutgoingDelivery Read(MessageStore store, long sequenceNumber)
     {
         store.TryGetState(sequenceNumber, out var state);
 
-        return store[sequenceNumber].ToDelivery(sequenceNumber, state);
+        ref readonly var stored = ref store[sequenceNumber];
+        var expiryTicks = stored.HasOwnTimeToLive && state != StoredState.Scheduled ? store.GetExpiryTicks(sequenceNumber) : ExpiryTime.Never;
+
+        return stored.ToDelivery(sequenceNumber, state, expiryTicks);
     }
 }
