@@ -10,6 +10,9 @@
 //   sdk/messaging/azservicebus/admin/admin_client_test.go (TestAdminClient_ListQueues)
 // Copyright (c) Microsoft Corporation. Licensed under the MIT License.
 
+using Azure;
+using Azure.Core;
+using Azure.Core.Pipeline;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using Route127.Azure.Conformance.Harness;
@@ -23,6 +26,9 @@ namespace Route127.Azure.Conformance.Administration;
 [ClassDataSource<Route127Session>(Shared = SharedType.Keyed, Key = Route127Session.Exclusive)]
 public sealed class AdministrationTests(Route127Session broker)
 {
+    private const string PartitioningText = "Partitioned entities are not supported by Route127.";
+    private const string LargeMessageText = "Messages larger than 1024 kilobytes are not supported by Route127.";
+
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Administration/ServiceBusManagementClientLiveTests.cs#L98
     [Test]
     public async Task BasicQueueCrudOperations(CancellationToken ct)
@@ -264,6 +270,80 @@ public sealed class AdministrationTests(Route127Session broker)
         await admin.DeleteQueueAsync(name, ct);
     }
 
+    // Route127 has no partitions: https://github.com/thomhurst/Route127/issues/57. The SDK turns status 400 into an ArgumentException:
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Administration/HttpRequestAndResponse.cs
+    [Test]
+    public async Task Partitioned_entity_is_refused(CancellationToken ct)
+    {
+        var requests = new RequestCounter();
+        var client = CreateCountingClient(requests);
+        var name = NewName();
+
+        await AssertUnsupportedAsync(client.CreateQueueAsync(new CreateQueueOptions(name) { EnablePartitioning = true }, ct), PartitioningText);
+        await AssertUnsupportedAsync(client.CreateTopicAsync(new CreateTopicOptions(name) { EnablePartitioning = true }, ct), PartitioningText);
+
+        // One for each call, so the SDK did not try again.
+        await Assert.That(requests.Count).IsEqualTo(2);
+        await Assert.That((await client.QueueExistsAsync(name, ct)).Value).IsFalse();
+        await Assert.That((await client.TopicExistsAsync(name, ct)).Value).IsFalse();
+    }
+
+    // Only the Premium tier has a larger limit than 1 MB: https://github.com/thomhurst/Route127/issues/57.
+    // https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-premium-messaging#large-messages-support
+    [Test]
+    [Arguments(1025)]
+    [Arguments(102_400)]
+    public async Task Message_limit_above_1_MB_is_refused(long kilobytes, CancellationToken ct)
+    {
+        var requests = new RequestCounter();
+        var client = CreateCountingClient(requests);
+        var (queue, topic, missing) = (NewName(), NewName(), NewName());
+        QueueProperties queueProperties = await client.CreateQueueAsync(new CreateQueueOptions(queue) { MaxMessageSizeInKilobytes = 1024 }, ct);
+        TopicProperties topicProperties = await client.CreateTopicAsync(new CreateTopicOptions(topic) { MaxMessageSizeInKilobytes = 1024 }, ct);
+        queueProperties.MaxMessageSizeInKilobytes = kilobytes;
+        topicProperties.MaxMessageSizeInKilobytes = kilobytes;
+        var before = requests.Count;
+
+        await AssertUnsupportedAsync(
+            client.CreateQueueAsync(new CreateQueueOptions(missing) { MaxMessageSizeInKilobytes = kilobytes }, ct), LargeMessageText);
+        await AssertUnsupportedAsync(
+            client.CreateTopicAsync(new CreateTopicOptions(missing) { MaxMessageSizeInKilobytes = kilobytes }, ct), LargeMessageText);
+        await AssertUnsupportedAsync(client.UpdateQueueAsync(queueProperties, ct), LargeMessageText);
+        await AssertUnsupportedAsync(client.UpdateTopicAsync(topicProperties, ct), LargeMessageText);
+
+        await Assert.That(requests.Count - before).IsEqualTo(4);
+        await Assert.That((await client.QueueExistsAsync(missing, ct)).Value).IsFalse();
+        await Assert.That((await client.TopicExistsAsync(missing, ct)).Value).IsFalse();
+        await Assert.That((await client.GetQueueAsync(queue, ct)).Value.MaxMessageSizeInKilobytes).IsEqualTo(1024);
+        await Assert.That((await client.GetTopicAsync(topic, ct)).Value.MaxMessageSizeInKilobytes).IsEqualTo(1024);
+        await client.DeleteQueueAsync(queue, ct);
+        await client.DeleteTopicAsync(topic, ct);
+    }
+
+    private static async Task AssertUnsupportedAsync(Task operation, string text)
+    {
+        var exception = await Assert.That(async () => await operation).Throws<ArgumentException>();
+        await Assert.That(exception!.Message).Contains(text);
+        await Assert.That(exception.InnerException).IsTypeOf<RequestFailedException>();
+    }
+
+    private ServiceBusAdministrationClient CreateCountingClient(RequestCounter counter)
+    {
+        var options = new ServiceBusAdministrationClientOptions();
+        options.AddPolicy(counter, HttpPipelinePosition.PerRetry);
+        return new ServiceBusAdministrationClient(broker.AdministrationConnectionString, options);
+    }
+
     private static async Task<List<string>> ListQueuesAsync(ServiceBusAdministrationClient client, string prefix, CancellationToken ct) =>
         [.. (await client.GetQueuesAsync(ct).ToListAsync(ct)).Select(queue => queue.Name).Where(name => name.StartsWith(prefix, StringComparison.Ordinal))];
+
+    /// <summary>Counts the requests of one client, with those that the SDK repeats.</summary>
+    private sealed class RequestCounter : HttpPipelineSynchronousPolicy
+    {
+        private int _count;
+
+        public int Count => Volatile.Read(ref _count);
+
+        public override void OnSendingRequest(HttpMessage message) => Interlocked.Increment(ref _count);
+    }
 }

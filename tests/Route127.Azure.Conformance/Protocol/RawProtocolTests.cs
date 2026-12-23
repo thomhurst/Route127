@@ -94,6 +94,30 @@ public sealed class RawProtocolTests(Route127Session broker) : IDisposable
         await client.CloseAsync();
     }
 
+    // Raw frames, because the SDK checks the size itself and never sends such a message. MessageSizeTests in Route127.Azure.Tests
+    // checks the exact limit. The condition is the one that the SDK turns into MessageSizeExceeded:
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/AmqpExceptionHelper.cs
+    [Test]
+    public async Task Refuses_a_message_above_the_limit_of_its_queue_and_keeps_the_link(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
+        var client = await ConnectAsync(ct);
+        await client.BeginAsync();
+        var (attach, _) = await client.AttachSenderAsync(attach: Frames.AttachSender(0, address: scope["queue"]));
+        var message = Frames.Message(new byte[(int)attach.MaxMessageSize!.Value]);
+        var half = message.Length / 2;
+
+        await client.SendAsync(
+            Frames.Transfer(0, 0, "large", message.AsSpan(0, half), more: true), Frames.Transfer(0, null, null, message.AsSpan(half)));
+        var refused = await client.ExpectAsync<Disposition>();
+        await client.SendAsync(Frames.Transfer(0, 1, "small", Frames.Message("raw")));
+        var accepted = await client.ExpectAsync<Disposition>();
+
+        await Assert.That((refused.First, refused.Error?.Condition)).IsEqualTo((0u, "amqp:link:message-size-exceeded"));
+        await Assert.That((accepted.First, accepted.State)).IsEqualTo((1u, AmqpDescriptor.Accepted));
+        await client.CloseAsync();
+    }
+
     // The detection of the protocol passes this on, because it starts with "AMQP". The engine refuses the protocol id.
     [Test]
     public async Task Answers_an_unknown_AMQP_header_and_closes_the_socket(CancellationToken ct)

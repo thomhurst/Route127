@@ -449,9 +449,14 @@ public sealed class SessionTests(Route127Session broker)
         await using var client = broker.CreateClient();
         var options = new ServiceBusSessionReceiverOptions { EnableNonExclusiveSession = true };
 
-        await Assert.That(async () => sessionId is null
+        var exception = await Assert.That(async () => sessionId is null
             ? await client.AcceptNextSessionAsync(scope["queue"], options, ct)
             : await client.AcceptSessionAsync(scope["queue"], sessionId, options, ct)).Throws<NotSupportedException>();
+        await Assert.That(exception!.Message).StartsWith("Non-exclusive session locking is not supported");
+
+        // The client can still accept the same session exclusively.
+        await using var receiver = await client.AcceptSessionAsync(scope["queue"], sessionId ?? "session", cancellationToken: ct);
+        await Assert.That(receiver.IsSessionExclusive).IsTrue();
     }
 
     private static Task<ServiceBusSessionReceiver> AcceptAsync(
