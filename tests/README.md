@@ -2,7 +2,7 @@
 
 `Route127.Azure.Conformance` runs the official .NET SDK, `Azure.Messaging.ServiceBus`, against the Route127 container. A conformance test describes behaviour that a client can see. Its expected result comes from the source of an SDK, an existing SDK test or documentation.
 
-The other projects in this directory are unit tests. They need no Docker and run with `dotnet test --solution Route127.slnx`. The conformance project is not in the solution, because it needs Docker and an image.
+The other projects in this directory are unit tests. They need no Docker and run with `dotnet test --solution Route127.slnx`. The conformance project is not in the solution, because it needs Docker and an image. `Route127.Azure.PackageConsumer` is not in it either: it installs the NuGet package instead of referencing the source, so run it with its `test.sh`, which creates the package first.
 
 ## Run the suite
 

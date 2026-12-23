@@ -123,7 +123,7 @@ On x64 the image needs a CPU that supports x86-64-v2, which .NET 11 requires.
 
 ## In a .NET process
 
-`Route127.Azure` can also run inside a .NET 10 or .NET 11 application, without Docker. There is no package yet ([#234](https://github.com/thomhurst/Route127/issues/234)), so add a project reference to `src/Route127.Azure/Route127.Azure.csproj`. Each test can then have a server of its own, and control its clock:
+`Route127.Azure` can also run inside a .NET 10 or .NET 11 application, without Docker. The package is not on nuget.org yet, so create it with `dotnet pack src/Route127.Azure -c Release -o <directory>` and add that directory as a [package source](https://learn.microsoft.com/en-us/nuget/reference/nuget-config-file#packagesources), or add a project reference to `src/Route127.Azure/Route127.Azure.csproj`. Each test can then have a server of its own, and control its clock:
 
 ```csharp
 var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
