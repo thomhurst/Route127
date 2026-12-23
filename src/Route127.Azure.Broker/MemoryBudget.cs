@@ -38,14 +38,14 @@ public sealed class MemoryBudget
     private readonly long _forwardingLimit;
 
     // The most that messages which were forwarded so many times or fewer can hold, by that number. A forward of the next hop can start
-    // up to there. The first is the limit, unless accepted messages needed more: see LeaveRoomFor. They only rise while usage is above
-    // the limit. Changed under _ceilingLock, and read without it.
+    // up to there. The first is the limit, unless accepted messages needed more: see AddGrowth. They only rise while usage is above
+    // the limit. Changed under _ceilingLock, and read without it. Whatever raises them changes the usage under the same lock. Otherwise,
+    // a forward and growth at the same time could each count what the other one added, or neither of them could.
     private readonly long[] _ceilings = new long[Forwarding.MaxHops];
     private readonly Lock _ceilingLock = new();
-    private volatile bool _hasRaisedCeiling;
 
-    // All that LeaveRoomFor was told since the start, also what is gone. Changed under _ceilingLock, and read without it.
-    private long _growth;
+    // Set before the usage changes. A release that gets within the limit right after that then waits for the lock, and resets them.
+    private volatile bool _hasRaisedCeiling;
 
     private readonly string _refusal;
     private readonly string _tooLarge;
@@ -137,7 +137,7 @@ public sealed class MemoryBudget
     /// needs no more than its source gives back always succeeds, and an earlier refusal stops none. One that needs more succeeds while
     /// everything else is not above the ceiling of its hop, even if it needs as much as the limit: a large message can have a changed
     /// copy for each subscription, and subscriptions that share one give it back only after each has forwarded it. The ceiling of the
-    /// first hop is the limit, or more after <see cref="LeaveRoomFor"/>, and that of a later hop is the most that messages with fewer
+    /// first hop is the limit, or more after <see cref="AddGrowth"/>, and that of a later hop is the most that messages with fewer
     /// hops can hold. They can therefore never take the room that it needs. The first hop can also use a little more than the limit.
     /// One that needs more than the limit never succeeds, however little is in use: see <see cref="GetRefusal"/>. Null for anything else.
     /// </param>
@@ -159,21 +159,18 @@ public sealed class MemoryBudget
             return false;
         }
 
-        // Later hops need no margin: their ceiling is never below that of the first one.
-        var limit = credit is null ? LimitInBytes : _forwardingLimit;
-        while (needed <= limit - (used - reserved) || (credit is not null && used - reserved <= GetCeiling(hop)))
+        while (CanReserve(used, bytes, credit))
         {
-            // Read before the usage changes, so that no growth after this reservation is missed. Read again for each attempt, because the
-            // usage that another thread changed can include growth.
-            var growth = Volatile.Read(ref _growth);
+            // The last hop has no ceiling to raise. Not even a reset sets one below this limit, so a forward within it raises none either.
+            // Whether a higher ceiling is high enough is only known under the lock, because another thread can be about to reset it.
+            if (credit is not null && hop < _ceilings.Length && used + bytes - returned > _forwardingLimit)
+            {
+                return TryReserveAndRaise(bytes, credit.GetValueOrDefault());
+            }
+
             var found = Interlocked.CompareExchange(ref _used, used + bytes, used);
             if (found == used)
             {
-                if (credit is not null && hop < _ceilings.Length)
-                {
-                    RaiseCeilings(hop, used - reserved + needed, growth);
-                }
-
                 return true;
             }
 
@@ -278,37 +275,51 @@ public sealed class MemoryBudget
     }
 
     /// <summary>
-    /// Lets forwards of every hop start although messages that were accepted before now take more memory, for example because each
-    /// subscription got a record of its own. Nobody can receive them from a source, so forwarding would otherwise stop for good. Called
-    /// after <see cref="Add"/>, also under an entity lock.
+    /// Counts bytes whatever the limit is, for messages that were accepted before and now take more memory, for example because each
+    /// subscription got a record of its own. Lets forwards of every hop start although they do. Nobody can receive such messages from a
+    /// source, so forwarding would otherwise stop for good. Can be called under an entity lock.
     /// </summary>
     /// <remarks>
     /// The ceilings rise by the growth, and not to the usage. That can include what forwards added, and each growth would then let more
     /// of them start.
     /// </remarks>
-    /// <param name="growth">How much more the messages take than before. Nothing happens when it is not positive.</param>
-    internal void LeaveRoomFor(long growth)
+    /// <param name="bytes">The bytes. Not negative.</param>
+    /// <param name="growth">
+    /// How much more the messages take in the end: less than the bytes when the caller releases others for them. Can be negative.
+    /// </param>
+    internal void AddGrowth(long bytes, long growth)
     {
-        // Within the limit, every hop can start.
-        if (growth <= 0 || !IsAboveLimit)
+        if (growth <= 0)
         {
+            Add(bytes);
+
             return;
+        }
+
+        // Within the limit, every hop can start.
+        var used = UsedInBytes;
+        while (bytes <= LimitInBytes - used)
+        {
+            var found = Interlocked.CompareExchange(ref _used, used + bytes, used);
+            if (found == used)
+            {
+                return;
+            }
+
+            used = found;
         }
 
         var raised = 0;
         lock (_ceilingLock)
         {
-            Volatile.Write(ref _growth, _growth + growth);
-
-            // Read here. The usage right after the growth could lack that of another thread, which has raised the ceilings already.
-            var used = UsedInBytes;
+            _hasRaisedCeiling = true;
+            used = Interlocked.Add(ref _used, bytes);
             for (var i = 0; i < _ceilings.Length; i++)
             {
                 var room = Math.Min(growth, used - _ceilings[i]);
                 if (room > 0)
                 {
                     Volatile.Write(ref _ceilings[i], _ceilings[i] + room);
-                    _hasRaisedCeiling = true;
 
                     // Each one is at least as high as the one before, so these are the first ones.
                     raised = i + 1;
@@ -316,7 +327,7 @@ public sealed class MemoryBudget
             }
         }
 
-        // They can have been refused since the memory was added.
+        // A forward does not take the lock to read a ceiling, so it can have been refused since the memory was added.
         for (var hop = 1; hop <= raised; hop++)
         {
             RoomReturned?.Invoke(hop);
@@ -338,41 +349,59 @@ public sealed class MemoryBudget
     /// <summary>Returns the usage up to which a forward can start, however much it needs.</summary>
     private long GetCeiling(int hop) => Volatile.Read(ref _ceilings[hop - 1]);
 
-    /// <summary>Notes that messages with this number of hops can now hold as much, so that the next hop can still start then.</summary>
-    /// <param name="hop">The number of hops.</param>
-    /// <param name="used">What was in use after the forward.</param>
-    /// <param name="growth">The value of <see cref="_growth"/> before the forward.</param>
-    private void RaiseCeilings(int hop, long used, long growth)
+    /// <summary>Whether bytes fit, for anything that no earlier refusal stops and that is not too large.</summary>
+    private bool CanReserve(long used, long bytes, in ForwardingCredit? credit)
     {
-        // Not even a reset sets one below this. A higher ceiling is only compared under the lock, because another thread can be about
-        // to reset it, after it read the usage without this reservation.
-        if (used <= _forwardingLimit)
+        if (credit is not { } forward)
         {
-            return;
+            return bytes <= LimitInBytes - used;
         }
 
+        // Later hops need no margin: their ceiling is never below that of the first one.
+        var others = used - forward.Reserved;
+
+        return forward.Reserved + bytes - forward.Returned <= _forwardingLimit - others || others <= GetCeiling(forward.Hop);
+    }
+
+    /// <summary>
+    /// Reserves bytes for a forward, or returns false. Messages with its number of hops can then hold as much as is in use without what
+    /// its source gives back, so this raises the ceilings of later hops to that.
+    /// </summary>
+    private bool TryReserveAndRaise(long bytes, ForwardingCredit credit)
+    {
+        var hop = credit.Hop;
         lock (_ceilingLock)
         {
-            // Messages can have grown since the forward. That raised the ceilings from a value without the forward. The forward can also
-            // have counted their memory already, if it came between Add and LeaveRoomFor. The usage of now has everything only once.
-            var grown = _growth - growth;
-            if (grown > 0)
+            // Releases and other reservations do not take the lock.
+            _hasRaisedCeiling = true;
+            var used = UsedInBytes;
+            while (true)
             {
-                used = Math.Max(used, Math.Min(used + grown, UsedInBytes));
+                if (!CanReserve(used, bytes, credit))
+                {
+                    return false;
+                }
+
+                var found = Interlocked.CompareExchange(ref _used, used + bytes, used);
+                if (found == used)
+                {
+                    break;
+                }
+
+                used = found;
             }
 
             // Each one is at least as high as the one before. Waking the others for no change would let them wake each other.
-            if (used <= _ceilings[hop])
+            var ceiling = used + bytes - credit.Returned;
+            if (ceiling <= _ceilings[hop])
             {
-                return;
+                return true;
             }
 
             for (var i = hop; i < _ceilings.Length; i++)
             {
-                Volatile.Write(ref _ceilings[i], Math.Max(used, _ceilings[i]));
+                Volatile.Write(ref _ceilings[i], Math.Max(ceiling, _ceilings[i]));
             }
-
-            _hasRaisedCeiling = true;
         }
 
         // One of them can have been refused between the reservation and this.
@@ -380,6 +409,8 @@ public sealed class MemoryBudget
         {
             RoomReturned?.Invoke(next);
         }
+
+        return true;
     }
 
     private void ResetCeilings()

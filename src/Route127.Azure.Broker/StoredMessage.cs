@@ -88,20 +88,16 @@ internal struct StoredMessage
     public readonly StoredMessage CopyWith(EncodedMessage message, EntitySize size)
     {
         var copy = this;
-        long growth;
         if (Content is TopicPayload payload)
         {
-            copy._content = Wrap(payload.HoldFor(message, out growth), DeadLetterSource);
+            copy._content = Wrap(payload.HoldFor(message), DeadLetterSource);
             size.Add(0, MemoryOverhead.Record);
         }
         else
         {
-            growth = message.Bytes.Length - Message.Bytes.Length;
             copy._content = Wrap(message, DeadLetterSource);
-            size.Add(message.Bytes.Length, OwnedOverhead);
+            size.AddGrowth(message.Bytes.Length, OwnedOverhead, growth: message.Bytes.Length - Message.Bytes.Length);
         }
-
-        size.Memory.LeaveRoomFor(growth);
 
         return copy;
     }
