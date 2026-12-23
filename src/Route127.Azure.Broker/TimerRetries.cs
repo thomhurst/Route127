@@ -31,18 +31,26 @@ internal sealed class TimerRetries
     /// <summary>Calls <see cref="LockTimer.Apply"/> after <see cref="LockTimer.RetryDelay"/>. Allocates nothing. Called without a lock.</summary>
     public void Add(LockTimer timer)
     {
+        bool isFirst;
         lock (_lock)
         {
-            if (!timer.IsInRetries)
+            if (timer.IsInRetries)
             {
-                timer.IsInRetries = true;
-                timer.NextInRetries = _first;
-                _first = timer;
+                return;
             }
+
+            isFirst = _first is null;
+            timer.IsInRetries = true;
+            timer.NextInRetries = _first;
+            _first = timer;
         }
 
-        // After the timer is in the chain, so that a callback that runs now cannot miss it.
-        _timer.Change(LockTimer.RetryDelay, Timeout.InfiniteTimeSpan);
+        // Only for the first one: the others would otherwise move the retry later each time, and it might never come. After the
+        // timer is in the chain, so that a callback that runs now cannot miss it.
+        if (isFirst)
+        {
+            _timer.Change(LockTimer.RetryDelay, Timeout.InfiniteTimeSpan);
+        }
     }
 
     private void OnTimer()

@@ -172,6 +172,69 @@ public class AllocationFaultTests
         await Assert.That((total.Count, total.SparseCapacity)).IsEqualTo((0, 0));
     }
 
+    // The links of a session can end before it does, or with it. There is no memory at any time, so no retry can empty the chain.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Ended_sessions_whose_tables_could_not_get_smaller_are_forgotten(bool isLinkFirst)
+    {
+        const uint Deliveries = 900;
+        var server = await new LinkServer().BeginAsync();
+        var link = (Link)(await server.OpenReceiverAsync(0)).Link;
+        var total = new UnsettledTotal(new SharedConnectionMemory(new FakeMemoryBudget()));
+        var trackers = Enumerable.Range(0, 40).Select(_ => new DeliveryTracker(total)).ToArray();
+        foreach (var tracker in trackers)
+        {
+            for (var id = 0u; id < Deliveries; id++)
+            {
+                tracker.Add(id, link, tag: default);
+            }
+        }
+
+        var waiting = 0;
+        AllocationFault.RunWithoutMemory(() =>
+        {
+            foreach (var tracker in trackers)
+            {
+                for (var id = 2u; id < Deliveries; id++)
+                {
+                    tracker.Remove(id, link);
+                }
+            }
+
+            waiting = CountUntrimmed(total);
+
+            // From the middle, then the two ends, so that each kind of neighbour is there.
+            foreach (var tracker in trackers.Skip(1).SkipLast(1).Concat([trackers[0], trackers[^1]]))
+            {
+                if (isLinkFirst)
+                {
+                    link.TrackedDeliveries = tracker.Count;
+                    tracker.RemoveAll(link);
+                }
+                else
+                {
+                    tracker.Clear();
+                }
+            }
+        });
+
+        await Assert.That(waiting).IsGreaterThan(3);
+        await Assert.That(CountUntrimmed(total)).IsEqualTo(0);
+        await Assert.That((total.Count, total.SparseCapacity)).IsEqualTo((0, 0));
+
+        static int CountUntrimmed(UnsettledTotal total)
+        {
+            var count = 0;
+            for (var tracker = total.FirstUntrimmed; tracker is not null; tracker = tracker.NextUntrimmed)
+            {
+                count++;
+            }
+
+            return count;
+        }
+    }
+
     // Nothing else happens on a connection that only waits for a resolver, so the timer has to make up for the wake.
     [Test]
     public async Task Connection_finishes_when_the_wake_for_the_last_answer_was_lost()

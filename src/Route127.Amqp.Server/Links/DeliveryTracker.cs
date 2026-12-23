@@ -63,9 +63,13 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
     private uint _firstLost;
     private uint _lastLost;
 
-    // The chain of UnsettledTotal.FirstUntrimmed.
+    // The chain of UnsettledTotal.FirstUntrimmed. In both directions, so that a table that is given up can leave it at once.
+    private DeliveryTracker? _previousUntrimmed;
     private DeliveryTracker? _nextUntrimmed;
     private bool _isUntrimmed;
+
+    /// <summary>The next table in the chain of <see cref="UnsettledTotal.FirstUntrimmed"/>. For tests.</summary>
+    internal DeliveryTracker? NextUntrimmed => _nextUntrimmed;
 
     public int Count => _deliveries?.Count ?? 0;
 
@@ -299,6 +303,9 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
     {
         SetSparseCapacity(0);
         _deliveries = null;
+
+        // The session can have ended, and the chain would keep this object for as long as there is no memory.
+        LeaveUntrimmed();
     }
 
     // A dictionary never gives memory back by itself. A client could otherwise fill one session after the other, and what it has
@@ -342,12 +349,50 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
 
         // It is still there, so it still counts. The other tables of the connection then keep less.
         SetSparseCapacity(capacity);
+        JoinUntrimmed();
+    }
+
+    private void JoinUntrimmed()
+    {
+        if (_isUntrimmed)
+        {
+            return;
+        }
+
+        _isUntrimmed = true;
+        _nextUntrimmed = total.FirstUntrimmed;
+        if (_nextUntrimmed is not null)
+        {
+            _nextUntrimmed._previousUntrimmed = this;
+        }
+
+        total.FirstUntrimmed = this;
+    }
+
+    private void LeaveUntrimmed()
+    {
         if (!_isUntrimmed)
         {
-            _isUntrimmed = true;
-            _nextUntrimmed = total.FirstUntrimmed;
-            total.FirstUntrimmed = this;
+            return;
         }
+
+        if (_previousUntrimmed is null)
+        {
+            total.FirstUntrimmed = _nextUntrimmed;
+        }
+        else
+        {
+            _previousUntrimmed._nextUntrimmed = _nextUntrimmed;
+        }
+
+        if (_nextUntrimmed is not null)
+        {
+            _nextUntrimmed._previousUntrimmed = _previousUntrimmed;
+        }
+
+        _previousUntrimmed = null;
+        _nextUntrimmed = null;
+        _isUntrimmed = false;
     }
 
     /// <summary>
@@ -361,9 +406,7 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
             return;
         }
 
-        total.FirstUntrimmed = other._nextUntrimmed;
-        other._nextUntrimmed = null;
-        other._isUntrimmed = false;
+        other.LeaveUntrimmed();
         if (other._deliveries is { } deliveries)
         {
             other.Shrink(deliveries);

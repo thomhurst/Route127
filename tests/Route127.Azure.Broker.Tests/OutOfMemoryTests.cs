@@ -110,6 +110,29 @@ public class OutOfMemoryTests
     }
 
     [Test]
+    public async Task Timer_that_cannot_be_created_does_not_delay_the_retry_of_others()
+    {
+        var fixture = new EntityFixture();
+        var connectionClock = new FakeTimeProvider();
+        var retries = new TimerRetries(connectionClock, new RecordingLogger());
+        var rings = 0;
+        var first = new LockTimer(fixture.Timers, () => rings++, retries);
+        var second = new LockTimer(fixture.Timers, () => { }, retries);
+        fixture.Timers.OnCreate = () => throw new OutOfMemoryException();
+        first.Request(fixture.Clock.GetUtcNow().UtcTicks + TimeSpan.TicksPerMinute);
+        first.Apply();
+        connectionClock.Advance(Retry / 2);
+        second.Request(fixture.Clock.GetUtcNow().UtcTicks + TimeSpan.TicksPerMinute);
+        second.Apply();
+        fixture.Timers.OnCreate = () => { };
+
+        connectionClock.Advance(Retry / 2);
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+
+        await Assert.That(rings).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task Lock_whose_timer_cannot_be_created_ends_without_another_call()
     {
         var fixture = new BrokerFixture();
