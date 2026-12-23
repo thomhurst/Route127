@@ -276,9 +276,14 @@ public class CbsNodeTests
     [Arguments("sb://localhost/queue.1")]
     [Arguments("amqp://localhost:5672/queue.1/$management")]
     [Arguments("http://localhost/")]
+    [Arguments("sb://localhost")]
+    [Arguments("sb://")]
+    [Arguments("sb://localhost/$cbs")]
+    [Arguments("sb://localhost/$management")]
+    [Arguments("missing")]
     [Arguments("localhost")]
     [Arguments("")]
-    public async Task Accepts_every_audience(string audience)
+    public async Task Accepts_an_audience_that_does_not_name_a_missing_entity(string audience)
     {
         await Assert.That(Send(Request(audience: audience)).Properties).IsEqualTo(Accepted);
         await Assert.That(Tokens.GetExpiry(audience)).IsEqualTo(ExpiryTime);
@@ -487,7 +492,8 @@ public class CbsNodeTests
     private static byte[] Value(string encoded) =>
         Section(AmqpDescriptor.AmqpValue, (ref AmqpWriter writer) => writer.WriteEncoded(Wire.Bytes(encoded)));
 
-    private static byte[] Request(
+    /// <summary>A <c>put-token</c> request.</summary>
+    internal static byte[] Request(
         string? messageId = null,
         string? replyTo = null,
         string audience = "sb://localhost/queue.1",
