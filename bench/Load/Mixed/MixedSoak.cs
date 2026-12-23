@@ -41,7 +41,7 @@ internal sealed class MixedSoak
     private readonly Func<ProcessReading?> _readServer;
     private readonly Func<ServiceBusSessionReceiver, Task>? _beforeLeavingSession;
     private readonly TimeProvider _time;
-    private readonly SoakTracker _tracker = new();
+    private readonly SoakTracker _tracker = new(TimeProvider.System);
     private readonly SoakPacer _pacer = new(TimeProvider.System);
     private readonly MessageBody _body;
     private readonly SemaphoreSlim _blocks = new(BlocksUnderWay);
@@ -578,6 +578,7 @@ internal sealed class MixedSoak
         while (true)
         {
             var gauges = await _gauges.ReadAsync(cancellationToken);
+            _tracker.ForgetOld();
             most = new ServerGauges(
                 Math.Max(most.Connections, gauges.Connections), Math.Max(most.AmqpSessions, gauges.AmqpSessions), Math.Max(most.Links, gauges.Links),
                 Math.Max(most.Messages, gauges.Messages), Math.Max(most.CountedBytes, gauges.CountedBytes));

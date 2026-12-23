@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using Route127.Bench.Load.Mixed;
 
 namespace Route127.Bench.Tests;
@@ -8,7 +9,10 @@ public class SoakTrackerTests
     private const int MaxDeliveries = 2;
     private static readonly DateTimeOffset Start = DateTimeOffset.UnixEpoch;
     private static readonly TimeSpan Lock = TimeSpan.FromSeconds(5);
-    private readonly SoakTracker _tracker = new();
+    private readonly FakeTimeProvider _time = new();
+    private readonly SoakTracker _tracker;
+
+    public SoakTrackerTests() => _tracker = new SoakTracker(_time);
 
     [Before(Test)]
     public void Send()
@@ -284,6 +288,43 @@ public class SoakTrackerTests
         await Assert.That(Arrive(count: 1, at: 0.5, reason: "soak")).IsEqualTo(SoakTracker.Late);
         await AssertFineAsync(redelivered: 1);
     }
+
+    [Test]
+    public async Task A_settled_message_with_a_skipped_delivery_is_forgotten_after_the_limit()
+    {
+        Arrive(count: 2, at: 6);
+        _tracker.Settled(1, 0);
+
+        _time.Advance(SoakTracker.LateLimit);
+        _tracker.ForgetOld();
+        await Assert.That(_tracker.Incomplete).IsEqualTo(1);
+
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        _tracker.ForgetOld();
+        await Assert.That(_tracker.Incomplete).IsEqualTo(0);
+
+        // The same delivery would have been late before.
+        await Assert.That(Arrive()).IsNull();
+        await AssertProblemAsync("arrived after it was settled");
+    }
+
+    [Test]
+    public async Task A_message_that_is_under_way_is_not_forgotten()
+    {
+        Arrive(count: 2, at: 6);
+
+        _time.Advance(2 * SoakTracker.LateLimit);
+        _tracker.ForgetOld();
+
+        await Assert.That(Arrive()).IsEqualTo(SoakTracker.Late);
+        _tracker.Settled(1, 0);
+        await AssertFineAsync(redelivered: 0);
+        await Assert.That(_tracker.Incomplete).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task A_delivery_limit_that_the_tracker_cannot_follow_is_refused() =>
+        await Assert.That(() => _tracker.Arrived(DeliveryAt(), maxDeliveries: 64)).Throws<ArgumentOutOfRangeException>();
 
     private static SoakDelivery DeliveryAt(int count = 1, double at = 0, string? reason = null)
     {

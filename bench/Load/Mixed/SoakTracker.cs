@@ -12,14 +12,15 @@ internal readonly record struct SoakDelivery(
 /// <summary>
 /// Checks that every accepted message arrives at each destination until it is settled, and never again without a reason. The
 /// reasons are an abandoned message, a lock that has expired and a dead-lettered message. It remembers only the messages that
-/// are under way, and those with a delivery that no receiver got.
+/// are under way, and for <see cref="LateLimit"/> those with a delivery that no receiver got.
 /// </summary>
+/// <param name="time">The clock of <see cref="LateLimit"/>.</param>
 /// <remarks>
 /// Deliveries can arrive in another order than the server made them. A client can keep messages in its buffer until long after
 /// their lock has expired, when another receiver has already settled them. The .NET SDK does that when the process was paused
 /// during a receive. The delivery count tells such a delivery from a message that came back.
 /// </remarks>
-internal sealed class SoakTracker
+internal sealed class SoakTracker(TimeProvider time)
 {
     /// <summary>The reason that the server gives when a message was delivered too often.</summary>
     public const string MaxDeliveriesReason = "MaxDeliveryCountExceeded";
@@ -33,11 +34,20 @@ internal sealed class SoakTracker
     /// <summary>What <see cref="Arrived"/> returns for a delivery that is older than one that has arrived.</summary>
     public const int Late = 0;
 
+    /// <summary>
+    /// How long after a message was settled a skipped delivery of it can arrive. The .NET SDK has returned one a minute after its
+    /// lock had expired. Most never arrive, because their client has closed, so a long run must not wait for them.
+    /// </summary>
+    public static readonly TimeSpan LateLimit = TimeSpan.FromMinutes(10);
+
+    /// <summary>The highest delivery count that has a bit in <see cref="Place"/>.</summary>
+    private const int MaxCount = 63;
+
     private const int MaxExamples = 5;
 
     private readonly ConcurrentDictionary<long, Entry> _underWay = new();
 
-    /// <summary>Settled messages with a delivery that can still arrive late.</summary>
+    /// <summary>Settled messages with a delivery that can still arrive late. <see cref="ForgetOld"/> limits them.</summary>
     private readonly ConcurrentDictionary<long, Entry> _incomplete = new();
     private readonly ConcurrentQueue<string> _examples = new();
     private long _problems;
@@ -50,6 +60,9 @@ internal sealed class SoakTracker
 
     /// <summary>Messages that were sent and are not settled everywhere.</summary>
     public int UnderWay => _underWay.Count;
+
+    /// <summary>Settled messages that are remembered because a delivery can still arrive late.</summary>
+    public int Incomplete => _incomplete.Count;
 
     /// <summary>Messages that were settled everywhere.</summary>
     public long Finished => Interlocked.Read(ref _finished);
@@ -93,12 +106,29 @@ internal sealed class SoakTracker
     }
 
     /// <summary>
+    /// Forgets the messages that were settled more than <see cref="LateLimit"/> ago. Any delivery of them is then a problem. Call
+    /// this regularly.
+    /// </summary>
+    public void ForgetOld()
+    {
+        foreach (var (sequence, entry) in _incomplete)
+        {
+            if (time.GetElapsedTime(entry.SettledAt) > LateLimit)
+            {
+                _incomplete.TryRemove(sequence, out _);
+            }
+        }
+    }
+
+    /// <summary>
     /// Records an arrival. Returns the number of the delivery, which the other methods need, or null for a message that must
     /// not exist any more. Returns <see cref="Late"/> for a delivery that says nothing about the message any more. The server
     /// must refuse to settle that one.
     /// </summary>
     public int? Arrived(in SoakDelivery delivery, int maxDeliveries)
     {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxDeliveries, MaxCount);
+
         // In this order, because a message that finishes is in the second one before it leaves the first.
         if (!_underWay.TryGetValue(delivery.Sequence, out var entry) && !_incomplete.TryGetValue(delivery.Sequence, out entry))
         {
@@ -274,6 +304,7 @@ internal sealed class SoakTracker
 
         if (!entry.IsComplete)
         {
+            entry.SettledAt = time.GetTimestamp();
             _incomplete[sequence] = entry;
         }
 
@@ -352,11 +383,11 @@ internal sealed class SoakTracker
             return isUnseen;
         }
 
-        /// <summary>The bits from one delivery count to another, without the last. Those above 63 have none.</summary>
+        /// <summary>The bits from one delivery count to another, without the last. Those above <see cref="MaxCount"/> have none.</summary>
         private static ulong Between(int from, int to)
         {
             var bits = 0UL;
-            for (var count = Math.Max(from, 0); count < Math.Min(to, 64); count++)
+            for (var count = Math.Max(from, 0); count < Math.Min(to, MaxCount + 1); count++)
             {
                 bits |= 1UL << count;
             }
@@ -370,6 +401,9 @@ internal sealed class SoakTracker
         public Place[] Places { get; } = new Place[destinations];
 
         public bool IsAccepted { get; set; }
+
+        /// <summary>When the message was settled everywhere. Set only for a message with a skipped delivery.</summary>
+        public long SettledAt { get; set; }
 
         /// <summary>Whether every delivery that was made has arrived.</summary>
         public bool IsComplete => Array.TrueForAll(Places, static place => place.IsComplete);
