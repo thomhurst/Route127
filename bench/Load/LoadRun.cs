@@ -273,7 +273,8 @@ internal sealed class LoadRun
         }
 
         using var stopSampling = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var sampling = _options.Mode == LoadMode.Soak ? SampleMemoryAsync(from, stopSampling.Token) : null;
+        var sampleInterval = _options.SampleInterval ?? (_options.Mode == LoadMode.Soak ? TimeSpan.FromSeconds(10) : null);
+        var sampling = sampleInterval is { } interval ? SampleAsync(from, interval, stopSampling.Token) : null;
 
         if (_options.Messages is null)
         {
@@ -424,10 +425,10 @@ internal sealed class LoadRun
         return found.Length == 0 ? null : string.Join(", ", found);
     }
 
-    private async Task<List<MemorySample>> SampleMemoryAsync(long from, CancellationToken cancellationToken)
+    private async Task<List<MemorySample>> SampleAsync(long from, TimeSpan interval, CancellationToken cancellationToken)
     {
         var samples = new List<MemorySample>();
-        using var timer = new PeriodicTimer(_options.SampleInterval, _time);
+        using var timer = new PeriodicTimer(interval, _time);
         using var tool = Process.GetCurrentProcess();
         try
         {
@@ -435,12 +436,16 @@ internal sealed class LoadRun
             {
                 tool.Refresh();
                 var server = _readServer();
+                // The time and the count belong together, so nothing slow is between them.
+                var now = _time.GetUtcNow();
+                var counted = Interlocked.Read(ref _counted);
                 samples.Add(new MemorySample(
                     _time.GetElapsedTime(from).TotalSeconds,
-                    Interlocked.Read(ref _counted),
+                    counted,
                     tool.WorkingSet64,
                     server?.RssBytes,
-                    server?.CgroupBytes));
+                    server?.CgroupBytes,
+                    UnixSeconds: (now - DateTimeOffset.UnixEpoch).TotalSeconds));
             }
             while (await timer.WaitForNextTickAsync(cancellationToken));
         }
@@ -494,7 +499,7 @@ internal sealed class LoadRun
                 "The mean number sent and not yet received. Near zero, the senders are the slow part and the result measures them."));
         }
 
-        if (measurement.Samples is { Count: > 0 } samples)
+        if (_options.Mode == LoadMode.Soak && measurement.Samples is { Count: > 0 } samples)
         {
             AddMemory(metrics, "server-rss", samples, sample => sample.ServerRssBytes, unknownServer);
             AddMemory(metrics, "server-cgroup", samples, sample => sample.ServerCgroupBytes, unknownServer);

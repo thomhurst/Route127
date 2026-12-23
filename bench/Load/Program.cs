@@ -71,12 +71,20 @@ internal static class Program
         var tls = new Option<bool>("--tls") { Description = "Turn TLS on in the server container, with a certificate that it creates, and use it. Needs --image." };
         var serverCpuSet = new Option<string?>("--server-cpuset") { Description = "The CPUs that the server container may use, for example 0,1. All by default." };
         var clientCpuSet = new Option<string?>("--client-cpuset") { Description = "The CPUs that the client container may use." };
+        var sampleInterval = new Option<double?>("--sample-interval") { Description = "Seconds between the samples of the message count and the memory in the result. A soak has 10 by default, and other runs have no samples." };
+        sampleInterval.Validators.Add(result =>
+        {
+            if (result.GetValueOrDefault<double?>() < 0.01)
+            {
+                result.AddError("--sample-interval must be at least 0.01.");
+            }
+        });
         var output = new Option<string>("--output") { Description = "Where to write the JSON result.", Required = true };
         var server = new ServerContainerOptions();
 
         var command = new Command(mode.ToString().ToLowerInvariant(), description)
         {
-            image, target, inProcess, client, preset, entity, size, messages, duration, warmUp, clients, queues, inFlight, held, tls, serverCpuSet, clientCpuSet, output,
+            image, target, inProcess, client, preset, entity, size, messages, duration, warmUp, clients, queues, inFlight, held, tls, serverCpuSet, clientCpuSet, sampleInterval, output,
         };
         if (mode == LoadMode.Latency)
         {
@@ -163,6 +171,7 @@ internal static class Program
                 ServerCpuSet = arguments.GetValue(serverCpuSet),
                 ClientCpuSet = arguments.GetValue(clientCpuSet),
                 Rate = mode == LoadMode.Latency ? arguments.GetValue(rate) : 0,
+                SampleInterval = arguments.GetValue(sampleInterval) is { } seconds ? TimeSpan.FromSeconds(seconds) : null,
             };
 
             var result = arguments.GetValue(image) is { } reference
