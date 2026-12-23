@@ -286,6 +286,18 @@ The budgets come from 5 rounds on GitHub-hosted runners, so results of another m
 
 A round takes about 30 minutes. For a quick look, limit it, for example with `SIZES=1024 CLIENTS=8 DURATION=5`. The sizes must include 1024 and the clients 8, because the latency rates come from that run. The script stops at once if they do not.
 
+`budgets` runs only the loads that have a budget, 3 times each. `check` compares these results, and those of `Footprint`, with [`budgets.json`](budgets.json):
+
+```shell
+bench/baseline.sh budgets route127-azure:local results/budgets
+dotnet run --project bench/Load -c Release -- check results/footprint.json results/budgets
+```
+
+- It takes the median of the runs with the same settings, and exits with code 1 for a value outside its budget and allowance. `Footprint` runs once, and takes its own medians of the start times. The [allowance](../docs/performance.md#allowances-of-the-nightly-check) covers processors that the measurements for the budgets did not include.
+- A value that is missing, a failed run, and a run with other settings than the budget fail too. The table names the reason.
+- On your own machine this only shows that the tools work. The budgets are for GitHub-hosted runners.
+- To change a budget, measure it as above, explain the reason in the pull request, and change the table in the performance page too.
+
 `summary` keeps the architectures apart, so the directory can hold the downloaded results of both.
 
 With 64 clients, batches and messages of 64 KB or more use 2 operations in flight instead of 16. Otherwise the waiting messages could fill the memory of the server.
@@ -360,7 +372,11 @@ If the base is a branch, it can have commits that yours does not. Give the commi
 
 ### Every night
 
-The [Benchmarks workflow](../.github/workflows/bench.yml) runs all tools on amd64 and arm64, and uploads the JSON files as `bench-<runner>`. GitHub keeps them for 90 days. No number fails the run. It fails only when a tool or the server does not work, for example when a message is lost.
+The [Benchmarks workflow](../.github/workflows/bench.yml) runs all tools on amd64 and arm64, and uploads the JSON files as `bench-<runner>`. GitHub keeps them for 90 days. The run fails when a tool or the server does not work, for example when a message is lost, and when a value is outside its [budget](#budgets) by more than the allowance.
+
+The budgets are compared for start time, memory with messages, throughput and latency, on each architecture. The other loads have different settings, so the run also measures the loads that have a budget. The comparison comes after all measurements, and the results are uploaded also when it fails. The summary of the run has the table. It also names the processor, because the speed depends on it.
+
+When a budget is missed, compare the nights before and after, as below, to find the change. Do not start the run again to get a passing one.
 
 To see a trend, download several nights before and after a date into two directories, and [compare](#comparing) them. Look at the warnings about the environment first, because the nights can run on different machines:
 
@@ -389,7 +405,7 @@ To measure everything that has a budget, and take CPU profiles of peek-lock and 
 gh workflow run bench.yml -f baseline-rounds='[1,2,3,4,5]'
 ```
 
-Hosted runners are shared, so do not trust their absolute numbers. The results are labelled with the runner.
+Hosted runners are shared, so do not trust small differences in their absolute numbers. The results are labelled with the runner.
 
 ### Soak run
 

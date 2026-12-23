@@ -80,12 +80,30 @@ The server uses about 1 of the 4 CPUs, and the client twice as much. What limits
 | [Stored sizes and idle memory](https://github.com/thomhurst/Route127/blob/main/bench/README.md#stored-values) ([#161](https://github.com/thomhurst/Route127/issues/161)) | The image, the binary and idle memory | Every pull request |
 | [Allocation check](https://github.com/thomhurst/Route127/blob/main/bench/README.md#allocations) ([#158](https://github.com/thomhurst/Route127/issues/158)) | The allocations of the codec and the broker, without the connection | Every pull request |
 | [Comparison with the base](https://github.com/thomhurst/Route127/blob/main/bench/README.md#pull-requests) ([#162](https://github.com/thomhurst/Route127/issues/162)) | Throughput and latency: a pull request fails when it is clearly more than 10% slower | Pull requests that change the server, or have the label `performance` |
-| [Nightly run](https://github.com/thomhurst/Route127/blob/main/bench/README.md#every-night) ([#162](https://github.com/thomhurst/Route127/issues/162)) | No value fails it. It runs all tools and keeps the results, so that a trend can be found | Every night |
+| [Nightly run](https://github.com/thomhurst/Route127/blob/main/bench/README.md#every-night) ([#162](https://github.com/thomhurst/Route127/issues/162)) | Start time, memory with messages, throughput and latency: a value outside its budget and [allowance](#allowances-of-the-nightly-check) fails it. It also runs all tools and keeps the results, so that a trend can be found | Every night |
 | [Soak run](https://github.com/thomhurst/Route127/blob/main/bench/README.md#mixed-soak-run) ([#249](https://github.com/thomhurst/Route127/issues/249)) | Memory that grows over an hour, and messages or connections that are lost or left | Started by hand |
 
-No check compares start time, or memory with messages, with its budget.
+The nightly run finds a slow value after the change is merged, and several small slowdowns that each passed the comparison.
 
 Measure the budgets again before each release, and after a change that moves one of these values by more than 10%.
+
+### Allowances of the nightly check
+
+The hosted machines do not all have the same processor, and a budget comes from only 5 of them for each architecture. A slower one can be outside a budget without a change to the server, so the check allows some values to be worse than their budget:
+
+| Item | Allowance | A value fails |
+|---|---:|---|
+| Start time and latency | 10% | Above 1.1 times its budget |
+| Throughput | 10% | Below 0.9 times its budget |
+| Memory with messages | None | Above its budget |
+
+- The allowances come from [run 51328196789](https://github.com/thomhurst/Route127/actions/runs/51328196789), which the budgets come from too, and [run 51236088086](https://github.com/thomhurst/Route127/actions/runs/51236088086), with 5 machines for each architecture in both. Only one value of these 20 machines is outside its budget: peek-lock and complete on one arm64 machine of the older run, with 69,000 messages/s, which is 1.4% too low.
+- The budgets for memory have a margin of at least 6%, and memory varies by about 1% between machines. It therefore needs no allowance. The nightly run measures it once.
+- The older run is from before the server gave memory back after a load peak, so its memory after the messages are settled does not count here.
+- The check finds only large regressions. On a fast machine, even a large slowdown can stay within these limits. The comparison of a pull request with its base, on one machine, is what finds the smaller ones.
+- A budget of throughput or latency comes from single runs of 10 seconds. The nightly run compares the median of 3 such runs on one machine, so that one slow run is not a miss.
+- Memory needs the same setting of transparent huge pages as the runners had, `madvise`. With another setting, the check fails and says so.
+- [`bench/budgets.json`](https://github.com/thomhurst/Route127/blob/main/bench/budgets.json) has the budgets, the allowances and the settings of each run. Change it together with the budgets on this page.
 
 ## Known weak points
 

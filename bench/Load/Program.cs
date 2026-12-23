@@ -20,6 +20,7 @@ internal static class Program
             CreateRunCommand(LoadMode.Soak, "A long closed loop that samples memory every 10 seconds."),
             CreateMixedSoakCommand(),
             CreateCompareCommand(),
+            CreateCheckCommand(),
             CreateClientCommand(),
             CreateMixedSoakClientCommand(),
         };
@@ -245,6 +246,26 @@ internal static class Program
                 ? $"\n**Passed.** No throughput or latency up to p99 is clearly more than {percent}% worse.\n"
                 : $"\n**Failed.** The limit is {percent}% worse.\n\n{string.Join("\n", regressions.Select(regression => $"- {regression}"))}\n");
             return regressions.Count == 0 ? 0 : FailedExitCode;
+        });
+        return command;
+    }
+
+    private static Command CreateCheckCommand()
+    {
+        var results = new Argument<string[]>("results")
+        {
+            Description = "Result files, or directories with result files. The median of the runs with the same settings is compared.",
+            Arity = ArgumentArity.OneOrMore,
+        };
+        var budgets = new Option<string>("--budgets") { Description = "The file with the budgets.", DefaultValueFactory = _ => "bench/budgets.json" };
+        var command = new Command("check", "Compares results of this tool and of the footprint tool with the budgets, and exits with code 1 for a miss.") { results, budgets };
+        command.SetAction(arguments =>
+        {
+            // A tool that failed leaves no file. The budgets of the other tools are still compared, and its own fail.
+            var paths = arguments.GetValue(results)!.Where(path => File.Exists(path) || Directory.Exists(path));
+            var check = Budgets.Check(Budgets.Read(arguments.GetValue(budgets)!), [.. paths.SelectMany(ResultComparer.ReadAll)]);
+            Console.Write(check.Format());
+            return check.Passed ? 0 : FailedExitCode;
         });
         return command;
     }
