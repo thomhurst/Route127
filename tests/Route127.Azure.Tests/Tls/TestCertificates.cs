@@ -22,14 +22,19 @@ internal sealed class TestCertificates : IDisposable
     {
         using var rootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         using var intermediateKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        Root = Issue("CN=Test root", rootKey, issuer: null, rootKey, authority: true, usage: null);
-        _intermediate = Issue("CN=Test intermediate", intermediateKey, Root, rootKey, authority: true, usage: null);
+        // Tests run at the same time with different keys. With equal names, Windows could try the issuer of another test.
+        var id = RandomNumberGenerator.GetHexString(16);
+        Root = Issue($"CN=Test root {id}", rootKey, issuer: null, rootKey, authority: true, usage: null);
+        _intermediate = Issue($"CN=Test intermediate {id}", intermediateKey, Root, rootKey, authority: true, usage: null);
         Key = rsa ? RSA.Create(2048) : ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        Server = Issue("CN=Test server", Key, _intermediate, intermediateKey, authority: false, usage);
+        Server = Issue($"CN=Test server {id}", Key, _intermediate, intermediateKey, authority: false, usage);
     }
 
     /// <summary>The certificate that clients trust.</summary>
     public X509Certificate2 Root { get; }
+
+    /// <summary>The subject of the certificate that issued <see cref="Server"/>.</summary>
+    public string IntermediateSubject => _intermediate.Subject;
 
     /// <summary>The public part of the certificate of the server.</summary>
     public X509Certificate2 Server { get; }
@@ -96,6 +101,12 @@ internal sealed class TestCertificates : IDisposable
             : new CertificateRequest(name, (ECDsa)key, HashAlgorithmName.SHA256);
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(authority, false, 0, true));
         request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
+        if (issuer is not null)
+        {
+            // Names the key of the issuer. https://www.rfc-editor.org/rfc/rfc5280#section-4.2.1.1
+            request.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(issuer, includeKeyIdentifier: true, includeIssuerAndSerial: false));
+        }
+
         request.CertificateExtensions.Add(new X509KeyUsageExtension(authority ? X509KeyUsageFlags.KeyCertSign : X509KeyUsageFlags.DigitalSignature, true));
 
         if (usage is not null)

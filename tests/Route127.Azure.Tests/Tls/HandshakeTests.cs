@@ -1,5 +1,7 @@
 using System.Net.Security;
+using System.Runtime.Versioning;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Logging.Abstractions;
 using Route127.Azure.Tls;
@@ -8,6 +10,8 @@ namespace Route127.Azure.Tests.Tls;
 
 public class HandshakeTests
 {
+    private const string GeneratedIsEcdsa = "A generated certificate is always ECDSA.";
+
     private static readonly TimeSpan TimeLimit = TimeSpan.FromSeconds(30);
 
     public enum Source
@@ -29,7 +33,7 @@ public class HandshakeTests
         [Matrix(SslProtocols.Tls12, SslProtocols.Tls13)] SslProtocols protocol)
     {
         Skip.When(protocol == SslProtocols.Tls13 && !ServerSupportsTls13(), "This operating system has no TLS 1.3 server.");
-        Skip.When(source == Source.SelfSigned && rsa, "A generated certificate is always ECDSA.");
+        Skip.When(source == Source.SelfSigned && rsa, GeneratedIsEcdsa);
 
         using var files = new TestCertificates(rsa);
         using var loaded = (await ServerCertificateLoader.LoadAsync(CreateOptions(source, files), TimeProvider.System, NullLogger.Instance))!;
@@ -40,6 +44,55 @@ public class HandshakeTests
 
         await Assert.That(result.Protocol).IsEqualTo(protocol);
         await Assert.That(result.Received).IsEqualTo((byte)42);
+    }
+
+    /// <summary>
+    /// Only Windows needs a key store for TLS. The handshake comes first, because the key must also go after it was used.
+    /// The tests of .NET check the same for a certificate alone:
+    /// https://github.com/dotnet/runtime/blob/release/10.0/src/libraries/System.Security.Cryptography/tests/X509Certificates/X509FilesystemTests.Windows.cs
+    /// </summary>
+    [Test]
+    [MatrixDataSource]
+    public async Task Disposing_the_certificate_removes_its_key_from_the_Windows_key_store([Matrix] Source source, [Matrix(false, true)] bool rsa)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip.Test("Only Windows puts the key in this key store.");
+            return;
+        }
+
+        Skip.When(source == Source.SelfSigned && rsa, GeneratedIsEcdsa);
+
+        using var files = new TestCertificates(rsa);
+        using var loaded = (await ServerCertificateLoader.LoadAsync(CreateOptions(source, files), TimeProvider.System, NullLogger.Instance))!;
+        using var publicCopy = X509Certificate2.CreateFromPem(loaded.ExportPublicPem());
+        var key = FindStoredKey(loaded.Certificate);
+        await ConnectAsync(loaded, source == Source.SelfSigned ? publicCopy : files.Root, SslProtocols.Tls12);
+        // Without this, a wrong name would look like a key that was removed.
+        await Assert.That(CngKey.Exists(key.Name, key.Provider, key.Options)).IsTrue();
+
+        loaded.Dispose();
+
+        await Assert.That(CngKey.Exists(key.Name, key.Provider, key.Options)).IsFalse();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static (string Name, CngProvider Provider, CngKeyOpenOptions Options) FindStoredKey(X509Certificate2 certificate)
+    {
+        using AsymmetricAlgorithm? privateKey = (AsymmetricAlgorithm?)certificate.GetRSAPrivateKey() ?? certificate.GetECDsaPrivateKey();
+        // .NET opens the key through CNG first, also when an older provider stores it, so RSA is not RSACryptoServiceProvider here:
+        // https://github.com/dotnet/runtime/blob/release/10.0/src/libraries/Common/src/System/Security/Cryptography/X509Certificates/CertificateHelpers.Windows.cs
+        var key = privateKey switch
+        {
+            RSACng rsa => rsa.Key,
+            ECDsaCng ecdsa => ecdsa.Key,
+            _ => throw new InvalidOperationException($"The key is a {privateKey?.GetType().Name ?? "missing key"}, not a CNG key."),
+        };
+
+        return (
+            key.KeyName ?? throw new InvalidOperationException("The key is only in memory."),
+            key.Provider!,
+            key.IsMachineKey ? CngKeyOpenOptions.MachineKey : CngKeyOpenOptions.None);
     }
 
     private static TlsOptions CreateOptions(Source source, TestCertificates files) => source switch

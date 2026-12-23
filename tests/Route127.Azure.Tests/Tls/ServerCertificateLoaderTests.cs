@@ -304,7 +304,7 @@ public class ServerCertificateLoaderTests
         await Assert.That(loaded!.Certificate.HasPrivateKey).IsTrue();
         await Assert.That(loaded.Certificate.Thumbprint).IsEqualTo(files.Server.Thumbprint);
         await Assert.That(loaded.Intermediates.Count).IsEqualTo(intermediates);
-        await Assert.That(loaded.Intermediates.All(certificate => certificate.Subject == "CN=Test intermediate")).IsTrue();
+        await Assert.That(loaded.Intermediates.All(certificate => certificate.Subject == files.IntermediateSubject)).IsTrue();
     }
 
     private async Task AssertRefusedAsync(TlsOptions options, TlsOption option, string reason)
