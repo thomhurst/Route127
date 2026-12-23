@@ -12,7 +12,7 @@ internal static class SelfSignedCertificate
     /// <param name="extraHosts">DNS names and IP addresses to add to those that every certificate has.</param>
     /// <param name="machineName">The host name of the machine. It is left out when it is not a valid DNS name.</param>
     /// <param name="clock">The connection clock. Never the broker clock.</param>
-    /// <exception cref="TlsOptionsException">An extra host is not valid.</exception>
+    /// <exception cref="TlsOptionsException">An extra host is not valid, or the operating system cannot use the new key.</exception>
     public static ServerCertificate Create(IReadOnlyList<string> extraHosts, string machineName, TimeProvider clock)
     {
         var names = GetAlternativeNames(extraHosts, machineName);
@@ -28,7 +28,7 @@ internal static class SelfSignedCertificate
         var now = clock.GetUtcNow();
         using var publicPart = request.Create(
             request.SubjectName, X509SignatureGenerator.CreateForECDsa(key), now.AddDays(-1), now.AddYears(1), CreateSerialNumber());
-        return new ServerCertificate(publicPart.WithServerKey(key), []);
+        return new ServerCertificate(publicPart.WithServerKey(key, TlsOption.SelfSigned, "The new private key"), []);
     }
 
     private static byte[] CreateSerialNumber()

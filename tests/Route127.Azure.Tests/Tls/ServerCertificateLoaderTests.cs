@@ -250,6 +250,21 @@ public class ServerCertificateLoaderTests
         await AssertRefusedAsync(new TlsOptions { CertificatePath = files.Write("c", files.CertificatePem + other.KeyPem) }, TlsOption.CertificatePath, "does not belong to");
     }
 
+    /// <summary>Stands in for a Windows key store that is not available, which a test cannot arrange.</summary>
+    [Test]
+    public async Task A_key_that_the_operating_system_cannot_use_is_refused()
+    {
+        using var files = new TestCertificates(rsa: true);
+        using var certificate = X509Certificate2.CreateFromPem(files.CertificatePem);
+        using var key = new UnusableKey();
+
+        var exception = (await Assert.That(() => certificate.WithServerKey(key, TlsOption.KeyPath, "The private key in tls.key")).Throws<TlsOptionsException>())!;
+
+        await Assert.That(exception.Option).IsEqualTo(TlsOption.KeyPath);
+        await Assert.That(exception.Reason).StartsWith("The private key in tls.key cannot be used for TLS.");
+        await Assert.That(exception.InnerException).IsTypeOf<CryptographicException>();
+    }
+
     [Test]
     public async Task A_PFX_file_with_the_key_of_another_certificate_is_refused()
     {
@@ -303,5 +318,12 @@ public class ServerCertificateLoaderTests
         // With the inner exceptions and stack traces, because a caller can log those.
         var everything = exception + string.Join('\n', _log.Entries);
         await Assert.That(everything).DoesNotContain("hunter2").And.DoesNotContain(TestCertificates.Password).And.DoesNotContain("BEGIN");
+    }
+
+    private sealed class UnusableKey : RSA
+    {
+        public override RSAParameters ExportParameters(bool includePrivateParameters) => throw new CryptographicException("The key store is not available.");
+
+        public override void ImportParameters(RSAParameters parameters) => throw new NotSupportedException();
     }
 }

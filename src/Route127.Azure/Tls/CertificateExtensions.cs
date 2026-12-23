@@ -10,10 +10,28 @@ internal static class CertificateExtensions
 
     /// <summary>
     /// Adds a private key to a certificate, in a form that a TLS server can use on every operating system. The caller keeps
-    /// ownership of both arguments.
+    /// ownership of the certificate and the key.
     /// </summary>
+    /// <param name="certificate">The certificate without a key.</param>
+    /// <param name="key">The private key.</param>
+    /// <param name="keyOption">The option that the key comes from, for the error.</param>
+    /// <param name="keyName">What to call the key in the error, at the start of a sentence.</param>
     /// <exception cref="ArgumentException">The key does not belong to the certificate.</exception>
-    public static X509Certificate2 WithServerKey(this X509Certificate2 certificate, AsymmetricAlgorithm key)
+    /// <exception cref="TlsOptionsException">The operating system cannot use the key, for example because its key store is not available.</exception>
+    public static X509Certificate2 WithServerKey(this X509Certificate2 certificate, AsymmetricAlgorithm key, TlsOption keyOption, string keyName)
+    {
+        try
+        {
+            return AddServerKey(certificate, key);
+        }
+        catch (CryptographicException exception)
+        {
+            throw new TlsOptionsException(
+                keyOption, $"{keyName} cannot be used for TLS. On Windows, the user of this process must be able to add keys to the key store.", exception);
+        }
+    }
+
+    private static X509Certificate2 AddServerKey(X509Certificate2 certificate, AsymmetricAlgorithm key)
     {
         var result = key switch
         {

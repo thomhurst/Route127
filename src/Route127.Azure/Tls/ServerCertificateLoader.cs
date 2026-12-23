@@ -138,7 +138,7 @@ internal static partial class ServerCertificateLoader
             using var key = ImportKey(keyText, keyOption, keyPath, password, preferEcdsa: !IsRsa(publicPart));
             try
             {
-                return new ServerCertificate(publicPart.WithServerKey(key), certificates);
+                return new ServerCertificate(publicPart.WithServerKey(key, keyOption, $"The private key in {keyPath}"), certificates);
             }
             catch (ArgumentException exception)
             {
