@@ -263,7 +263,7 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
     }
 
     /// <summary>
-    /// Returns when a client last used the topic or one of its subscriptions, because using a subscription uses its topic.
+    /// Returns when a client last used the topic, its subqueue or one of its subscriptions, because using a subscription uses its topic.
     /// </summary>
     /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-expiration#idleness</remarks>
     public long GetLastActivity(long now)
@@ -273,6 +273,8 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
         {
             last = _lastActivity;
         }
+
+        last = Math.Max(last, _transferDeadLetterQueue?.GetOwnActivity(now) ?? 0);
 
         foreach (var subscription in Subscriptions)
         {
@@ -290,6 +292,9 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
         _transfers?.UpdateTimer();
         _transferDeadLetterQueue?.UpdateTimers();
     }
+
+    /// <inheritdoc cref="MessageEntity.CreatedTransferDeadLetterQueue"/>
+    internal MessageEntity? CreatedTransferDeadLetterQueue => _transferDeadLetterQueue;
 
     /// <summary>
     /// Returns the subqueue for messages that could not be sent via this topic, and creates it when it is first needed. Null when

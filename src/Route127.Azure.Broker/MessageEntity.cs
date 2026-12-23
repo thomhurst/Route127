@@ -155,8 +155,8 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
 
     public ISessionManager? Sessions => _sessions;
 
-    /// <summary>For a subscription: its topic, which has the size limit of messages.</summary>
-    public TopicEntity? Topic { get; }
+    /// <summary>For a subscription, and for the subqueue of a topic: the topic, which has the size limit of messages.</summary>
+    public TopicEntity? Topic { get; private init; }
 
     public TimeSpan? IdleTimeout => _settings.IdleTimeout;
 
@@ -755,15 +755,17 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     }
 
     /// <summary>
-    /// Returns when a client last used the entity or its subqueue. A forwarding entity counts as one with a receiver, and a
+    /// Returns when a client last used the entity or one of its subqueues. A forwarding entity counts as one with a receiver, and a
     /// receiver keeps an entity in use for as long as it can receive a message.
     /// </summary>
     /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-expiration#idleness</remarks>
     public long GetLastActivity(long now) => _settings.ForwardTo is not null
         ? now
-        : Math.Max(GetOwnActivity(now), DeadLetterQueue!.GetOwnActivity(now));
+        : Math.Max(
+            Math.Max(GetOwnActivity(now), DeadLetterQueue!.GetOwnActivity(now)), _transferDeadLetterQueue?.GetOwnActivity(now) ?? 0);
 
-    private long GetOwnActivity(long now)
+    /// <summary>Returns when a client last used this entity, without its subqueues.</summary>
+    internal long GetOwnActivity(long now)
     {
         lock (_lock)
         {
@@ -792,6 +794,9 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
             RecordActivity(now);
         }
     }
+
+    /// <summary>The subqueue for messages that could not be forwarded, or null when nothing has needed it yet.</summary>
+    internal MessageEntity? CreatedTransferDeadLetterQueue => _transferDeadLetterQueue;
 
     /// <summary>
     /// Returns the subqueue for messages that could not be forwarded, and creates it when it is first needed. For a subqueue: that
@@ -833,7 +838,10 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         new(
             topic.Id + 1, topic.Path + TransferDeadLetterSuffix, EntityKind.TransferDeadLetterQueue,
             new EntitySettings(EntityDefaults.Fill(new QueueDescription(topic.Path), EntityValidation.MaxMessageSizeInKilobytes)),
-            clocks, rewriter, forwarding, createdTicks, topic.Size, parent: null);
+            clocks, rewriter, forwarding, createdTicks, topic.Size, parent: null)
+        {
+            Topic = topic,
+        };
 
     /// <summary>
     /// Adds a message that goes to another entity via this queue. The caller has checked that the destination exists. Can also
