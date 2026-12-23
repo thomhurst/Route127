@@ -2,9 +2,9 @@
 # Compares the garbage collector settings of the server image, and the image without the glibc arena limit.
 # Native AOT fixes the collector when it links, so each setting is an image of its own. See bench/README.md.
 # Usage: bench/collector.sh build
-#        bench/collector.sh load|memory <CPUs of the server> <rounds> <output directory>
+#        bench/collector.sh load|backlog|memory <CPUs of the server> <rounds> <output directory>
 #        bench/collector.sh summary <output directory>
-# RATE sets the messages per second of the latency runs.
+# RATE sets the messages per second of the latency runs. SETTINGS limits the comparison to these names, separated by spaces.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -18,6 +18,14 @@ settings=(
   "workstation-non-concurrent false false 1"
   "server-adaptive-no-arena-limit true true 1 GLIBC_TUNABLES="
 )
+
+if [ -n "${SETTINGS:-}" ]; then
+  selected=()
+  for setting in "${settings[@]}"; do
+    case " $SETTINGS " in *" ${setting%% *} "*) selected+=("$setting") ;; esac
+  done
+  settings=("${selected[@]}")
+fi
 
 build() {
   local name server concurrent adaptation variable
@@ -53,6 +61,14 @@ measure_load() {
   "${load[@]}" latency "$@" --client raw --preset peek-lock-complete --clients 8 --duration 20 --rate "${RATE:-5000}" --output "$output/latency-$round.json"
 }
 
+# Latency while the server holds 100,000 messages of 1 KB, so that a collection has a large heap to go through.
+measure_backlog() {
+  local output=$1 round=$2
+  shift 2
+  dotnet run --project bench/Load -c Release --no-build -- latency "$@" --client raw --preset peek-lock-complete --clients 8 --duration 20 \
+    --rate "${RATE:-5000}" --held 100000 --output "$output/backlog-$round.json"
+}
+
 measure_memory() {
   local output=$1 round=$2
   shift 2
@@ -68,7 +84,7 @@ summary() {
     map(select(.failure == null)) |
     "| Metric | Setting | CPUs | Runs | Median | Lowest | Highest |", "|---|---|---|---:|---:|---:|---:|",
     ([.[] | . as $run | .metrics[] | select(.value != null and .better != "neither" or .name == "server-cpu" or .name == "tool-cpu")
-        | {metric: "\($run.scenario) \(.name)", setting: $run.environment.serverGcMode, cpus: $run.environment.containerLimits.cpus, value}]
+        | {metric: "\($run.scenario)\(if $run.parameters.held then " with \($run.parameters.held) held" else "" end) \(.name)", setting: $run.environment.serverGcMode, cpus: $run.environment.containerLimits.cpus, value}]
       | group_by([.metric, .cpus, .setting])[]
       | map(.value) as $values
       | "| \(.[0].metric) | \(.[0].setting) | \(.[0].cpus) | \($values | length) | \($values | median | show) | \($values | min | show) | \($values | max | show) |")'
@@ -76,7 +92,7 @@ summary() {
 
 case "${1:-}" in
   build) build ;;
-  load | memory) measure "$1" "$2" "$3" "$4" ;;
+  load | backlog | memory) measure "$1" "$2" "$3" "$4" ;;
   summary) summary "$2" ;;
-  *) sed -n '2,7s/^# //p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,8s/^# //p' "$0" >&2; exit 2 ;;
 esac

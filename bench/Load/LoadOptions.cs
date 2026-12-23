@@ -42,6 +42,14 @@ internal sealed record LoadOptions
     /// <summary>Messages per second over all clients, in latency mode.</summary>
     public double Rate { get; init; } = 1_000;
 
+    /// <summary>
+    /// Messages that wait in <see cref="HeldEntity"/> during the whole run, so that the server has a large heap. Nobody
+    /// receives them.
+    /// </summary>
+    public int Held { get; init; }
+
+    public const string HeldEntity = "bench-held-queue";
+
     /// <summary>How long the run waits for the remaining messages when none arrive.</summary>
     public TimeSpan DrainLimit { get; init; } = TimeSpan.FromSeconds(30);
 

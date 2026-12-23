@@ -60,12 +60,13 @@ internal static class Program
         var clients = CreateNumber("--clients", "Connections. Each has its own senders and receivers.", 1, 1);
         var inFlight = CreateNumber("--in-flight", "Operations in flight for each client.", 16, 1);
         var rate = CreateNumber("--rate", "Messages per second over all clients.", 1_000.0, 0.001);
+        var held = CreateNumber("--held", $"Messages that wait in the queue {LoadOptions.HeldEntity} during the run.", 0, 0);
         var output = new Option<string>("--output") { Description = "Where to write the JSON result.", Required = true };
         var server = new ServerContainerOptions();
 
         var command = new Command(mode.ToString().ToLowerInvariant(), description)
         {
-            image, target, inProcess, client, preset, entity, size, messages, duration, warmUp, clients, inFlight, output,
+            image, target, inProcess, client, preset, entity, size, messages, duration, warmUp, clients, inFlight, held, output,
         };
         if (mode == LoadMode.Latency)
         {
@@ -86,6 +87,11 @@ internal static class Program
                 if (result.GetValue(client) == ClientTypes.Sdk)
                 {
                     result.AddError("--in-process works only with the raw client, because the SDK needs a socket.");
+                }
+
+                if (result.GetValue(held) > 0)
+                {
+                    result.AddError($"--held needs the queue {LoadOptions.HeldEntity}, which --in-process does not create.");
                 }
 
                 foreach (var name in server.FindGiven(result))
@@ -116,6 +122,7 @@ internal static class Program
                 WarmUp = TimeSpan.FromSeconds(arguments.GetValue(warmUp)),
                 Clients = arguments.GetValue(clients),
                 InFlight = arguments.GetValue(inFlight),
+                Held = arguments.GetValue(held),
                 Rate = mode == LoadMode.Latency ? arguments.GetValue(rate) : 0,
             };
 

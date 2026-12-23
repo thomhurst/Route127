@@ -72,6 +72,11 @@ internal static class LoadResult
             parameters["durationSeconds"] = Format(options.Duration.TotalSeconds);
         }
 
+        if (options.Held > 0)
+        {
+            parameters["held"] = Format(options.Held);
+        }
+
         if (options.Mode == LoadMode.Latency)
         {
             parameters["rate"] = Format(options.Rate);

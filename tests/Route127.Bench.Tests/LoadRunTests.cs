@@ -28,6 +28,27 @@ public class LoadRunTests
     }
 
     [Test]
+    public async Task Held_messages_are_sent_first_and_not_measured()
+    {
+        var heldAtFirstSend = -1;
+        InMemoryTarget target = null!;
+        target = new InMemoryTarget
+        {
+            BeforeSend = () =>
+            {
+                Interlocked.CompareExchange(ref heldAtFirstSend, target.Held, -1);
+                return Task.CompletedTask;
+            },
+        };
+
+        var outcome = await RunAsync(target, CreateOptions("peek-lock-complete") with { Messages = 1_000, Held = 200 });
+
+        await Assert.That(outcome.Failure).IsNull();
+        await Assert.That(heldAtFirstSend).IsEqualTo(200);
+        await Assert.That(target.Held).IsEqualTo(200);
+    }
+
+    [Test]
     public async Task Losing_one_message_fails_the_run()
     {
         var outcome = await RunAsync(

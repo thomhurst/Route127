@@ -12,7 +12,7 @@ public class RawClientTests
     private const string Queue = "bench-queue";
 
     private const string Config = """
-        { "UserConfig": { "Namespaces": [ { "Name": "sbemulatorns", "Queues": [ { "Name": "bench-queue" } ] } ] } }
+        { "UserConfig": { "Namespaces": [ { "Name": "sbemulatorns", "Queues": [ { "Name": "bench-queue" }, { "Name": "bench-held-queue" } ] } ] } }
         """;
 
     [Test]
@@ -51,6 +51,25 @@ public class RawClientTests
         });
 
         await Assert.That(outcome.Failure).IsNull();
+    }
+
+    [Test]
+    [Arguments(LoadMode.Throughput)]
+    [Arguments(LoadMode.Latency)]
+    public async Task Measures_while_the_server_holds_other_messages(object mode)
+    {
+        await using var server = await StartServerAsync();
+
+        var outcome = await RunAsync(new RawTarget("127.0.0.1", server.AmqpPort), LoadRunTests.CreateOptions("peek-lock-complete") with
+        {
+            Mode = (LoadMode)mode,
+            Messages = 200,
+            Rate = 2_000,
+            Held = 100,
+        });
+
+        await Assert.That(outcome.Failure).IsNull();
+        await Assert.That(LoadRunTests.ValueOf(outcome, "messages")).IsGreaterThanOrEqualTo(200);
     }
 
     [Test]

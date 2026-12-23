@@ -16,6 +16,11 @@ on:
       collector-rounds:
         description: Compare the garbage collector settings instead, in this many rounds. 0 runs the usual benchmarks
         default: '0'
+      collector-kinds:
+        description: What the comparison measures, as a JSON array
+        default: '["load", "backlog", "memory"]'
+      collector-settings:
+        description: The settings to compare, separated by spaces. Empty compares all
 
 permissions:
   contents: read
@@ -140,12 +145,13 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        kind: [load, memory]
+        kind: ${{ fromJSON(inputs.collector-kinds) }}
         cpus: [1, 4]
     env:
       KIND: ${{ matrix.kind }}
       CPUS: ${{ matrix.cpus }}
       ROUNDS: ${{ inputs.collector-rounds }}
+      SETTINGS: ${{ inputs.collector-settings }}
       # Messages per second of the latency runs. Every setting can keep up with it.
       RATE: ${{ matrix.cpus == 1 && '5000' || '10000' }}
     steps:

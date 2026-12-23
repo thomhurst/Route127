@@ -142,14 +142,23 @@ public class OpenLoopTests
     {
         var time = new FakeTimeProvider();
         var finish = new TaskCompletionSource();
+        var refused = new TaskCompletionSource();
         var admitted = 0;
         var loop = new OpenLoop(
             time,
             slots: 2,
-            _ => ++admitted == 2 ? throw new InvalidOperationException("The second send was not admitted.") : Task.CompletedTask,
+            _ =>
+            {
+                if (++admitted < 2)
+                {
+                    return Task.CompletedTask;
+                }
+
+                refused.SetResult();
+                throw new InvalidOperationException("The second send was not admitted.");
+            },
             (_, _) => ValueTask.CompletedTask);
 
-        // Nothing in the loop has to wait, so it reaches the error before this call returns.
         var start = time.GetTimestamp();
         var run = loop.RunAsync(
             start,
@@ -164,7 +173,7 @@ public class OpenLoopTests
             stop: CancellationToken.None,
             CancellationToken.None);
 
-        await Assert.That(admitted).IsEqualTo(2);
+        await refused.Task;
         await Assert.That(run.IsCompleted).IsFalse();
         finish.SetResult();
 
