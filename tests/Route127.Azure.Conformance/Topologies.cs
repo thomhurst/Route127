@@ -1,19 +1,17 @@
-using System.Reflection;
 using Azure.Messaging.ServiceBus.Administration;
 using Route127.Azure.Conformance.Harness;
 
 namespace Route127.Azure.Conformance;
 
 /// <summary>
-/// Every group of entities that a test can ask for. The broker starts with <see cref="Topology.Copies"/> copies of each,
-/// and each call to <see cref="Route127Session.CreateAsync"/> uses one. See tests/README.md before adding one.
+/// The groups of entities that several tests ask for. Each call to <see cref="Route127Session.CreateAsync"/> creates new ones.
+/// See tests/README.md before adding one.
 /// </summary>
 public static class Topologies
 {
-    /// <summary>One queue with the default options. Most tests use it, so it has more copies.</summary>
+    /// <summary>One queue with the default options.</summary>
     public static Topology Queue { get; } = new()
     {
-        Copies = 100,
         Queues = [new("queue")],
     };
 
@@ -29,10 +27,9 @@ public static class Topologies
         Queues = [new("queue") { LockDuration = TimeSpan.FromSeconds(5) }],
     };
 
-    /// <summary>One queue that requires sessions. Many tests use it, so it has more copies.</summary>
+    /// <summary>One queue that requires sessions.</summary>
     public static Topology SessionQueue { get; } = new()
     {
-        Copies = 64,
         Queues = [new("queue") { RequiresSession = true }],
     };
 
@@ -106,12 +103,4 @@ public static class Topologies
     {
         Queues = [new("queue") { RequiresSession = true, LockDuration = TimeSpan.FromSeconds(5) }],
     };
-
-    internal static IReadOnlyList<Topology> All { get; } =
-    [
-        .. typeof(Topologies)
-            .GetProperties(BindingFlags.Public | BindingFlags.Static)
-            .Where(property => property.PropertyType == typeof(Topology))
-            .Select(property => (Topology)property.GetValue(null)!),
-    ];
 }

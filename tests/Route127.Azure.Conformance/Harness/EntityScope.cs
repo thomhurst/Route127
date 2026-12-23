@@ -1,15 +1,17 @@
 namespace Route127.Azure.Conformance.Harness;
 
-/// <summary>The entities that one test owns. No other test sees them.</summary>
+/// <summary>The entities that one test owns. No other test uses them.</summary>
 public sealed class EntityScope : IAsyncDisposable
 {
     private readonly Topology _topology;
     private readonly IReadOnlyDictionary<string, string> _names;
+    private readonly Func<Task> _delete;
 
-    internal EntityScope(Topology topology, IReadOnlyDictionary<string, string> names)
+    internal EntityScope(Topology topology, IReadOnlyDictionary<string, string> names, Func<Task> delete)
     {
         _topology = topology;
         _names = names;
+        _delete = delete;
     }
 
     /// <summary>
@@ -21,6 +23,6 @@ public sealed class EntityScope : IAsyncDisposable
         : throw new KeyNotFoundException(
             $"Topology '{_topology.Name}' has no queue or topic named '{localName}'. It has: {string.Join(", ", _names.Keys)}.");
 
-    /// <summary>Does nothing yet, because the pool never reuses a copy. #36 deletes the entities here.</summary>
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    /// <summary>Deletes the entities, in reverse order of their creation. One that the test has deleted is no error.</summary>
+    public async ValueTask DisposeAsync() => await _delete();
 }

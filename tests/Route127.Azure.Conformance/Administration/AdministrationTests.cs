@@ -10,20 +10,17 @@
 //   sdk/messaging/azservicebus/admin/admin_client_test.go (TestAdminClient_ListQueues)
 // Copyright (c) Microsoft Corporation. Licensed under the MIT License.
 
-using Azure;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using Route127.Azure.Conformance.Harness;
+using static Route127.Azure.Conformance.Administration.AdministrationExtensions;
 
 namespace Route127.Azure.Conformance.Administration;
 
 /// <summary>Queues, topics and namespace information through <see cref="ServiceBusAdministrationClient"/>.</summary>
-/// <remarks>
-/// Not parallel with each other. The SDK reads a list page by page, so an entity that another test creates or deletes in between
-/// would move the rest, and one could be missing or appear twice. That is so with Azure too.
-/// </remarks>
-[NotInParallel("Administration")]
-[ClassDataSource<Route127Session>(Shared = SharedType.PerTestSession)]
+/// <remarks>These tests list all the queues or topics.</remarks>
+[NotInParallel(Route127Session.Exclusive)]
+[ClassDataSource<Route127Session>(Shared = SharedType.Keyed, Key = Route127Session.Exclusive)]
 public sealed class AdministrationTests(Route127Session broker)
 {
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Administration/ServiceBusManagementClientLiveTests.cs#L98
@@ -118,20 +115,14 @@ public sealed class AdministrationTests(Route127Session broker)
         await Assert.That((await client.GetTopicAsync(options.Name, ct)).Value).IsEqualTo(read);
 
         await Assert.That((await client.TopicExistsAsync(options.Name, ct)).Value).IsTrue();
-        var names = new List<string>();
-        await foreach (var topic in client.GetTopicsAsync(ct))
-        {
-            names.Add(topic.Name);
-        }
-
-        await Assert.That(names.Where(name => name == options.Name)).HasSingleItem();
+        var topics = await client.GetTopicsAsync(ct).ToListAsync(ct);
+        await Assert.That(topics.Where(topic => topic.Name == options.Name)).HasSingleItem();
 
         await client.DeleteTopicAsync(updated.Name, ct);
         await AssertNotFoundAsync(client.GetTopicAsync(options.Name, ct));
         await Assert.That((await client.TopicExistsAsync(options.Name, ct)).Value).IsFalse();
     }
 
-    // Without the subscriptions of the original, which https://github.com/thomhurst/Route127/issues/36 adds.
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Administration/ServiceBusManagementClientLiveTests.cs#L744
     [Test]
     public async Task ThrowsIfEntityDoesNotExist(CancellationToken ct)
@@ -140,14 +131,19 @@ public sealed class AdministrationTests(Route127Session broker)
 
         await AssertNotFoundAsync(client.GetQueueAsync("NonExistingPath", ct));
         await AssertNotFoundAsync(client.GetTopicAsync("NonExistingTopic", ct));
+        await AssertNotFoundAsync(client.GetSubscriptionAsync("NonExistingTopic", "NonExistingPath", ct));
         await AssertNotFoundAsync(client.UpdateQueueAsync(ServiceBusModelFactory.QueueProperties(
             "NonExistingPath", TimeSpan.FromMinutes(1), 1024, false, false, TimeSpan.MaxValue, TimeSpan.MaxValue, false,
             TimeSpan.FromMinutes(1), 10, true, EntityStatus.Active, null, null, "", false), ct));
         await AssertNotFoundAsync(client.UpdateTopicAsync(ServiceBusModelFactory.TopicProperties(
             "NonExistingPath", 1024, false, TimeSpan.MaxValue, TimeSpan.MaxValue, TimeSpan.FromMinutes(1), true,
             EntityStatus.Active, false), ct));
+        await AssertNotFoundAsync(client.UpdateSubscriptionAsync(ServiceBusModelFactory.SubscriptionProperties(
+            "NonExistingTopic", "NonExistingPath", TimeSpan.FromMinutes(1), false, TimeSpan.MaxValue, TimeSpan.MaxValue, false, 10,
+            true, EntityStatus.Active, null, null, ""), ct));
         await AssertNotFoundAsync(client.DeleteQueueAsync("NonExistingPath", ct));
         await AssertNotFoundAsync(client.DeleteTopicAsync("NonExistingPath", ct));
+        await AssertNotFoundAsync(client.DeleteSubscriptionAsync("NonExistingTopic", "NonExistingPath", ct));
 
         var (queue, topic) = (NewName(), NewName());
         await client.CreateQueueAsync(queue, ct);
@@ -168,9 +164,11 @@ public sealed class AdministrationTests(Route127Session broker)
         var (queue, topic) = (NewName(), NewName());
         await client.CreateQueueAsync(queue, ct);
         await client.CreateTopicAsync(topic, ct);
+        await client.CreateSubscriptionAsync(topic, "sub", ct);
 
         await AssertFailsAsync(client.CreateQueueAsync(queue, ct), ServiceBusFailureReason.MessagingEntityAlreadyExists);
         await AssertFailsAsync(client.CreateTopicAsync(topic, ct), ServiceBusFailureReason.MessagingEntityAlreadyExists);
+        await AssertFailsAsync(client.CreateSubscriptionAsync(topic, "sub", ct), ServiceBusFailureReason.MessagingEntityAlreadyExists);
 
         await client.DeleteQueueAsync(queue, ct);
         await client.DeleteTopicAsync(topic, ct);
@@ -266,35 +264,6 @@ public sealed class AdministrationTests(Route127Session broker)
         await admin.DeleteQueueAsync(name, ct);
     }
 
-    private static string NewName() => $"admin-{Guid.NewGuid():N}";
-
-    private static async Task<List<string>> ListQueuesAsync(ServiceBusAdministrationClient client, string prefix, CancellationToken ct)
-    {
-        var names = new List<string>();
-        await foreach (var queue in client.GetQueuesAsync(ct))
-        {
-            if (queue.Name.StartsWith(prefix, StringComparison.Ordinal))
-            {
-                names.Add(queue.Name);
-            }
-        }
-
-        return names;
-    }
-
-    private static Task AssertNotFoundAsync(Task operation) =>
-        AssertFailsAsync(operation, ServiceBusFailureReason.MessagingEntityNotFound);
-
-    private static async Task AssertFailsAsync(Task operation, ServiceBusFailureReason reason)
-    {
-        var exception = await Assert.That(async () => await operation).Throws<ServiceBusException>();
-        await Assert.That(exception!.Reason).IsEqualTo(reason);
-        await Assert.That(exception.InnerException).IsTypeOf<RequestFailedException>();
-    }
-
-    private static async Task AssertInvalidAsync(Task operation)
-    {
-        var exception = await Assert.That(async () => await operation).Throws<ArgumentException>();
-        await Assert.That(exception!.InnerException).IsTypeOf<RequestFailedException>();
-    }
+    private static async Task<List<string>> ListQueuesAsync(ServiceBusAdministrationClient client, string prefix, CancellationToken ct) =>
+        [.. (await client.GetQueuesAsync(ct).ToListAsync(ct)).Select(queue => queue.Name).Where(name => name.StartsWith(prefix, StringComparison.Ordinal))];
 }
