@@ -265,6 +265,12 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         get { lock (_lock) { return _expiry?.Counts ?? default; } }
     }
 
+    /// <summary>The number of deadlines that need no entry, for tests.</summary>
+    internal long OrderedDeadlineCount
+    {
+        get { lock (_lock) { return _expiry?.OrderedCount ?? 0; } }
+    }
+
     /// <summary>The number of entries for scheduled messages, and of those that fit without new memory, for tests.</summary>
     internal (int Entries, int Capacity) ScheduleCounts
     {
@@ -1428,9 +1434,6 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     /// <remarks>Dead-lettering a message frees nothing, because the subqueue counts towards the same limits.</remarks>
     internal bool RemoveExpired() => !_settings.DeadLettersExpired && _expiry is { } expiry && expiry.ExpireDue();
 
-    /// <summary>Whether the entity has a message, in any state. Called under the lock.</summary>
-    internal bool IsStored(long number) => _store.TryGetState(number, out _);
-
     /// <summary>
     /// Expires a message whose time has come, unless it is in a state in which it cannot expire. Called under the lock.
     /// </summary>
@@ -1703,7 +1706,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
             _locks.Clear();
             Duplicates?.Clear();
             _schedule?.Clear();
-            _expiry?.Clear();
+            _expiry?.Clear(_store);
             _forwarder?.Stop();
             _transfers?.Clear();
             var reason = EntityErrors.NotFound(Path);
@@ -1976,7 +1979,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         message.HasOwnTimeToLive = timeToLive is not null;
         var expiryTicks = ExpiryTime.Calculate(timeToLive, MaxTimeToLive, message.EnqueuedTicks);
         var number = _store.Add(message, StoredState.Ready, expiryTicks);
-        TrackExpiry(number, expiryTicks);
+        TrackExpiry(number, expiryTicks, isOfEntity: timeToLive is null || timeToLive >= MaxTimeToLive);
         _sessions?.Add(number, sessionId!, now);
 
         return number;
@@ -1987,12 +1990,12 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     /// </summary>
     private long GetExpiryTicks(long number) => _expiry is null ? ExpiryTime.Never : _store.GetExpiryTicks(number);
 
-    private void TrackExpiry(long number, long expiryTicks)
+    private void TrackExpiry(long number, long expiryTicks, bool isOfEntity)
     {
         if (expiryTicks != ExpiryTime.Never)
         {
-            _expiry ??= new MessageExpiry(this, _clock, _expiryObserver);
-            _expiry.Add(number, expiryTicks);
+            _expiry ??= new MessageExpiry(this, _store, _clock, _expiryObserver);
+            _expiry.Add(number, expiryTicks, isOfEntity);
         }
     }
 
@@ -2101,7 +2104,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         }
         else
         {
-            TrackExpiry(activated, expiryTicks);
+            TrackExpiry(activated, expiryTicks, isOfEntity: !_store[activated].HasOwnTimeToLive);
             _sessions?.Activate(number, activated, now);
         }
 
@@ -2116,11 +2119,12 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     internal void RemoveMessage(long number)
     {
         var expiryTicks = GetExpiryTicks(number);
+        var wasOrdered = expiryTicks != ExpiryTime.Never && _store[number].HasOrderedDeadline;
         _store.Remove(number);
         _sessions?.Remove(number);
         if (expiryTicks != ExpiryTime.Never)
         {
-            _expiry!.OnRemoved(expiryTicks);
+            _expiry!.OnRemoved(expiryTicks, wasOrdered);
         }
     }
 
@@ -2133,6 +2137,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         var moved = _store[number].CopyWith(message, _size);
         moved.IsDeferred = false;
         moved.HasOwnTimeToLive = false;
+        moved.HasOrderedDeadline = false;
         if (moved.EnqueuedSequenceNumber == 0)
         {
             moved.EnqueuedSequenceNumber = number;

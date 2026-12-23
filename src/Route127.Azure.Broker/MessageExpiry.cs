@@ -21,7 +21,7 @@ internal sealed class MessageExpiry
     private readonly MessageEntity _entity;
     private readonly LockTimer _timer;
     private readonly IExpiryObserver? _observer;
-    private ExpiryTracker _deadlines;
+    private MessageDeadlines _deadlines;
 
     // The expired messages that the observer does not know yet.
     private int _unreported;
@@ -37,24 +37,30 @@ internal sealed class MessageExpiry
     // sees it, and any other thread has nothing to do.
     private volatile bool _hasFollowUp;
 
-    public MessageExpiry(MessageEntity entity, TimeProvider clock, IExpiryObserver? observer)
+    public MessageExpiry(MessageEntity entity, MessageStore store, TimeProvider clock, IExpiryObserver? observer)
     {
         _entity = entity;
         _observer = observer;
         _timer = new LockTimer(clock, OnRing);
-        _deadlines = CreateTracker();
+        _deadlines = new MessageDeadlines(store);
     }
 
     /// <summary>The number of heap entries, with the stale ones, and of those that fit without new memory, for tests.</summary>
     internal (int Entries, int Capacity) Counts => (_deadlines.EntryCount, _deadlines.Capacity);
 
+    /// <summary>The number of deadlines that are not in the heap, for tests.</summary>
+    internal long OrderedCount => _deadlines.OrderedCount;
+
     /// <summary>Whether a dispatch stopped early and <see cref="Complete"/> still has to continue it. Read under the lock.</summary>
     public bool IsDispatchStopped => _isDispatchStopped;
 
-    /// <summary>Adds a message that has a deadline. Called under the lock.</summary>
-    public void Add(long number, long expiryTicks)
+    /// <summary>Adds a message that has a deadline, and that the store has just added at its end. Called under the lock.</summary>
+    /// <param name="number">Its number.</param>
+    /// <param name="expiryTicks">Its deadline.</param>
+    /// <param name="isOfEntity">Whether its time-to-live is that of the entity.</param>
+    public void Add(long number, long expiryTicks, bool isOfEntity)
     {
-        _deadlines.Add(number, expiryTicks);
+        _deadlines.Add(number, expiryTicks, isOfEntity);
         if (expiryTicks < _timer.RequestedTicks && _entity.IsListenedTo)
         {
             _timer.Request(expiryTicks);
@@ -62,9 +68,9 @@ internal sealed class MessageExpiry
     }
 
     /// <summary>Reports that a message with a deadline was removed from the store. Called under the lock.</summary>
-    public void OnRemoved(long expiryTicks)
+    public void OnRemoved(long expiryTicks, bool wasOrdered)
     {
-        _deadlines.OnRemoved(expiryTicks);
+        _deadlines.OnRemoved(expiryTicks, wasOrdered);
         if (_timer.RequestedTicks != LockTimer.Never && _deadlines.GetNextTicks() == ExpiryTime.Never)
         {
             _timer.Request(LockTimer.Never);
@@ -106,9 +112,10 @@ internal sealed class MessageExpiry
     }
 
     /// <summary>Forgets every message and turns the timer off, because the entity is deleted. Called under the lock.</summary>
-    public void Clear()
+    /// <param name="store">The new, empty store of the entity.</param>
+    public void Clear(MessageStore store)
     {
-        _deadlines = CreateTracker();
+        _deadlines = new MessageDeadlines(store);
         _setAside = null;
         _isDispatchStopped = _hasFollowUp = false;
         StopTimer();
@@ -209,6 +216,4 @@ internal sealed class MessageExpiry
             _timer.Request(next);
         }
     }
-
-    private ExpiryTracker CreateTracker() => new(_entity.IsStored);
 }
