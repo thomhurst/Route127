@@ -8,7 +8,10 @@ namespace Route127.Azure.Broker;
 public interface ITransactionManager
 {
     /// <summary>Starts a transaction.</summary>
-    /// <remarks>Called on any thread, normally the read loop of a connection.</remarks>
+    /// <remarks>
+    /// Called on any thread, normally the read loop of a connection. Do not call it at the same time as <see cref="RollbackAll"/> for
+    /// the same owner, or later: nothing would then roll back the transaction when its owner has ended.
+    /// </remarks>
     /// <param name="owner">
     /// The object that the transaction belongs to, compared by reference. The protocol layer passes the object that describes
     /// the connection.

@@ -391,17 +391,61 @@ public class TransactionTests
         var first = fixture.Send(path, null, options: options);
         var second = fixture.Send(path, null, options: options);
         var transaction = fixture.Begin();
+        var used = fixture.Broker.Memory.UsedInBytes;
 
         // The same number twice counts once, as without a transaction.
         BrokerFixture.Require(entity.CancelScheduled([first, first], transaction));
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(used + MemoryOverhead.GetPendingCancel(1));
         await Assert.That(entity.CancelScheduled([first], transaction).Code).IsEqualTo(BrokerErrorCode.MessageNotFound);
         await Assert.That(entity.CancelScheduled([second, 99], transaction).Code).IsEqualTo(BrokerErrorCode.MessageNotFound);
         await Assert.That(entity.CancelScheduled([], transaction).Code).IsEqualTo(BrokerErrorCode.InvalidArgument);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(used + MemoryOverhead.GetPendingCancel(1));
         await Assert.That(fixture.Entities.GetInfo(path).ScheduledMessageCount).IsEqualTo(2);
         fixture.End(transaction, commits);
 
         await Assert.That(fixture.Entities.GetInfo(path).ScheduledMessageCount).IsEqualTo(commits ? 1 : 2);
         await Assert.That(entity.CancelScheduled([second]).IsSuccess).IsTrue();
+    }
+
+    [Test]
+    [Arguments("queue", true)]
+    [Arguments("queue", false)]
+    [Arguments("topic", true)]
+    [Arguments("topic", false)]
+    public async Task Memory_budget_limits_how_many_transactions_cancel_a_message(string path, bool commits)
+    {
+        const int Limit = 10_000;
+        var fixture = new TransactionFixture(memoryBudgetInBytes: Limit);
+        fixture.CreateQueue();
+        fixture.Entities.Subscribe("topic", "sub");
+        var entity = fixture.Broker.GetEntity(path);
+        var number = fixture.Send(
+            path, null, options: new SendOptions { ScheduledEnqueueTime = fixture.Broker.Clock.GetUtcNow().AddMinutes(1) });
+        var used = fixture.Broker.Memory.UsedInBytes;
+
+        // Each one takes at least a byte, so one of them must be refused.
+        var transactions = new List<IBrokerTransaction>();
+        var error = default(BrokerError);
+        while (error.IsSuccess && transactions.Count < Limit)
+        {
+            transactions.Add(fixture.Begin());
+            error = entity.CancelScheduled([number], transactions[^1]);
+        }
+
+        await Assert.That(error.Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+
+        // The refused operation is not part of its transaction, which can still be used.
+        fixture.End(transactions[^1], commits: true);
+        await Assert.That(fixture.Entities.GetInfo(path).ScheduledMessageCount).IsEqualTo(1);
+        fixture.End(transactions[0], commits);
+        foreach (var transaction in transactions[1..^1])
+        {
+            await Assert.That(fixture.Commit(transaction)).IsEqualTo(
+                commits || transaction != transactions[1] ? BrokerErrorCode.TransactionRolledBack : BrokerErrorCode.None);
+        }
+
+        await Assert.That(fixture.Entities.GetInfo(path).ScheduledMessageCount).IsEqualTo(0);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsLessThan(used);
     }
 
     [Test]

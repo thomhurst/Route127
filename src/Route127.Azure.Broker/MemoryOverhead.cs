@@ -33,6 +33,12 @@ internal static class MemoryOverhead
     /// <summary>One operation of a transaction that sets the state of a session, with its place in the list of operations.</summary>
     private const int StateOperation = 72;
 
+    /// <summary>One operation of a transaction that cancels scheduled messages, with its place in the list of operations.</summary>
+    private const int CancelOperation = 48;
+
+    /// <summary>The number of a message that a transaction cancels: in the array of its operation, and in the set of the transaction.</summary>
+    private const int CancelledNumber = 40;
+
     /// <summary>The header of an array.</summary>
     private const int Array = 24;
 
@@ -41,6 +47,10 @@ internal static class MemoryOverhead
     /// nothing else limits how often one transaction does that.
     /// </summary>
     public static int GetPendingState(byte[]? state) => StateOperation + (state is { Length: > 0 } ? Array : 0);
+
+    /// <summary>Returns the overhead of cancelling scheduled messages at the commit of a transaction.</summary>
+    /// <param name="count">The number of different messages.</param>
+    public static long GetPendingCancel(int count) => CancelOperation + Array + ((long)CancelledNumber * count);
 
     /// <summary>Returns the overhead of one session.</summary>
     public static int GetSession(string id) => Session + (sizeof(char) * id.Length);

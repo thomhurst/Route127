@@ -411,6 +411,8 @@ internal sealed class PendingTransfer : TransactionOperation
 internal sealed class PendingCancel : TransactionOperation
 {
     private readonly ITransactionTarget _target;
+
+    // Each number once.
     private readonly long[] _numbers;
 
     private PendingCancel(ITransactionTarget target, long[] numbers)
@@ -426,6 +428,7 @@ internal sealed class PendingCancel : TransactionOperation
     public static BrokerError Cancel(ITransactionTarget target, ReadOnlySpan<long> numbers, IBrokerTransaction transaction, long now)
     {
         var error = ScheduleTracker.CheckCancel(numbers);
+        var distinct = new HashSet<long>();
         using var entry = BrokerTransaction.Enter(transaction, target.TransactionGroup, messages: 0, now);
         error = entry.Error.IsSuccess ? error : entry.Error;
         lock (target.SyncRoot)
@@ -438,13 +441,23 @@ internal sealed class PendingCancel : TransactionOperation
                 {
                     error = new BrokerError(BrokerErrorCode.MessageNotFound);
                 }
+
+                distinct.Add(numbers[i]);
             }
         }
 
         if (error.IsSuccess)
         {
-            entry.AddCancelled(numbers);
-            entry.Add(new PendingCancel(target, numbers.ToArray()));
+            // The messages limit one transaction, but any number of transactions can cancel the same ones.
+            error = target.Size.TryReserve(0, MemoryOverhead.GetPendingCancel(distinct.Count), limit: 0);
+            target.Size.Memory.RecordRefusal(error.Code);
+        }
+
+        if (error.IsSuccess)
+        {
+            var cancelled = distinct.ToArray();
+            entry.AddCancelled(cancelled);
+            entry.Add(new PendingCancel(target, cancelled));
         }
 
         return error;
@@ -467,10 +480,14 @@ internal sealed class PendingCancel : TransactionOperation
         return error;
     }
 
-    public override void Apply(TransactionCommit commit) => _target.RemoveScheduled(_numbers);
+    public override void Apply(TransactionCommit commit)
+    {
+        _target.RemoveScheduled(_numbers);
+        Release();
+    }
 
     // Until the commit, the messages stay as they are.
-    public override void Undo(long now)
-    {
-    }
+    public override void Undo(long now) => Release();
+
+    private void Release() => _target.Size.Release(0, MemoryOverhead.GetPendingCancel(_numbers.Length));
 }
