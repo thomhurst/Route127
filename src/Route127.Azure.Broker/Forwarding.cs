@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 namespace Route127.Azure.Broker;
 
 /// <summary>Delivers forwarded messages to their destinations. One for each broker, shared by every <see cref="Forwarder"/>.</summary>
@@ -27,10 +29,11 @@ internal sealed class Forwarding
     /// <param name="rewriter">Adds the reason to a message that could not be forwarded.</param>
     /// <param name="clocks">The clocks of the broker.</param>
     /// <param name="memory">The memory budget of the broker. Wakes the forwarders that wait for it.</param>
+    /// <param name="logger">Gets the events of the forwarders. Must not throw.</param>
     /// <param name="queue">Runs a forwarder later, never on the calling thread. Null for the thread pool. Tests pass their own.</param>
     public Forwarding(
         EntityRegistry registry, IMessagePropertyReaderFactory readers, IMessageRewriter rewriter, BrokerClocks clocks, MemoryBudget memory,
-        Action<IThreadPoolWorkItem>? queue = null)
+        ILogger logger, Action<IThreadPoolWorkItem>? queue = null)
     {
         _registry = registry;
         _readers = readers;
@@ -38,6 +41,7 @@ internal sealed class Forwarding
         _clocks = clocks;
         _queue = queue ?? (static item => ThreadPool.UnsafeQueueUserWorkItem(item, preferLocal: false));
         Memory = memory;
+        Logger = logger;
         MemoryWaiters = new MemoryWaiters(_queue);
         memory.RoomReturned = MemoryWaiters.OnRoomReturned;
     }
@@ -47,6 +51,9 @@ internal sealed class Forwarding
 
     /// <summary>The memory budget of the broker.</summary>
     public MemoryBudget Memory { get; }
+
+    /// <summary>Gets the events of the forwarders. Must not throw.</summary>
+    public ILogger Logger { get; }
 
     /// <summary>The forwarders that wait for memory.</summary>
     public MemoryWaiters MemoryWaiters { get; }
@@ -61,7 +68,10 @@ internal sealed class Forwarding
     /// Sends a message to its destination, as a client would. The error is <see cref="BrokerErrorCode.ServerBusy"/> when it can
     /// succeed later. For every other one, <paramref name="failure"/> says what becomes of the message. Called without a lock.
     /// </summary>
-    public BrokerError Deliver(in ClaimedMessage transfer, out TransferFailure failure)
+    /// <param name="transfer">The message.</param>
+    /// <param name="source">The path of the entity that the message leaves, for the log.</param>
+    /// <param name="failure">Why the message could not be delivered.</param>
+    public BrokerError Deliver(in ClaimedMessage transfer, string source, out TransferFailure failure)
     {
         failure = default;
         if (transfer.Values.HopCount >= MaxHops)
@@ -86,8 +96,8 @@ internal sealed class Forwarding
         }
         catch (Exception exception)
         {
-            // A defect, for example of a rule. This runs on the thread pool, where an exception would end the process. Logging it
-            // is https://github.com/thomhurst/Route127/issues/52.
+            // A defect, for example of a rule. This runs on the thread pool, where an exception would end the process.
+            BrokerLog.ForwardingThrew(Logger, exception, transfer.Number, source, transfer.Destination);
             error = new BrokerError(BrokerErrorCode.InternalError, exception.Message);
         }
 
@@ -100,8 +110,8 @@ internal sealed class Forwarding
     }
 
     /// <summary>Adds the reason of a failure to a message. Called without a lock.</summary>
-    public EncodedMessage AddReason(EncodedMessage message, in TransferFailure failure) =>
-        DeadLettering.AddReason(message, failure.Reason, failure.Description, _rewriter);
+    public EncodedMessage AddReason(EncodedMessage message, in TransferFailure failure, ReasonLog log) =>
+        DeadLettering.AddReason(message, failure.Reason, failure.Description, _rewriter, log);
 
     private BrokerError Send(
         string destination, EncodedMessage message, in SendOptions options, in ForwardedValues values, out bool isSessionMissing)

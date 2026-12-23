@@ -214,6 +214,22 @@ public class IncomingLinkTests
     }
 
     [Test]
+    public async Task Warnings_about_messages_that_are_too_large_are_limited()
+    {
+        var logger = new ListLogger(LogLevel.Warning);
+        var server = await new LinkServer { MaxMessageSize = 10 }.BeginAsync(logger: logger);
+        await server.OpenSenderAsync(0);
+
+        for (var id = 0u; id < 12; id++)
+        {
+            await server.SendAsync(Frames.Transfer(0, id, "a", new byte[11]));
+            await server.Received.ReadAsync(AmqpDescriptor.Disposition);
+        }
+
+        await Assert.That(logger.Texts.Count(text => text.Contains("was refused. It is too large.", StringComparison.Ordinal))).IsEqualTo(10);
+    }
+
+    [Test]
     public async Task Releases_what_arrives_before_the_reply()
     {
         var waiting = new TaskCompletionSource<LinkAttachResult>();

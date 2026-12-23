@@ -5,6 +5,7 @@ using Azure.Messaging.ServiceBus;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Route127.Azure.Admin;
 using Route127.Testing;
 
@@ -251,14 +252,16 @@ public class ManagementApiTests
     {
         using var loggerFactory = new RecordingLoggerFactory();
         var endpoint = new ManagementEndpoint(
-            new AdminHandler(new FakeNamespaceManager(), "example", TimeProvider.System), loggerFactory.CreateLogger<ManagementEndpoint>());
+            new AdminHandler(new FakeNamespaceManager(), "example", TimeProvider.System), new FakeTimeProvider(),
+            loggerFactory.CreateLogger<ManagementEndpoint>());
         using var output = new MemoryStream();
         var context = new DefaultHttpContext
         {
             Request = { Method = "PUT", Scheme = "http", Host = new HostString("h"), Body = new MemoryStream(Encoding.UTF8.GetBytes(Queue)) },
             Response = { Body = output },
         };
-        context.Features.GetRequiredFeature<IHttpRequestFeature>().RawTarget = "/q";
+        context.Features.GetRequiredFeature<IHttpRequestFeature>().RawTarget = "/q?sig=secret";
+        context.Connection.Id = "c1";
 
         await endpoint.HandleAsync(context);
 
@@ -266,8 +269,10 @@ public class ManagementApiTests
         await Assert.That(context.Response.StatusCode).IsEqualTo(500);
         await Assert.That(context.Response.ContentLength).IsEqualTo(output.Length);
         await Assert.That(body).StartsWith("<Error><Code>500</Code><Detail>SubCode=50000. Internal Server Error. TrackingId:");
-        var entry = await Assert.That(loggerFactory.Entries).HasSingleItem();
-        await Assert.That(entry!).StartsWith("Error Route127.Azure.ManagementEndpoint The management API failed to answer PUT /q. System.ArgumentException");
+        var entries = loggerFactory.Entries.ToArray();
+        await Assert.That(entries.Length).IsEqualTo(2);
+        await Assert.That(entries[0]).StartsWith($"Error Route127.Azure.ManagementEndpoint Connection c1: the management API failed to answer PUT /q. System.ArgumentException");
+        await Assert.That(entries[1]).IsEqualTo($"Debug Route127.Azure.ManagementEndpoint Connection c1: the management API answered PUT /q with status 500 after 0 ms.");
     }
 
     [Test]

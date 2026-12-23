@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using Microsoft.Extensions.Logging;
 
 namespace Route127.Azure.Broker;
 
@@ -11,7 +12,7 @@ namespace Route127.Azure.Broker;
 internal sealed class NamespaceManager(
     EntityRegistry registry, BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers,
     IRuleCompiler ruleCompiler, Forwarding forwarding, long maxMessageSizeInKilobytes, MemoryBudget memory,
-    IExpiryObserver? expiryObserver) : INamespaceManager
+    IExpiryObserver? expiryObserver, ILogger logger) : INamespaceManager
 {
     private const string DefaultRuleName = "$Default";
 
@@ -19,7 +20,7 @@ internal sealed class NamespaceManager(
     private readonly Lock _lock = registry.SyncRoot;
 
     // Watches every entity that has a time after which it is deleted when nobody uses it.
-    private readonly IdleDeletion _idle = new(registry, clocks.Broker);
+    private readonly IdleDeletion _idle = new(registry, clocks.Broker, logger);
 
     private long _lastId;
 
@@ -58,6 +59,7 @@ internal sealed class NamespaceManager(
         }
 
         _idle.UpdateTimer();
+        BrokerLog.EntityCreated(logger, EntityKind.Queue, created.Name);
 
         return new BrokerResult<QueueDescription>(default, created);
     }
@@ -104,6 +106,8 @@ internal sealed class NamespaceManager(
         _idle.UpdateTimer();
         change.Finish();
 
+        BrokerLog.EntityUpdated(logger, EntityKind.Queue, entity.Path);
+
         return new BrokerResult<QueueDescription>(default, updated);
     }
 
@@ -132,13 +136,15 @@ internal sealed class NamespaceManager(
             }
 
             // Its subqueue gets the id after its own.
-            var entity = new TopicEntity(_lastId + 1, new EntitySettings(created), clocks, rewriter, readers, forwarding, now, memory);
+            var entity = new TopicEntity(
+                _lastId + 1, new EntitySettings(created), clocks, rewriter, readers, forwarding, now, memory, logger);
             _lastId += 2;
             registry.Add(entity);
             _idle.Watch(entity, now);
         }
 
         _idle.UpdateTimer();
+        BrokerLog.EntityCreated(logger, EntityKind.Topic, created.Name);
 
         return new BrokerResult<TopicDescription>(default, created);
     }
@@ -178,6 +184,8 @@ internal sealed class NamespaceManager(
 
         _idle.UpdateTimer();
         entity.UpdateTimer();
+
+        BrokerLog.EntityUpdated(logger, EntityKind.Topic, entity.Path);
 
         return new BrokerResult<TopicDescription>(default, updated);
     }
@@ -234,6 +242,7 @@ internal sealed class NamespaceManager(
         }
 
         _idle.UpdateTimer();
+        BrokerLog.EntityCreated(logger, EntityKind.Subscription, GetPath(created.TopicName, created.Name));
 
         return new BrokerResult<SubscriptionDescription>(default, created);
     }
@@ -270,6 +279,8 @@ internal sealed class NamespaceManager(
 
         _idle.UpdateTimer();
         change.Finish();
+
+        BrokerLog.EntityUpdated(logger, EntityKind.Subscription, existing.Entity.Path);
 
         return new BrokerResult<SubscriptionDescription>(default, updated);
     }
@@ -365,6 +376,7 @@ internal sealed class NamespaceManager(
 
         _idle.UpdateTimer();
         deleted.Finish();
+        deleted.Log(logger);
 
         return default;
     }
@@ -384,6 +396,7 @@ internal sealed class NamespaceManager(
 
         _idle.UpdateTimer();
         deleted.Finish();
+        deleted.Log(logger);
 
         return default;
     }
@@ -428,6 +441,7 @@ internal sealed class NamespaceManager(
 
         _idle.UpdateTimer();
         deleted.Finish();
+        deleted.Log(logger);
 
         return default;
     }
@@ -560,7 +574,7 @@ internal sealed class NamespaceManager(
 
         return new MessageEntity(
             id, path, kind, new EntitySettings(description), clocks, rewriter, forwarding, nowTicks, topic?.Size ?? new EntitySize(memory),
-            topic, expiryObserver);
+            topic, expiryObserver, logger);
     }
 
     /// <summary>

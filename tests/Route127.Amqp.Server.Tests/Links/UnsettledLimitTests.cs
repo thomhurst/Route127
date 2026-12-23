@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using Route127.Amqp.Server.Links;
 using Route127.Testing;
 
@@ -64,7 +65,7 @@ public class UnsettledLimitTests
     public async Task Queued_deliveries_count_and_make_room_when_they_are_dropped_or_not_tracked()
     {
         var wakes = 0;
-        var outbox = new ConnectionOutbox(TimeProvider.System, new FakeMemoryBudget(), () => Interlocked.Increment(ref wakes));
+        var outbox = new ConnectionOutbox(TimeProvider.System, new FakeMemoryBudget(), () => Interlocked.Increment(ref wakes), NullLogger.Instance, "c1");
         var session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: 100, new UnsettledTotal(new FakeMemoryBudget()));
         var first = new Queue(session, 0);
         var second = new Queue(session, 1);

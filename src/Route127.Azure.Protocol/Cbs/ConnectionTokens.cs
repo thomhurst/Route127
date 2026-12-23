@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Route127.Logging;
 
 namespace Route127.Azure.Protocol.Cbs;
 
@@ -122,11 +123,11 @@ internal sealed partial class ConnectionTokens(string connectionId, TimeProvider
         {
             foreach (var audience in expired)
             {
-                LogExpired(logger, connectionId, ClientText.CleanName(audience));
+                LogExpired(logger, connectionId, audience);
             }
         }
     }
 
     [LoggerMessage(EventId = 4, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: the token for {Audience} expired. Its links stay open.", SkipEnabledCheck = true)]
-    private static partial void LogExpired(ILogger logger, string connectionId, string audience);
+    private static partial void LogExpired(ILogger logger, string connectionId, LogAddress audience);
 }

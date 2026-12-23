@@ -4,6 +4,7 @@ using Route127.Amqp;
 using Route127.Amqp.Server;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Errors;
+using Route127.Logging;
 
 namespace Route127.Azure.Protocol.RequestResponse;
 
@@ -35,6 +36,8 @@ internal sealed partial class RequestResponseNode(
     // the value of the body.
     private const int MaxFixedReplyLength = 80;
 
+    // For all links together. 10 is our own choice.
+    private readonly LogLimit _rejectedWarnings = new(events: 10);
     private readonly Lock _lock = new();
     private readonly Dictionary<LinkGroupKey, LinkGroup> _groups = [];
 
@@ -346,7 +349,15 @@ internal sealed partial class RequestResponseNode(
     private void Reject(RequestLink link, in IncomingDelivery delivery, BrokerErrorCode code, string detail)
     {
         var error = Map(code, detail).Error;
-        LogRejected(logger, link.Context.Connection.ConnectionId, link.EntityPath, error.Condition, error.Description);
+        if (_rejectedWarnings.TryTake(connectionClock, out var unlogged))
+        {
+            LogRejected(logger, link.Context.Connection.ConnectionId, link.EntityPath, error.Condition, error.Description, unlogged);
+        }
+        else
+        {
+            LogRejectedAgain(logger, link.Context.Connection.ConnectionId, link.EntityPath, error.Condition, error.Description);
+        }
+
         if (!delivery.Settled)
         {
             link.Context.Link.Settle(
@@ -355,9 +366,14 @@ internal sealed partial class RequestResponseNode(
         }
     }
 
-    [LoggerMessage(EventId = 1, Level = LogLevel.Warning, Message = "Connection {ConnectionId}: rejected a request to {EntityPath} with {Condition}: {Description}")]
-    private static partial void LogRejected(ILogger logger, string connectionId, string entityPath, string condition, string? description);
+    [LoggerMessage(EventId = 1, Level = LogLevel.Warning, Message = "Connection {ConnectionId}: rejected a request to {EntityPath} with {Condition}: {Description} Such warnings left out since the last one, at most 10 a minute: {UnloggedWarnings}.")]
+    private static partial void LogRejected(
+        ILogger logger, string connectionId, LogText entityPath, string condition, string? description, long unloggedWarnings);
+
+    [LoggerMessage(EventId = 17, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: rejected a request to {EntityPath} with {Condition}: {Description}")]
+    private static partial void LogRejectedAgain(
+        ILogger logger, string connectionId, LogText entityPath, string condition, string? description);
 
     [LoggerMessage(EventId = 2, Level = LogLevel.Error, Message = "Connection {ConnectionId}: a request to {EntityPath} failed. TrackingId:{TrackingId}")]
-    private static partial void LogFailed(ILogger logger, Exception exception, string connectionId, string entityPath, Guid? trackingId);
+    private static partial void LogFailed(ILogger logger, Exception exception, string connectionId, LogText entityPath, Guid? trackingId);
 }

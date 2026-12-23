@@ -15,6 +15,9 @@ internal sealed class AmqpConnectionHandler
     private readonly AmqpConnectionHost _engine;
     private int _connections;
 
+    /// <summary>The version of this library, which clients also see.</summary>
+    public static string Version { get; } = typeof(AmqpConnectionHandler).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+
     /// <summary>Creates the AMQP engine and connects it to a broker.</summary>
     /// <param name="broker">Holds the entities that clients can use.</param>
     /// <param name="memory">The memory budget of the broker.</param>
@@ -25,9 +28,8 @@ internal sealed class AmqpConnectionHandler
         IBroker broker, MemoryBudget memory, TimeProvider connectionClock, ILoggerFactory loggerFactory, MessageMetrics metrics)
     {
         Resolver = new ServiceBusLinkResolver(broker, memory, connectionClock, loggerFactory, metrics);
-        var version = typeof(AmqpConnectionHandler).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
         _engine = new AmqpConnectionHost(
-            new AmqpServerIdentity("Route127.Azure", version), Resolver, new EngineMemory(memory, connectionClock), connectionClock,
+            new AmqpServerIdentity("Route127.Azure", Version), Resolver, new EngineMemory(memory, connectionClock), connectionClock,
             loggerFactory.CreateLogger<AmqpConnectionHost>());
     }
 

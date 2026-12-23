@@ -4,6 +4,7 @@ using Route127.Amqp.Server;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Errors;
 using Route127.Azure.Protocol.Sessions;
+using Route127.Logging;
 
 namespace Route127.Azure.Protocol;
 
@@ -93,6 +94,7 @@ internal sealed partial class OutgoingEntityLink(
 
         if (Settle(deliveryTag, outcome) is not { } error)
         {
+            LogSettled(logger, context.Connection.ConnectionId, deliveryId, entity.Path, outcome.Kind);
             _link.Settle(deliveryId, new DeliveryOutcome { Kind = outcome.Kind, UndeliverableHere = outcome.UndeliverableHere });
             return;
         }
@@ -176,8 +178,11 @@ internal sealed partial class OutgoingEntityLink(
         connectionClock.GetUtcNow()).Error;
 
     [LoggerMessage(EventId = 8, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: did not settle a message of {Entity} with {Condition}: {Description}")]
-    private static partial void LogNotSettled(ILogger logger, string connectionId, string entity, string condition, string? description);
+    private static partial void LogNotSettled(ILogger logger, string connectionId, LogText entity, string condition, string? description);
 
     [LoggerMessage(EventId = 9, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: the client settled a message of {Entity} without an outcome. It stays locked until its lock ends.")]
-    private static partial void LogNoOutcome(ILogger logger, string connectionId, string entity);
+    private static partial void LogNoOutcome(ILogger logger, string connectionId, LogText entity);
+
+    [LoggerMessage(EventId = 14, Level = LogLevel.Trace, Message = "Connection {ConnectionId}: settled delivery {DeliveryId} of {Entity} as {Outcome}.")]
+    private static partial void LogSettled(ILogger logger, string connectionId, uint deliveryId, LogText entity, OutcomeKind outcome);
 }

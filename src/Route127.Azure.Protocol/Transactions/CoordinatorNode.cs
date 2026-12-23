@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Route127.Amqp.Server;
 using Route127.Azure.Broker;
+using Route127.Logging;
 
 namespace Route127.Azure.Protocol.Transactions;
 
@@ -14,6 +15,9 @@ internal sealed class CoordinatorNode(ITransactionManager transactions, TimeProv
     // Our own choice. A command has less than 100 bytes, but a client can add sections such as properties.
     private const ulong MaxCommandSize = 64 * 1024;
 
+    // For all links together. 10 is our own choice.
+    private readonly LogLimit _lostWarnings = new(events: 10);
+
     /// <inheritdoc/>
     public bool TryAttach(AttachContext context, CancellationToken ct, out ValueTask<LinkAttachResult> result)
     {
@@ -26,7 +30,7 @@ internal sealed class CoordinatorNode(ITransactionManager transactions, TimeProv
         context.Link.GrantCredit(CommandCredit);
         result = new(new LinkAttachResult
         {
-            Incoming = new CoordinatorLink(transactions, context.Link, context.Connection, connectionClock, logger),
+            Incoming = new CoordinatorLink(transactions, context.Link, context.Connection, connectionClock, _lostWarnings, logger),
             MaxMessageSize = MaxCommandSize,
         });
         return true;

@@ -3,12 +3,14 @@ using Microsoft.Extensions.Logging;
 using Route127.Amqp.Server;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Errors;
+using Route127.Logging;
 
 namespace Route127.Azure.Protocol;
 
 /// <summary>Stores the messages of one client link in an entity.</summary>
 internal sealed partial class IncomingEntityLink(
-    IMessageEntity entity, AttachContext context, TimeProvider connectionClock, ILogger logger, EntityMetrics? metrics = null) : IIncomingLink
+    IMessageEntity entity, AttachContext context, TimeProvider connectionClock, LogLimit lostWarnings, ILogger logger,
+    EntityMetrics? metrics = null) : IIncomingLink
 {
     private readonly IAmqpLink _link = context.Link;
 
@@ -24,6 +26,7 @@ internal sealed partial class IncomingEntityLink(
         if (reason.IsSuccess)
         {
             metrics?.OnReceived(count);
+            LogStored(logger, context.Connection.ConnectionId, delivery.DeliveryId, delivery.Payload.Length, entity.Path);
             if (!delivery.Settled)
             {
                 _link.Settle(delivery.DeliveryId, new DeliveryOutcome { Kind = OutcomeKind.Accepted });
@@ -40,7 +43,15 @@ internal sealed partial class IncomingEntityLink(
         if (delivery.Settled)
         {
             // A settled message has no outcome to carry the error, so the end of the link does.
-            LogLost(logger, context.Connection.ConnectionId, entity.Path, error.Condition, error.Description);
+            if (lostWarnings.TryTake(connectionClock, out var unlogged))
+            {
+                LogLost(logger, context.Connection.ConnectionId, entity.Path, error.Condition, error.Description, unlogged);
+            }
+            else
+            {
+                LogRefused(logger, context.Connection.ConnectionId, entity.Path, error.Condition, error.Description);
+            }
+
             _link.Detach(error);
             return;
         }
@@ -109,8 +120,12 @@ internal sealed partial class IncomingEntityLink(
     }
 
     [LoggerMessage(EventId = 7, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: refused a message for {Entity} with {Condition}: {Description}")]
-    private static partial void LogRefused(ILogger logger, string connectionId, string entity, string condition, string? description);
+    private static partial void LogRefused(ILogger logger, string connectionId, LogText entity, string condition, string? description);
 
-    [LoggerMessage(EventId = 10, Level = LogLevel.Warning, Message = "Connection {ConnectionId}: a message for {Entity} that was sent settled is lost, and its link ends, with {Condition}: {Description}")]
-    private static partial void LogLost(ILogger logger, string connectionId, string entity, string condition, string? description);
+    [LoggerMessage(EventId = 10, Level = LogLevel.Warning, Message = "Connection {ConnectionId}: a message for {Entity} that was sent settled is lost, and its link ends, with {Condition}: {Description} Such warnings left out since the last one, at most 10 a minute: {UnloggedWarnings}.")]
+    private static partial void LogLost(
+        ILogger logger, string connectionId, LogText entity, string condition, string? description, long unloggedWarnings);
+
+    [LoggerMessage(EventId = 13, Level = LogLevel.Trace, Message = "Connection {ConnectionId}: stored delivery {DeliveryId} of {Size} bytes in {Entity}.")]
+    private static partial void LogStored(ILogger logger, string connectionId, uint deliveryId, int size, LogText entity);
 }

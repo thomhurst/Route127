@@ -3,6 +3,7 @@ using Route127.Amqp;
 using Route127.Amqp.Server;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Errors;
+using Route127.Logging;
 
 namespace Route127.Azure.Protocol.Transactions;
 
@@ -12,7 +13,8 @@ namespace Route127.Azure.Protocol.Transactions;
 /// declared rolls it back when that link ends. Only the read loop of the connection calls this class, so it has no lock.
 /// </remarks>
 internal sealed partial class CoordinatorLink(
-    ITransactionManager transactions, IAmqpLink link, ConnectionInfo connection, TimeProvider connectionClock, ILogger logger) : IIncomingLink
+    ITransactionManager transactions, IAmqpLink link, ConnectionInfo connection, TimeProvider connectionClock, LogLimit lostWarnings,
+    ILogger logger) : IIncomingLink
 {
     /// <summary>
     /// The number of active transactions that were declared on one link. Our own choice. .NET uses one link for all
@@ -181,20 +183,25 @@ internal sealed partial class CoordinatorLink(
 
     private void Refuse(in IncomingDelivery delivery, in AmqpErrorInfo error)
     {
-        if (delivery.Settled)
+        // The client does not learn about a settled one, so the log has to tell.
+        if (delivery.Settled && lostWarnings.TryTake(connectionClock, out var unlogged))
         {
-            // The client does not learn about it, so the log has to tell.
-            LogLost(logger, connection.ConnectionId, error.Condition, error.Description);
+            LogLost(logger, connection.ConnectionId, error.Condition, error.Description, unlogged);
             return;
         }
 
-        link.Settle(delivery.DeliveryId, new DeliveryOutcome { Kind = OutcomeKind.Rejected, Error = error });
+        if (!delivery.Settled)
+        {
+            link.Settle(delivery.DeliveryId, new DeliveryOutcome { Kind = OutcomeKind.Rejected, Error = error });
+        }
+
         LogRefused(logger, connection.ConnectionId, error.Condition, error.Description);
     }
 
     [LoggerMessage(EventId = 11, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: refused a transaction command with {Condition}: {Description}")]
     private static partial void LogRefused(ILogger logger, string connectionId, string condition, string? description);
 
-    [LoggerMessage(EventId = 12, Level = LogLevel.Warning, Message = "Connection {ConnectionId}: a settled transaction command failed with {Condition}: {Description}")]
-    private static partial void LogLost(ILogger logger, string connectionId, string condition, string? description);
+    [LoggerMessage(EventId = 12, Level = LogLevel.Warning, Message = "Connection {ConnectionId}: a settled transaction command failed with {Condition}: {Description} Such warnings left out since the last one, at most 10 a minute: {UnloggedWarnings}.")]
+    private static partial void LogLost(
+        ILogger logger, string connectionId, string condition, string? description, long unloggedWarnings);
 }

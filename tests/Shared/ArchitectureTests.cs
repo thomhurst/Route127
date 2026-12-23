@@ -18,4 +18,12 @@ public class ArchitectureTests
 
         await Assert.That(ArchitectureRules.FindProcessAccessAndStaticState(assembly)).IsEmpty();
     }
+
+    [Test]
+    public async Task Every_log_event_has_an_id_of_its_own()
+    {
+        using var assembly = LibraryUnderTest.Open();
+
+        await Assert.That(ArchitectureRules.FindLogEventsWithoutOwnId(assembly)).IsEmpty();
+    }
 }

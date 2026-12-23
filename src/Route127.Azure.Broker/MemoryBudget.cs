@@ -1,4 +1,7 @@
 using System.Globalization;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Route127.Logging;
 
 namespace Route127.Azure.Broker;
 
@@ -24,12 +27,23 @@ public sealed class MemoryBudget
     /// </summary>
     private const int ForwardingPercentage = 110;
 
+    private const long NeverLogged = long.MinValue;
+
     private readonly long _resumeBelow;
     private readonly long _forwardingLimit;
     private readonly string _refusal;
     private long _used;
     private long _refusals;
     private volatile bool _isFull;
+
+    // Held only to log a change, by the thread pool.
+    private readonly Lock _logLock = new();
+    private volatile bool _isLoggedAsFull;
+
+    // The time of the last warning that the budget is used. Not a LogLimit, because each refusal reads it without a lock.
+    private long _fullLoggedAt = NeverLogged;
+    private int _isLogQueued;
+    private long _unloggedTimesFull;
 
     /// <summary>Creates a budget that nothing uses.</summary>
     /// <param name="limitInBytes">The limit, or <see cref="long.MaxValue"/> for none.</param>
@@ -68,6 +82,12 @@ public sealed class MemoryBudget
 
     /// <summary>Gives memory back when enough was released, or null when the host does not want that.</summary>
     internal MemoryTrimmer? Trimmer { get; set; }
+
+    /// <summary>Gets a warning when the budget is used, and when there is room again. Must not throw.</summary>
+    internal ILogger Logger { get; init; } = NullLogger.Instance;
+
+    /// <summary>The connection clock, for the limit of the warnings.</summary>
+    internal TimeProvider ConnectionClock { get; init; } = TimeProvider.System;
 
     /// <summary>The error for an operation that has to be refused.</summary>
     public BrokerError Refusal => new(BrokerErrorCode.ServerBusy, _refusal);
@@ -132,7 +152,7 @@ public sealed class MemoryBudget
     {
         if (code == BrokerErrorCode.ServerBusy)
         {
-            _isFull = true;
+            SetFull(true);
             Interlocked.Increment(ref _refusals);
         }
     }
@@ -163,6 +183,8 @@ public sealed class MemoryBudget
             return;
         }
 
+        // Without this, the warning that there is room again would wait for the next send.
+        IsFullAt(used);
         Trimmer?.OnReleased(used - bytes, used);
         if (used <= LimitInBytes && used - bytes > LimitInBytes)
         {
@@ -180,9 +202,89 @@ public sealed class MemoryBudget
     {
         if (_isFull && used < _resumeBelow)
         {
-            _isFull = false;
+            SetFull(false);
         }
 
         return _isFull;
+    }
+
+    /// <summary>Changes the state and logs it, on another thread because the caller can hold an entity lock.</summary>
+    private void SetFull(bool isFull)
+    {
+        if (_isFull != isFull)
+        {
+            if (isFull)
+            {
+                Interlocked.Increment(ref _unloggedTimesFull);
+            }
+
+            _isFull = isFull;
+        }
+        else if (!isFull || _isLoggedAsFull)
+        {
+            return;
+        }
+
+        // Every refusal gets here while the warning is kept back, so it must not cost more than reading the clock.
+        if (isFull && IsFullLogKeptBack())
+        {
+            return;
+        }
+
+        // Also for the first refusal after that. Otherwise, a budget that stays full would never be logged.
+        if (Interlocked.Exchange(ref _isLogQueued, 1) == 0)
+        {
+            ThreadPool.UnsafeQueueUserWorkItem(static budget => budget.LogState(), this, preferLocal: false);
+        }
+    }
+
+    /// <summary>Returns whether a full budget was logged less than <see cref="LogLimit.Interval"/> ago.</summary>
+    private bool IsFullLogKeptBack()
+    {
+        var loggedAt = Volatile.Read(ref _fullLoggedAt);
+
+        return loggedAt != NeverLogged && ConnectionClock.GetElapsedTime(loggedAt) < LogLimit.Interval;
+    }
+
+    /// <summary>
+    /// Logs the state, unless it is the one that was logged last. Several quick changes therefore give one event or none. Clients can
+    /// fill and empty a small budget again and again, so a full one is logged at most once in <see cref="LogLimit.Interval"/>. That
+    /// there is room again is logged only after a full one was.
+    /// </summary>
+    private void LogState()
+    {
+        lock (_logLock)
+        {
+            // Cleared before the state is read, so that a later change queues another call.
+            Interlocked.Exchange(ref _isLogQueued, 0);
+            var isFull = _isFull;
+            if (isFull == _isLoggedAsFull)
+            {
+                return;
+            }
+
+            if (isFull)
+            {
+                if (IsFullLogKeptBack())
+                {
+                    return;
+                }
+
+                // Before the state below, so that no refusal sees a budget that is neither logged nor kept back.
+                Volatile.Write(ref _fullLoggedAt, ConnectionClock.GetTimestamp());
+            }
+
+            _isLoggedAsFull = isFull;
+            if (isFull)
+            {
+                // Without this time.
+                var others = Math.Max(0, Interlocked.Exchange(ref _unloggedTimesFull, 0) - 1);
+                BrokerLog.MemoryBudgetReached(Logger, LimitInBytes, _resumeBelow, others);
+            }
+            else
+            {
+                BrokerLog.MemoryBudgetCleared(Logger, _resumeBelow);
+            }
+        }
     }
 }

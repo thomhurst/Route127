@@ -1,4 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Route127.Logging;
 
 namespace Route127.Azure.Broker;
 
@@ -18,21 +21,23 @@ public sealed class Broker : IBroker
     /// </param>
     /// <param name="memoryBudgetInBytes">The memory that the entities may hold for clients. The default is no limit.</param>
     /// <param name="expiryObserver">Learns how many messages expire, or null.</param>
+    /// <param name="logger">Gets the events of the entities. Its exceptions are dropped. Null logs nothing.</param>
     /// <exception cref="ArgumentOutOfRangeException">
     /// The size limit is not one that a description could have, or the memory budget is not positive.
     /// </exception>
     public Broker(
         BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers, IRuleCompiler ruleCompiler,
         long maxMessageSizeInKilobytes = 256, long memoryBudgetInBytes = long.MaxValue,
-        IExpiryObserver? expiryObserver = null)
-        : this(clocks, rewriter, readers, ruleCompiler, maxMessageSizeInKilobytes, memoryBudgetInBytes, expiryObserver, queue: null)
+        IExpiryObserver? expiryObserver = null, ILogger? logger = null)
+        : this(clocks, rewriter, readers, ruleCompiler, maxMessageSizeInKilobytes, memoryBudgetInBytes, expiryObserver, logger, queue: null)
     {
     }
 
     /// <summary>Creates a broker whose forwarders run when a test wants them to.</summary>
     internal Broker(
         BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers, IRuleCompiler ruleCompiler,
-        long maxMessageSizeInKilobytes, long memoryBudgetInBytes, IExpiryObserver? expiryObserver, Action<IThreadPoolWorkItem>? queue)
+        long maxMessageSizeInKilobytes, long memoryBudgetInBytes, IExpiryObserver? expiryObserver, ILogger? logger,
+        Action<IThreadPoolWorkItem>? queue)
     {
         ArgumentNullException.ThrowIfNull(clocks);
         ArgumentNullException.ThrowIfNull(rewriter);
@@ -41,10 +46,11 @@ public sealed class Broker : IBroker
         ArgumentOutOfRangeException.ThrowIfLessThan(maxMessageSizeInKilobytes, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maxMessageSizeInKilobytes, EntityValidation.MaxMessageSizeInKilobytes);
 
-        Memory = new MemoryBudget(memoryBudgetInBytes);
-        var forwarding = new Forwarding(_registry, readers, rewriter, clocks, Memory, queue);
+        logger = logger is null ? NullLogger.Instance : new SafeLogger(logger);
+        Memory = new MemoryBudget(memoryBudgetInBytes) { Logger = logger, ConnectionClock = clocks.Connection };
+        var forwarding = new Forwarding(_registry, readers, rewriter, clocks, Memory, logger, queue);
         _namespace = new NamespaceManager(
-            _registry, clocks, rewriter, readers, ruleCompiler, forwarding, maxMessageSizeInKilobytes, Memory, expiryObserver);
+            _registry, clocks, rewriter, readers, ruleCompiler, forwarding, maxMessageSizeInKilobytes, Memory, expiryObserver, logger);
     }
 
     /// <inheritdoc/>

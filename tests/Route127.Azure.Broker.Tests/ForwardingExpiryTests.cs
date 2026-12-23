@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 namespace Route127.Azure.Broker.Tests;
 
 /// <summary>
@@ -179,7 +180,7 @@ public class ForwardingExpiryTests
 
     /// <summary>Claims from an entity, and runs an action between its first look at the entity and the claim.</summary>
     private sealed class InterruptedForwarder(ForwardingFixture fixture, MessageEntity source, Action action)
-        : Forwarder(CreateForwarding(fixture), source.SyncRoot)
+        : Forwarder(CreateForwarding(fixture), source.SyncRoot, source.Path, source.ReasonLog)
     {
         private Action? _action = action;
 
@@ -210,12 +211,13 @@ public class ForwardingExpiryTests
 
         protected override void UpdateSourceTimers() => source.UpdateTimers();
 
-        protected override void Fail(in ClaimedMessage transfer, EncodedMessage message, bool isUndeliverable) =>
+        protected override bool Fail(in ClaimedMessage transfer, EncodedMessage message, bool isUndeliverable) =>
             source.FailTransfer(transfer.Number, message, isUndeliverable, Forwarding.GetNow());
 
         // Without entities, because this forwarder must not deliver anything.
         private static Forwarding CreateForwarding(ForwardingFixture fixture) => new(
             new EntityRegistry(), fixture.Broker.Properties, BrokerFixture.CreateRewriter(),
-            new BrokerClocks(fixture.Broker.Timers, fixture.Broker.ConnectionTimers), new MemoryBudget(long.MaxValue), _ => { });
+            new BrokerClocks(fixture.Broker.Timers, fixture.Broker.ConnectionTimers), new MemoryBudget(long.MaxValue),
+            NullLogger.Instance, _ => { });
     }
 }

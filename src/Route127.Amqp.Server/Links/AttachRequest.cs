@@ -69,6 +69,9 @@ internal sealed class AttachRequest
 
     public LinkDirection Direction { get; }
 
+    /// <summary>The address of the node that the client uses. Null for a transaction coordinator.</summary>
+    public string? Address => IsOutgoing ? _sourceAddress : _targetAddress;
+
     /// <summary>The client's delivery count when it is the sender.</summary>
     public uint InitialDeliveryCount { get; }
 
@@ -88,7 +91,7 @@ internal sealed class AttachRequest
         HostName = session.HostName,
         Name = Name,
         Direction = Direction,
-        Address = IsOutgoing ? _sourceAddress : _targetAddress,
+        Address = Address,
         PeerAddress = IsOutgoing ? _targetAddress : _sourceAddress,
         IsCoordinator = _isCoordinator && !IsOutgoing,
         SenderSettleMode = (SenderSettleMode)_senderSettleMode,

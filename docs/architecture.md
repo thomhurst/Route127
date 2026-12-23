@@ -275,7 +275,17 @@ A client can limit the size of a message on its response link. `NodeRequest` and
 - **Owner.** A transaction belongs to its `ConnectionInfo`, so every coordinator link of the connection can end it.
 - **Order.** `CoordinatorLink` completes a command before `OnMessage` returns. The next frame of the connection, which can settle the same message again, then finds the transaction ended.
 - **End of a link.** It rolls back the active transactions that were declared on that link. The link keeps only their ids, because a time-out or another link can end them first. `CoordinatorNode.OnConnectionEnded` rolls back whatever a connection still has.
-- **Failures.** Each gets a `rejected` outcome, and the link stays open. A command that was sent settled has no outcome, so its failure is logged as a warning.
+- **Failures.** Each gets a `rejected` outcome, and the link stays open. A command that was sent settled has no outcome, so its failure is logged as a warning, at most 10 a minute.
+
+## Logging
+
+- **Events.** Each is a `[LoggerMessage]` method with an event id that is unique in its assembly. `ArchitectureTests` checks the ids. Do not reuse the id of a removed event.
+- **Levels.** `Information` is for start, stop and changes of entities, so messages add no lines at the default level. What a client can cause for each message or request is `Debug` or `Trace`. A `Warning` that each message or refused connection could repeat goes through a `LogLimit`, which allows a number of them each minute and counts the rest.
+- **Hot paths.** The generated methods check `IsEnabled` before they format anything. Check it yourself before you compute an argument.
+- **Locks.** Never log while holding an entity lock. Collect what happened, and log it after the lock is released. `MemoryBudget` can change under an entity lock, so it logs from the thread pool. It logs that it is full at most once a minute, and that there is room again only after that.
+- **Names from clients.** Pass them as `LogText`, which escapes control characters and cuts at 256 characters. It does this only when the text is written. Pass the address of a link or the audience of a token as `LogAddress`, which also leaves out the user information and the query of a URI.
+- **Secrets.** Never log a key, a token, an `Authorization` header, a query string, a password, a message body, or the dead-letter reason of a client.
+- **The host's logger.** It can throw. `SafeLoggerFactory` and the constructor of `Broker` wrap it in `SafeLogger`, so that a broken logger never makes an operation fail or leaves the server running. Create loggers only from the factory that `EmulatorServer` passes on.
 
 ## Errors
 

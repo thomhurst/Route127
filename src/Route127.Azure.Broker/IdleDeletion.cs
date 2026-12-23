@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 namespace Route127.Azure.Broker;
 
 /// <summary>An entity that can be deleted when nobody uses it.</summary>
@@ -29,16 +31,18 @@ internal sealed class IdleDeletion
 {
     private readonly EntityRegistry _registry;
     private readonly TimeProvider _clock;
+    private readonly ILogger _logger;
     private readonly LockTimer _timer;
 
     // The entities that can become idle, the earliest first. Changes only under the namespace lock.
     private readonly SortedSet<IIdleEntity> _planned = new(Comparer<IIdleEntity>.Create(static (left, right) =>
         (left.PlannedTicks, left.Id).CompareTo((right.PlannedTicks, right.Id))));
 
-    public IdleDeletion(EntityRegistry registry, TimeProvider clock)
+    public IdleDeletion(EntityRegistry registry, TimeProvider clock, ILogger logger)
     {
         _registry = registry;
         _clock = clock;
+        _logger = logger;
         _timer = new LockTimer(clock, DeleteIdle);
     }
 
@@ -105,7 +109,11 @@ internal sealed class IdleDeletion
         // One entity at a time, so that other changes to the namespace get a turn.
         while (TakeNext(_clock.GetUtcNow().UtcTicks, out var deleted))
         {
-            deleted?.Finish();
+            if (deleted is { } entities)
+            {
+                entities.Finish();
+                entities.Log(_logger);
+            }
         }
 
         UpdateTimer();

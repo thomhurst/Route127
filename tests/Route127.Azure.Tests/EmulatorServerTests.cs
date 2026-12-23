@@ -1,9 +1,11 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using Azure.Messaging.ServiceBus;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Route127.Azure.Broker;
 
 namespace Route127.Azure.Tests;
 
@@ -186,6 +188,79 @@ public class EmulatorServerTests
         using var hang = new CancellationTokenSource(HangLimit);
         await client.GetStream().CopyToAsync(Stream.Null, hang.Token);
         await Assert.That(loggerFactory.Entries.Where(entry => entry.StartsWith("Warning", StringComparison.Ordinal))).IsEmpty();
+    }
+
+    [Test]
+    public async Task Start_and_stop_are_logged()
+    {
+        using var loggerFactory = new RecordingLoggerFactory();
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+        await server.StopAsync(HangLimit);
+
+        const string Category = "Information Route127.Azure.EmulatorServer ";
+        var entries = loggerFactory.Entries.Where(entry => entry.StartsWith(Category, StringComparison.Ordinal)).Select(entry => entry[Category.Length..]).ToArray();
+        await Assert.That(entries.Length).IsEqualTo(3);
+        await Assert.That(entries[0]).Matches(
+            $@"^Route127\.Azure \d+\.\d+\.\d+ is listening for AMQP on port {server.AmqpPort} and HTTP on port {server.HttpPort}, with the (server|workstation) garbage collector\.$");
+        await Assert.That(entries[1]).IsEqualTo("The server is stopping.");
+        await Assert.That(entries[2]).IsEqualTo("The server has stopped.");
+    }
+
+    [Test]
+    public async Task Broken_logger_does_not_prevent_a_start_or_a_stop()
+    {
+        using var loggerFactory = new RecordingLoggerFactory { BrokenCategory = "Route127.Azure.EmulatorServer" };
+        var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+
+        await server.StopAsync(StopLimit).WaitAsync(HangLimit);
+
+        await Assert.That(async () => await ConnectAsync(server.AmqpPort)).Throws<SocketException>();
+    }
+
+    [Test]
+    public async Task Broken_logger_does_not_make_the_operation_of_a_client_fail()
+    {
+        using var loggerFactory = new RecordingLoggerFactory { BrokenCategory = "Route127." };
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+        await Assert.That(server.Broker.Namespace.CreateQueue(new QueueDescription("queue")).Error.IsSuccess).IsTrue();
+        await using var client = new ServiceBusClient(
+            $"Endpoint=sb://localhost:{server.AmqpPort};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
+            new ServiceBusClientOptions { RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = HangLimit } });
+        await using var sender = client.CreateSender("queue");
+        await using var receiver = client.CreateReceiver("queue");
+
+        await sender.SendMessageAsync(new ServiceBusMessage("text"));
+        var message = await receiver.ReceiveMessageAsync(HangLimit);
+        // Over $management.
+        await receiver.RenewMessageLockAsync(message);
+        await receiver.CompleteMessageAsync(message);
+
+        await Assert.That(await receiver.PeekMessageAsync()).IsNull();
+    }
+
+    [Test]
+    public async Task Warnings_about_unknown_protocols_are_limited_and_debug_has_the_others()
+    {
+        using var loggerFactory = new RecordingLoggerFactory();
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+
+        for (var i = 0; i < 12; i++)
+        {
+            using var client = await ConnectAsync(server.AmqpPort);
+            await client.GetStream().WriteAsync((byte[])[i == 0 ? (byte)0x16 : (byte)0x0A]);
+            try
+            {
+                await client.GetStream().ReadAsync(new byte[1]).AsTask().WaitAsync(HangLimit);
+            }
+            catch (IOException)
+            {
+                // Closing with unread bytes resets the connection.
+            }
+        }
+
+        const string Category = "Route127.Azure.ProtocolDetection ";
+        await Assert.That(loggerFactory.Entries.Count(entry => entry.StartsWith("Warning " + Category, StringComparison.Ordinal))).IsEqualTo(10);
+        await Assert.That(loggerFactory.Entries.Count(entry => entry.StartsWith("Debug " + Category, StringComparison.Ordinal))).IsEqualTo(2);
     }
 
     [Test]

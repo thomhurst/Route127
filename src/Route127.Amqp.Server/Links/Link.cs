@@ -26,6 +26,9 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
 
     public LinkDirection Direction => _request.Direction;
 
+    /// <summary>The address in the client's attach. Null for a transaction coordinator.</summary>
+    public string? Address => _request.Address;
+
     /// <summary>The deliveries of the link that are tracked. Only for <see cref="DeliveryTracker"/>.</summary>
     public int TrackedDeliveries { get; set; }
 
@@ -91,7 +94,7 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
             }
         }
 
-        LinkLog.Detached(Owner, Handle, error);
+        LinkLog.Detached(this, Owner, error);
         Release();
     }
 
@@ -111,6 +114,11 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
         // The endpoint is released before the answer. A client that has seen the answer can then use at once what the link
         // held, such as a session. If we have ended the link first, our detach can still wait behind transfers.
         Outbox.Discard(this);
+        if (!IsReleased)
+        {
+            LinkLog.DetachedByClient(this, Owner);
+        }
+
         Release();
         AmqpErrorInfo? error;
         lock (Outbox.Lock)
@@ -179,9 +187,9 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
         Owner.RunOnReadLoop(() =>
         {
             // Not logged earlier, because the caller can hold a lock.
-            if (error is { } reason)
+            if (!IsReleased)
             {
-                LinkLog.Detached(Owner, Handle, reason);
+                LinkLog.Detached(this, Owner, error);
             }
 
             Release();
@@ -307,7 +315,7 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
         }
         else if (IsAttached)
         {
-            LinkLog.Attached(Owner, Handle, Direction);
+            LinkLog.Attached(this, Owner);
             OnAttached();
         }
         else
@@ -318,7 +326,7 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
 
     private void Refuse(AmqpErrorInfo? error)
     {
-        LinkLog.Refused(Owner, Handle, error);
+        LinkLog.Refused(this, Owner, error);
         if (_request.TrySendRefusal(Owner, Handle))
         {
             Outbox.SendDetach(this, error);

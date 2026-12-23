@@ -1,6 +1,7 @@
 using System.IO.Pipelines;
 using Microsoft.Extensions.Logging;
 using Route127.Amqp.Server.Links;
+using Route127.Logging;
 
 namespace Route127.Amqp.Server;
 
@@ -18,6 +19,9 @@ public sealed class AmqpConnectionHost : IAmqpConnectionHost
     // The open frame must fit into 512 bytes, because the client has not announced its maximum frame size yet.
     private const int MaxPropertiesLength = 256;
 
+    // Several, so that a second problem is visible soon after the first. Our own choice.
+    private const int WarningsPerMinute = 10;
+
     private readonly TimeProvider _connectionClock;
     private readonly ILogger _logger;
     private readonly IMemoryBudget _memory;
@@ -32,7 +36,7 @@ public sealed class AmqpConnectionHost : IAmqpConnectionHost
     /// <param name="resolver">Finds the endpoint of each link.</param>
     /// <param name="memory">Counts what the engine keeps for clients.</param>
     /// <param name="connectionClock">The clock for idle timeouts, heartbeats and time limits. Never the broker clock.</param>
-    /// <param name="logger">Receives state changes at debug level and frames at trace level, without their content.</param>
+    /// <param name="logger">Receives state changes at debug level, protocol errors as warnings, and frames at trace level without their content.</param>
     public AmqpConnectionHost(
         AmqpServerIdentity identity,
         ILinkEndpointResolver resolver,
@@ -89,6 +93,12 @@ public sealed class AmqpConnectionHost : IAmqpConnectionHost
     internal TimeProvider ConnectionClock => _connectionClock;
 
     internal ILogger Logger => _logger;
+
+    /// <summary>Limits the warnings about protocol errors of all connections together.</summary>
+    internal LogLimit ProtocolWarnings { get; } = new(WarningsPerMinute);
+
+    /// <summary>Limits the warnings about refused deliveries of all connections together.</summary>
+    internal LogLimit DeliveryWarnings { get; } = new(WarningsPerMinute);
 
     internal IMemoryBudget Memory => _memory;
 
