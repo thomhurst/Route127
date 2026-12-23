@@ -4,7 +4,7 @@ Route127 is a family of lightweight, in-memory service bus emulators. The first 
 
 This file holds the project's requirements and working rules. Read it before starting an issue. If an issue conflicts with it, raise the conflict on the issue instead of picking one silently.
 
-**Status:** early development. A client can send messages to a queue or topic, one at a time or in a batch, over TCP or WebSockets, schedule and cancel them, and peek, receive, complete, abandon and dead-letter them from a queue or subscription, renew their locks, and delete messages in batches. Sessions work, including session state, listing sessions, and deleting the messages of one session. Transactions work, including across entities. `ServiceBusRuleManager` can manage the rules of a subscription. `ServiceBusAdministrationClient` can manage queues, topics, subscriptions and rules, and read their counts. Queues and topics can detect duplicates, and messages expire after their time-to-live. Queues and subscriptions can forward their messages. Most other features are missing, and return `amqp:not-implemented`. The work is scoped into GitHub issues, which hold the detailed protocol and behaviour specifications. Start with the tracking issue, #1.
+**Status:** early development. The messaging features in [Scope of the first release](#scope-of-the-first-release) work, and the management API works in part. [docs/compatibility.md](docs/compatibility.md) lists what works, what does not, and what happens when a client uses something that is not supported. The work is scoped into GitHub issues, which hold the detailed protocol and behaviour specifications. Start with the tracking issue, #1.
 
 ## Goal
 
