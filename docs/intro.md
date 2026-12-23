@@ -28,7 +28,7 @@ Route127.Azure is planned in two forms, both using the same broker and protocol 
 - The management API used by `ServiceBusAdministrationClient`
 - AMQP over WebSockets
 
-The main compatibility target is the .NET SDK, `Azure.Messaging.ServiceBus`. The Python, JavaScript and Go SDKs are tested with a [shared list of scenarios](https://github.com/thomhurst/Route127/blob/main/tests/interop/scenarios.md). The Java SDK will also be tested.
+The main compatibility target is the .NET SDK, `Azure.Messaging.ServiceBus`. The Python, JavaScript and Go SDKs are tested with a [shared list of scenarios](https://github.com/thomhurst/Route127/blob/main/tests/interop/scenarios.md). The Java SDK is tested with a [smoke test](https://github.com/thomhurst/Route127/blob/main/tests/interop/java/README.md#smoke-test) on every pull request, and with [Microsoft's own tests](https://github.com/thomhurst/Route127/blob/main/tests/interop/java/README.md) every night.
 
 ## What it is not for
 

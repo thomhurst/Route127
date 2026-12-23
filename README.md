@@ -33,7 +33,7 @@ It is being built to start quickly, use little memory and deliver messages fast.
 - The management API used by `ServiceBusAdministrationClient`
 - AMQP over WebSockets
 
-The main compatibility target is the .NET SDK, `Azure.Messaging.ServiceBus`. The Python, JavaScript and Go SDKs are tested with a [shared list of scenarios](tests/interop/scenarios.md). The Java SDK will also be tested.
+The main compatibility target is the .NET SDK, `Azure.Messaging.ServiceBus`. The Python, JavaScript and Go SDKs are tested with a [shared list of scenarios](tests/interop/scenarios.md). The Java SDK is tested with a [smoke test](tests/interop/java/README.md#smoke-test) on every pull request, and with [Microsoft's own tests](tests/interop/java/README.md) every night.
 
 ### What it is not for
 
@@ -73,17 +73,17 @@ Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAcce
 
 #### AMQP over WebSockets
 
-Every port also accepts AMQP over WebSockets, at `/$servicebus/websocket`. These settings are for a port without TLS, where the URL starts with `ws://`:
+Every port also accepts AMQP over WebSockets, at `/$servicebus/websocket`. These settings are for a port without TLS, where the URL starts with `ws://`, except for Java, which needs the port with TLS:
 
 | SDK | Settings |
 |---|---|
 | .NET | `TransportType = ServiceBusTransportType.AmqpWebSockets`, and the port in the connection string: `Endpoint=sb://localhost:5672;...`. Without a port, the client uses 80 |
-| Java | `transportType(AmqpTransportType.AMQP_WEB_SOCKETS)`. Without a port in the connection string, the client uses 5672 |
+| Java | The client always uses TLS, so turn on [TLS](#tls). Then `transportType(AmqpTransportType.AMQP_WEB_SOCKETS)`, and the port with TLS in the connection string: `Endpoint=sb://localhost:5671;...`. With `UseDevelopmentEmulator=true`, the client accepts any certificate |
 | Python | `transport_type=TransportType.AmqpOverWebsocket` and `custom_endpoint_address="sb://localhost:5672"`. The client ignores a port in the connection string and uses 80 |
 | Go | Open the WebSocket in `NewWebSocketConn`, with the URL `ws://localhost:5672/$servicebus/websocket`. The URL that the client passes to it is for TLS |
 | JavaScript | The client always asks for a `wss://` URL, so pass it a class that changes the URL, as [below](#websockets-in-javascript). Or turn on [TLS](#tls) |
 
-.NET, Python, JavaScript and Go are tested on every change to the server. The settings of Java come from the source code of the SDK, and were not run.
+All of these SDKs are tested over WebSockets on every change to the server.
 
 ##### WebSockets in JavaScript
 
@@ -101,7 +101,7 @@ The connection string needs the port: `Endpoint=sb://localhost:5672;...`. Node.j
 
 #### TLS
 
-Some clients never connect without TLS, even with `UseDevelopmentEmulator=true`: JavaScript over WebSockets, and the administration clients of Java, Python, Go, and JavaScript before 7.10.0. For them, turn on a port with TLS. It accepts AMQP, AMQP over WebSockets, the management API and `/health`.
+Some clients never connect without TLS, even with `UseDevelopmentEmulator=true`: Java and JavaScript over WebSockets, and the administration clients of Java, Python, Go, and JavaScript before 7.10.0. For them, turn on a port with TLS. It accepts AMQP, AMQP over WebSockets, the management API and `/health`.
 
 The quickest way is a certificate that the server creates when it starts:
 
