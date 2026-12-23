@@ -8,6 +8,8 @@ const run = promisify(execFile);
 export const image = process.env.ROUTE127_TEST_IMAGE ?? "route127-azure:local";
 
 export async function start(container) {
+  // Only ends a start that hangs. The default is 60 seconds.
+  container.withStartupTimeout(300_000);
   const started = performance.now();
   const result = await container.start();
   console.log(`ready in ${Math.round(performance.now() - started)} ms`);

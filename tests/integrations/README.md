@@ -30,6 +30,8 @@ A second argument names another image. `compose` uses the host ports 5672 and 53
 
 Each check starts the server through the tool, sends, receives and completes a message, creates and deletes a queue with the .NET administration client (`check`), and stops the server. It fails when the server ignores the signal to stop, ends with another exit code than 0, or leaves its container behind. It also prints how long the start and the stop took, but does not limit the stop, because that time depends on how busy the machine is.
 
+A start that hangs ends after 4 or 5 minutes, instead of the default of each library. The limits are in the `checks` files and in `test.sh`, so that the recipes stay short. In a copy of a Go recipe, leave out `withStartLimit()`, or copy it from [`checks_test.go`](testcontainers-go/checks_test.go). The libraries also wait for Docker to publish the ports, for a fixed time that no option changes: 15 seconds in .NET, 5 in Java and 30 in Node.js.
+
 ### SQL Server
 
 The .NET, Java, Go and Aspire integrations start Microsoft's SQL Server image and accept [its licence](https://go.microsoft.com/fwlink/?linkid=857698) for you. Without permission, their checks only compile these recipes. If you accept the licence yourself, run them with:

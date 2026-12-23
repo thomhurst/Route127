@@ -2,6 +2,7 @@ package integrations
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus"
 	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/wait"
 )
 
 func image() string {
@@ -27,6 +29,34 @@ func startTimer(t *testing.T) timer { return timer{t, time.Now()} }
 
 func (timer timer) done(what string) {
 	timer.t.Logf("%s in %d ms", what, time.Since(timer.started).Milliseconds())
+}
+
+// Only ends a start that hangs. Shorter than the limit in test.sh.
+const startLimit = 5 * time.Minute
+
+// Replaces the default limits, which are 60 seconds for each wait strategy and 60 seconds for all of them.
+// Place it after the option that sets the wait strategies.
+func withStartLimit() testcontainers.CustomizeRequestOption {
+	return func(req *testcontainers.GenericContainerRequest) error {
+		all, ok := req.WaitingFor.(*wait.MultiStrategy)
+		if !ok {
+			return fmt.Errorf("unexpected wait strategy %T", req.WaitingFor)
+		}
+		for _, strategy := range all.Strategies {
+			switch strategy := strategy.(type) {
+			case *wait.HTTPStrategy:
+				strategy.WithStartupTimeout(startLimit)
+			case *wait.HostPortStrategy:
+				strategy.WithStartupTimeout(startLimit)
+			case *wait.LogStrategy:
+				strategy.WithStartupTimeout(startLimit)
+			default:
+				return fmt.Errorf("unexpected wait strategy %T", strategy)
+			}
+		}
+		all.WithDeadline(startLimit)
+		return nil
+	}
 }
 
 func sendAndComplete(t *testing.T, connectionString string) {
