@@ -6,7 +6,10 @@ image=${1:-route127-azure:local}
 healthy_body='{"status":"healthy","message":"Service is healthy."}'
 ready_line='Emulator Service is Successfully Up!'
 config_path=/ServiceBus_Emulator/ConfigFiles/Config.json
+log_directory=/home/app/EmulatorLogs
+no_file_warning='The log is only on standard output, because no file can be written in '
 containers=()
+volumes=()
 # The server runs as another user, which must be able to read the files.
 files=$(mktemp -d)
 chmod 755 "$files"
@@ -16,6 +19,9 @@ cleanup() {
   rm -rf "$files"
   if ((${#containers[@]})); then
     docker rm -f "${containers[@]}" >/dev/null
+  fi
+  if ((${#volumes[@]})); then
+    docker volume rm "${volumes[@]}" >/dev/null
   fi
 }
 trap cleanup EXIT
@@ -151,7 +157,9 @@ expect_entities "sbemulatorns with 1 queues, 1 topics and 4 subscriptions"
 pass "the default file has the entities of Microsoft's emulator"
 expect_log_format
 pass "each event is one line with its time, level and category"
-# This file sets Logging.Type to File.
+# This file sets Logging.Type to File, which a read-only file system does not allow.
+[[ $(docker logs "$container" 2>&1 | grep -cF "$no_file_warning$log_directory") == 1 ]] || fail "not one warning about the log file"
+pass "a log file that cannot be written gives one warning"
 expect_ready_lines 1
 docker restart "$container" >/dev/null
 wait_healthy
@@ -195,6 +203,18 @@ output=$(docker logs "$container" 2>&1)
 [[ $output == "$ready_line" ]] || fail "unexpected output without a log: $output"
 pass "ROUTE127_LOG_LEVEL=none leaves only the readiness line"
 
+# A new volume gets the owner of the directory in the image.
+volume=$(docker volume create)
+volumes+=("$volume")
+start -v "$volume:$log_directory" -p 127.0.0.1::5300
+wait_healthy
+[[ $(docker logs "$container" 2>&1) != *"$no_file_warning"* ]] || fail "the volume cannot be written"
+expect_clean_stop "docker stop with a log file"
+docker cp "$container:$log_directory/route127.log" "$files/route127.log" >/dev/null
+diff <(docker logs "$container" 2>/dev/null | grep -v "^$ready_line") "$files/route127.log" || fail "the log file differs from standard output"
+grep -qF "Created namespace sbemulatorns" "$files/route127.log" || fail "the log file has no events of the start"
+pass "Logging.Type File also writes the log to a volume"
+
 start -e ROUTE127_LOG_LEVEL=debug -p 127.0.0.1::5300
 wait_ready
 expect_healthy_body 5300
@@ -216,6 +236,7 @@ start -v "$files/valid.json:$config_path:ro" -p 127.0.0.1::5300
 wait_healthy
 expect_entities "test with 2 queues, 0 topics and 0 subscriptions"
 expect_ready_lines 1
+[[ $(docker logs "$container" 2>&1) != *"$no_file_warning"* ]] || fail "Logging.Type Console opens a log file"
 pass "a read-only bind mount replaces the default file"
 
 # Docker cannot copy into a container with a read-only file system. The copy belongs to root.

@@ -33,12 +33,15 @@ RUN test -z "$SERVER_DOTNET_VERSION" || test "$SERVER_DOTNET_VERSION" = "$DOTNET
 # The default file of Microsoft's emulator, unchanged. User 1654 must be able to read it, whatever the modes in the checkout are.
 COPY docker/Config.json /config/ServiceBus_Emulator/ConfigFiles/
 RUN chmod -R u=rwX,go=rX /config
+# Docker gives a new volume the owner of the directory in the image, so the log files need it here.
+RUN mkdir /logs
 
 # The base image runs as the non-root user 1654.
 FROM mcr.microsoft.com/dotnet/runtime-deps:11.0-resolute-chiseled
 WORKDIR /app
 COPY --from=build /publish/route127-azure ./
 COPY --from=build /config /
+COPY --from=build --chown=1654:1654 /logs /home/app/EmulatorLogs
 
 # Limits glibc to one memory pool. Saves 19 to 31 MB when idle on arm64, and has no effect on amd64. See docs/performance.md.
 ENV GLIBC_TUNABLES=glibc.malloc.arena_max=1

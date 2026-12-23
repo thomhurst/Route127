@@ -1,5 +1,6 @@
 using System.Net;
 using Microsoft.Extensions.Logging;
+using Route127.Azure.Admin;
 
 namespace Route127.Azure;
 
@@ -45,4 +46,10 @@ internal sealed class EmulatorServerOptions
 
     /// <summary>Receives all log output. The caller keeps ownership. Without it, the server logs nothing.</summary>
     public ILoggerFactory? LoggerFactory { get; init; }
+
+    /// <summary>
+    /// Receives where the configuration asks for the log, before the server logs anything. The library does not act on it,
+    /// because logging belongs to the caller. Not called without a configuration, or when it has no usable namespace.
+    /// </summary>
+    public Action<ConfigFileLogging>? LoggingConfigured { get; init; }
 }

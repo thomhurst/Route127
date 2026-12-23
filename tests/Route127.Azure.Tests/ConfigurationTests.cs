@@ -46,13 +46,29 @@ public class ConfigurationTests
         var entities = server.Broker.Namespace;
 
         await Assert.That(server.NamespaceName).IsEqualTo("my-namespace");
-        await Assert.That(server.Logging).IsEqualTo(ConfigFileLogging.File | ConfigFileLogging.Console);
         await Assert.That(string.Join(',', entities.ListQueues(0, 10).Select(queue => queue.Name))).IsEqualTo("source,target");
         await Assert.That(entities.GetQueue("source")!.ForwardTo).IsEqualTo("target");
         await Assert.That(entities.GetQueue("source")!.MaxDeliveryCount).IsEqualTo(7);
         await Assert.That(entities.GetSubscription("topic", "all")!.ForwardTo).IsEqualTo("source");
         await Assert.That(string.Join(',', entities.ListRules("topic", "all", 0, 10).Select(rule => rule.Name))).IsEqualTo("$Default");
         await Assert.That(string.Join(',', entities.ListRules("topic", "some", 0, 10).Select(rule => rule.Name))).IsEqualTo("a,b");
+    }
+
+    [Test]
+    public async Task The_caller_gets_the_logging_setting_before_the_first_event()
+    {
+        using var log = new RecordingLoggerFactory();
+        List<(ConfigFileLogging Logging, int Events)> calls = [];
+
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions
+        {
+            ConfigJson = Json,
+            LoggerFactory = log,
+            LoggingConfigured = logging => calls.Add((logging, log.Entries.Count)),
+        });
+
+        await Assert.That(calls).IsEquivalentTo([(ConfigFileLogging.File | ConfigFileLogging.Console, 0)]);
+        await Assert.That(log.Entries.Count).IsGreaterThan(0);
     }
 
     [Test]

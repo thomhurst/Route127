@@ -90,8 +90,8 @@ public partial class ConsoleLogTests
     [Arguments(LogLevel.None, LogLevel.None, LogLevel.None)]
     public async Task Each_level_applies_to_Route127_and_ASP_NET_Core(LogLevel setting, LogLevel route127, LogLevel framework)
     {
-        using var queue = new LogQueue(TextWriter.Null, new FixedClock(), TimeSpan.FromSeconds(30));
-        using var factory = ConsoleLog.CreateFactory(queue, new FixedClock(), setting);
+        using var output = new LogOutput(TextWriter.Null, new FixedClock(), TimeSpan.FromSeconds(30));
+        using var factory = ConsoleLog.CreateFactory(output, new FixedClock(), setting);
 
         await Assert.That(LowestLevel(factory.CreateLogger("Route127.Azure.EmulatorServer"))).IsEqualTo(route127);
         await Assert.That(LowestLevel(factory.CreateLogger("Microsoft.AspNetCore.Server.Kestrel"))).IsEqualTo(framework);
@@ -101,8 +101,8 @@ public partial class ConsoleLogTests
     [Test]
     public async Task A_disabled_event_does_not_allocate()
     {
-        using var queue = new LogQueue(TextWriter.Null, new FixedClock(), TimeSpan.FromSeconds(30));
-        using var factory = ConsoleLog.CreateFactory(queue, new FixedClock(), LogLevel.Warning);
+        using var output = new LogOutput(TextWriter.Null, new FixedClock(), TimeSpan.FromSeconds(30));
+        using var factory = ConsoleLog.CreateFactory(output, new FixedClock(), LogLevel.Warning);
         var logger = factory.CreateLogger(Category);
 
         await Assert.That(Allocations.Measure(() => LogOpened(logger, 7, "client", null))).IsEqualTo(0);
@@ -122,15 +122,15 @@ public partial class ConsoleLogTests
     /// <summary>Returns the output after the queue has written everything.</summary>
     private static string Write(LogLevel level, Action<ILogger> log)
     {
-        var output = new StringWriter();
+        var console = new StringWriter();
 
-        using (var queue = new LogQueue(output, new FixedClock(), TimeSpan.FromSeconds(30)))
-        using (var factory = ConsoleLog.CreateFactory(queue, new FixedClock(), level))
+        using (var output = new LogOutput(console, new FixedClock(), TimeSpan.FromSeconds(30)))
+        using (var factory = ConsoleLog.CreateFactory(output, new FixedClock(), level))
         {
             log(factory.CreateLogger(Category));
         }
 
-        return output.ToString();
+        return console.ToString();
     }
 
     [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "Connection {Id} from {Client} has {Extra}.")]

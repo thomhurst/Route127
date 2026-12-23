@@ -151,4 +151,6 @@ $blockerId = gh api "repos/$repoSlug/issues/<blocker>" --jq .id
 gh api "repos/$repoSlug/issues/<blocked>/dependencies/blocked_by" -X POST -F "issue_id=$blockerId"
 ```
 
+Issue #1 has the 100 sub-issues that GitHub allows. When adding one fails with that error, write `**Tracking issue:** #1` in the body of the new issue instead.
+
 Verify each write with `gh api "repos/$repoSlug/issues/<parent>/sub_issues"` or `gh api "repos/$repoSlug/issues/<blocked>/dependencies/blocked_by"`.
