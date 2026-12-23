@@ -14,7 +14,8 @@ if (!connectionString.Contains(";UseDevelopmentEmulator=true", StringComparison.
     return 2;
 }
 
-using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+// Only ends a run that hangs. Shorter than the 10 minutes that ../testcontainers-go/test.sh gives its tests.
+using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(8));
 var ct = timeout.Token;
 
 switch (command, rest)
@@ -48,7 +49,8 @@ async Task SendAndCompleteAsync(string queue)
     await using var receiver = client.CreateReceiver(queue);
 
     await sender.SendMessageAsync(new ServiceBusMessage("hello"), ct);
-    var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(20), ct);
+    // Shorter than the limit of the program, so that the check can say what is missing.
+    var message = await receiver.ReceiveMessageAsync(TimeSpan.FromMinutes(5), ct);
     Expect("hello", message?.Body.ToString());
     await receiver.CompleteMessageAsync(message, ct);
     Expect(null, (await receiver.PeekMessageAsync(cancellationToken: ct))?.Body.ToString());

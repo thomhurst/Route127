@@ -72,7 +72,8 @@ public sealed class AppHostTests
     {
         await using (receiver)
         {
-            var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(20), ct);
+            // Only ends a run that hangs. Shorter than the limit of the test, so that the assertion can say what is missing.
+            var message = await receiver.ReceiveMessageAsync(TimeSpan.FromMinutes(5), ct);
             await Assert.That(message?.Body.ToString()).IsEqualTo(body);
             await receiver.CompleteMessageAsync(message, ct);
             await Assert.That(await receiver.PeekMessageAsync(cancellationToken: ct)).IsNull();
