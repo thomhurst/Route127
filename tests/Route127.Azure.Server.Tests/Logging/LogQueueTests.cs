@@ -1,5 +1,6 @@
 using System.Text;
 using Route127.Azure.Server.Logging;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Server.Tests.Logging;
 
@@ -7,7 +8,7 @@ public class LogQueueTests
 {
     private const int Capacity = LogLine.MaxLength + 1;
 
-    private static readonly TimeSpan LongLimit = TimeSpan.FromSeconds(30);
+    private static TimeSpan LongLimit => TestWait.Limit;
 
     [Test]
     public async Task Dispose_writes_the_waiting_lines_in_order()

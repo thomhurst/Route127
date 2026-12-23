@@ -368,7 +368,7 @@ public class ConnectionOutboxTests
         await Assert.That(test.Writer!.IsCompleted).IsFalse();
 
         test.Outbox.Abort();
-        await test.Writer!.WaitAsync(TimeSpan.FromSeconds(30));
+        await test.Writer!.WaitAsync(TestWait.Limit);
     }
 
     [Test]
@@ -391,7 +391,7 @@ public class ConnectionOutboxTests
         test.Outbox.Complete();
 
         // The writer has disposed its token source by now, but the output is not completed yet.
-        await stream.Held.WaitAsync(TimeSpan.FromSeconds(30));
+        await stream.Held.WaitAsync(TestWait.Limit);
         await Assert.That(test.Outbox.Abort).ThrowsNothing();
         await Assert.That(test.Outbox.IsWriterEnded).IsFalse();
 
@@ -406,11 +406,11 @@ public class ConnectionOutboxTests
         var stream = new HeldStream { HoldsWrites = true };
         test.Outbox.SendFlow(test.Session, link: null);
         test.Start(PipeWriter.Create(stream));
-        await stream.Held.WaitAsync(TimeSpan.FromSeconds(30));
+        await stream.Held.WaitAsync(TestWait.Limit);
 
         test.Outbox.Abort();
 
-        await Assert.That(await test.Writer!.WaitAsync(TimeSpan.FromSeconds(30))).IsNull();
+        await Assert.That(await test.Writer!.WaitAsync(TestWait.Limit)).IsNull();
         await Assert.That(stream.Writes).IsEqualTo(1);
     }
 
@@ -1117,7 +1117,7 @@ public class ConnectionOutboxTests
         public async Task CompleteAsync()
         {
             Outbox.Complete();
-            await Assert.That(await Writer!.WaitAsync(TimeSpan.FromSeconds(30))).IsNull();
+            await Assert.That(await Writer!.WaitAsync(TestWait.Limit)).IsNull();
         }
 
         public async Task<List<ulong>> ReadCodesAsync(int count)

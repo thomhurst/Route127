@@ -90,7 +90,7 @@ public partial class ConsoleLogTests
     [Arguments(LogLevel.None, LogLevel.None, LogLevel.None)]
     public async Task Each_level_applies_to_Route127_and_ASP_NET_Core(LogLevel setting, LogLevel route127, LogLevel framework)
     {
-        using var output = new LogOutput(TextWriter.Null, new FixedClock(), TimeSpan.FromSeconds(30));
+        using var output = new LogOutput(TextWriter.Null, new FixedClock(), TestWait.Limit);
         using var factory = ConsoleLog.CreateFactory(output, new FixedClock(), setting);
 
         await Assert.That(LowestLevel(factory.CreateLogger("Route127.Azure.EmulatorServer"))).IsEqualTo(route127);
@@ -101,7 +101,7 @@ public partial class ConsoleLogTests
     [Test]
     public async Task A_disabled_event_does_not_allocate()
     {
-        using var output = new LogOutput(TextWriter.Null, new FixedClock(), TimeSpan.FromSeconds(30));
+        using var output = new LogOutput(TextWriter.Null, new FixedClock(), TestWait.Limit);
         using var factory = ConsoleLog.CreateFactory(output, new FixedClock(), LogLevel.Warning);
         var logger = factory.CreateLogger(Category);
 
@@ -124,7 +124,7 @@ public partial class ConsoleLogTests
     {
         var console = new StringWriter();
 
-        using (var output = new LogOutput(console, new FixedClock(), TimeSpan.FromSeconds(30)))
+        using (var output = new LogOutput(console, new FixedClock(), TestWait.Limit))
         using (var factory = ConsoleLog.CreateFactory(output, new FixedClock(), level))
         {
             log(factory.CreateLogger(Category));

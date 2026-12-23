@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Route127.Azure.Broker;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Tests;
 
@@ -17,9 +18,7 @@ public class EmulatorServerTests
     private const string UnhealthyBody = """{"status":"unhealthy","message":"Service not available. Please try after some time."}""";
 
     // Only stops a broken test from hanging. No assertion depends on its length.
-    private static readonly TimeSpan HangLimit = TimeSpan.FromSeconds(30);
-
-    private static readonly TimeSpan StopLimit = TimeSpan.FromSeconds(10);
+    private static TimeSpan HangLimit => TestWait.Limit;
 
     [Test]
     public async Task Port_0_gives_two_different_ports_that_accept_connections()
@@ -49,7 +48,7 @@ public class EmulatorServerTests
         await using var first = await EmulatorServer.StartAsync(new EmulatorServerOptions());
         await using var second = await EmulatorServer.StartAsync(new EmulatorServerOptions());
 
-        await first.StopAsync(StopLimit);
+        await first.StopAsync(HangLimit);
 
         await AssertHealthAsync(second, HttpStatusCode.OK, HealthyBody);
         using var amqp = await ConnectAsync(second.AmqpPort);
@@ -102,8 +101,8 @@ public class EmulatorServerTests
     {
         await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
 
-        await Task.WhenAll(server.StopAsync(StopLimit), server.StopAsync(StopLimit));
-        await server.StopAsync(StopLimit);
+        await Task.WhenAll(server.StopAsync(HangLimit), server.StopAsync(HangLimit));
+        await server.StopAsync(HangLimit);
 
         await AssertRefusedAsync(server.HttpPort);
     }
@@ -118,7 +117,7 @@ public class EmulatorServerTests
         await client.GetStream().WriteAsync("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"u8.ToArray());
         await ReadUntilAsync(client.GetStream(), HealthyBody);
 
-        await server.StopAsync(StopLimit);
+        await server.StopAsync(HangLimit);
 
         await AssertClosedAsync(client);
     }
@@ -167,7 +166,7 @@ public class EmulatorServerTests
     {
         await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
 
-        var stop = server.StopAsync(StopLimit);
+        var stop = server.StopAsync(HangLimit);
 
         await Assert.That(server.Readiness.IsReady).IsFalse();
         await stop;
@@ -212,7 +211,7 @@ public class EmulatorServerTests
         using var loggerFactory = new RecordingLoggerFactory { BrokenCategory = "Route127.Azure.EmulatorServer" };
         var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
 
-        await server.StopAsync(StopLimit).WaitAsync(HangLimit);
+        await server.StopAsync(HangLimit).WaitAsync(HangLimit);
 
         await Assert.That(async () => await ConnectAsync(server.AmqpPort)).Throws<SocketException>();
     }
@@ -292,7 +291,7 @@ public class EmulatorServerTests
         using var loggerFactory = new RecordingLoggerFactory();
         var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
 
-        await server.StopAsync(StopLimit);
+        await server.StopAsync(HangLimit);
 
         await Assert.That(loggerFactory.IsDisposed).IsFalse();
     }
@@ -324,7 +323,7 @@ public class EmulatorServerTests
             await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
             using var client = await ConnectAsync(server.AmqpPort);
             await ExchangeAmqpHeadersAsync(client);
-            await server.StopAsync(StopLimit);
+            await server.StopAsync(HangLimit);
         }
         finally
         {

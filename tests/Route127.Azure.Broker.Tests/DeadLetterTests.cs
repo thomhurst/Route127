@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Route127.Testing;
+using Route127.Tests.Shared;
 using TUnit.Assertions.Enums;
 
 namespace Route127.Azure.Broker.Tests;
@@ -281,7 +282,7 @@ public class DeadLetterTests
             // Another thread, because the lock would let the same one in.
             var other = Task.Run(() => (
                 fixture.Lock().Length, fixture.Peek().Length, fixture.DeadLetterQueue.Peek(0, null, new OutgoingDelivery[1]).Value));
-            observed.Add(other.Wait(TimeSpan.FromSeconds(30)) ? other.Result : (-1, -1, -1));
+            observed.Add(other.Wait(TestWait.Limit) ? other.Result : (-1, -1, -1));
         };
 
         fixture.Settle(delivery, new Settlement(kind) { PropertiesToModify = Changes });

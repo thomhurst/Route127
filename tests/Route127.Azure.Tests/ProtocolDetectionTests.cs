@@ -13,6 +13,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
+using Route127.Tests.Shared;
 using TUnit.Assertions.Enums;
 
 namespace Route127.Azure.Tests;
@@ -20,7 +21,7 @@ namespace Route127.Azure.Tests;
 public class ProtocolDetectionTests
 {
     // Only stops a broken test from hanging. No assertion depends on its length.
-    private static readonly TimeSpan HangLimit = TimeSpan.FromSeconds(30);
+    private static TimeSpan HangLimit => TestWait.Limit;
 
     private static readonly TimeSpan TimeLimit = TimeSpan.FromSeconds(10);
 

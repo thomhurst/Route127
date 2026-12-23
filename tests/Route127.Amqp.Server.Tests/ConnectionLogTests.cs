@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Amqp.Server.Tests.Links;
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Amqp.Server.Tests;
 
@@ -68,7 +69,7 @@ public class ConnectionLogTests
             }
 
             await pair.Client.Output.CompleteAsync();
-            await completion.WaitAsync(TimeSpan.FromSeconds(30));
+            await completion.WaitAsync(TestWait.Limit);
         }
     }
 

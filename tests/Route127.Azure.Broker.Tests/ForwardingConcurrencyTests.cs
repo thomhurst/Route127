@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Route127.Testing;
+using Route127.Tests.Shared;
 using TUnit.Assertions.Enums;
 
 namespace Route127.Azure.Broker.Tests;
@@ -7,7 +8,7 @@ namespace Route127.Azure.Broker.Tests;
 /// <summary>Forwards on the thread pool, as in production.</summary>
 public class ForwardingConcurrencyTests
 {
-    private static readonly TimeSpan Limit = TimeSpan.FromMinutes(1);
+    private static TimeSpan Limit => TestWait.Limit;
 
     [Test]
     [Arguments(1)]

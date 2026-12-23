@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Logging.Abstractions;
 using Route127.Azure.Tls;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Tests.Tls;
 
@@ -12,7 +13,7 @@ public class HandshakeTests
 {
     private const string GeneratedIsEcdsa = "A generated certificate is always ECDSA.";
 
-    private static readonly TimeSpan TimeLimit = TimeSpan.FromSeconds(30);
+    private static TimeSpan TimeLimit => TestWait.Limit;
 
     public enum Source
     {

@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Route127.Amqp.Server.Links;
 using Route127.Amqp.Server.Tests.Links;
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Amqp.Server.Tests;
 
@@ -333,12 +334,12 @@ public class AllocationFaultTests
 
         hasMemory = true;
         await Assert.That(outbox.RetryLostWake()).IsTrue();
-        var result = await pipe.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30));
+        var result = await pipe.Reader.ReadAsync().AsTask().WaitAsync(TestWait.Limit);
         await Assert.That(Encoding.ASCII.GetString(result.Buffer)).IsEqualTo("frame");
         pipe.Reader.AdvanceTo(result.Buffer.End);
 
         outbox.Complete();
-        await Assert.That(await writer.WaitAsync(TimeSpan.FromSeconds(30))).IsNull();
+        await Assert.That(await writer.WaitAsync(TestWait.Limit)).IsNull();
     }
 
     // Waiting needs no memory, so there is nothing that could fail.

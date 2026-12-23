@@ -1,12 +1,13 @@
 using System.Net;
 using System.Net.Sockets;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Server.Tests;
 
 public class HealthCheckCommandTests
 {
     /// <summary>Only ends a test that hangs. A busy machine can need longer than the limit of the product.</summary>
-    private static readonly TimeSpan HangLimit = TimeSpan.FromMinutes(5);
+    private static TimeSpan HangLimit => TestWait.Limit;
 
     [Test]
     public async Task Returns_0_when_the_server_is_ready()

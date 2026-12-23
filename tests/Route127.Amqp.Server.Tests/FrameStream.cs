@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.IO.Pipelines;
+using Route127.Tests.Shared;
 
 namespace Route127.Amqp.Server.Tests;
 
@@ -7,7 +8,7 @@ namespace Route127.Amqp.Server.Tests;
 internal sealed class FrameStream(PipeReader input)
 {
     // Only for a test that would otherwise hang. No test waits this long when it passes.
-    private static readonly TimeSpan HangLimit = TimeSpan.FromSeconds(30);
+    private static TimeSpan HangLimit => TestWait.Limit;
 
     public async Task<byte[]> ReadBytesAsync(int count)
     {

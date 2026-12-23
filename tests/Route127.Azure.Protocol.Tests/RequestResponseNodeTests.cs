@@ -267,7 +267,7 @@ public class RequestResponseNodeTests
         await Assert.That(isCancelled.Task.IsCompleted).IsFalse();
         receiver.Endpoint.OnDetached();
 
-        await isCancelled.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await isCancelled.Task.WaitAsync(TestWait.Limit);
         await Assert.That(receiver.Responses).IsEmpty();
         await Assert.That(_logger.Entries).IsEmpty();
         await Assert.That(_node.GroupCount).IsEqualTo(0);

@@ -4,6 +4,7 @@ using Route127.Amqp.Server;
 using Route127.Amqp.Server.Tests;
 using Route127.Azure.Protocol;
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Tests;
 
@@ -44,7 +45,7 @@ public class MetricsTests
         """;
 
     // Only stops a broken test from hanging.
-    private static readonly TimeSpan ReceiveLimit = TimeSpan.FromSeconds(30);
+    private static TimeSpan ReceiveLimit => TestWait.Limit;
 
     [Test]
     public async Task All_instruments_have_their_type_and_unit()

@@ -1,12 +1,13 @@
 using System.Text;
 using Microsoft.Extensions.Logging;
 using Route127.Azure.Server.Logging;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Server.Tests.Logging;
 
 public class LogOutputTests
 {
-    private static readonly TimeSpan LongLimit = TimeSpan.FromSeconds(30);
+    private static TimeSpan LongLimit => TestWait.Limit;
 
     [Test]
     public async Task The_file_gets_the_lines_after_it_is_added_and_the_console_gets_all()

@@ -1,6 +1,7 @@
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Amqp.Server.Tests.Links;
 
@@ -292,7 +293,7 @@ public class DispositionTests
         Settle(session, true, 4, OutcomeKind.Accepted);
         frames.Add($"{(await received.ReadAsync(AmqpDescriptor.Disposition)).Disposition().First}");
         outbox.Complete();
-        await writer.WaitAsync(TimeSpan.FromSeconds(30));
+        await writer.WaitAsync(TestWait.Limit);
 
         await Assert.That(string.Join(' ', frames)).IsEqualTo(
             "0/1-3 0/5-5 0/6-6 1/7-7 0/8-9 0/10-10 0/11-11 0/4294967295-4294967295 0/0-0 flow 0/1-1 0/2-2 0/3-3 4");
@@ -320,7 +321,7 @@ public class DispositionTests
         var declared = await received.ReadAsync(AmqpDescriptor.Disposition);
         var last = (await received.ReadAsync(AmqpDescriptor.Disposition)).Disposition();
         outbox.Complete();
-        await writer.WaitAsync(TimeSpan.FromSeconds(30));
+        await writer.WaitAsync(TestWait.Limit);
 
         await Assert.That(first).IsEqualTo(new DispositionFields(true, 1, 1, true, Accepted));
         await Assert.That((declared.Disposition().First, declared.Disposition().Last, declared.Disposition().Settled)).IsEqualTo((2u, 2u, true));

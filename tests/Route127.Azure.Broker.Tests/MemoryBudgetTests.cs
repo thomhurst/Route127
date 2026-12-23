@@ -1,4 +1,5 @@
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Broker.Tests;
 
@@ -228,7 +229,7 @@ public class MemoryBudgetTests
             var budget = new MemoryBudget(1000);
             budget.Add(before);
             using var start = new Barrier(2);
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+            using var timeout = new CancellationTokenSource(TestWait.Limit);
             var growth = Task.Run(() =>
             {
                 start.SignalAndWait();

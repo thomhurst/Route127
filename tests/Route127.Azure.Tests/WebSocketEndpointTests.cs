@@ -7,6 +7,7 @@ using Azure.Messaging.ServiceBus;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Amqp.ProtocolTests;
 using Route127.Azure.Broker;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Tests;
 
@@ -20,7 +21,7 @@ public class WebSocketEndpointTests
         """{ "UserConfig": { "Namespaces": [{ "Name": "sbemulatorns", "Queues": [{ "Name": "queue" }] }] } }""";
 
     // Only stops a broken test from hanging. No assertion depends on its length.
-    private static readonly TimeSpan HangLimit = TimeSpan.FromSeconds(30);
+    private static TimeSpan HangLimit => TestWait.Limit;
 
     private static readonly TimeSpan DetectionLimit = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan CloseLimit = TimeSpan.FromSeconds(2);
