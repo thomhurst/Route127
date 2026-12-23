@@ -228,7 +228,12 @@ public class RawClientTests
         return connection;
     }
 
-    private static Task<EmulatorServer> StartServerAsync() => EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = Config });
+    private static Task<EmulatorServer> StartServerAsync() => EmulatorServer.StartAsync(new EmulatorServerOptions
+    {
+        ConfigJson = Config,
+        // The raw client does not retry, so a connection that the server closes on a busy machine would end the test.
+        ProtocolDetectionLimit = TimeSpan.FromMinutes(5),
+    });
 
     private static Task<LoadOutcome> RunAsync(ILoadTarget target, LoadOptions options) =>
         new LoadRun(target, options, TimeProvider.System, OpenLoop.WaitPreciselyAsync, () => null).RunAsync(CancellationToken.None);

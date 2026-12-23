@@ -17,7 +17,8 @@ internal static partial class ProtocolDetection
     // Several, so that a second problem is visible soon after the first. Our own choice.
     private const int WarningsPerMinute = 10;
 
-    private static readonly TimeSpan TimeLimit = TimeSpan.FromSeconds(10);
+    /// <summary>How long a client has to send its first bytes, unless the server has another limit.</summary>
+    public static readonly TimeSpan DefaultTimeLimit = TimeSpan.FromSeconds(10);
 
     private enum Protocol
     {
@@ -34,20 +35,28 @@ internal static partial class ProtocolDetection
     /// <param name="listener">The endpoint. Middleware that decrypts the connection must be added before this call.</param>
     /// <param name="amqp">Handles an AMQP connection. The connection closes when its task ends.</param>
     /// <param name="connectionTime">The connection clock, not the broker clock. It limits the wait for the first bytes.</param>
-    public static ListenOptions UseRoute127ProtocolDetection(this ListenOptions listener, ConnectionDelegate amqp, TimeProvider connectionTime)
+    /// <param name="timeLimit">How long that wait can take.</param>
+    public static ListenOptions UseRoute127ProtocolDetection(
+        this ListenOptions listener, ConnectionDelegate amqp, TimeProvider connectionTime, TimeSpan timeLimit)
     {
         var logger = listener.ApplicationServices.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ProtocolDetection));
         var warnings = new LogLimit(WarningsPerMinute);
 
-        listener.Use(http => connection => HandleAsync(connection, amqp, http, connectionTime, logger, warnings));
+        listener.Use(http => connection => HandleAsync(connection, amqp, http, connectionTime, timeLimit, logger, warnings));
         return listener;
     }
 
     private static async Task HandleAsync(
-        ConnectionContext connection, ConnectionDelegate amqp, ConnectionDelegate http, TimeProvider connectionTime, ILogger logger, LogLimit warnings)
+        ConnectionContext connection,
+        ConnectionDelegate amqp,
+        ConnectionDelegate http,
+        TimeProvider connectionTime,
+        TimeSpan timeLimit,
+        ILogger logger,
+        LogLimit warnings)
     {
         // Kestrel closes the connection when this method returns.
-        switch (await DetectAsync(connection, connectionTime, logger, warnings).ConfigureAwait(false))
+        switch (await DetectAsync(connection, connectionTime, timeLimit, logger, warnings).ConfigureAwait(false))
         {
             case Protocol.Amqp:
                 await amqp(connection).ConfigureAwait(false);
@@ -59,10 +68,10 @@ internal static partial class ProtocolDetection
     }
 
     private static async ValueTask<Protocol> DetectAsync(
-        ConnectionContext connection, TimeProvider connectionTime, ILogger logger, LogLimit warnings)
+        ConnectionContext connection, TimeProvider connectionTime, TimeSpan timeLimit, ILogger logger, LogLimit warnings)
     {
         var input = connection.Transport.Input;
-        using var stopWaiting = new CancellationTokenSource(TimeLimit, connectionTime);
+        using var stopWaiting = new CancellationTokenSource(timeLimit, connectionTime);
 
         // Without this, a silent connection would delay a graceful shutdown.
         var closeRequested = connection.Features.Get<IConnectionLifetimeNotificationFeature>()?.ConnectionClosedRequested ?? CancellationToken.None;

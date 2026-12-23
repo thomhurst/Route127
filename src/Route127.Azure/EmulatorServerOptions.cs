@@ -54,6 +54,11 @@ internal sealed class EmulatorServerOptions
     public TimeProvider ConnectionTime { get; init; } = TimeProvider.System;
 
     /// <summary>
+    /// How long a new connection can take to show its protocol. An option only so that a test on a busy machine can use a longer one.
+    /// </summary>
+    public TimeSpan ProtocolDetectionLimit { get; init; } = ProtocolDetection.DefaultTimeLimit;
+
+    /// <summary>
     /// The path of a <c>Config.json</c> for Microsoft's emulator, which is read once. Without a path and without
     /// <see cref="ConfigJson"/>, the server starts without entities.
     /// </summary>

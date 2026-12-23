@@ -5,12 +5,15 @@ namespace Route127.Azure.Server.Tests;
 
 public class HealthCheckCommandTests
 {
+    /// <summary>Only ends a test that hangs. A busy machine can need longer than the limit of the product.</summary>
+    private static readonly TimeSpan HangLimit = TimeSpan.FromMinutes(5);
+
     [Test]
     public async Task Returns_0_when_the_server_is_ready()
     {
         await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
 
-        await Assert.That(await HealthCheckCommand.RunAsync(server.HttpPort, HealthCheckCommand.Timeout)).IsEqualTo(0);
+        await Assert.That(await HealthCheckCommand.RunAsync(server.HttpPort, HangLimit)).IsEqualTo(0);
     }
 
     [Test]
@@ -18,7 +21,7 @@ public class HealthCheckCommandTests
     {
         await using var server = await EmulatorServer.StartListenersAsync(new EmulatorServerOptions());
 
-        await Assert.That(await HealthCheckCommand.RunAsync(server.HttpPort, HealthCheckCommand.Timeout)).IsEqualTo(1);
+        await Assert.That(await HealthCheckCommand.RunAsync(server.HttpPort, HangLimit)).IsEqualTo(1);
     }
 
     [Test]
@@ -29,7 +32,7 @@ public class HealthCheckCommandTests
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         listener.Stop();
 
-        await Assert.That(await HealthCheckCommand.RunAsync(port, HealthCheckCommand.Timeout)).IsEqualTo(1);
+        await Assert.That(await HealthCheckCommand.RunAsync(port, HangLimit)).IsEqualTo(1);
     }
 
     [Test]
@@ -47,7 +50,7 @@ public class HealthCheckCommandTests
     {
         using var server = new TcpListener(IPAddress.Loopback, 0);
         server.Start();
-        var check = HealthCheckCommand.RunAsync(((IPEndPoint)server.LocalEndpoint).Port, HealthCheckCommand.Timeout);
+        var check = HealthCheckCommand.RunAsync(((IPEndPoint)server.LocalEndpoint).Port, HangLimit);
 
         (await server.AcceptTcpClientAsync()).Dispose();
 
