@@ -1,0 +1,82 @@
+# Experiment for #56: one statically linked executable and no base image.
+# Build from the repository root: docker build -f docker/Dockerfile.static -t route127-azure:static .
+FROM mcr.microsoft.com/dotnet/sdk:11.0-alpine-aot@sha256:1de1c702b0960cb44c0272137d2b8856ca1aff207f1b345be1f06d9cd38e650d AS build
+# .NET compiles its OpenSSL shim during the publish, so it needs a C++ compiler and CMake.
+RUN apk add --no-cache bash build-base cmake make openssl-dev openssl-libs-static zlib-static
+WORKDIR /source
+
+# Only the files that decide the restore, so Docker reuses this layer until one of them changes.
+COPY global.json nuget.config Directory.Build.props Directory.Packages.props ./
+COPY src/Directory.Build.props src/
+COPY src/Route127.Amqp/*.csproj src/Route127.Amqp/
+COPY src/Route127.Amqp.Server/*.csproj src/Route127.Amqp.Server/
+COPY src/Route127.Azure/*.csproj src/Route127.Azure/
+COPY src/Route127.Azure.Admin/*.csproj src/Route127.Azure.Admin/
+COPY src/Route127.Azure.Broker/*.csproj src/Route127.Azure.Broker/
+COPY src/Route127.Azure.Filters/*.csproj src/Route127.Azure.Filters/
+COPY src/Route127.Azure.Protocol/*.csproj src/Route127.Azure.Protocol/
+COPY src/Route127.Azure.Server/*.csproj src/Route127.Azure.Server/
+RUN dotnet restore src/Route127.Azure.Server
+
+COPY .editorconfig ./
+COPY src/ src/
+# Extra MSBuild properties, for experiments such as bench/collector.sh. They do not change the label route127.gc-mode.
+ARG SERVER_PUBLISH_PROPERTIES
+# false makes a smaller executable that cannot use OpenSSL, for a measurement.
+ARG STATIC_OPENSSL=true
+# Only a release sets these. The server logs them when it starts.
+ARG SERVER_VERSION
+ARG SERVER_REVISION
+RUN dotnet publish src/Route127.Azure.Server -c Release --no-restore -o /publish -p:StaticExecutable=true -p:StaticOpenSslLinking=$STATIC_OPENSSL \
+  ${SERVER_VERSION:+-p:Version=$SERVER_VERSION} ${SERVER_REVISION:+-p:SourceRevisionId=$SERVER_REVISION} $SERVER_PUBLISH_PROPERTIES
+# Keeps the label route127.gc-mode below true.
+RUN test "$(dotnet msbuild src/Route127.Azure.Server -p:Configuration=Release -getProperty:ServerGarbageCollection)" = true \
+  && test "$(dotnet msbuild src/Route127.Azure.Server -p:Configuration=Release -getProperty:ConcurrentGarbageCollection)" != false \
+  || { echo "The garbage collector settings changed. Update the label route127.gc-mode in docker/Dockerfile." >&2; exit 1; }
+# Keeps the label route127.dotnet-version below true. DOTNET_VERSION is a variable of the SDK image.
+ARG SERVER_DOTNET_VERSION
+RUN test -z "$SERVER_DOTNET_VERSION" || test "$SERVER_DOTNET_VERSION" = "$DOTNET_VERSION" \
+  || { echo "SERVER_DOTNET_VERSION is $SERVER_DOTNET_VERSION, but the SDK image has .NET $DOTNET_VERSION." >&2; exit 1; }
+
+# The default file of Microsoft's emulator, unchanged. User 1654 must be able to read it, whatever the modes in the checkout are.
+COPY docker/Config.json /config/ServiceBus_Emulator/ConfigFiles/
+COPY LICENSE THIRD-PARTY-NOTICES.md /config/licenses/
+RUN chmod -R u=rwX,go=rX /config
+# Docker gives a new volume the owner of the directory in the image, so the log files need it here.
+RUN mkdir /logs
+# One layer needs one directory with everything.
+RUN mkdir -p /root-files/app /root-files/home/app && cp /publish/route127-azure /root-files/app/ && cp -a /config/. /root-files/ \
+  && mv /logs /root-files/home/app/EmulatorLogs && chown 1654:1654 /root-files/home/app/EmulatorLogs
+
+# The packages that the server was compiled from, which a scanner cannot see in a Native AOT executable. For the SBOM of a release.
+FROM scratch AS packages
+COPY --from=build /source/src/Route127.Azure.Server/obj/project.assets.json /
+
+FROM scratch
+COPY --from=build /root-files /
+USER 1654
+
+# Facts for the result files of bench/, which cannot be read from a Native AOT executable.
+ARG SERVER_DOTNET_VERSION
+LABEL route127.dotnet-version="$SERVER_DOTNET_VERSION" route127.gc-mode="server, concurrent"
+
+# docker/build.sh fills the empty ones for a release.
+ARG SERVER_VERSION
+ARG SERVER_REVISION
+ARG IMAGE_CREATED
+ARG IMAGE_BASE_NAME
+ARG IMAGE_BASE_DIGEST
+LABEL org.opencontainers.image.title="Route127.Azure" \
+  org.opencontainers.image.description="Lightweight, in-memory Azure Service Bus emulator for development and testing" \
+  org.opencontainers.image.source="https://github.com/thomhurst/Route127" \
+  org.opencontainers.image.licenses="MIT" \
+  org.opencontainers.image.version="$SERVER_VERSION" \
+  org.opencontainers.image.revision="$SERVER_REVISION" \
+  org.opencontainers.image.created="$IMAGE_CREATED" \
+  org.opencontainers.image.base.name="$IMAGE_BASE_NAME" \
+  org.opencontainers.image.base.digest="$IMAGE_BASE_DIGEST"
+
+# Not the port for TLS, which is off by default. Some tools wait until every exposed port accepts connections.
+EXPOSE 5672 5300
+HEALTHCHECK --interval=30s --timeout=3s --start-period=30s --start-interval=500ms CMD ["/app/route127-azure", "healthcheck"]
+ENTRYPOINT ["/app/route127-azure"]
