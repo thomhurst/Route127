@@ -66,6 +66,10 @@ The container runs as a non-root user and needs no writable file system or capab
 
 On x64 the image needs a CPU that supports x86-64-v2, which .NET 11 requires.
 
+### Testcontainers, Aspire and Docker Compose
+
+[`tests/integrations`](https://github.com/thomhurst/Route127/tree/main/tests/integrations) has tested examples for Docker Compose, Aspire, and Testcontainers for .NET, Java, Go, Node.js and Python. Use the ones without SQL Server where you can: Route127.Azure never connects to it.
+
 ## Build and test
 
 You need the .NET SDK version in [`global.json`](https://github.com/thomhurst/Route127/blob/main/global.json) and the .NET 10 runtimes. From the repository root:

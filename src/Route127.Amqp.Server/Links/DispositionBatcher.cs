@@ -64,7 +64,10 @@ internal sealed class DispositionBatcher
             writer.WriteUInt32(last);
             writer.WriteBoolean(true);
             OutcomeCodec.Write(ref writer, _outcome, withDetails);
-            writer.EndList(list, 5);
+            // "batchable" could be left out, but the Python SDK then fails when its network trace is on:
+            // https://github.com/Azure/azure-sdk-for-python/blob/e8924c9a16d17c7e2691e0d4546b6815a212ad4a/sdk/servicebus/azure-servicebus/azure/servicebus/_pyamqp/session.py#L350
+            writer.WriteBoolean(false);
+            writer.EndList(list, 6);
         }
     }
 }

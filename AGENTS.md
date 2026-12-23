@@ -84,6 +84,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Check the sizes and the idle memory of that result | `dotnet run --project bench/Footprint -c Release -- check --result results/footprint.json` |
 | Run the conformance tests, after building the image | `dotnet run --project tests/Route127.Azure.Conformance -c Release` |
 | Run the Java smoke test, after building the image | `tests/interop/java/smoke/run.sh` |
+| Check Testcontainers, Aspire and Compose with the image, after building it | `tests/integrations/run.sh <tool>`, as [tests/integrations/README.md](tests/integrations/README.md) explains |
 | Build the documentation site, with Node.js 24 | `npm --prefix website ci`, then `npm --prefix website run build` |
 | Build the Java SDK suite | `docker build -t route127-java-suite tests/interop/java` |
 | Test the Java suite's tooling | `tests/interop/java/test.sh` |

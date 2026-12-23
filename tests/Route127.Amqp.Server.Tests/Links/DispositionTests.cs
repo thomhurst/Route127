@@ -29,6 +29,20 @@ public class DispositionTests
         await Assert.That(feed.Dispositions.Count).IsEqualTo(1);
     }
 
+    // With its network trace on, the Python SDK fails when a field is left out.
+    // https://github.com/Azure/azure-sdk-for-python/blob/e8924c9a16d17c7e2691e0d4546b6815a212ad4a/sdk/servicebus/azure-servicebus/azure/servicebus/_pyamqp/session.py#L350
+    [Test]
+    public async Task A_disposition_has_all_its_fields()
+    {
+        var (server, _) = await SendAsync("a");
+
+        await server.SendAsync(Frames.Disposition(0, null, AcceptedState));
+
+        var frame = await server.Received.ReadAsync(AmqpDescriptor.Disposition);
+        // A list of 11 bytes with 6 fields: role, first, last, settled, state and batchable.
+        await Assert.That(Convert.ToHexString(frame.Body)).IsEqualTo($"005315C00A0642434341{Accepted}42");
+    }
+
     [Test]
     public async Task An_outcome_reaches_the_endpoint_once_while_it_has_not_settled()
     {

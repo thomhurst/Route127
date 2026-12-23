@@ -1,0 +1,97 @@
+name: Integrations
+
+# Starts the image with Docker Compose and Testcontainers. Nothing here starts SQL Server: see integrations-sql-server.yml.
+on:
+  pull_request:
+    # Drafts skip every job. Marking a PR ready runs them, and converting it back to a draft cancels the run.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    paths:
+      - .github/workflows/integrations.yml
+      - docker/**
+      - src/**
+      - tests/integrations/**
+      - tests/Directory.Build.*
+      - Directory.Build.props
+      - Directory.Packages.props
+      - global.json
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integrations-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  # One job, because building the image takes longer than most checks.
+  tools:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tests/integrations/testcontainers-go/go.mod
+          cache: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Build the image
+        id: image
+        run: docker build -f docker/Dockerfile -t route127-azure:local .
+
+      # A tool that fails does not hide the results of the others.
+      - name: Docker Compose
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: tests/integrations/run.sh compose
+
+      - name: Microsoft's sample clients
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: tests/integrations/run.sh sample-clients
+
+      - name: Testcontainers for .NET
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: tests/integrations/run.sh testcontainers-dotnet
+
+      - name: Testcontainers for Java
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: tests/integrations/run.sh testcontainers-java
+
+      - name: Testcontainers for Go
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: tests/integrations/run.sh testcontainers-go
+
+      - name: Testcontainers for Node.js
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: tests/integrations/run.sh testcontainers-node
+
+      - name: Testcontainers for Python
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: tests/integrations/run.sh testcontainers-python
+
+      - name: Compile the Aspire check
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: tests/integrations/run.sh aspire
