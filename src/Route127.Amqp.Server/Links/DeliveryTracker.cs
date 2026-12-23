@@ -42,10 +42,19 @@ internal struct TrackedDelivery
 /// <param name="total">The deliveries of all sessions of the connection in this direction.</param>
 internal sealed class DeliveryTracker(UnsettledTotal total)
 {
-    /// <summary>A table up to this size is kept when it is empty, so that a client with a usual prefetch count causes no garbage.</summary>
+    /// <summary>
+    /// A table up to this size is kept when it is empty, so that a client with a usual prefetch count causes no garbage. All
+    /// tables of the connection share <see cref="UnsettledTotal.MaxSparseCapacity"/> for that.
+    /// </summary>
     public const int KeptCapacity = 1024;
 
-    private readonly Dictionary<uint, TrackedDelivery> _deliveries = [];
+    /// <summary>A table up to this size is always kept while a link uses it. A size that a dictionary can have.</summary>
+    public const int SmallCapacity = 7;
+
+    private Dictionary<uint, TrackedDelivery> _deliveries = [];
+
+    // The part of UnsettledTotal.SparseCapacity that belongs to this table: its size, or zero.
+    private int _sparseCapacity;
 
     public int Count => _deliveries.Count;
 
@@ -63,6 +72,10 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
         else
         {
             total.Change(1);
+            if (_sparseCapacity > 0 && _deliveries.Count >= _deliveries.Capacity / 4)
+            {
+                SetSparseCapacity(0);
+            }
         }
 
         entry = new TrackedDelivery(link, tag);
@@ -109,7 +122,14 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
 
     public void RemoveAll(Link link)
     {
-        if (link.TrackedDeliveries == 0 || _deliveries.Count == 0)
+        if (_deliveries.Count == 0)
+        {
+            // The last link of a session can end long before the session.
+            Reset();
+            return;
+        }
+
+        if (link.TrackedDeliveries == 0)
         {
             return;
         }
@@ -125,14 +145,20 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
 
         link.TrackedDeliveries = 0;
         total.Change(_deliveries.Count - before);
-        Shrink();
+        if (_deliveries.Count == 0)
+        {
+            Reset();
+        }
+        else
+        {
+            Shrink();
+        }
     }
 
     public void Clear()
     {
         total.Change(-_deliveries.Count);
-        _deliveries.Clear();
-        Shrink();
+        Reset();
     }
 
     /// <summary>
@@ -156,13 +182,55 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
         return new ArraySegment<uint>(found, 0, count);
     }
 
+    /// <summary>Forgets the table. Not for each message, because the next delivery needs a new one.</summary>
+    private void Reset()
+    {
+        SetSparseCapacity(0);
+        if (_deliveries.Capacity > 0)
+        {
+            _deliveries = [];
+        }
+    }
+
     // A dictionary never gives memory back by itself. A client could otherwise fill one session after the other, and what it has
     // settled would stay in memory without being counted. Half of the new table is free, so this does not repeat soon.
     private void Shrink()
     {
-        if (_deliveries.Capacity > KeptCapacity && _deliveries.Count < _deliveries.Capacity / 4)
+        var capacity = _deliveries.Capacity;
+        if (capacity <= SmallCapacity || _deliveries.Count >= capacity / 4)
+        {
+            return;
+        }
+
+        if (capacity > KeptCapacity)
         {
             _deliveries.TrimExcess(Math.Max(_deliveries.Count * 2, KeptCapacity / 2));
+            capacity = _deliveries.Capacity;
+            if (_deliveries.Count >= capacity / 4)
+            {
+                return;
+            }
         }
+
+        // The usual case: the table was sparse before, and nothing has changed.
+        if (capacity == _sparseCapacity)
+        {
+            return;
+        }
+
+        if (total.SparseCapacity - _sparseCapacity + capacity <= UnsettledTotal.MaxSparseCapacity)
+        {
+            SetSparseCapacity(capacity);
+            return;
+        }
+
+        SetSparseCapacity(0);
+        _deliveries.TrimExcess(Math.Max(_deliveries.Count * 2, SmallCapacity));
+    }
+
+    private void SetSparseCapacity(int capacity)
+    {
+        total.SparseCapacity += capacity - _sparseCapacity;
+        _sparseCapacity = capacity;
     }
 }

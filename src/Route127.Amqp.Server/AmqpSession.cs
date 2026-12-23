@@ -51,6 +51,9 @@ internal sealed class AmqpSession
 
     public SessionWindow Window { get; }
 
+    /// <summary>The number of links for which there is memory. For tests.</summary>
+    internal int LinkCapacity => _links?.Capacity ?? 0;
+
     /// <summary>The highest handle that both sides accept.</summary>
     public uint HandleMax { get; }
 
@@ -190,6 +193,7 @@ internal sealed class AmqpSession
         if (TryFindLink(detach.Handle, out var link))
         {
             _links!.Remove(detach.Handle);
+            LinkTable.Shrink(_links);
             _connection.LinkCount--;
             link.OnDetach(detach);
         }

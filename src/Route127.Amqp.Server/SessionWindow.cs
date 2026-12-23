@@ -24,6 +24,9 @@ internal sealed class SessionWindow
     /// </summary>
     public const int MaxUnsettledDeliveries = 65_536;
 
+    /// <summary>A <see cref="Parked"/> list up to this size is kept when it is empty.</summary>
+    public const int KeptParked = 16;
+
     private readonly UnsettledTotal _total;
     private int _queuedUnsettled;
     private uint _nextIncomingId;
@@ -82,6 +85,19 @@ internal sealed class SessionWindow
 
     /// <summary>The queues that wait for the window to open. Only for code that holds the outbox lock.</summary>
     public List<TransferQueue> Parked { get; } = [];
+
+    /// <summary>
+    /// Forgets the queue of a link that has ended, and gives memory back when few are left. Otherwise a client could open many
+    /// links in one session after the other, and each session would keep a large list. Only for code that holds the outbox lock.
+    /// </summary>
+    public void Unpark(TransferQueue queue)
+    {
+        Parked.Remove(queue);
+        if (Parked.Capacity > KeptParked && Parked.Count < Parked.Capacity / 4)
+        {
+            Parked.Capacity = Math.Max(2 * Parked.Count, KeptParked);
+        }
+    }
 
     /// <summary>The id that we expect on the client's next transfer frame.</summary>
     public uint NextIncomingId => Volatile.Read(ref _nextIncomingId);

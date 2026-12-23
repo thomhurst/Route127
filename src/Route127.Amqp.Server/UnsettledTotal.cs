@@ -18,12 +18,24 @@ internal sealed class UnsettledTotal(IMemoryBudget budget)
     /// </summary>
     public const int DeliveryCost = 100;
 
+    /// <summary>
+    /// The most deliveries for which the tables of all sessions together keep unused memory, about 1.1 MB. Without this limit,
+    /// each of 5,000 sessions could keep a table of its own. Provisional.
+    /// </summary>
+    public const int MaxSparseCapacity = 16 * 1024;
+
     /// <summary>The number of deliveries that are counted together.</summary>
     public const int BlockSize = 64;
 
     private readonly BlockCharge _charge = new(budget, BlockSize * DeliveryCost);
 
     public int Count { get; private set; }
+
+    /// <summary>
+    /// The size of all tables that are kept although less than a quarter of them is used. <see cref="Links.DeliveryTracker"/>
+    /// changes it.
+    /// </summary>
+    public int SparseCapacity { get; set; }
 
     /// <summary>Whether the connection may have no more unsettled deliveries in this direction.</summary>
     public bool IsFull => Count >= Max;
