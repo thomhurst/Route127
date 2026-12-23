@@ -29,6 +29,9 @@ internal sealed class RecordingTimers(TimeProvider clock) : TimeProvider
         set => _onNextRead = value;
     }
 
+    /// <summary>Called for each read of the timestamp, on the thread that reads.</summary>
+    public Action? OnGetTimestamp { get; set; }
+
     public override DateTimeOffset GetUtcNow()
     {
         Interlocked.Exchange(ref _onNextRead, null)?.Invoke();
@@ -38,7 +41,12 @@ internal sealed class RecordingTimers(TimeProvider clock) : TimeProvider
 
     public override long TimestampFrequency => clock.TimestampFrequency;
 
-    public override long GetTimestamp() => clock.GetTimestamp();
+    public override long GetTimestamp()
+    {
+        OnGetTimestamp?.Invoke();
+
+        return clock.GetTimestamp();
+    }
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {

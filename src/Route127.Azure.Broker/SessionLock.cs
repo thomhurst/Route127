@@ -40,6 +40,26 @@ internal sealed class SessionLock(SessionManager manager, Session session, long 
         set => Volatile.Write(ref _endTicks, value);
     }
 
+    /// <summary>
+    /// How many operations of transactions need this lock. It does not end before they have ended. Changes under the entity lock.
+    /// </summary>
+    public int PendingCount { get; set; }
+
+    /// <summary>
+    /// How many states wait for the commit of a transaction. Each is part of <see cref="PendingCount"/> as well. Changes under the
+    /// entity lock.
+    /// </summary>
+    public int PendingStates { get; set; }
+
+    /// <summary>
+    /// The bytes that count for the entity in addition to the current state, so that every state that waits for a commit fits
+    /// whatever happens to the current one. Zero without <see cref="PendingStates"/>. Changes under the entity lock.
+    /// </summary>
+    public long StateRoom { get; set; }
+
+    /// <summary>Whether the receiver gave the lock up while <see cref="PendingCount"/> kept it. Changes under the entity lock.</summary>
+    public bool IsReleased { get; set; }
+
     /// <summary>Whether this lock was issued by a manager. A lock of another entity proves nothing here.</summary>
     public bool IsFrom(SessionManager other) => ReferenceEquals(manager, other);
 

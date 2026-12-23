@@ -96,6 +96,19 @@ public class CoordinatorProtocolTests
     }
 
     [Test]
+    public async Task A_discharge_after_the_time_is_over_says_so()
+    {
+        var client = await OpenAsync();
+        await SendAsync(client, 0, Declare);
+        var transaction = Transactions.Active.Single();
+        Transactions.TimeOut(transaction);
+
+        await client.SendAsync(Frames.Transfer(0, 1, "t", Wire.Bytes($"00 53 77 00 53 32 c0 14 02 a0 10 {Wire.Hex(transaction.Id.Span)} 42")));
+
+        await Assert.That((await client.ExpectAsync<Disposition>()).Error?.Condition).IsEqualTo("amqp:transaction:timeout");
+    }
+
+    [Test]
     public async Task A_settled_discharge_has_no_reply()
     {
         var client = await OpenAsync();

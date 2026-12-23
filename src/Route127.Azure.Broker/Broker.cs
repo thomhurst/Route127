@@ -10,6 +10,7 @@ public sealed class Broker : IBroker
 {
     private readonly EntityRegistry _registry = new();
     private readonly NamespaceManager _namespace;
+    private readonly TransactionManager _transactions;
 
     /// <summary>Creates a broker without entities.</summary>
     /// <param name="clocks">The clocks.</param>
@@ -48,6 +49,7 @@ public sealed class Broker : IBroker
 
         logger = logger is null ? NullLogger.Instance : new SafeLogger(logger);
         Memory = new MemoryBudget(memoryBudgetInBytes) { Logger = logger, ConnectionClock = clocks.Connection };
+        _transactions = new TransactionManager(clocks.Broker);
         var forwarding = new Forwarding(_registry, readers, rewriter, clocks, Memory, logger, queue);
         _namespace = new NamespaceManager(
             _registry, clocks, rewriter, readers, ruleCompiler, forwarding, maxMessageSizeInKilobytes, Memory, expiryObserver, logger);
@@ -60,7 +62,7 @@ public sealed class Broker : IBroker
     public MemoryBudget Memory { get; }
 
     /// <inheritdoc/>
-    public ITransactionManager Transactions { get; } = new UnsupportedTransactions();
+    public ITransactionManager Transactions => _transactions;
 
     /// <summary>
     /// Counts the messages of every queue, topic and subscription, for metrics. Takes no namespace or entity lock, so the counts
@@ -94,8 +96,13 @@ public sealed class Broker : IBroker
     }
 
     /// <summary>
-    /// Deletes every entity and refuses new ones. Afterwards no timer of the broker is set, so its clock no longer keeps it in
-    /// memory. Called on any thread, without any broker lock, after the connections have ended. It can be called twice.
+    /// Rolls back every transaction, deletes every entity and refuses new ones. Afterwards no timer of the broker is set, so its clock
+    /// no longer keeps it in memory. Called on any thread, without any broker lock, after the connections have ended. It can be called
+    /// twice.
     /// </summary>
-    public void Close() => _namespace.Close();
+    public void Close()
+    {
+        _transactions.Close();
+        _namespace.Close();
+    }
 }

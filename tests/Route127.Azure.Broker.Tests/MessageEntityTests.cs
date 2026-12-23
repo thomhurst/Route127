@@ -45,8 +45,8 @@ public class MessageEntityTests
         var single = fixture.Entity.Enqueue(message, default, transaction);
         var batch = fixture.Entity.EnqueueBatch([new(message, default), new(message, default)], numbers, transaction);
 
-        await Assert.That(single.Error.Code).IsEqualTo(BrokerErrorCode.NotSupported);
-        await Assert.That(batch.Code).IsEqualTo(BrokerErrorCode.NotSupported);
+        await Assert.That(single.Error.Code).IsEqualTo(BrokerErrorCode.TransactionUnknown);
+        await Assert.That(batch.Code).IsEqualTo(BrokerErrorCode.TransactionUnknown);
         await Assert.That(fixture.Peek()).IsEmpty();
         await Assert.That(fixture.Send()).IsEqualTo(1);
     }
@@ -222,13 +222,26 @@ public class MessageEntityTests
     }
 
     [Test]
-    public async Task Operations_of_later_features_are_refused()
+    public async Task Deleting_the_messages_of_one_session_is_refused()
     {
         var fixture = new EntityFixture();
-        var entity = fixture.Entity;
         fixture.Send();
+
+        await Assert.That(fixture.Entity.DeleteMessages(1, DateTimeOffset.MaxValue, "session").Error.Code)
+            .IsEqualTo(BrokerErrorCode.NotSupported);
+        await Assert.That(fixture.Peek().Numbers()).IsEquivalentTo([1L]);
+    }
+
+    [Test]
+    public async Task Transaction_of_another_implementation_is_unknown()
+    {
+        var fixture = new BrokerFixture();
+        fixture.CreateQueue();
+        fixture.CreateQueue("other");
+        var entity = (MessageEntity)fixture.GetEntity();
+        BrokerFixture.Require(BrokerFixture.Send(entity));
         var message = TestMessages.CreateText();
-        var transaction = new FakeTransactionManager().Begin(new object());
+        var transaction = new FakeTransactionManager().Begin(new object()).Value!;
         BrokerErrorCode[] codes =
         [
             entity.Enqueue(message, default, transaction).Error.Code,
@@ -236,11 +249,10 @@ public class MessageEntityTests
             entity.EnqueueTransfer("other", message, default, transaction).Error.Code,
             entity.CancelScheduled([1], transaction).Code,
             entity.Settle(Guid.NewGuid(), new Settlement(SettlementKind.Complete), transaction).Code,
-            entity.DeleteMessages(1, DateTimeOffset.MaxValue, "session").Error.Code,
         ];
 
-        await Assert.That(codes.Distinct()).IsEquivalentTo([BrokerErrorCode.NotSupported]);
-        await Assert.That(fixture.Peek().Numbers()).IsEquivalentTo([1L]);
+        await Assert.That(codes.Distinct()).IsEquivalentTo([BrokerErrorCode.TransactionUnknown]);
+        await Assert.That(BrokerFixture.Peek(entity)).IsEquivalentTo([1L]);
     }
 
     [Test]

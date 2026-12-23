@@ -133,9 +133,9 @@ public class DuplicateDetectionTests
     {
         var fixture = new Fixture(isTopic);
 
-        // Until https://github.com/thomhurst/Route127/issues/34, a transaction refuses the whole batch.
+        // A transaction that the broker does not know refuses the whole batch.
         await Assert.That(fixture.Target.EnqueueBatch(
-            [CreateItem("a"), CreateItem("b")], new long[2], new FakeBrokerTransaction(this)).Code).IsEqualTo(BrokerErrorCode.NotSupported);
+            [CreateItem("a"), CreateItem("b")], new long[2], new FakeBrokerTransaction(this)).Code).IsEqualTo(BrokerErrorCode.TransactionUnknown);
         fixture.SetStatus("SendDisabled");
         await Assert.That(fixture.Target.Enqueue(TestMessages.CreateText(), new SendOptions { MessageId = "a" }).Error.Code)
             .IsEqualTo(BrokerErrorCode.EntityDisabled);

@@ -114,17 +114,71 @@ public class MemoryChargeTests
         });
     }
 
+    [Test]
+    [Arguments(null)]
+    [Arguments(8)]
+    public async Task Session_states_in_a_transaction_use_what_is_counted(int? size)
+    {
+        var fixture = new TransactionFixture();
+        var sessions = fixture.CreateQueue(change: queue => queue with { RequiresSession = true }).Sessions!;
+        var held = BrokerFixture.Require(await sessions.AcceptAsync("session", TimeSpan.Zero, CancellationToken.None));
+        var transaction = fixture.Begin();
+        ReadOnlyMemory<byte>? state = size is { } length ? new byte[length] : default(ReadOnlyMemory<byte>?);
+
+        await AssertChargeAsync(
+            fixture.Broker,
+            () =>
+            {
+                for (var i = 0; i < Messages; i++)
+                {
+                    BrokerFixture.Require(sessions.SetState("session", state, held, transaction));
+                }
+            },
+            () => fixture.End(transaction, commits: false));
+    }
+
+    [Test]
+    [Arguments(1)]
+    [Arguments(Messages)]
+    public async Task Cancellations_in_a_transaction_use_what_is_counted(int size)
+    {
+        var fixture = new TransactionFixture();
+        var queue = fixture.CreateQueue();
+        var options = new SendOptions { ScheduledEnqueueTime = fixture.Broker.Clock.GetUtcNow().AddHours(1) };
+        var numbers = new long[Messages];
+        for (var i = 0; i < Messages; i++)
+        {
+            numbers[i] = fixture.Send("queue", null, options: options);
+        }
+
+        var transaction = fixture.Begin();
+
+        await AssertChargeAsync(
+            fixture.Broker,
+            () =>
+            {
+                for (var i = 0; i < Messages; i += size)
+                {
+                    BrokerFixture.Require(queue.CancelScheduled(numbers.AsSpan(i, size), transaction));
+                }
+            },
+            () => fixture.End(transaction, commits: false));
+    }
+
     private static EncodedMessage Create() => new(new byte[BodySize], default);
 
-    private static async Task AssertChargeAsync(BrokerFixture fixture, Action store)
+    private static async Task AssertChargeAsync(BrokerFixture fixture, Action store, Action? end = null)
     {
+        var used = fixture.Memory.UsedInBytes;
         var before = Heap.GetLiveBytes();
         store();
         var growth = Heap.GetLiveBytes() - before;
 
-        var charged = fixture.Memory.UsedInBytes;
+        var charged = fixture.Memory.UsedInBytes - used;
         TestContext.Current!.Output.WriteLine(
             $"Heap growth {(double)growth / Messages:F0} bytes per message, counted {(double)charged / Messages:F0}");
+
+        end?.Invoke();
 
         // The next test measures as well, and something can still refer to this fixture then.
         fixture.Namespace.DeleteQueue("queue");

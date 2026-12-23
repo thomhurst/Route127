@@ -10,7 +10,7 @@ namespace Route127.Azure.Broker;
 /// </param>
 /// <param name="connectionClock">The clock for the time that a caller waits.</param>
 /// <param name="size">Counts what the sessions hold.</param>
-internal sealed class SessionManager(MessageEntity entity, LockTracker ends, TimeProvider connectionClock, EntitySize size) : ISessionManager
+internal sealed partial class SessionManager(MessageEntity entity, LockTracker ends, TimeProvider connectionClock, EntitySize size) : ISessionManager
 {
     /// <summary>The largest number of characters in a session id.</summary>
     /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas</remarks>
@@ -162,12 +162,7 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
         var maximum = entity.MaxMessageSizeInBytes;
         var refusal = default(BrokerError);
         byte[]? copy = null;
-        if (transaction is not null)
-        {
-            // https://github.com/thomhurst/Route127/issues/34
-            refusal = new BrokerError(BrokerErrorCode.NotSupported, "Changing the state of a session in a transaction is not supported yet.");
-        }
-        else if (state is { } bytes)
+        if (state is { } bytes)
         {
             if (bytes.Length > maximum)
             {
@@ -183,17 +178,24 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
         var now = entity.GetNow();
         var followUp = default(FollowUp);
         BrokerError error;
-        lock (entity.SyncRoot)
+        if (transaction is not null)
         {
-            error = CheckHeld(sessionId, holder, now, ref followUp, out var session);
-            if (error.IsSuccess)
+            error = SetStateInTransaction(sessionId, copy, holder, refusal, transaction, now, ref followUp);
+        }
+        else
+        {
+            lock (entity.SyncRoot)
             {
-                error = refusal;
-            }
+                error = CheckHeld(sessionId, holder, now, ref followUp, out var session);
+                if (error.IsSuccess)
+                {
+                    error = refusal;
+                }
 
-            if (error.IsSuccess)
-            {
-                error = _table.SetState(session!, copy, entity.MaxSizeInBytes, now);
+                if (error.IsSuccess)
+                {
+                    error = _table.SetState(session!, copy, entity.MaxSizeInBytes, now);
+                }
             }
         }
 
@@ -393,14 +395,22 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
     public BrokerError Validate(Guid token, string? sessionId, long now, ref FollowUp followUp, out long number)
     {
         number = 0;
-        if (_table.FindLockOf(token) is not { } held
-            || (sessionId is not null && sessionId != held.SessionId)
-            || EndIfOver(held, now, ref followUp))
+        if (_table.FindLockOf(token) is not { } held || (sessionId is not null && sessionId != held.SessionId))
         {
             return new BrokerError(BrokerErrorCode.SessionLockLost);
         }
 
-        if (!_table.TryGetDelivered(token, out var message))
+        if (_table.TryGetDelivered(token, out var message) && message.IsPending)
+        {
+            return CreateAlreadySettledError();
+        }
+
+        if (EndIfOver(held, now, ref followUp))
+        {
+            return new BrokerError(BrokerErrorCode.SessionLockLost);
+        }
+
+        if (message is null)
         {
             return new BrokerError(BrokerErrorCode.MessageLockLost);
         }
@@ -470,7 +480,16 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
             // Releasing a lock whose time is over comes too late: the deliveries count as failed.
             if (held.Session is not null && !EndIfOver(held, now, ref followUp))
             {
-                End(held, countFailures: false, now, ref followUp);
+                if (held.PendingCount == 0)
+                {
+                    End(held, countFailures: false, now, ref followUp);
+                }
+                else
+                {
+                    // Unpin ends it.
+                    held.IsReleased = true;
+                    CloseConsumer(held, now, ref followUp);
+                }
             }
         }
 
@@ -578,14 +597,22 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
         }
     }
 
+    /// <summary>
+    /// Returns whether a lock is over, and ends it. One that a transaction needs is over as well, but keeps its session until
+    /// <see cref="Unpin"/>.
+    /// </summary>
     private bool EndIfOver(SessionLock held, long now, ref FollowUp followUp)
     {
-        if (now < held.EndTicks)
+        if (now < held.EndTicks && !held.IsReleased)
         {
             return false;
         }
 
-        End(held, countFailures: true, now, ref followUp);
+        if (held.PendingCount == 0)
+        {
+            End(held, countFailures: true, now, ref followUp);
+        }
+
         return true;
     }
 
@@ -594,13 +621,7 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
     /// </summary>
     private void End(SessionLock held, bool countFailures, long now, ref FollowUp followUp)
     {
-        if (held.Consumer is { } consumer)
-        {
-            entity.RecordEndOfReceive(consumer, now);
-            entity.RemoveConsumer(consumer);
-            followUp.NotifyClosed(consumer);
-        }
-
+        CloseConsumer(held, now, ref followUp);
         while ((held.Delivered.First ?? held.Fetched.First) is { } message)
         {
             _table.EndDelivery(message);
@@ -626,6 +647,16 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
         {
             // Turns the timer off.
             ends.RestartTimer();
+        }
+    }
+
+    private void CloseConsumer(SessionLock held, long now, ref FollowUp followUp)
+    {
+        if (held.Consumer is { } consumer)
+        {
+            entity.RecordEndOfReceive(consumer, now);
+            entity.RemoveConsumer(consumer);
+            followUp.NotifyClosed(consumer);
         }
     }
 

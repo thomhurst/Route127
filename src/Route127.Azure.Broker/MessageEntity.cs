@@ -12,7 +12,7 @@ namespace Route127.Azure.Broker;
 /// Between two calls, either no message is ready or no consumer is waiting. Whatever changes one of them therefore ends with
 /// <see cref="Dispatch"/>. When the entity requires sessions, this holds for each session with its consumer.
 /// </remarks>
-internal sealed class MessageEntity : IMessageEntity, IIdleEntity
+internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
 {
     // How many locks that ended are handled before other threads get a turn.
     private const int ExpiryGroupSize = 64;
@@ -288,13 +288,13 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     {
         ArgumentNullException.ThrowIfNull(message);
 
-        return Enqueue(message, options, default, transaction);
+        return transaction is null ? Enqueue(message, options, default(ForwardedValues)) : EnqueueInTransaction(message, options, transaction);
     }
 
     /// <summary>Stores a message that another entity forwards, under the same conditions as one from a client.</summary>
     internal BrokerError EnqueueForwarded(EncodedMessage message, in SendOptions options, in ForwardedValues forwarded)
     {
-        var error = Enqueue(message, options, forwarded, transaction: null).Error;
+        var error = Enqueue(message, options, forwarded).Error;
 
         // The text becomes the dead-letter description. For clients, the protocol writes one with the sizes.
         return error is { Code: BrokerErrorCode.QuotaExceeded, Detail: null }
@@ -302,19 +302,18 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
             : error;
     }
 
-    private SendResult Enqueue(
-        EncodedMessage message, in SendOptions options, in ForwardedValues forwarded, IBrokerTransaction? transaction)
+    private SendResult Enqueue(EncodedMessage message, in SendOptions options, in ForwardedValues forwarded)
     {
         if (Duplicates is not null)
         {
             long sequenceNumber = 0;
-            var result = EnqueueBatch([new EnqueueItem(message, options)], new Span<long>(ref sequenceNumber), forwarded, transaction);
+            var result = EnqueueBatch([new EnqueueItem(message, options)], new Span<long>(ref sequenceNumber), forwarded);
 
             return new SendResult(result, sequenceNumber);
         }
 
         var now = GetNow();
-        var error = CheckSend(options, transaction);
+        var error = CheckSend(options);
         var isDeadLetteredAtOnce = IsDeadLetteredAtOnce(message, options, now);
         var overhead = GetOverhead(options, isDeadLetteredAtOnce);
         var isReserved = TryReserve(message.Bytes.Length, overhead, forwarded.Credit, ref error);
@@ -353,10 +352,11 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     }
 
     public BrokerError EnqueueBatch(ReadOnlySpan<EnqueueItem> items, Span<long> sequenceNumbers, IBrokerTransaction? transaction = null) =>
-        EnqueueBatch(items, sequenceNumbers, default, transaction);
+        transaction is null
+            ? EnqueueBatch(items, sequenceNumbers, default(ForwardedValues))
+            : EnqueueBatchInTransaction(items, sequenceNumbers, transaction);
 
-    private BrokerError EnqueueBatch(
-        ReadOnlySpan<EnqueueItem> items, Span<long> sequenceNumbers, in ForwardedValues forwarded, IBrokerTransaction? transaction)
+    private BrokerError EnqueueBatch(ReadOnlySpan<EnqueueItem> items, Span<long> sequenceNumbers, in ForwardedValues forwarded)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(sequenceNumbers.Length, items.Length);
 
@@ -370,7 +370,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
             hasLargeHeader |= IsDeadLetteredAtOnce(item.Message, item.Options, now);
             if (error.IsSuccess)
             {
-                error = CheckSend(item.Options, transaction);
+                error = CheckSend(item.Options);
             }
         }
 
@@ -565,7 +565,12 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
 
     public BrokerError CancelScheduled(ReadOnlySpan<long> sequenceNumbers, IBrokerTransaction? transaction = null)
     {
-        var error = ScheduleTracker.CheckCancel(sequenceNumbers, transaction);
+        if (transaction is not null)
+        {
+            return PendingCancel.Cancel(this, sequenceNumbers, transaction, GetNow());
+        }
+
+        var error = ScheduleTracker.CheckCancel(sequenceNumbers);
         lock (_lock)
         {
             var stateError = CheckCanSend();
@@ -580,12 +585,14 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         return error;
     }
 
-    public SendResult EnqueueTransfer(string destinationPath, EncodedMessage message, in SendOptions options, IBrokerTransaction transaction) =>
-        new(RefuseSend("Sending via another entity"), 0);
-
     public BrokerError Settle(Guid lockToken, in Settlement settlement, IBrokerTransaction? transaction = null)
     {
-        var error = CheckSettle(settlement, transaction);
+        if (transaction is not null)
+        {
+            return SettleInTransaction(lockToken, settlement, transaction);
+        }
+
+        var error = CheckSettle(settlement);
         if (!error.IsSuccess)
         {
             return Refuse(error);
@@ -625,8 +632,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         Finish(followUp);
         if (error.IsSuccess && settlement.Kind == SettlementKind.DeadLetter)
         {
-            // Without the reason of the client, which can contain anything.
-            BrokerLog.DeadLettered(_logger, number, Path, "a receiver asked for it");
+            LogDeadLetteredByReceiver(number);
         }
 
         return error;
@@ -640,7 +646,8 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         var followUp = default(FollowUp);
         lock (_lock)
         {
-            error = ValidateLock(lockToken, sessionId: null, now, ref followUp, out _);
+            // A settlement in a transaction keeps the lock, so it can still be renewed.
+            error = _locks.IsSuspended(lockToken) ? default : ValidateLock(lockToken, sessionId: null, now, ref followUp, out _);
             if (error.IsSuccess && _sessions is not null)
             {
                 error = new BrokerError(
@@ -792,7 +799,8 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     {
         lock (_lock)
         {
-            if (_sessions is { HasWaiters: true })
+            // A message that waits to be sent on would be lost with the entity.
+            if (_sessions is { HasWaiters: true } || _transfers is { Waiting.Count: > 0 })
             {
                 return now;
             }
@@ -880,7 +888,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
             var error = CheckCanSend();
             if (error.IsSuccess)
             {
-                _transfers ??= new TransferList(_forwarding, _lock, Path, _reasonLog, GetTransferDeadLetterQueue);
+                _transfers ??= new TransferList(_size, _forwarding, _lock, Path, _reasonLog, GetTransferDeadLetterQueue);
                 _transfers.Add(destination, message, options);
                 _size.Memory.RecordTraffic();
             }
@@ -1201,6 +1209,9 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         DeadLetterQueue!._locks.UpdateTimer();
     }
 
+    // Without the reason of the client, which can contain anything. Called without a lock.
+    private void LogDeadLetteredByReceiver(long number) => BrokerLog.DeadLettered(_logger, number, Path, "a receiver asked for it");
+
     /// <summary>Logs how many expired messages were removed. Called without a lock.</summary>
     internal void LogExpiredRemoved(int count) => BrokerLog.ExpiredRemoved(_logger, count, Path);
 
@@ -1499,20 +1510,12 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         }
     }
 
-    private static BrokerError CheckSettle(in Settlement settlement, IBrokerTransaction? transaction)
+    private static BrokerError CheckSettle(in Settlement settlement) => settlement switch
     {
-        if (transaction is not null)
-        {
-            return NotSupported("Settling in a transaction");
-        }
-
-        return settlement switch
-        {
-            { Kind: SettlementKind.Release, PropertiesToModify.Count: > 0 } =>
-                new BrokerError(BrokerErrorCode.InvalidArgument, "Releasing a message cannot change its properties."),
-            _ => default,
-        };
-    }
+        { Kind: SettlementKind.Release, PropertiesToModify.Count: > 0 } =>
+            new BrokerError(BrokerErrorCode.InvalidArgument, "Releasing a message cannot change its properties."),
+        _ => default,
+    };
 
     private static IReadOnlyList<PropertyChange>? GetChanges(in Settlement settlement) => settlement.Kind switch
     {
@@ -1525,16 +1528,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     /// <summary>Counts a send that ends with this error, and logs when the entity is full. Called without a lock.</summary>
     private void RecordRefusal(BrokerErrorCode code) => _size.RecordRefusal(code, Path, MaxSizeInBytes, _clocks.Connection, _logger);
 
-    private BrokerError CheckSend(in SendOptions options, IBrokerTransaction? transaction)
-    {
-        var error = _sessions is null ? default : SessionManager.CheckSend(options.SessionId);
-
-        return error.IsSuccess ? CheckTransaction(transaction) : error;
-    }
-
-    /// <summary>Refuses to send in a transaction.</summary>
-    internal static BrokerError CheckTransaction(IBrokerTransaction? transaction) =>
-        transaction is not null ? NotSupported("Sending in a transaction") : default;
+    private BrokerError CheckSend(in SendOptions options) => _sessions is null ? default : SessionManager.CheckSend(options.SessionId);
 
     /// <summary>
     /// Whether a scheduled time schedules a message. One that has passed does not, for example when a message is received and sent
@@ -1613,19 +1607,9 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     private static BrokerError CheckNoSession(bool isNamed) =>
         isNamed ? new BrokerError(BrokerErrorCode.NotAllowed, "The entity does not require sessions.") : default;
 
-    internal static BrokerError NotSupported(string operation) =>
-        new(BrokerErrorCode.NotSupported, $"{operation} is not supported yet.");
-
     /// <summary>Refuses an operation that does not exist yet.</summary>
-    private BrokerError RefuseUnsupported(string operation) => Refuse(NotSupported(operation));
-
-    /// <summary>Refuses an operation of senders that does not exist yet, and that only a queue will have.</summary>
-    private BrokerError RefuseSend(string operation)
-    {
-        var error = CheckIsQueue();
-
-        return Refuse(error.IsSuccess ? NotSupported(operation) : error);
-    }
+    private BrokerError RefuseUnsupported(string operation) =>
+        Refuse(new BrokerError(BrokerErrorCode.NotSupported, $"{operation} is not supported yet."));
 
     /// <summary>Returns an error, or that the entity does not exist when it was deleted.</summary>
     private BrokerError Refuse(in BrokerError error)
@@ -1797,13 +1781,22 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
             CountFailedDelivery(number, now, ref followUp);
             DispatchAndMarkAccessed(now);
         }
+        else if (_locks.IsSuspended(lockToken))
+        {
+            number = 0;
+            return SessionManager.CreateAlreadySettledError();
+        }
 
         number = 0;
         return new BrokerError(BrokerErrorCode.MessageLockLost);
     }
 
-    /// <summary>Settles a message whose lock is valid. Called under the lock.</summary>
-    private void Apply(Guid lockToken, long number, SettlementKind kind, EncodedMessage? changed, long now, ref FollowUp followUp)
+    /// <summary>
+    /// Settles a message whose lock is valid. Called under the lock. A transaction that commits dispatches after all of its changes,
+    /// so it passes false for <paramref name="dispatches"/>.
+    /// </summary>
+    private void Apply(
+        Guid lockToken, long number, SettlementKind kind, EncodedMessage? changed, long now, ref FollowUp followUp, bool dispatches = true)
     {
         if (_sessions is null)
         {
@@ -1821,12 +1814,16 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
                 break;
 
             case SettlementKind.DeadLetter:
-                MoveToSubqueue(DeadLetterQueue!, number, changed ?? _store[number].Message, now);
+                MoveToSubqueue(DeadLetterQueue!, number, changed ?? _store[number].Message, now, dispatches);
                 break;
 
             case SettlementKind.Release:
                 MakeReady(number, now);
-                DispatchAndMarkAccessed(now);
+                if (dispatches)
+                {
+                    DispatchAndMarkAccessed(now);
+                }
+
                 break;
 
             case SettlementKind.Abandon:
@@ -1836,7 +1833,11 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
                 }
 
                 CountFailedDelivery(number, now, ref followUp);
-                DispatchAndMarkAccessed(now);
+                if (dispatches)
+                {
+                    DispatchAndMarkAccessed(now);
+                }
+
                 break;
 
             case SettlementKind.Defer:
@@ -1924,6 +1925,15 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
             return AddReady(record, options.TimeToLive, options.SessionId, now);
         }
 
+        return AddScheduled(record, options);
+    }
+
+    /// <summary>Stores a message that waits for its scheduled time, and returns its number. Called under the lock.</summary>
+    /// <param name="record">The message.</param>
+    /// <param name="options">What the sender asked for.</param>
+    /// <param name="reservedNumber">A number that the client has already, or zero for the next one.</param>
+    private long AddScheduled(StoredMessage record, in SendOptions options, long reservedNumber = 0)
+    {
         var expiryTicks = ExpiryTime.Never;
         if (options.TimeToLive is { } timeToLive)
         {
@@ -1933,7 +1943,16 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
             expiryTicks = ExpiryTime.Calculate(timeToLive, TimeSpan.MaxValue, activationTicks);
         }
 
-        var number = _store.Add(record, StoredState.Scheduled, expiryTicks);
+        var number = reservedNumber;
+        if (number == 0)
+        {
+            number = _store.Add(record, StoredState.Scheduled, expiryTicks);
+        }
+        else
+        {
+            _store.AddAt(number, record, StoredState.Scheduled, expiryTicks);
+        }
+
         _sessions?.AddScheduled(number, options.SessionId!);
         _schedule ??= new ScheduleTracker(_clock, ActivateScheduled, IsScheduled);
         _schedule.Add(number, options.ScheduledEnqueueTime.GetValueOrDefault().UtcTicks);
@@ -2103,7 +2122,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     /// Moves a message under both locks, so that it is always in exactly one of the two entities. Called under the lock
     /// of this entity, which comes before that of the subqueue. The caller updates the timer of the subqueue.
     /// </summary>
-    private void MoveToSubqueue(MessageEntity target, long number, EncodedMessage message, long now)
+    private void MoveToSubqueue(MessageEntity target, long number, EncodedMessage message, long now, bool dispatches = true)
     {
         var moved = _store[number].CopyWith(message, _size);
         moved.IsDeferred = false;
@@ -2118,7 +2137,10 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
             // Without an expiry time, because messages in a subqueue never expire.
             target._store.Add(moved, StoredState.Ready);
             RemoveMessage(number);
-            target.DispatchAndMarkAccessed(now);
+            if (dispatches)
+            {
+                target.DispatchAndMarkAccessed(now);
+            }
         }
     }
 

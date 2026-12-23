@@ -16,11 +16,18 @@ internal sealed class EntitySize(MemoryBudget memory)
 {
     private readonly LogLimit _fullLog = new(events: 1);
     private long _bytes;
+    private long _pendingBytes;
 
     /// <summary>The budget of the broker.</summary>
     public MemoryBudget Memory { get; } = memory;
 
     public long Bytes => Interlocked.Read(ref _bytes);
+
+    /// <summary>The part of <see cref="Bytes"/> that belongs to transactions that have not ended. Clients do not see it.</summary>
+    public long PendingBytes => Interlocked.Read(ref _pendingBytes);
+
+    /// <summary>Changes <see cref="PendingBytes"/>. The bytes themselves are reserved or released on their own.</summary>
+    public void AddPending(long bytes) => Interlocked.Add(ref _pendingBytes, bytes);
 
     /// <summary>
     /// Counts bytes that are about to be stored, or counts nothing and returns the reason:

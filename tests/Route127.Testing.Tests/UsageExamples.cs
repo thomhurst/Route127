@@ -67,7 +67,7 @@ public class UsageExamples
         var toSecond = await resolver.AttachAsync(CreateContext(secondLink, "second", LinkDirection.Incoming), CancellationToken.None);
 
         // The owner is the connection, so links of any AMQP session on it can take part.
-        var transaction = broker.Transactions.Begin(Connection);
+        var transaction = broker.Transactions.Begin(Connection).Value!;
         toFirst.Incoming!.OnMessage(new IncomingDelivery { DeliveryId = 1, TransactionId = transaction.Id.Span, Payload = "a"u8 });
         toSecond.Incoming!.OnMessage(new IncomingDelivery { DeliveryId = 2, TransactionId = transaction.Id.Span, Payload = "b"u8 });
         var commit = broker.Transactions.Discharge(transaction, fail: false);
@@ -193,11 +193,14 @@ public class UsageExamples
         public void OnMessage(in IncomingDelivery delivery)
         {
             IBrokerTransaction? transaction = null;
-            if (!delivery.TransactionId.IsEmpty
-                && !broker.Transactions.TryGet(context.Connection, delivery.TransactionId, out transaction))
+            if (!delivery.TransactionId.IsEmpty)
             {
-                Settle(delivery.DeliveryId, new BrokerError(BrokerErrorCode.TransactionUnknown));
-                return;
+                (var error, transaction) = broker.Transactions.Find(context.Connection, delivery.TransactionId);
+                if (transaction is null)
+                {
+                    Settle(delivery.DeliveryId, error);
+                    return;
+                }
             }
 
             // The payload is valid only during this call. This is the one copy.

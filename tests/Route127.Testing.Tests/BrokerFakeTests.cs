@@ -131,7 +131,7 @@ public class BrokerFakeTests
     {
         var entity = new FakeMessageEntity("queue") { Error = Busy };
         var message = TestMessages.CreateText();
-        var transaction = new FakeTransactionManager().Begin(new object());
+        var transaction = new FakeTransactionManager().Begin(new object()).Value!;
 
         BrokerError[] errors =
         [
@@ -300,16 +300,15 @@ public class BrokerFakeTests
     {
         var transactions = new FakeTransactionManager();
         var owner = new object();
-        var transaction = transactions.Begin(owner);
+        var transaction = transactions.Begin(owner).Value!;
 
-        var found = transactions.TryGet(owner, transaction.Id.Span, out var same);
-        var foundByOther = transactions.TryGet(new object(), transaction.Id.Span, out _);
+        var found = transactions.Find(owner, transaction.Id.Span);
+        var foundByOther = transactions.Find(new object(), transaction.Id.Span);
         var commit = transactions.Discharge(transaction, fail: false);
         var again = transactions.Discharge(transaction, fail: false);
 
-        await Assert.That(found).IsTrue();
-        await Assert.That(same).IsSameReferenceAs(transaction);
-        await Assert.That(foundByOther).IsFalse();
+        await Assert.That(found.Value).IsSameReferenceAs(transaction);
+        await Assert.That(foundByOther.Error.Code).IsEqualTo(BrokerErrorCode.TransactionUnknown);
         await Assert.That(commit.IsSuccess).IsTrue();
         await Assert.That(again.Code).IsEqualTo(BrokerErrorCode.TransactionUnknown);
         await Assert.That(transactions.Discharges.Single()).IsEqualTo(new RecordedDischarge(transaction, Fail: false));
@@ -320,8 +319,8 @@ public class BrokerFakeTests
     {
         var transactions = new FakeTransactionManager();
         var owner = new object();
-        var mine = transactions.Begin(owner);
-        var other = transactions.Begin(new object());
+        var mine = transactions.Begin(owner).Value!;
+        var other = transactions.Begin(new object()).Value!;
 
         transactions.RollbackAll(owner);
 
@@ -333,7 +332,7 @@ public class BrokerFakeTests
     public async Task Failed_commit_is_recorded_as_a_rollback()
     {
         var transactions = new FakeTransactionManager { CommitError = Busy };
-        var transaction = transactions.Begin(new object());
+        var transaction = transactions.Begin(new object()).Value!;
 
         await Assert.That(transactions.Discharge(transaction, fail: false)).IsEqualTo(Busy);
         await Assert.That(transactions.Discharges.Single().Fail).IsTrue();

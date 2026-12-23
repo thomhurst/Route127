@@ -52,11 +52,8 @@ internal sealed class ScheduleTracker
         EntityTimes.ToMilliseconds(scheduledTicks + TimeSpan.TicksPerMillisecond - 1);
 
     /// <summary>Checks a request to cancel messages, before the entity lock.</summary>
-    public static BrokerError CheckCancel(ReadOnlySpan<long> sequenceNumbers, IBrokerTransaction? transaction) =>
-        // https://github.com/thomhurst/Route127/issues/34
-        transaction is not null ? MessageEntity.NotSupported("Cancelling scheduled messages in a transaction")
-        : sequenceNumbers.IsEmpty ? new BrokerError(BrokerErrorCode.InvalidArgument, "There are no sequence numbers to cancel.")
-        : default;
+    public static BrokerError CheckCancel(ReadOnlySpan<long> sequenceNumbers) =>
+        sequenceNumbers.IsEmpty ? new BrokerError(BrokerErrorCode.InvalidArgument, "There are no sequence numbers to cancel.") : default;
 
     /// <summary>Cancels all of these messages, or none when one of them is not scheduled.</summary>
     /// <param name="sequenceNumbers">The numbers. The same one can occur twice.</param>

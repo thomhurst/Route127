@@ -65,13 +65,43 @@ internal sealed class MessageStore(EntitySize size)
         var firstNumber = FirstNumberOf(number);
         if (_segments.Count == 0 || _segments[_segments.Count - 1].FirstNumber != firstNumber)
         {
-            var added = _spareSegment ?? new MessageSegment();
-            _spareSegment = null;
-            added.FirstNumber = firstNumber;
-            _segments.Add(added);
+            _segments.Add(CreateSegment(firstNumber));
         }
 
-        var segment = _segments[_segments.Count - 1];
+        Add(_segments[_segments.Count - 1], number, message, state, expiryTicks);
+
+        return number;
+    }
+
+    /// <summary>Stores a message under a number from <see cref="SkipNumber"/>, which no message has had.</summary>
+    /// <param name="number">The number.</param>
+    /// <param name="message">The message.</param>
+    /// <param name="state">Its state.</param>
+    /// <param name="expiryTicks">The value for <see cref="GetExpiryTicks"/>.</param>
+    public void AddAt(long number, in StoredMessage message, StoredState state, long expiryTicks = ExpiryTime.Never)
+    {
+        var firstNumber = FirstNumberOf(number);
+        var position = FindSegment(firstNumber);
+        if (position < 0)
+        {
+            position = ~position;
+            _segments.Insert(position, CreateSegment(firstNumber));
+        }
+
+        Add(_segments[position], number, message, state, expiryTicks);
+    }
+
+    private MessageSegment CreateSegment(long firstNumber)
+    {
+        var created = _spareSegment ?? new MessageSegment();
+        _spareSegment = null;
+        created.FirstNumber = firstNumber;
+
+        return created;
+    }
+
+    private void Add(MessageSegment segment, long number, in StoredMessage message, StoredState state, long expiryTicks)
+    {
         segment.Add(SlotOf(number), message, state, ref _spareBlock);
         if (expiryTicks != ExpiryTime.Never)
         {
@@ -81,8 +111,6 @@ internal sealed class MessageStore(EntitySize size)
         SizeInBytes += message.Message.Bytes.Length;
         Count++;
         CountEntered(state, number);
-
-        return number;
     }
 
     /// <summary>

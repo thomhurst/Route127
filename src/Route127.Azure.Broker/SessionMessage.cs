@@ -34,6 +34,9 @@ internal sealed class SessionMessage(long number, Session session, bool isSchedu
 
     public bool IsScheduled { get; } = isScheduled;
 
+    /// <summary>Whether a transaction has a settlement for this delivery.</summary>
+    public bool IsPending { get; set; }
+
     /// <summary>The message of the session with the next lower number.</summary>
     public SessionMessage? Previous => _inSession.Previous;
 
