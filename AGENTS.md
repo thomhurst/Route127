@@ -89,8 +89,8 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Run the Java smoke test, after building the image | `tests/interop/java/smoke/run.sh` |
 | Check Testcontainers, Aspire and Compose with the image, after building it | `tests/integrations/run.sh <tool>`, as [tests/integrations/README.md](tests/integrations/README.md) explains |
 | Build the documentation site, with Node.js 24 | `npm --prefix website ci`, then `npm --prefix website run build` |
-| Build the Java SDK suite | `docker build -t route127-java-suite tests/interop/java` |
-| Test the Java suite's tooling | `tests/interop/java/test.sh` |
+| Run the Java SDK suite, which takes about 20 minutes | `tests/interop/java/route127.sh`, as [tests/interop/java/README.md](tests/interop/java/README.md) explains |
+| Test the Java suite's tooling, after building its image | `tests/interop/java/test.sh` |
 | Run the interop scenarios of the other SDKs | `tests/interop/route127.sh`, as [tests/interop/README.md](tests/interop/README.md) explains |
 | Test TLS with the SDKs, after building the image | `tests/interop/tls/run.sh` |
 | Show which `az servicebus` commands work, after building the image | `tests/interop/azure-cli/run.sh` |

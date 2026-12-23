@@ -107,7 +107,7 @@ SOFTWARE.
 
 ### Azure SDK for Java (`Azure/azure-sdk-for-java`)
 
-Test cases in `tests/Route127.Azure.Conformance`, and a patch in `tests/interop/java` that quotes a few lines of a test class.
+Test cases in `tests/Route127.Azure.Conformance`, and patches in `tests/interop/java` that quote a few lines of test classes.
 
 ```text
 The MIT License (MIT)

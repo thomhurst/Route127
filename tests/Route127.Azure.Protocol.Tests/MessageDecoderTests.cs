@@ -49,6 +49,21 @@ public class MessageDecoderTests
     }
 
     [Test]
+    [Arguments("00 53 78 c1 09 04 a1 01 66 41 a1 01 67 41", "00 53 78 c1 09 04 a3 01 66 41 a3 01 67 41", DisplayName = "Short strings")]
+    [Arguments("00 53 78 c1 08 02 b1 00 00 00 01 66 41", "00 53 78 c1 08 02 b3 00 00 00 01 66 41", DisplayName = "Long string")]
+    [Arguments("00 53 78 c1 07 02 a1 01 66 a1 01 67", "00 53 78 c1 07 02 a3 01 66 a1 01 67", DisplayName = "Value that is a string")]
+    [Arguments("00 53 78 c1 04 02 53 01 41", "00 53 78 c1 04 02 53 01 41", DisplayName = "Number")]
+    [Arguments("00 53 78 c1 06 02 a1 02 c3 a9 41", "00 53 78 c1 06 02 a1 02 c3 a9 41", DisplayName = "String that cannot be a symbol")]
+    [Arguments("00 53 78 c1 08 04 a1 01 66 41 a1 05 67", "00 53 78 c1 08 04 a1 01 66 41 a1 05 67", DisplayName = "Invalid footer")]
+    public async Task Turns_the_string_keys_of_the_footer_into_symbols(string sent, string expected)
+    {
+        var message = Decode(Wire.Bytes(Data), Wire.Bytes(sent)).Message;
+
+        await Assert.That(Hex(message, message.Sections.Footer)).IsEqualTo(expected);
+        await Assert.That(HasNoGaps(message)).IsTrue();
+    }
+
+    [Test]
     public async Task Does_not_refer_to_the_input()
     {
         var payload = Join(Properties((0, Text("id"))), Wire.Bytes(Data));

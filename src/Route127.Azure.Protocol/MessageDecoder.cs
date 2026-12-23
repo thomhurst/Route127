@@ -1,3 +1,4 @@
+using System.Text;
 using Route127.Amqp;
 using Route127.Azure.Broker;
 
@@ -17,8 +18,8 @@ internal static class MessageDecoder
     /// Copies a message without the annotations that only the broker may set.
     /// </summary>
     /// <remarks>
-    /// Checks everything that the broker reads later. The body and footer pass through it unread, so only their type and
-    /// size are checked. A generated id is not in <see cref="SendOptions.MessageId"/>, because no other message can have it.
+    /// Checks everything that the broker reads later. The body passes through it unread, and the footer apart from the type of
+    /// its keys, so only their type and size are checked. A generated id is not in <see cref="SendOptions.MessageId"/>, because no other message can have it.
     /// </remarks>
     /// <param name="payload">The encoded message. Not used after the call returns.</param>
     /// <param name="addMissingId">Whether a message without an id gets a new one.</param>
@@ -235,7 +236,41 @@ internal static class MessageDecoder
             ApplicationProperties: Append(layout.ApplicationProperties.Slice(payload), bytes, ref position),
             Body: Append(layout.Body.Slice(payload), bytes, ref position),
             Footer: Append(layout.Footer.Slice(payload), bytes, ref position));
+        if (!layout.Footer.IsEmpty)
+        {
+            ConvertFooterKeys(bytes.AsSpan(sections.Footer.Offset, sections.Footer.Length));
+        }
+
         return new EncodedMessage(bytes, sections);
+    }
+
+    /// <summary>Turns the keys of a footer that are strings into symbols, which have the same length.</summary>
+    /// <remarks>
+    /// The Java SDK sends strings but fails when it receives them, and its live tests receive the footer that they sent.
+    /// https://github.com/Azure/azure-sdk-for-java/blob/42eb155efac0f9c8d36eedc7357862382b5fb71d/sdk/servicebus/azure-messaging-servicebus/src/test/java/com/azure/messaging/servicebus/ServiceBusReceiverAsyncClientIntegrationTest.java#L1284
+    /// </remarks>
+    private static void ConvertFooterKeys(Span<byte> footer)
+    {
+        try
+        {
+            // First, so that an invalid footer does not change at all.
+            AmqpReader.Validate(footer);
+
+            var pairs = new AmqpMapReader(footer);
+            while (pairs.MoveNext())
+            {
+                var key = new AmqpReader(pairs.Key);
+                // A symbol can only have ASCII characters.
+                if (key.PeekType() == AmqpType.String && Ascii.IsValid(key.ReadUtf8()) && footer.Overlaps(pairs.Key, out var offset))
+                {
+                    footer[offset] = footer[offset] == FormatCode.String8 ? FormatCode.Symbol8 : FormatCode.Symbol32;
+                }
+            }
+        }
+        catch (AmqpDecodeException)
+        {
+            // The broker does not read the footer, so the receiver gets it as it was sent.
+        }
     }
 
     private static SectionRange Append(ReadOnlySpan<byte> section, Span<byte> destination, ref int position)

@@ -2,25 +2,49 @@
 
 Builds the data-plane integration tests that Microsoft wrote for the [Java Service Bus SDK](https://github.com/Azure/azure-sdk-for-java/tree/42eb155efac0f9c8d36eedc7357862382b5fb71d/sdk/servicebus/azure-messaging-servicebus) and runs them against an emulator. You need only Docker. The upstream source is downloaded during the image build and is not in this repository.
 
-## Build
+## Run
 
 From the repository root:
 
 ```bash
-docker build -t route127-java-suite tests/interop/java
+tests/interop/java/route127.sh
 ```
 
-## Run
+This builds the image of the suite and the image of the server, starts a new server with the entities that the suite expects, runs the suite, and exits with its exit code. A full run takes about 20 minutes, because the tests run one after another and many wait in real time. The JUnit XML, the log of the Java client and the log of the server, `server.log`, are written to `results/java-suite`.
 
-1. Create the entities that the suite expects. The file has 70 queues, 35 topics and 70 subscriptions.
+| Option | Meaning |
+|---|---|
+| `--image <image>` | Test this server image instead of building one |
+| `--suite-image <image>` | Use this suite image instead of building one |
+| `--results <directory>` | Write the results here |
+
+Every run uses a new server, because the tests share entities and leave messages behind. `.github/workflows/interop-java.yml` runs the suite every night, on demand, and on pull requests that change this directory. It opens an issue when a nightly run fails.
+
+To run part of the suite, add class names or `Class#method` names:
+
+```bash
+tests/interop/java/route127.sh --image route127-azure:local ServiceBusMixClientIntegrationTest
+```
+
+The runner in the image also fails when:
+
+- a selected class or method ran no test
+- a full run ran fewer tests than `minimum-tests.txt`
+- the XML or the log could not be written to `/results`
+
+Skipped tests do not count as run. The minimum is 256, which is every case that can run. The eight classes report 261 cases, and upstream has disabled 5 of them. `test.sh` checks that the minimum matches the suite.
+
+### Against another server
+
+1. Build the suite: `docker build -t route127-java-suite tests/interop/java`.
+2. Create the entities that the suite expects. The file has 70 queues, 35 topics and 70 subscriptions.
 
    ```bash
    tests/interop/java/generate-config.sh > Config.json
    ```
 
-2. Start a new server container with that file, on a Docker network that the suite can join. Use a new container for each full run, because the tests share entities and leave messages behind.
-
-3. Run the suite. Replace `<network>` and `<host>`.
+3. Start a new server container with that file, on a Docker network that the suite can join.
+4. Run the suite. Replace `<network>` and `<host>`.
 
    ```bash
    docker run --rm --network <network> -v "$PWD/results:/results" route127-java-suite \
@@ -29,19 +53,20 @@ docker build -t route127-java-suite tests/interop/java
 
 `SAS_KEY_VALUE` is literal text, not a secret. The runner refuses a connection string that does not contain `UseDevelopmentEmulator=true` exactly once, and it refuses `LIVE` mode, so it cannot reach a real namespace.
 
-To run part of the suite, add class names or `Class#method` names after the connection string.
-
-The JUnit XML and the Java log are written to `/results`. The exit code is the suite's own. The runner also fails when:
-
-- a selected class or method ran no test
-- a full run ran fewer tests than `minimum-tests.txt`
-- the XML or the log could not be written to `/results`
-
-Skipped tests do not count as run. The minimum is 256, which is every case that can run. The eight classes report 261 cases, and upstream has disabled 5 of them. `test.sh` checks that the minimum matches the suite.
-
 ## Smoke test
 
-[`smoke`](smoke) is a small program of our own, apart from the suite. It sends, peeks, receives, completes, abandons and dead-letters messages, and renews a lock, with the published Java SDK, and checks what arrives. CI runs it against each image:
+[`smoke`](smoke) is a small program of our own, apart from the suite. It runs with two published releases of the Java SDK: 7.17.8, the first that supports the emulator, and 7.19.2. It checks:
+
+- sending, also in a batch, peeking, receiving, completing, abandoning, dead-lettering and renewing a lock
+- a named session, and the next available session
+- scheduling, cancelling and deferring
+- a transaction across two queues, committed and rolled back
+- the error for a queue that does not exist
+- a round trip over WebSockets
+
+Over WebSockets the Java client always uses TLS, also with `UseDevelopmentEmulator=true`. That step therefore connects to the TLS port of Route127. With the flag, the client accepts any certificate.
+
+CI runs the smoke test against each image, on every pull request:
 
 ```bash
 tests/interop/java/smoke/run.sh route127-azure:local
@@ -51,7 +76,11 @@ Maven Central limits how many requests a hosted runner can make. `maven-cache.ym
 
 ## Overlay
 
-`no-recording-proxy.patch` is the only change to the upstream source. `IntegrationTestBase` extends `TestProxyTestBase`, which starts an HTTP recording proxy in `RECORD` mode. The data-plane tests never use it. The patch changes the superclass to `TestBase` and changes the matching import. The image build fails when the patch does not apply.
+Two patches are the only changes to the upstream source. The image build fails when one does not apply.
+
+`no-recording-proxy.patch` is for all tests. `IntegrationTestBase` extends `TestProxyTestBase`, which starts an HTTP recording proxy in `RECORD` mode. The data-plane tests never use it. The patch changes the superclass to `TestBase` and changes the matching import.
+
+`no-blocking-receive.patch` fixes one test, `receiveMessagesLargeProcessingTime`. It takes two messages at once and blocks the receiver with the first for longer than the lock of the second, which the client then renews too late. The test also [fails with Azure](https://github.com/Azure/azure-sdk-for-java/pull/51743), and the patch is [the fix that Microsoft proposed](https://github.com/Azure/azure-sdk-for-java/pull/51733). Remove it when the pinned commit has that fix.
 
 `settings.xml` makes Maven use Maven Central instead of the Azure Artifacts feed in the upstream build.
 
@@ -80,11 +109,11 @@ The runner starts Maven with an empty environment and sets only what the suite n
 tests/interop/java/test.sh
 ```
 
-This needs the image, Bash and `jq`, and takes about three minutes. `.github/workflows/interop-java.yml` runs it on pull requests that change this directory.
+This needs the image of the suite, Bash and `jq`, and takes about three minutes. `.github/workflows/interop-java.yml` runs it on pull requests that change this directory.
 
 ## Raise the pinned commit
 
-1. Change `UPSTREAM_COMMIT` in `Dockerfile`, and the commit in the header of the patch and in the links in this file.
+1. Change `UPSTREAM_COMMIT` in `Dockerfile`, and the commit in the headers of the patches and in the links in this file.
 2. Compare `sdk/servicebus/test-resources.bicep` with `generate-config.sh`, and the test classes with the list in `run-suite.sh`.
-3. Build the image. If the patch does not apply, make the same change to the new source and replace the patch.
-4. Run `test.sh`, then a full run. Give the test counts before and after in the pull request, and change `minimum-tests.txt` if they differ.
+3. Build the image. If a patch does not apply, make the same change to the new source and replace the patch, unless upstream has the change.
+4. Run `test.sh`, then a full run with `route127.sh`. Give the test counts before and after in the pull request, and change `minimum-tests.txt` if they differ.

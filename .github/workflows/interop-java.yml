@@ -1,6 +1,7 @@
 name: Java interop
 
-# Tests the build and the tools of the Java SDK suite. It does not run the suite against Route127 yet.
+# Runs the Java SDK suite against Route127 every night and on pull requests that change the suite. Those pull requests also
+# test its tools. ci.yml runs the smoke test with the published SDK on every pull request.
 on:
   pull_request:
     # Drafts skip every job. Marking a PR ready runs them, and converting it back to a draft cancels the run.
@@ -9,17 +10,20 @@ on:
       - .github/actions/maven-cache/**
       - .github/workflows/interop-java.yml
       - tests/interop/java/**
+  schedule:
+    - cron: '11 4 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: interop-java-${{ github.event.pull_request.number }}
+  group: interop-java-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   suite-tools:
-    if: github.event.pull_request.draft == false
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -43,3 +47,74 @@ jobs:
 
       - name: Test the generator, the overlay and the runner
         run: tests/interop/java/test.sh
+
+  suite:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    # The tests run one after another and wait in real time, so a run takes about 20 minutes.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore the Maven downloads
+        id: maven
+        uses: ./.github/actions/maven-cache
+        with:
+          name: java-suite
+
+      # An empty directory is the same as no saved downloads.
+      - name: Build the suite
+        env:
+          REPOSITORY: ${{ steps.maven.outputs.repository }}
+        run: |
+          mkdir -p "$REPOSITORY"
+          docker build -t route127-java-suite --build-context "maven-repository=$REPOSITORY" tests/interop/java
+
+      - name: Build the image of the server
+        run: docker build -f docker/Dockerfile -t route127-azure:local .
+
+      - name: Run the suite
+        run: tests/interop/java/route127.sh --image route127-azure:local --suite-image route127-java-suite --results results/java-suite
+
+      # The JUnit reports, the log of the Java client, and the log of the server at debug level.
+      - name: Upload the reports and the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: java-suite
+          path: results/java-suite
+          if-no-files-found: ignore
+
+  # Nobody watches a scheduled run, so a failure becomes an issue. Later failures are added to it while it is open.
+  report:
+    needs: suite
+    # A job that reaches its time limit counts as cancelled, which failure() does not include.
+    if: always() && github.event_name == 'schedule' && needs.suite.result != 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      TITLE: The nightly run of the Java SDK suite failed
+    steps:
+      - name: Open an issue or add to the open one
+        run: |
+          {
+            echo "The nightly run of the Java SDK suite failed: $RUN_URL"
+            echo
+            # The backticks are Markdown.
+            # shellcheck disable=SC2016
+            echo 'The run has the reports and the logs. See `tests/interop/java/README.md` for how to run the suite.'
+          } > body.md
+          number=$(gh issue list --state open --author 'app/github-actions' --limit 100 --json number,title \
+            --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')
+          if [[ -n "$number" ]]; then
+            gh issue comment "$number" --body-file body.md
+          else
+            gh issue create --title "$TITLE" --label bug --label area:tests --body-file body.md
+          fi

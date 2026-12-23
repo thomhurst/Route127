@@ -11,8 +11,8 @@ RUN git init -q \
     && git sparse-checkout set sdk/servicebus/azure-messaging-servicebus sdk/parents \
     && git fetch -q --depth 1 --filter=blob:none origin "$UPSTREAM_COMMIT" \
     && git checkout -q FETCH_HEAD
-COPY no-recording-proxy.patch /suite/
-RUN git apply --verbose /suite/no-recording-proxy.patch
+COPY no-recording-proxy.patch no-blocking-receive.patch /suite/
+RUN git apply --verbose /suite/no-recording-proxy.patch /suite/no-blocking-receive.patch
 
 FROM source AS build
 WORKDIR /upstream/sdk/servicebus/azure-messaging-servicebus

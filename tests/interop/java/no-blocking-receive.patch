@@ -1,0 +1,25 @@
+Adapted from Azure/azure-sdk-for-java at 42eb155efac0f9c8d36eedc7357862382b5fb71d
+  sdk/servicebus/azure-messaging-servicebus/src/test/java/com/azure/messaging/servicebus/ServiceBusReceiverAsyncClientIntegrationTest.java
+Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+
+The test takes two messages with a lock of 15 seconds at once, and blocks the receiver for 17 seconds with the first. The client
+starts to renew the lock of the second only after that, when it has ended. The test therefore also fails with Azure. This is the
+fix of https://github.com/Azure/azure-sdk-for-java/pull/51733, which was not merged when this was written.
+
+diff --git a/sdk/servicebus/azure-messaging-servicebus/src/test/java/com/azure/messaging/servicebus/ServiceBusReceiverAsyncClientIntegrationTest.java b/sdk/servicebus/azure-messaging-servicebus/src/test/java/com/azure/messaging/servicebus/ServiceBusReceiverAsyncClientIntegrationTest.java
+index f3e75f54..36f64db3 100644
+--- a/sdk/servicebus/azure-messaging-servicebus/src/test/java/com/azure/messaging/servicebus/ServiceBusReceiverAsyncClientIntegrationTest.java
++++ b/sdk/servicebus/azure-messaging-servicebus/src/test/java/com/azure/messaging/servicebus/ServiceBusReceiverAsyncClientIntegrationTest.java
+@@ -872,10 +872,9 @@ public class ServiceBusReceiverAsyncClientIntegrationTest extends IntegrationTes
+         // Assert & Act
+         StepVerifier.create(receiver.receiveMessages()
+             .filter(receivedMessage -> messageId.equals(receivedMessage.getMessageId()))
+-            .map(receivedMessage -> Mono.delay(lockRenewTimeout.plusSeconds(2))
++            .flatMap(receivedMessage -> Mono.delay(lockRenewTimeout.plusSeconds(2))
+                 .then(receiver.complete(receivedMessage))
+-                .thenReturn(receivedMessage)
+-                .block())
++                .thenReturn(receivedMessage), totalMessages)
+             .take(totalMessages)).expectNextCount(totalMessages).expectComplete().verify(TIMEOUT);
+     }
+ 
