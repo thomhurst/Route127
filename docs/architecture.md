@@ -64,6 +64,7 @@ One lock per entity was chosen over a mailbox or channel per entity because it w
 - **Delivery ids.** The writer assigns a delivery id when it takes the first frame of the delivery, so the ids follow the order on the wire. The link learns the id through `TransferQueue.OnDeliveryStarted`, before the client can see it.
 - **Limits.** Deliveries are refused from 256 KB or 1,000 queued deliveries on, until half is left. When 256 KB of control frames wait, the connection stops reading, because the client is not reading the answers. A drain answer replaces one that still waits behind the same deliveries, so a repeated drain request does not add frames. A connection has at most 5,000 sessions and 10,000 links, and the engine enforces both.
 - **Dispositions.** A reply that settles a delivery extends the last frame in the outbox, if that is still waiting and settles the delivery before it with the same `accepted` or `released`.
+- **Waking the writer.** What another thread queues wakes the writer on a thread of the pool. What the read loop queues does not: after each received buffer, the read loop runs the waiting writer on its own thread (`EndProcessing`). It holds no lock there. The writer moves to another thread after two flushes, so that the read loop goes on.
 - **Waking the read loop.** The writer, the timer and other threads never change the state of a connection or a session. They set a flag or call `RunOnReadLoop`, and the read loop does the work.
 
 ## Links

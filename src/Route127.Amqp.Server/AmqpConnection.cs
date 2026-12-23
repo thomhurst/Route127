@@ -297,10 +297,19 @@ internal sealed partial class AmqpConnection
                 Volatile.Write(ref _lastReceived, _clock.GetTimestamp());
             }
 
-            var isWaitingForMore = ProcessBuffer(ref buffer);
-            _unprocessed = buffer.Length;
-            _input.AdvanceTo(buffer.Start, isWaitingForMore ? buffer.End : buffer.Start);
-            HandleWake();
+            bool isWaitingForMore;
+            Outbox.BeginProcessing();
+            try
+            {
+                isWaitingForMore = ProcessBuffer(ref buffer);
+                _unprocessed = buffer.Length;
+                _input.AdvanceTo(buffer.Start, isWaitingForMore ? buffer.End : buffer.Start);
+                HandleWake();
+            }
+            finally
+            {
+                Outbox.EndProcessing();
+            }
 
             if (result.IsCompleted && isWaitingForMore && _phase != Phase.Ended)
             {

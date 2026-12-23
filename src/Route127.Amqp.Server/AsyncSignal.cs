@@ -7,7 +7,7 @@ namespace Route127.Amqp.Server;
 /// </summary>
 /// <remarks>
 /// Only one task may wait. <see cref="Set"/> is thread-safe and never runs the waiting code itself, so it can be called
-/// under a lock.
+/// under a lock. <see cref="SetAndRun"/> is thread-safe too, but can run the waiting code, so never call it under a lock.
 /// </remarks>
 internal sealed class AsyncSignal : IValueTaskSource
 {
@@ -18,7 +18,13 @@ internal sealed class AsyncSignal : IValueTaskSource
     private ManualResetValueTaskSourceCore<bool> _source = new() { RunContinuationsAsynchronously = true };
     private int _state;
 
-    public void Set()
+    /// <summary>Wakes the task on another thread.</summary>
+    public void Set() => Wake(runHere: false);
+
+    /// <summary>Wakes the task and runs it on this thread, until it waits for something.</summary>
+    public void SetAndRun() => Wake(runHere: true);
+
+    private void Wake(bool runHere)
     {
         while (true)
         {
@@ -36,6 +42,8 @@ internal sealed class AsyncSignal : IValueTaskSource
                 default:
                     if (Interlocked.CompareExchange(ref _state, Idle, Waiting) == Waiting)
                     {
+                        // Only the caller that ended the wait gets here, and the next wait cannot start before the result is set.
+                        _source.RunContinuationsAsynchronously = !runHere;
                         _source.SetResult(true);
                         return;
                     }
