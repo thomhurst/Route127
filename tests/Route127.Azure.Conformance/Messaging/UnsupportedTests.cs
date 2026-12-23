@@ -1,3 +1,4 @@
+using System.Transactions;
 using Azure.Messaging.ServiceBus;
 using Route127.Amqp;
 using Route127.Amqp.ProtocolTests;
@@ -30,11 +31,24 @@ public sealed class UnsupportedTests(Route127Session broker)
         await Assert.That(await receiver.PeekMessageAsync(cancellationToken: ct)).IsNotNull();
     }
 
-    // Raw frames, because the SDK can report a refused message as sent.
-    // https://github.com/Azure/azure-amqp/blob/v2.7.0/Microsoft.Azure.Amqp/Amqp/AmqpLink.cs#L706-L710
+    // The SDK opens a link to the transaction coordinator before it sends. The server refuses that link, which the SDK cannot miss.
     // https://github.com/thomhurst/Route127/issues/35
     [Test]
     public async Task Transaction(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
+        await using var client = broker.CreateClient();
+        var sender = client.CreateSender(scope["queue"]);
+        using var transaction = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+
+        var refusal = await Assert.That(async () => await sender.SendMessageAsync(new ServiceBusMessage(), ct)).Throws<NotSupportedException>();
+        await Assert.That(refusal!.Message).Contains("Transactions are not supported yet.");
+    }
+
+    // Raw frames, because the SDK never sends the message without a coordinator.
+    // https://github.com/thomhurst/Route127/issues/35
+    [Test]
+    public async Task Message_in_a_transaction(CancellationToken ct)
     {
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
         using var transport = await TcpTransport.ConnectAsync(broker.AmqpEndPoint, ct);
