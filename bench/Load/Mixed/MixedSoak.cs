@@ -555,7 +555,7 @@ internal sealed class MixedSoak
     /// <summary>Returns false when messages are missing.</summary>
     private async Task<bool> DrainAsync(CancellationToken cancellationToken)
     {
-        var progress = Stopwatch.GetTimestamp();
+        var limit = new ProgressLimit(TimeProvider.System, _options.DrainLimit);
         var last = (_tracker.Finished, _tracker.Redelivered);
         while (_tracker.UnderWay > 0 || Volatile.Read(ref _unanswered) > 0)
         {
@@ -564,9 +564,9 @@ internal sealed class MixedSoak
             if (now != last)
             {
                 last = now;
-                progress = Stopwatch.GetTimestamp();
+                limit.Restart();
             }
-            else if (Stopwatch.GetElapsedTime(progress) > _options.DrainLimit)
+            else if (limit.HasPassed())
             {
                 return false;
             }

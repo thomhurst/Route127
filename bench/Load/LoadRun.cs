@@ -20,6 +20,9 @@ internal sealed class LoadRun
     private const int WaitingBytes = 64 * 1_024 * 1_024;
     private const int WaitingMessages = 1_000;
 
+    /// <summary>How often the run looks whether it can go on.</summary>
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(10);
+
     private readonly ILoadTarget _target;
     private readonly LoadOptions _options;
     private readonly Preset _preset;
@@ -299,13 +302,15 @@ internal sealed class LoadRun
             await stopSending.CancelAsync();
         }
 
-        try
+        var sendLimit = new ProgressLimit(_time, _options.DrainLimit + _options.Duration);
+        while (!sending.IsCompleted)
         {
-            await sending.WaitAsync(_options.DrainLimit + _options.Duration, _time, cancellationToken);
-        }
-        catch (TimeoutException exception)
-        {
-            await guard(Task.FromException(new TimeoutException("The sends did not finish after the end of the measurement.", exception)));
+            await Task.Delay(PollInterval, _time, cancellationToken);
+            if (sendLimit.HasPassed() && !sending.IsCompleted)
+            {
+                await guard(Task.FromException(new TimeoutException("The sends did not finish after the end of the measurement.")));
+                break;
+            }
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -385,17 +390,17 @@ internal sealed class LoadRun
     /// </summary>
     private async Task<bool> WaitForProgressAsync(Func<bool> condition, CancellationToken cancellationToken)
     {
-        var lastProgress = _time.GetTimestamp();
+        var limit = new ProgressLimit(_time, _options.DrainLimit);
         var received = _tracker.Received;
         while (!condition())
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(10), _time, cancellationToken);
+            await Task.Delay(PollInterval, _time, cancellationToken);
             if (_tracker.Received != received || _tracker.UnderWay == 0)
             {
                 received = _tracker.Received;
-                lastProgress = _time.GetTimestamp();
+                limit.Restart();
             }
-            else if (_time.GetElapsedTime(lastProgress) > _options.DrainLimit)
+            else if (limit.HasPassed())
             {
                 return false;
             }

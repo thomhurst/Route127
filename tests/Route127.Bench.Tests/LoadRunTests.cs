@@ -117,6 +117,57 @@ public class LoadRunTests
         await Assert.That((await run).Failure).IsEqualTo($"1 of {Sent} accepted messages were lost");
     }
 
+    /// <summary>The machine can stop the tool and the server together. The server could not deliver anything in that time.</summary>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task A_pause_of_the_tool_and_the_server_is_not_a_loss(bool whileMeasuring)
+    {
+        // The first message stays under way over the pause: before the end of the measurement, or after it.
+        var time = new FakeTimeProvider();
+        var isSending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumed = new TaskCompletionSource();
+        var target = new InMemoryTarget
+        {
+            BeforeSend = () =>
+            {
+                isSending.TrySetResult();
+                return resumed.Task;
+            },
+        };
+        var options = CreateOptions("receive-and-delete") with
+        {
+            Messages = whileMeasuring ? 100 : null,
+            Duration = TimeSpan.FromSeconds(1),
+            DrainLimit = TimeSpan.FromSeconds(30),
+        };
+        var run = new LoadRun(target, options, time, (timestamp, token) => WaitAsync(time, timestamp, token), () => null)
+            .RunAsync(CancellationToken.None);
+        await isSending.Task;
+
+        // Two seconds are more than the duration, so the run then waits for the sends.
+        await AdvanceAsync(steps: 400);
+        time.Advance(TimeSpan.FromHours(1));
+        await AdvanceAsync(steps: 20);
+        resumed.SetResult();
+        while (!run.IsCompleted)
+        {
+            await AdvanceAsync(steps: 1);
+        }
+
+        var failure = (await run).Failure;
+        await Assert.That(failure).IsEqualTo(whileMeasuring ? null : "no message was measured");
+
+        async Task AdvanceAsync(int steps)
+        {
+            for (var step = 0; step < steps; step++)
+            {
+                time.Advance(TimeSpan.FromMilliseconds(5));
+                await Task.Delay(1);
+            }
+        }
+    }
+
     [Test]
     public async Task A_server_that_stops_delivering_ends_the_run()
     {

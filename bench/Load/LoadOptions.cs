@@ -57,7 +57,7 @@ internal sealed record LoadOptions
 
     public const string HeldEntity = "bench-held-queue";
 
-    /// <summary>How long the run waits for the remaining messages when none arrive.</summary>
+    /// <summary>How long the run waits for the remaining messages when none arrive. A pause of the tool itself hardly counts.</summary>
     public TimeSpan DrainLimit { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>How long the receivers keep listening for duplicates after the last message.</summary>
