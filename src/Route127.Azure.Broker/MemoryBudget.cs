@@ -17,15 +17,23 @@ namespace Route127.Azure.Broker;
 /// </remarks>
 public sealed class MemoryBudget
 {
-    /// <summary>The part of the limit below which reservations succeed again, in percent. Provisional.</summary>
-    private const int ResumePercentage = 90;
+    /// <summary>The part of the limit below which reservations succeed again, in percent.</summary>
+    /// <remarks>
+    /// With a lower one, a full budget refuses sends for longer than the SDKs try again, so more of them fail. A higher one refuses more
+    /// sends, because less fits before the budget is full again. docs/architecture.md has the numbers.
+    /// </remarks>
+    internal const int ResumePercentage = 90;
 
     /// <summary>
-    /// How far forwarded messages may go above the limit, in percent of it. Provisional. Nobody can receive a message that waits to be
+    /// How far forwarded messages may go above the limit, in percent of it. Nobody can receive a message that waits to be
     /// forwarded, so without this, such messages could fill the budget and then wait forever for memory that only they can free.
     /// One forward can go further, see <see cref="TryReserve(long, ForwardingCredit?)"/>.
     /// </summary>
-    private const int ForwardingPercentage = 110;
+    /// <remarks>
+    /// With 105, a source could still get stuck in a small budget. More than 110 empties sources no faster, and only uses more memory.
+    /// Many sources together can use up any margin: see docs/architecture.md.
+    /// </remarks>
+    internal const int ForwardingPercentage = 110;
 
     private const long NeverLogged = long.MinValue;
 
@@ -57,13 +65,13 @@ public sealed class MemoryBudget
     {
     }
 
-    /// <summary>Creates a budget with another percentage, for tests.</summary>
-    internal MemoryBudget(long limitInBytes, int resumePercentage)
+    /// <summary>Creates a budget with other percentages, for tests.</summary>
+    internal MemoryBudget(long limitInBytes, int resumePercentage, int forwardingPercentage = ForwardingPercentage)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limitInBytes);
         LimitInBytes = limitInBytes;
         _resumeBelow = (long)((Int128)limitInBytes * resumePercentage / 100);
-        _forwardingLimit = (long)Int128.Min(long.MaxValue, (Int128)limitInBytes * ForwardingPercentage / 100);
+        _forwardingLimit = (long)Int128.Min(long.MaxValue, (Int128)limitInBytes * forwardingPercentage / 100);
         _refusal = string.Create(
             CultureInfo.InvariantCulture,
             $"The broker has used its memory budget of {limitInBytes} bytes. Receive messages to free memory, or raise the budget.");

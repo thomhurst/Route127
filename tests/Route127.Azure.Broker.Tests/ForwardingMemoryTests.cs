@@ -83,6 +83,42 @@ public class ForwardingMemoryTests
         await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
     }
 
+    // Both subscriptions forward what they share, so neither gives it back before the other one has room for its own copy. The source
+    // takes a little of the margin with each message, and what it leaves has to be enough for them.
+    [Test]
+    [Arguments(100, false)]
+    [Arguments(105, false)]
+    [Arguments(MemoryBudget.ForwardingPercentage, true)]
+    public async Task Margin_is_large_enough_for_a_source_whose_messages_are_forwarded_twice(int percentage, bool isEnough)
+    {
+        var fixture = new ForwardingFixture(memoryBudgetInBytes: 200_000, forwardingPercentage: percentage);
+        MessageEntity[] targets = [fixture.CreateQueue("target-1"), fixture.CreateQueue("target-2")];
+        fixture.Subscribe("topic", "first", "target-1");
+        fixture.Subscribe("topic", "second", "target-2");
+        var source = fixture.CreateQueue("source", "topic");
+        var sent = 0;
+        while (source.Enqueue(new EncodedMessage(new byte[1_000], default), default).Error.IsSuccess)
+        {
+            sent++;
+        }
+
+        // Until nobody can receive anything. The timer tries again too.
+        var received = 0;
+        int last;
+        do
+        {
+            fixture.Forward();
+            fixture.Broker.ConnectionClock.Advance(TimeSpan.FromMinutes(1));
+            fixture.Forward();
+            last = targets.Sum(Drain);
+            received += last;
+        }
+        while (last > 0);
+
+        await Assert.That(received == 2 * sent).IsEqualTo(isEnough);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes == 0).IsEqualTo(isEnough);
+    }
+
     [Test]
     public async Task Memory_that_is_freed_during_an_attempt_leads_to_another_one_at_once()
     {

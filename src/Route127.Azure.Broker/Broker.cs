@@ -34,11 +34,11 @@ public sealed class Broker : IBroker
     {
     }
 
-    /// <summary>Creates a broker whose forwarders run when a test wants them to.</summary>
+    /// <summary>Creates a broker whose forwarders run when a test wants them to, and that can have another margin for forwarding.</summary>
     internal Broker(
         BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers, IRuleCompiler ruleCompiler,
         long maxMessageSizeInKilobytes, long memoryBudgetInBytes, IExpiryObserver? expiryObserver, ILogger? logger,
-        Action<IThreadPoolWorkItem>? queue)
+        Action<IThreadPoolWorkItem>? queue, int forwardingPercentage = MemoryBudget.ForwardingPercentage)
     {
         ArgumentNullException.ThrowIfNull(clocks);
         ArgumentNullException.ThrowIfNull(rewriter);
@@ -48,7 +48,10 @@ public sealed class Broker : IBroker
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maxMessageSizeInKilobytes, EntityValidation.MaxMessageSizeInKilobytes);
 
         logger = logger is null ? NullLogger.Instance : new SafeLogger(logger);
-        Memory = new MemoryBudget(memoryBudgetInBytes) { Logger = logger, ConnectionClock = clocks.Connection };
+        Memory = new MemoryBudget(memoryBudgetInBytes, MemoryBudget.ResumePercentage, forwardingPercentage)
+        {
+            Logger = logger, ConnectionClock = clocks.Connection,
+        };
         _transactions = new TransactionManager(clocks.Broker);
         var forwarding = new Forwarding(_registry, readers, rewriter, clocks, Memory, logger, queue);
         _namespace = new NamespaceManager(
