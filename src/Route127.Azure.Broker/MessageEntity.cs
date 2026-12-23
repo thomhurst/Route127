@@ -18,6 +18,9 @@ internal sealed class MessageEntity : IMessageEntity
     // A larger batch gets an array for its duplicates.
     private const int StackedFlags = 256;
 
+    // How many scheduled messages become active before other threads get a turn.
+    private const int ActivationGroupSize = 256;
+
     // Guards the store, the message locks, the waiting consumers and the state of every consumer. While it is held: no
     // await, I/O, logging, filter evaluation or message rewriting, no calls to a clock or timer, and no calls to other code
     // except IDeliverySink.TryDeliver and IDeliverySink.OnDrained. Those two only append to an outbox, so the order on the
@@ -34,6 +37,11 @@ internal sealed class MessageEntity : IMessageEntity
 
     // The locks of the messages, or those of the sessions when the entity requires them.
     private readonly LockTracker _locks;
+
+    // Null until the first message is scheduled, because most entities never have one. Set once, under the lock. The calls of
+    // UpdateTimer read it after the lock: a thread that changed the schedule saw the tracker under the lock, and any other
+    // thread has nothing to pass on.
+    private ScheduleTracker? _schedule;
 
     // Null when the entity does not require sessions. Whether it does never changes.
     private readonly SessionManager? _sessions;
@@ -163,6 +171,12 @@ internal sealed class MessageEntity : IMessageEntity
         get { lock (_lock) { return (_locks.Count, _locks.EntryCount); } }
     }
 
+    /// <summary>The number of entries for scheduled messages, and of those that fit without new memory, for tests.</summary>
+    internal (int Entries, int Capacity) ScheduleCounts
+    {
+        get { lock (_lock) { return (_schedule?.EntryCount ?? 0, _schedule?.Capacity ?? 0); } }
+    }
+
     public BrokerResult<long> GetSendLimit()
     {
         lock (_lock)
@@ -180,8 +194,8 @@ internal sealed class MessageEntity : IMessageEntity
     {
         ArgumentNullException.ThrowIfNull(message);
         var now = GetNow();
-        var error = CheckSend(options, transaction, now);
-        var isHeaderTooLarge = DeadLettering.IsHeaderTooLarge(message);
+        var error = CheckSend(options, transaction);
+        var isDeadLetteredAtOnce = IsDeadLetteredAtOnce(message, options, now);
         var isDuplicate = false;
         long number;
         lock (_lock)
@@ -202,13 +216,14 @@ internal sealed class MessageEntity : IMessageEntity
                 }
             }
 
-            number = isDuplicate ? _store.SkipNumber() : AddSent(message, options.SessionId, isHeaderTooLarge, now);
+            number = isDuplicate ? _store.SkipNumber() : AddSent(message, options, isDeadLetteredAtOnce, now);
             DispatchSent(now);
         }
 
         _locks.UpdateTimer();
         Duplicates?.UpdateTimer();
-        if (isHeaderTooLarge && !isDuplicate)
+        _schedule?.UpdateTimer();
+        if (isDeadLetteredAtOnce && !isDuplicate)
         {
             DeadLetterLargeHeader(number, message);
         }
@@ -227,10 +242,10 @@ internal sealed class MessageEntity : IMessageEntity
         foreach (ref readonly var item in items)
         {
             ArgumentNullException.ThrowIfNull(item.Message, nameof(items));
-            hasLargeHeader |= DeadLettering.IsHeaderTooLarge(item.Message);
+            hasLargeHeader |= IsDeadLetteredAtOnce(item.Message, item.Options, now);
             if (error.IsSuccess)
             {
-                error = CheckSend(item.Options, transaction, now);
+                error = CheckSend(item.Options, transaction);
             }
         }
 
@@ -255,10 +270,10 @@ internal sealed class MessageEntity : IMessageEntity
 
             for (var i = 0; i < items.Length; i++)
             {
-                var message = items[i].Message;
+                ref readonly var item = ref items[i];
                 sequenceNumbers[i] = !isDuplicate.IsEmpty && isDuplicate[i]
                     ? _store.SkipNumber()
-                    : AddSent(message, items[i].Options.SessionId, DeadLettering.IsHeaderTooLarge(message), now);
+                    : AddSent(item.Message, item.Options, IsDeadLetteredAtOnce(item.Message, item.Options, now), now);
             }
 
             DispatchSent(now);
@@ -266,9 +281,10 @@ internal sealed class MessageEntity : IMessageEntity
 
         _locks.UpdateTimer();
         Duplicates?.UpdateTimer();
+        _schedule?.UpdateTimer();
         for (var i = 0; hasLargeHeader && i < items.Length; i++)
         {
-            if (DeadLettering.IsHeaderTooLarge(items[i].Message) && (isDuplicate.IsEmpty || !isDuplicate[i]))
+            if (IsDeadLetteredAtOnce(items[i].Message, items[i].Options, now) && (isDuplicate.IsEmpty || !isDuplicate[i]))
             {
                 DeadLetterLargeHeader(sequenceNumbers[i], items[i].Message);
             }
@@ -326,8 +342,46 @@ internal sealed class MessageEntity : IMessageEntity
         }
     }
 
-    public BrokerError CancelScheduled(ReadOnlySpan<long> sequenceNumbers, IBrokerTransaction? transaction = null) =>
-        RefuseSend("Cancelling scheduled messages");
+    public BrokerError CancelScheduled(ReadOnlySpan<long> sequenceNumbers, IBrokerTransaction? transaction = null)
+    {
+        // https://github.com/thomhurst/Route127/issues/34
+        var error = transaction is not null ? NotSupported("Cancelling scheduled messages in a transaction")
+            : sequenceNumbers.IsEmpty ? new BrokerError(BrokerErrorCode.InvalidArgument, "There are no sequence numbers to cancel.")
+            : default;
+        lock (_lock)
+        {
+            var stateError = CheckCanSend();
+            if (!stateError.IsSuccess || !error.IsSuccess)
+            {
+                return stateError.IsSuccess ? error : stateError;
+            }
+
+            // All or none: check every number before the first message is removed.
+            foreach (var number in sequenceNumbers)
+            {
+                if (!IsScheduled(number))
+                {
+                    return new BrokerError(BrokerErrorCode.MessageNotFound);
+                }
+            }
+
+            // A message can only be scheduled after AddSent created the tracker.
+            foreach (var number in sequenceNumbers)
+            {
+                // The same number can occur twice.
+                if (IsScheduled(number))
+                {
+                    RemoveMessage(number);
+                    _schedule!.OnRemoved();
+                }
+            }
+
+            _schedule!.AdjustTimer();
+        }
+
+        _schedule.UpdateTimer();
+        return default;
+    }
 
     public SendResult EnqueueTransfer(string destinationPath, EncodedMessage message, in SendOptions options, IBrokerTransaction transaction) =>
         new(RefuseSend("Sending via another entity"), 0);
@@ -479,6 +533,7 @@ internal sealed class MessageEntity : IMessageEntity
     {
         _locks.UpdateTimer();
         Duplicates?.UpdateTimer();
+        _schedule?.UpdateTimer();
         DeadLetterQueue?._locks.UpdateTimer();
     }
 
@@ -774,29 +829,36 @@ internal sealed class MessageEntity : IMessageEntity
         _ => null,
     };
 
-    private BrokerError CheckSend(in SendOptions options, IBrokerTransaction? transaction, long now)
+    private BrokerError CheckSend(in SendOptions options, IBrokerTransaction? transaction)
     {
         var error = _sessions is null ? default : SessionManager.CheckSend(options.SessionId);
 
-        return error.IsSuccess ? CheckSendOptions(options, transaction, now) : error;
+        return error.IsSuccess ? CheckSendOptions(options, transaction) : error;
     }
 
-    /// <summary>Checks that everything that a sender asks for is supported.</summary>
-    internal static BrokerError CheckSendOptions(in SendOptions options, IBrokerTransaction? transaction, long now)
+    /// <summary>Checks that everything that a sender asks for is supported. A topic also refuses scheduled messages.</summary>
+    internal static BrokerError CheckSendOptions(in SendOptions options, IBrokerTransaction? transaction)
     {
         if (transaction is not null)
         {
             return NotSupported("Sending in a transaction");
         }
 
-        // A time that has passed schedules nothing, for example when a message is received and sent again.
-        if (options.ScheduledEnqueueTime is { } scheduled && scheduled.UtcTicks > now)
-        {
-            return NotSupported("Scheduling messages");
-        }
-
         return options.TimeToLive is not null ? NotSupported("Message time-to-live") : default;
     }
+
+    /// <summary>
+    /// Whether a scheduled time schedules a message. One that has passed does not, for example when a message is received and sent
+    /// again.
+    /// </summary>
+    internal static bool IsInFuture(DateTimeOffset? scheduledTime, long now) => scheduledTime is { } time && time.UtcTicks > now;
+
+    /// <summary>
+    /// Whether a message goes to the dead-letter subqueue as soon as it is sent. A scheduled one with a large header follows at its
+    /// scheduled time, so that it can be cancelled until then.
+    /// </summary>
+    private static bool IsDeadLetteredAtOnce(EncodedMessage message, in SendOptions options, long now) =>
+        DeadLettering.IsHeaderTooLarge(message) && !IsInFuture(options.ScheduledEnqueueTime, now);
 
     private static BrokerError CheckNoSession(bool isNamed) =>
         isNamed ? new BrokerError(BrokerErrorCode.NotAllowed, "The entity does not require sessions.") : default;
@@ -857,6 +919,7 @@ internal sealed class MessageEntity : IMessageEntity
             _store = new MessageStore();
             _locks.Clear();
             Duplicates?.Clear();
+            _schedule?.Clear();
             var reason = EntityErrors.NotFound(Path);
             _sessions?.Clear(reason);
             closed = RemoveConsumers(reason);
@@ -1037,14 +1100,28 @@ internal sealed class MessageEntity : IMessageEntity
     }
 
     /// <summary>
-    /// Stores a message, and returns its number. It is available at once, unless its header is too large: then nobody can
-    /// receive it, and the caller dead-letters it after the lock. The caller also dispatches. Called under the lock.
+    /// Stores a message, and returns its number. It is available at once, with two exceptions. A scheduled one waits for its time.
+    /// Nobody can receive one that <see cref="IsDeadLetteredAtOnce"/>, and the caller dead-letters it after the lock. The caller
+    /// also dispatches, and updates the timers. Called under the lock.
     /// </summary>
-    private long AddSent(EncodedMessage message, string? sessionId, bool isHeaderTooLarge, long now)
+    private long AddSent(EncodedMessage message, in SendOptions options, bool isDeadLetteredAtOnce, long now)
     {
-        var record = CreateRecord(message, now);
+        if (isDeadLetteredAtOnce)
+        {
+            return _store.Add(CreateRecord(message, now), StoredState.Locked);
+        }
 
-        return isHeaderTooLarge ? _store.Add(record, StoredState.Locked) : AddReady(record, sessionId, now);
+        if (!IsInFuture(options.ScheduledEnqueueTime, now))
+        {
+            return AddReady(CreateRecord(message, now), options.SessionId, now);
+        }
+
+        var number = _store.Add(CreateRecord(message, now), StoredState.Scheduled);
+        _sessions?.AddScheduled(number, options.SessionId!);
+        _schedule ??= new ScheduleTracker(_clock, ActivateScheduled, IsScheduled);
+        _schedule.Add(number, options.ScheduledEnqueueTime.GetValueOrDefault().UtcTicks);
+
+        return number;
     }
 
     /// <summary>Stores a message that is available at once, and returns its number. The caller dispatches. Called under the lock.</summary>
@@ -1054,6 +1131,79 @@ internal sealed class MessageEntity : IMessageEntity
         _sessions?.Add(number, sessionId!, now);
 
         return number;
+    }
+
+    /// <summary>Whether a message waits for its scheduled time. Called under the lock.</summary>
+    private bool IsScheduled(long number) => _store.TryGetState(number, out var state) && state == StoredState.Scheduled;
+
+    /// <summary>Makes every scheduled message active whose time has come. The callback of the timer.</summary>
+    /// <remarks>
+    /// The status of the entity does not matter, because the messages were accepted before. No limit applies either: they are
+    /// already stored.
+    /// </remarks>
+    private void ActivateScheduled()
+    {
+        bool hasMore;
+        do
+        {
+            var now = GetNow();
+            List<(long Number, EncodedMessage Message)>? large = null;
+            lock (_lock)
+            {
+                var count = 0;
+                while (count < ActivationGroupSize && _schedule!.TryTakeDue(now, out var number, out var scheduledTicks))
+                {
+                    count++;
+                    var message = _store[number].Message;
+                    var activated = Activate(number, message, scheduledTicks, now, out var isHeaderTooLarge);
+                    if (isHeaderTooLarge)
+                    {
+                        (large ??= []).Add((activated, message));
+                    }
+                }
+
+                hasMore = count == ActivationGroupSize;
+                DispatchAndMarkAccessed(now);
+                if (!hasMore)
+                {
+                    _schedule!.RestartTimer();
+                }
+            }
+
+            UpdateTimers();
+            foreach (var (number, message) in large ?? [])
+            {
+                DeadLetterLargeHeader(number, message);
+            }
+        }
+        while (hasMore);
+    }
+
+    /// <summary>
+    /// Moves a scheduled message to the end of the queue as if it had just been sent, and returns its new number. The caller
+    /// dispatches, and dead-letters it after the lock when its header is too large. Called under the lock.
+    /// </summary>
+    /// <remarks>
+    /// The enqueued time is the scheduled time and not that of the timer, which rings a little later. Clients compare the two in
+    /// whole seconds, and it must not be earlier, so a part of a millisecond is rounded up.
+    /// https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-sequencing
+    /// </remarks>
+    private long Activate(long number, EncodedMessage message, long scheduledTicks, long now, out bool isHeaderTooLarge)
+    {
+        isHeaderTooLarge = DeadLettering.IsHeaderTooLarge(message);
+        var enqueuedTicks = EntityTimes.ToMilliseconds(scheduledTicks + TimeSpan.TicksPerMillisecond - 1);
+        _store.Remove(number);
+        var activated = _store.Add(message, enqueuedTicks, isHeaderTooLarge ? StoredState.Locked : StoredState.Ready);
+        if (isHeaderTooLarge)
+        {
+            _sessions?.Remove(number);
+        }
+        else
+        {
+            _sessions?.Activate(number, activated, now);
+        }
+
+        return activated;
     }
 
     /// <summary>Moves a message that <see cref="AddSent"/> did not make available. Called without a lock.</summary>

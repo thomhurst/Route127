@@ -1,8 +1,7 @@
 namespace Route127.Azure.Broker.Tests;
 
 /// <summary>
-/// The rules for deferred messages and for scheduled ones, which clients cannot create yet, and the order of messages in large
-/// sessions.
+/// The rules for deferred and scheduled messages, and the order of messages in large sessions.
 /// </summary>
 public class SessionTableTests
 {
@@ -16,9 +15,10 @@ public class SessionTableTests
         await Assert.That(session.Ready.First).IsNull();
         await Assert.That((session.MessageCount, session.ScheduledCount)).IsEqualTo((1, 1));
 
-        table.MakeReady(1);
+        table.Activate(1, 2);
+        await Assert.That(table.MakeReady(2)).IsSameReferenceAs(session);
 
-        await Assert.That(session.Ready.First!.Number).IsEqualTo(1);
+        await Assert.That(session.Ready.First!.Number).IsEqualTo(2);
         await Assert.That((session.MessageCount, session.ScheduledCount)).IsEqualTo((1, 0));
     }
 

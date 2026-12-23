@@ -16,6 +16,7 @@
 //
 // These run the same operations on the broker instead of over HTTP.
 
+using Route127.Testing;
 using TUnit.Assertions.Enums;
 
 namespace Route127.Azure.Broker.Tests;
@@ -175,7 +176,6 @@ public class SdkNamespaceTests
         await Assert.That(entities.ListRules("topic", "sub", 0, 100).Count).IsEqualTo(2);
     }
 
-    // The scheduled message of the original needs https://github.com/thomhurst/Route127/issues/28.
     [Test]
     public async Task Queue_runtime_information_has_ascending_times_and_counts()
     {
@@ -186,6 +186,8 @@ public class SdkNamespaceTests
         BrokerFixture.Send(entity);
         BrokerFixture.Send(entity);
         BrokerFixture.Send(entity);
+        BrokerFixture.Require(entity.Enqueue(
+            TestMessages.CreateText("body"), new SendOptions { ScheduledEnqueueTime = fixture.Clock.GetUtcNow().AddDays(1) }).Error);
         var (sink, _) = BrokerFixture.Receive(entity, credit: 1, ReceiveMode.PeekLock);
         BrokerFixture.Require(entity.Settle(sink.Deliveries.Single().LockToken, new Settlement(SettlementKind.DeadLetter)));
 
@@ -195,7 +197,8 @@ public class SdkNamespaceTests
         await Assert.That(info.UpdatedAt).IsLessThan(info.AccessedAt);
         await Assert.That(info.ActiveMessageCount).IsEqualTo(2);
         await Assert.That(info.DeadLetterMessageCount).IsEqualTo(1);
-        await Assert.That(info.SizeInBytes).IsEqualTo(12);
+        await Assert.That(info.ScheduledMessageCount).IsEqualTo(1);
+        await Assert.That(info.SizeInBytes).IsEqualTo(16);
         await Assert.That(fixture.Namespace.GetRuntimeInfo("queue")).IsEqualTo(info);
     }
 

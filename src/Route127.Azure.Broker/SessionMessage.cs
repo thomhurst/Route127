@@ -32,7 +32,7 @@ internal sealed class SessionMessage(long number, Session session, bool isSchedu
 
     public SessionMessageGroup Group { get; set; }
 
-    public bool IsScheduled { get; set; } = isScheduled;
+    public bool IsScheduled { get; } = isScheduled;
 
     /// <summary>The message of the session with the next lower number.</summary>
     public SessionMessage? Previous => _inSession.Previous;

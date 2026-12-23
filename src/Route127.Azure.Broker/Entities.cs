@@ -66,7 +66,8 @@ public interface IMessageEntity
     /// same moment.
     /// </summary>
     /// <remarks>
-    /// Called on any thread, when a client opens a sender. The state can change afterwards, so a send checks it again.
+    /// Called on any thread, when a client opens a sender or schedules messages in a request. The state can change afterwards, so
+    /// a send checks it again.
     /// </remarks>
     BrokerResult<long> GetSendLimit();
 
@@ -83,8 +84,13 @@ public interface IMessageEntity
     /// <param name="transaction">The transaction, or null.</param>
     BrokerError EnqueueBatch(ReadOnlySpan<EnqueueItem> items, Span<long> sequenceNumbers, IBrokerTransaction? transaction = null);
 
-    /// <summary>Removes scheduled messages before they become active.</summary>
+    /// <summary>
+    /// Removes scheduled messages before they become active: all of them, or none when it returns an error. A message has another
+    /// number once it is active, so this then no longer finds it.
+    /// </summary>
     /// <remarks>Called on any thread. Does not keep the span.</remarks>
+    /// <param name="sequenceNumbers">The numbers from the send. At least one. A number that occurs twice counts once.</param>
+    /// <param name="transaction">The transaction, or null.</param>
     BrokerError CancelScheduled(ReadOnlySpan<long> sequenceNumbers, IBrokerTransaction? transaction = null);
 
     /// <summary>

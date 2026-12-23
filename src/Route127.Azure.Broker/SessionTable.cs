@@ -64,17 +64,22 @@ internal sealed class SessionTable
         session.ScheduledCount += isScheduled ? 1 : 0;
     }
 
+    /// <summary>
+    /// Replaces a scheduled message with one under a new number, which must be the highest. It cannot be delivered before
+    /// <see cref="MakeReady"/>.
+    /// </summary>
+    public void Activate(long number, long newNumber)
+    {
+        // The new one first, so that the session is never without a message.
+        Add(newNumber, _messages[number].Session.Id);
+        Remove(number);
+    }
+
     /// <summary>Puts a message in its place among those that can be delivered, and returns its session.</summary>
     public Session MakeReady(long number)
     {
         var message = _messages[number];
         LeaveGroup(message);
-        if (message.IsScheduled)
-        {
-            message.IsScheduled = false;
-            message.Session.ScheduledCount--;
-        }
-
         Insert(ref message.Session.Ready, message, SessionMessageGroup.Ready);
         return message.Session;
     }

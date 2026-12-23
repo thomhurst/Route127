@@ -6,7 +6,7 @@ namespace Route127.Azure.Protocol.Management;
 internal static class ManagementOperations
 {
     /// <summary>Creates one instance of each operation. A new operation needs one line here.</summary>
-    /// <param name="namespaceManager">Stores the rules of the broker whose entities the handler finds.</param>
+    /// <param name="namespaceManager">Has the settings and rules of the broker whose entities the handler finds.</param>
     /// <param name="sessionLinks">Finds the session links of the same broker.</param>
     public static IManagementOperation[] CreateAll(INamespaceManager namespaceManager, ISessionLinkFinder sessionLinks) =>
     [
@@ -14,6 +14,7 @@ internal static class ManagementOperations
         new RenewLockOperation(),
         new UpdateDispositionOperation(),
         new ReceiveBySequenceNumberOperation(),
+        new ScheduleMessageOperation(),
         new CancelScheduledMessageOperation(),
         new BatchDeleteOperation(),
         new AddRuleOperation(namespaceManager),

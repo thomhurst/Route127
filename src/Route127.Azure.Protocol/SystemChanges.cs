@@ -52,6 +52,11 @@ internal sealed class SystemChanges
             Check(name, value, PropertyValueKind.String);
             _partitionKey = value;
         }
+        else if (Is(name, "MessageId") && value.Kind == PropertyValueKind.Encoded)
+        {
+            CheckEncodedId(value);
+            _properties[MessageIdField] = value;
+        }
         else
         {
             Check(name, value, PropertyValueKind.String);
@@ -205,6 +210,19 @@ internal sealed class SystemChanges
     };
 
     private static bool Is(string name, string expected) => name.Equals(expected, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Checks an id that is not a string. Its encoded form keeps the type that the client chose.</summary>
+    private static void CheckEncodedId(PropertyValue value)
+    {
+        try
+        {
+            MessageIdText.Validate((byte[])value.Reference!);
+        }
+        catch (AmqpDecodeException exception)
+        {
+            throw new ArgumentException("The value of the system property 'MessageId' has the wrong type.", nameof(value), exception);
+        }
+    }
 
     private static void Check(string name, PropertyValue value, PropertyValueKind expected)
     {

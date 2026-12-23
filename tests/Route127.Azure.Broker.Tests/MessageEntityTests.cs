@@ -39,15 +39,13 @@ public class MessageEntityTests
     {
         var fixture = new EntityFixture();
         var message = TestMessages.CreateText();
-        var scheduled = new SendOptions { ScheduledEnqueueTime = fixture.Clock.GetUtcNow().AddHours(1) };
+        var expiring = new SendOptions { TimeToLive = TimeSpan.FromHours(1) };
         var numbers = new long[2];
 
-        var single = fixture.Entity.Enqueue(message, scheduled);
-        var expiring = fixture.Entity.Enqueue(message, new SendOptions { TimeToLive = TimeSpan.FromHours(1) });
-        var batch = fixture.Entity.EnqueueBatch([new(message, default), new(message, scheduled)], numbers);
+        var single = fixture.Entity.Enqueue(message, expiring);
+        var batch = fixture.Entity.EnqueueBatch([new(message, default), new(message, expiring)], numbers);
 
         await Assert.That(single.Error.Code).IsEqualTo(BrokerErrorCode.NotSupported);
-        await Assert.That(expiring.Error.Code).IsEqualTo(BrokerErrorCode.NotSupported);
         await Assert.That(batch.Code).IsEqualTo(BrokerErrorCode.NotSupported);
         await Assert.That(fixture.Peek()).IsEmpty();
         await Assert.That(fixture.Send()).IsEqualTo(1);
@@ -138,8 +136,9 @@ public class MessageEntityTests
         var before = fixture.Entity.GetRuntimeInfo();
         var item = new EnqueueItem(TestMessages.CreateText(), default);
         var scheduled = item with { Options = new SendOptions { ScheduledEnqueueTime = fixture.Clock.GetUtcNow().AddHours(1) } };
+        var refused = item with { Options = new SendOptions { TimeToLive = TimeSpan.FromHours(1) } };
 
-        var error = fixture.Entity.EnqueueBatch([item, scheduled, item], new long[3]);
+        var error = fixture.Entity.EnqueueBatch([item, scheduled, refused], new long[3]);
 
         await Assert.That(error.IsSuccess).IsFalse();
         await Assert.That(fixture.Entity.GetRuntimeInfo()).IsEqualTo(before);
@@ -235,7 +234,7 @@ public class MessageEntityTests
             entity.Enqueue(message, default, transaction).Error.Code,
             entity.EnqueueBatch([new(message, default)], new long[1], transaction).Code,
             entity.EnqueueTransfer("other", message, default, transaction).Error.Code,
-            entity.CancelScheduled([1]).Code,
+            entity.CancelScheduled([1], transaction).Code,
             entity.Settle(Guid.NewGuid(), new Settlement(SettlementKind.Complete), transaction).Code,
             entity.DeleteMessages(1, DateTimeOffset.MaxValue, null).Error.Code,
         ];
