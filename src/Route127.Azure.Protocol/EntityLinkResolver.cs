@@ -122,6 +122,13 @@ internal sealed class EntityLinkResolver(IBroker broker, SessionLinks sessionLin
                     return false;
                 }
 
+                if (session is not null)
+                {
+                    refusal = Refuse(
+                        context, new BrokerError(BrokerErrorCode.InvalidArgument, "The session filter occurs more than once."), entity.Path);
+                    return false;
+                }
+
                 if (!SessionFilter.TryRead(filters.Value, out var filter))
                 {
                     refusal = Refuse(

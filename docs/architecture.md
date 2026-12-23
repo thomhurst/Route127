@@ -91,7 +91,7 @@ One lock per entity was chosen over a mailbox or channel per entity because it w
 
 - **Unsupported features.** `UnsupportedNode` refuses the transaction coordinator, and the links refuse transactions and deferral. Each gives `amqp:not-implemented`. The issue that adds the feature removes the refusal.
 - **Credit.** `OutgoingEntityLink` passes the credit of each flow to its consumer. A delivery between the flow and that call uses credit of the link that the consumer then still counts, so the link can refuse the next delivery. The engine does not call `OnWritable` for a lack of credit, so the next flow also wakes a consumer that was refused.
-- **Sessions.** `SessionReceiverResolver` answers an attach with a session filter. It waits for the session without a thread, and the reply names the session in the form in which the client asked. `SessionLinks` finds the session of an open link by its name, for requests to `$management`.
+- **Sessions.** `SessionReceiverResolver` answers an attach with a session filter. It waits for the session without a thread, and the reply names the session in the form in which the client asked. `SessionLinks` finds the session of an open link by its name and the session id, for requests to `$management`.
 - **End of a link.** It closes the consumer and settles nothing. The locks of its messages end in their own time, except on a link with a session: it releases the session, whose lock is also that of its messages. This happens before the answer to a detach, because clients accept the same session again at once.
 - **End of a connection.** The host calls `ServiceBusLinkResolver.OnConnectionEnded`, which frees what nodes keep for the connection, such as its tokens.
 

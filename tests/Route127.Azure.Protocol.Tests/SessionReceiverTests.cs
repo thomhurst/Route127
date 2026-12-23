@@ -146,6 +146,19 @@ public class SessionReceiverTests
         await Assert.That(await CanAcceptAsync("s")).IsTrue();
     }
 
+    // The AMQP specification, part 1, section 1.6.23: a map with two identical keys is invalid.
+    [Test]
+    public async Task Session_filter_that_occurs_twice_is_refused()
+    {
+        var filter = EntityLinkFixture.Map((Filter, TestMessage.Text("s")), (Filter, TestMessage.Text("other")));
+
+        var result = await AttachAsync(new FakeAmqpLink(), filter);
+
+        await Assert.That(result.Refusal?.Condition).IsEqualTo("com.microsoft:argument-error");
+        await Assert.That(await CanAcceptAsync("s")).IsTrue();
+        await Assert.That(await CanAcceptAsync("other")).IsTrue();
+    }
+
     [Test]
     public async Task Long_session_id_comes_back_whole()
     {
@@ -167,15 +180,25 @@ public class SessionReceiverTests
         var elsewhere = links.Add(CreateContext("s"), other, await AcceptAsync("2"));
         var second = links.Add(CreateContext("s"), _entity, await AcceptAsync("3"));
 
-        await Assert.That(links.Find(connection, _entity, "s"u8)).IsSameReferenceAs(second.Lock);
-        await Assert.That(links.Find(connection, other, "s"u8)).IsSameReferenceAs(elsewhere.Lock);
-        await Assert.That(links.Find(connection with { ConnectionId = "another" }, _entity, "s"u8)).IsNull();
-        await Assert.That(links.Find(connection, _entity, "S"u8)).IsNull();
+        // Each session finds its own link, and any other session finds the latest link.
+        await Assert.That(links.Find(connection, _entity, "s"u8, "1")).IsSameReferenceAs(first.Lock);
+        await Assert.That(links.Find(connection, _entity, "s"u8, "3")).IsSameReferenceAs(second.Lock);
+        await Assert.That(links.Find(connection, _entity, "s"u8, "2")).IsSameReferenceAs(second.Lock);
+        await Assert.That(links.Find(connection, other, "s"u8, "2")).IsSameReferenceAs(elsewhere.Lock);
+        await Assert.That(links.Find(connection with { ConnectionId = "another" }, _entity, "s"u8, "1")).IsNull();
+        await Assert.That(links.Find(connection, _entity, "S"u8, "1")).IsNull();
+
+        // A link that lost its session can still be open when its successor has the same session.
+        first.Lock.Release();
+        var successor = links.Add(CreateContext("s"), _entity, await AcceptAsync("1"));
+        await Assert.That(links.Find(connection, _entity, "s"u8, "1")).IsSameReferenceAs(successor.Lock);
+        successor.End();
+        await Assert.That(links.Find(connection, _entity, "s"u8, "1")).IsSameReferenceAs(first.Lock);
 
         second.End();
-        await Assert.That(links.Find(connection, _entity, "s"u8)).IsSameReferenceAs(first.Lock);
+        await Assert.That(links.Find(connection, _entity, "s"u8, "3")).IsSameReferenceAs(first.Lock);
         first.End();
-        await Assert.That(links.Find(connection, _entity, "s"u8)).IsNull();
+        await Assert.That(links.Find(connection, _entity, "s"u8, "1")).IsNull();
         elsewhere.End();
         await Assert.That(links.Count).IsEqualTo(0);
     }

@@ -150,6 +150,6 @@ internal sealed class FakeSessionLinks : ISessionLinkFinder
     public void Add(ConnectionInfo connection, string entityPath, string name, ISessionLock sessionLock) =>
         _links.Add((connection, entityPath, name), sessionLock);
 
-    public ISessionLock? Find(ConnectionInfo connection, IMessageEntity entity, ReadOnlySpan<byte> linkName) =>
+    public ISessionLock? Find(ConnectionInfo connection, IMessageEntity entity, ReadOnlySpan<byte> linkName, string sessionId) =>
         _links.GetValueOrDefault((connection, entity.Path, Encoding.UTF8.GetString(linkName)));
 }

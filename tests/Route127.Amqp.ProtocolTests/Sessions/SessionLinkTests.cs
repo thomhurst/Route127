@@ -412,6 +412,33 @@ public class SessionLinkTests
         await client.CloseAsync();
     }
 
+    // The name of a link is unique only in its AMQP session.
+    [Test]
+    [Arguments(Renew)]
+    [Arguments(GetState)]
+    [Arguments(SetState)]
+    public async Task Links_with_one_name_in_two_AMQP_sessions_are_told_apart_by_the_session_id(string operation)
+    {
+        var client = await _harness.ConnectAsync();
+        await client.AttachAsync("sessions/$management");
+        ushort channel = 1;
+        foreach (var session in (string[])[Session, OtherSession])
+        {
+            await client.Protocol.SendAsync(Frames.Begin(channel, incomingWindow: 100_000));
+            await client.Protocol.SkipToAsync<Begin>();
+            await client.Protocol.SendAsync(AttachFrame(First, session, name: "receiver", channel: channel++));
+            await client.Protocol.SkipToAsync<SessionAttach>();
+        }
+
+        foreach (var session in (string[])[Session, OtherSession])
+        {
+            var reply = Convert.ToHexString(await client.SendAsync(operation, StateBody(session), linkName: "receiver"));
+            await Assert.That(reply).Contains(Normalize("73 74 61 74 75 73 43 6f 64 65 71 00 00 00 c8"));
+        }
+
+        await client.CloseAsync();
+    }
+
     [After(Test)]
     public async Task Engine_caught_no_exception() => await Assert.That(_harness.Server.InternalErrors).IsEmpty();
 
@@ -423,7 +450,8 @@ public class SessionLinkTests
 
     /// <summary>An attach whose source and properties are literal bytes.</summary>
     private static byte[] AttachFrame(
-        uint handle, string? filter, string address = "sessions", string? timeout = null, string? name = null) => Frames.Encode(new AmqpAttach
+        uint handle, string? filter, string address = "sessions", string? timeout = null, string? name = null, ushort channel = 0) =>
+        Frames.Encode(new AmqpAttach
         {
             Name = Encoding.UTF8.GetBytes(name ?? $"session-{handle}"),
             Handle = handle,
@@ -435,7 +463,7 @@ public class SessionLinkTests
                 : "00 53 28" + Container("c0", 8, Text(address), "40 40 40 40 40 40", Map(FilterKey, filter))),
             Target = Frames.Target("client"),
             Properties = timeout is null ? default : Hex(Map(TimeoutKey, timeout)),
-        });
+        }, channel);
 
     private static async Task<string?> ExpectRefusalAsync(ManagementClient client, string condition)
     {

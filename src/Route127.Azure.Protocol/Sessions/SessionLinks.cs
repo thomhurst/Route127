@@ -12,7 +12,8 @@ internal sealed class SessionLinks : ISessionLinkFinder
     private readonly Lock _lock = new();
 
     // A name is unique only in one AMQP session. Java uses the session id as the name, so one connection can have the name
-    // several times, for different entities or for a link whose session is lost and its successor. The latest is the last one.
+    // several times, for different entities or for a link whose session is lost and its successor. Links in different AMQP
+    // sessions can also share a name and have different sessions of the entity. The latest link is the last one.
     private readonly Dictionary<Key, List<SessionLink>> _links = [];
 
     /// <summary>The number of different names, for tests.</summary>
@@ -41,13 +42,26 @@ internal sealed class SessionLinks : ISessionLinkFinder
     }
 
     /// <inheritdoc/>
-    public ISessionLock? Find(ConnectionInfo connection, IMessageEntity entity, ReadOnlySpan<byte> linkName)
+    public ISessionLock? Find(ConnectionInfo connection, IMessageEntity entity, ReadOnlySpan<byte> linkName, string sessionId)
     {
         var key = new Key(connection, entity.Path, Encoding.UTF8.GetString(linkName));
         lock (_lock)
         {
+            if (!_links.TryGetValue(key, out var links))
+            {
+                return null;
+            }
+
             // Also a lock that has ended, so that the request is answered with session-lock-lost.
-            return _links.TryGetValue(key, out var links) ? links[^1].Lock : null;
+            for (var i = links.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(links[i].Lock.SessionId, sessionId, StringComparison.Ordinal))
+                {
+                    return links[i].Lock;
+                }
+            }
+
+            return links[^1].Lock;
         }
     }
 
