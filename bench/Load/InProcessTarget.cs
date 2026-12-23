@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.IO.Pipelines;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -38,7 +39,8 @@ internal sealed class InProcessTarget : ILoadTarget
             throw new InvalidOperationException($"Cannot create the queue {queue}: {created.Error.Detail ?? created.Error.Code.ToString()}");
         }
 
-        _resolver = new ServiceBusLinkResolver(broker, broker.Memory, clock, NullLoggerFactory.Instance);
+        _resolver = new ServiceBusLinkResolver(
+            broker, broker.Memory, clock, NullLoggerFactory.Instance, new MessageMetrics(new Meter("Route127.Azure")));
         _engine = new AmqpConnectionHost(new AmqpServerIdentity("Route127.Azure", "0.0.0"), _resolver, new EngineMemory(broker.Memory, clock), clock,
             NullLogger<AmqpConnectionHost>.Instance);
     }

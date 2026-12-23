@@ -55,6 +55,9 @@ internal sealed class MessageEntity : IMessageEntity
     private readonly TimeProvider _clock;
     private readonly IMessageRewriter _rewriter;
 
+    // Null in a subqueue, where nothing expires.
+    private readonly IExpiryObserver? _expiryObserver;
+
     // For a subqueue: the entity that it belongs to and whose settings it uses.
     private readonly MessageEntity? _parent;
 
@@ -73,12 +76,14 @@ internal sealed class MessageEntity : IMessageEntity
     /// <param name="createdTicks">The time of creation, from <see cref="EntityTimes.GetTicks"/>. Passed in, because the caller holds a lock.</param>
     /// <param name="size">Counts what the entity holds. A subscription shares that of its topic.</param>
     /// <param name="topic">For a subscription: its topic.</param>
+    /// <param name="expiryObserver">Learns how many messages expire, or null.</param>
     public MessageEntity(
         long id, string path, EntityKind kind, EntitySettings settings, BrokerClocks clocks, IMessageRewriter rewriter, long createdTicks,
-        EntitySize size, TopicEntity? topic = null)
+        EntitySize size, TopicEntity? topic = null, IExpiryObserver? expiryObserver = null)
         : this(id, path, kind, settings, clocks, rewriter, createdTicks, size, parent: null)
     {
         _topic = topic;
+        _expiryObserver = expiryObserver;
         if (settings.RequiresSession)
         {
             _sessions = new SessionManager(this, _locks, clocks.Connection, size);
@@ -682,6 +687,20 @@ internal sealed class MessageEntity : IMessageEntity
                 _times.UpdatedAt,
                 _times.AccessedAt);
         }
+    }
+
+    /// <summary>
+    /// Returns the counts of a queue or subscription for metrics. Takes no lock, so that reading metrics never delays messages.
+    /// While messages move between two states, the counts can be a little apart.
+    /// </summary>
+    internal EntityMessageCounts GetMessageCounts()
+    {
+        var store = Volatile.Read(ref _store);
+        var scheduled = store.ScheduledCount;
+        var deferred = store.DeferredCount;
+
+        return new EntityMessageCounts(
+            Path, Math.Max(store.Count - scheduled - deferred, 0), scheduled, deferred, Volatile.Read(ref DeadLetterQueue!._store).Count);
     }
 
     /// <summary>
@@ -1406,7 +1425,7 @@ internal sealed class MessageEntity : IMessageEntity
     {
         if (expiryTicks != ExpiryTime.Never)
         {
-            _expiry ??= new MessageExpiry(this, _clock);
+            _expiry ??= new MessageExpiry(this, _clock, _expiryObserver);
             _expiry.Add(number, expiryTicks);
         }
     }
@@ -1417,6 +1436,7 @@ internal sealed class MessageEntity : IMessageEntity
     /// </summary>
     private void Expire(long number)
     {
+        _expiry!.OnExpired();
         if (!_settings.DeadLettersExpired)
         {
             RemoveMessage(number);
@@ -1425,7 +1445,7 @@ internal sealed class MessageEntity : IMessageEntity
 
         _store.SetState(number, StoredState.Locked);
         _sessions?.SetAside(number);
-        _expiry!.SetAside(new ExpiredMessage(number, _store[number].Message));
+        _expiry.SetAside(new ExpiredMessage(number, _store[number].Message));
     }
 
     /// <summary>

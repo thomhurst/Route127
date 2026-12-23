@@ -28,10 +28,12 @@ internal sealed class TestConnection
         var pair = new DuplexPipePair(pipeOptions);
         _client = pair.Client;
         Received = new FrameStream(_client.Input);
-        var host = new AmqpConnectionHost(
+        Host = new AmqpConnectionHost(
             identity ?? new AmqpServerIdentity("Test", "1.2.3"), Memory, Clock, logger ?? NullLogger.Instance, createHandler ?? RefuseLinks);
-        Completion = host.RunAsync(pair.Server, new ConnectionInfo("c1", null, IsTls: false, IsWebSocket: false), _shutdown.Token);
+        Completion = Host.RunAsync(pair.Server, new ConnectionInfo("c1", null, IsTls: false, IsWebSocket: false), _shutdown.Token);
     }
+
+    public AmqpConnectionHost Host { get; }
 
     public FakeTimeProvider Clock { get; } = new();
 

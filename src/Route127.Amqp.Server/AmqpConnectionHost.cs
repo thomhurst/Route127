@@ -24,6 +24,8 @@ public sealed class AmqpConnectionHost : IAmqpConnectionHost
     private readonly Func<AmqpSession, ISessionHandler> _createHandler;
     private readonly byte[] _containerId;
     private readonly byte[] _openProperties;
+    private int _incomingLinks;
+    private int _outgoingLinks;
 
     /// <summary>Creates the engine.</summary>
     /// <param name="identity">The name and version that clients see.</param>
@@ -73,6 +75,16 @@ public sealed class AmqpConnectionHost : IAmqpConnectionHost
 
         return new AmqpConnection(this, transport, info).RunAsync(ct);
     }
+
+    /// <summary>Returns the number of open links of all connections in one direction. Any thread can call it.</summary>
+    public int GetLinkCount(LinkDirection direction) => Volatile.Read(ref GetLinks(direction));
+
+    internal void OnLinkOpened(LinkDirection direction) => Interlocked.Increment(ref GetLinks(direction));
+
+    internal void OnLinkEnded(LinkDirection direction) => Interlocked.Decrement(ref GetLinks(direction));
+
+    private ref int GetLinks(LinkDirection direction) =>
+        ref direction == LinkDirection.Incoming ? ref _incomingLinks : ref _outgoingLinks;
 
     internal TimeProvider ConnectionClock => _connectionClock;
 

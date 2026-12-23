@@ -13,13 +13,14 @@ namespace Route127.Azure.Protocol;
 /// It answers every address, so it is the last node of <see cref="ServiceBusLinkResolver"/>. A feature with an address of its
 /// own, such as <c>$management</c>, is another <see cref="ILinkNode"/> before it.
 /// </remarks>
-internal sealed class EntityLinkResolver(IBroker broker, SessionLinks sessionLinks, TimeProvider connectionClock, ILogger logger)
+internal sealed class EntityLinkResolver(
+    IBroker broker, SessionLinks sessionLinks, TimeProvider connectionClock, ILogger logger, MessageMetrics? metrics = null)
     : ILinkNode
 {
     /// <summary>How many messages a client can send before it has to wait for more credit. Our own choice.</summary>
     internal const uint SendCredit = 1_000;
 
-    private readonly SessionReceiverResolver _sessionReceivers = new(sessionLinks, connectionClock, logger);
+    private readonly SessionReceiverResolver _sessionReceivers = new(sessionLinks, connectionClock, logger, metrics);
 
     private static ReadOnlySpan<byte> MaxBatchSizeProperty => "com.microsoft:max-message-batch-size"u8;
 
@@ -50,9 +51,11 @@ internal sealed class EntityLinkResolver(IBroker broker, SessionLinks sessionLin
         }
 
         context.Link.GrantCredit(SendCredit);
+        var counters = metrics?.Find(entity.Path);
         return new LinkAttachResult
         {
-            Incoming = new IncomingEntityLink(entity, context, connectionClock, logger),
+            Incoming = new IncomingEntityLink(entity, context, connectionClock, logger, counters),
+            Observer = counters,
             MaxMessageSize = (ulong)limit.Value,
             EncodedProperties = EncodeSenderProperties(limit.Value),
         };
@@ -96,10 +99,11 @@ internal sealed class EntityLinkResolver(IBroker broker, SessionLinks sessionLin
             return new LinkAttachResult { Refusal = ErrorMapper.SessionRequired(connectionClock.GetUtcNow()).Error };
         }
 
-        var link = new OutgoingEntityLink(entity, context, mode, connectionClock, logger);
+        var counters = metrics?.Find(entity.Path);
+        var link = new OutgoingEntityLink(entity, context, mode, connectionClock, logger, metrics: counters);
         var error = link.Open();
 
-        return error.IsSuccess ? new LinkAttachResult { Outgoing = link } : Refuse(context, error, entity.Path);
+        return error.IsSuccess ? new LinkAttachResult { Outgoing = link, Observer = counters } : Refuse(context, error, entity.Path);
     }
 
     /// <summary>

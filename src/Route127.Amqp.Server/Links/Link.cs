@@ -257,6 +257,7 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
             try
             {
                 SetEndpoint(result ?? throw new InvalidOperationException("The resolver returned null."));
+                Observer = result.Observer;
             }
             catch (Exception invalid)
             {
@@ -288,6 +289,7 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
                 if (isSent)
                 {
                     IsAttached = true;
+                    Owner.Host.OnLinkOpened(Direction);
                     OnReplySent();
                 }
             }
@@ -343,6 +345,10 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
 
         IsReleased = true;
         Registry.Remove(this);
+        if (IsAttached)
+        {
+            Owner.Host.OnLinkEnded(Direction);
+        }
 
         // The callbacks belong to the resolver, so they must not run on the read loop.
         _ = _ended.CancelAsync();

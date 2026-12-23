@@ -23,6 +23,7 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
     private readonly IBroker _broker;
     private readonly TimeProvider _connectionClock;
     private readonly ILogger _logger;
+    private readonly MessageMetrics? _metrics;
     private readonly Dictionary<string, IManagementOperation> _operations;
 
     /// <summary>Creates a handler for the entities of one broker.</summary>
@@ -30,12 +31,15 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
     /// <param name="connectionClock">The clock for the times in error texts. Never the broker clock.</param>
     /// <param name="logger">Gets every failure.</param>
     /// <param name="operations">The operations, normally those of <see cref="ManagementOperations"/>.</param>
+    /// <param name="metrics">Counts the messages of requests, or null.</param>
     public ManagementRequestHandler(
-        IBroker broker, TimeProvider connectionClock, ILogger logger, ReadOnlySpan<IManagementOperation> operations)
+        IBroker broker, TimeProvider connectionClock, ILogger logger, ReadOnlySpan<IManagementOperation> operations,
+        MessageMetrics? metrics = null)
     {
         _broker = broker;
         _connectionClock = connectionClock;
         _logger = logger;
+        _metrics = metrics;
         _operations = new Dictionary<string, IManagementOperation>(operations.Length, StringComparer.Ordinal);
         foreach (var operation in operations)
         {
@@ -120,6 +124,7 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
         {
             Connection = request.Connection,
             Entity = entity,
+            Metrics = _metrics?.Find(entity.Path),
             Body = new ManagementBody(request.Body),
             Timeout = serverTimeout,
             AssociatedLinkName = hasAssociatedLinkName ? ReadText(associatedLinkName) : default,

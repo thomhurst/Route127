@@ -21,10 +21,25 @@ internal sealed class ScheduleMessageOperation : IManagementOperation
     public string Name => "com.microsoft:schedule-message";
 
     /// <inheritdoc/>
-    public ValueTask<ManagementResult> ExecuteAsync(scoped in ManagementRequest request, CancellationToken ct) => new(Schedule(in request));
-
-    private ManagementResult Schedule(scoped in ManagementRequest request)
+    public ValueTask<ManagementResult> ExecuteAsync(scoped in ManagementRequest request, CancellationToken ct)
     {
+        var result = Schedule(in request, out var count);
+        if (result.Error.IsSuccess)
+        {
+            request.Metrics?.OnReceived(count);
+        }
+        else if (count > 0)
+        {
+            request.Metrics?.OnRejected(result.Error.Code, count);
+        }
+
+        return new(result);
+    }
+
+    /// <summary>Stores the messages. The count is 0 when the request is refused before its messages are counted.</summary>
+    private static ManagementResult Schedule(scoped in ManagementRequest request, out int count)
+    {
+        count = 0;
         var limit = request.Entity.GetSendLimit();
         if (!limit.IsSuccess)
         {
@@ -42,7 +57,7 @@ internal sealed class ScheduleMessageOperation : IManagementOperation
             return Invalid("The value of 'messages' is not a list.");
         }
 
-        var entries = reader.ReadList(out var count);
+        var entries = reader.ReadList(out count);
         if (count == 0)
         {
             return Invalid("The list 'messages' is empty.");

@@ -10,7 +10,8 @@ namespace Route127.Azure.Broker;
 /// </remarks>
 internal sealed class NamespaceManager(
     EntityRegistry registry, BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers,
-    IRuleCompiler ruleCompiler, long maxMessageSizeInKilobytes, MemoryBudget memory) : INamespaceManager
+    IRuleCompiler ruleCompiler, long maxMessageSizeInKilobytes, MemoryBudget memory,
+    IExpiryObserver? expiryObserver) : INamespaceManager
 {
     private const string DefaultRuleName = "$Default";
 
@@ -549,7 +550,8 @@ internal sealed class NamespaceManager(
         _lastId += 2;
 
         return new MessageEntity(
-            id, path, kind, new EntitySettings(description), clocks, rewriter, nowTicks, topic?.Size ?? new EntitySize(memory), topic);
+            id, path, kind, new EntitySettings(description), clocks, rewriter, nowTicks, topic?.Size ?? new EntitySize(memory), topic,
+            expiryObserver);
     }
 
     /// <summary>

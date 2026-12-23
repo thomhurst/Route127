@@ -30,12 +30,13 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
     private Task? _stopTask;
 
     private EmulatorServer(
-        WebApplication app, AmqpConnectionHandler amqp, ConfiguredBroker configured, MemoryTrimmer? trimmer, ReadinessState readiness,
-        ServerCertificate? certificate, ILogger logger, int amqpPort, int httpPort, int? tlsPort)
+        WebApplication app, AmqpConnectionHandler amqp, ServerMetrics metrics, ConfiguredBroker configured, MemoryTrimmer? trimmer,
+        ReadinessState readiness, ServerCertificate? certificate, ILogger logger, int amqpPort, int httpPort, int? tlsPort)
     {
         _app = app;
         _certificate = certificate;
         Amqp = amqp;
+        Metrics = metrics;
         _logger = logger;
         _broker = configured.Broker;
         Trimmer = trimmer;
@@ -72,6 +73,9 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
     /// <summary>Runs the AMQP connections. Visible for tests.</summary>
     internal AmqpConnectionHandler Amqp { get; }
 
+    /// <summary>The meter of this server. Visible for tests.</summary>
+    internal ServerMetrics Metrics { get; }
+
     /// <summary>
     /// Creates the entities of the configuration, starts a server and returns it when it is ready. Throws, and releases all
     /// ports, when it cannot start.
@@ -90,34 +94,39 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
     {
         var loggerFactory = options.LoggerFactory ?? NullLoggerFactory.Instance;
         // First, so that no client can connect before all entities exist.
-        var configured = await ConfigLoader.LoadAsync(options, loggerFactory, cancellationToken).ConfigureAwait(false);
+        var metrics = new ServerMetrics();
+        ConfiguredBroker? configured = null;
         ServerCertificate? certificate = null;
         try
         {
+            configured = await ConfigLoader.LoadAsync(options, loggerFactory, metrics.Messages, cancellationToken).ConfigureAwait(false);
             if (options.Tls is { } tls)
             {
                 certificate = await ServerCertificateLoader.LoadAsync(
                     tls, configured.Clocks.Connection, loggerFactory.CreateLogger(typeof(ServerCertificateLoader)), cancellationToken).ConfigureAwait(false);
             }
 
-            return await OpenListenersAsync(options, loggerFactory, configured, certificate, cancellationToken).ConfigureAwait(false);
+            return await OpenListenersAsync(options, loggerFactory, metrics, configured, certificate, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
+            metrics.Dispose();
             certificate?.Dispose();
-            configured.Broker.Close();
+            configured?.Broker.Close();
             throw;
         }
     }
 
-    /// <summary>The server that this returns owns the certificate.</summary>
+    /// <summary>The server that this returns owns the metrics and the certificate.</summary>
     private static async Task<EmulatorServer> OpenListenersAsync(
-        EmulatorServerOptions options, ILoggerFactory loggerFactory, ConfiguredBroker configured, ServerCertificate? certificate,
-        CancellationToken cancellationToken)
+        EmulatorServerOptions options, ILoggerFactory loggerFactory, ServerMetrics metrics, ConfiguredBroker configured,
+        ServerCertificate? certificate, CancellationToken cancellationToken)
     {
         // Before a client can use memory. Its timer does not run until much is released, so a failed start leaves nothing behind.
         var trimmer = options.TrimMemory ? new MemoryTrimmer(configured.Memory, configured.Clocks.Connection) : null;
-        var amqp = new AmqpConnectionHandler(configured.Broker, configured.Memory, configured.Clocks.Connection, loggerFactory);
+        var amqp = new AmqpConnectionHandler(
+            configured.Broker, configured.Memory, configured.Clocks.Connection, loggerFactory, metrics.Messages);
+        metrics.AddGauges(configured.Broker, amqp);
         var webSockets = new WebSocketEndpoint(amqp, configured.Clocks.Connection, loggerFactory.CreateLogger<WebSocketEndpoint>());
         var readiness = new ReadinessState();
         var http = new HttpEndpoints(
@@ -195,7 +204,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
                 LogListeningWithTls(logger, port, certificate!.Certificate.GetCertHashString(HashAlgorithmName.SHA256));
             }
 
-            return new EmulatorServer(app, amqp, configured, trimmer, readiness, certificate, logger, amqpPort, httpPort, tlsPort);
+            return new EmulatorServer(app, amqp, metrics, configured, trimmer, readiness, certificate, logger, amqpPort, httpPort, tlsPort);
         }
         catch
         {
@@ -244,6 +253,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         }
         finally
         {
+            Metrics.Dispose();
             await _app.DisposeAsync().ConfigureAwait(false);
             Trimmer?.Dispose();
             _certificate?.Dispose();

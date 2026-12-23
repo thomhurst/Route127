@@ -8,7 +8,7 @@ namespace Route127.Azure.Protocol;
 
 /// <summary>Stores the messages of one client link in an entity.</summary>
 internal sealed partial class IncomingEntityLink(
-    IMessageEntity entity, AttachContext context, TimeProvider connectionClock, ILogger logger) : IIncomingLink
+    IMessageEntity entity, AttachContext context, TimeProvider connectionClock, ILogger logger, EntityMetrics? metrics = null) : IIncomingLink
 {
     private readonly IAmqpLink _link = context.Link;
 
@@ -20,9 +20,10 @@ internal sealed partial class IncomingEntityLink(
     /// </remarks>
     public void OnMessage(in IncomingDelivery delivery)
     {
-        var reason = Store(delivery);
+        var reason = Store(delivery, out var count);
         if (reason.IsSuccess)
         {
+            metrics?.OnReceived(count);
             if (!delivery.Settled)
             {
                 _link.Settle(delivery.DeliveryId, new DeliveryOutcome { Kind = OutcomeKind.Accepted });
@@ -31,6 +32,7 @@ internal sealed partial class IncomingEntityLink(
             return;
         }
 
+        metrics?.OnRejected(reason.Code, count);
         var error = ErrorMapper.Map(
             reason,
             new ErrorContext { Host = context.HostName, EntityPath = entity.Path, EntityKind = entity.Kind },
@@ -57,9 +59,13 @@ internal sealed partial class IncomingEntityLink(
     {
     }
 
-    /// <summary>Returns the reason why the message, or the whole batch, was not stored, or success.</summary>
-    private BrokerError Store(in IncomingDelivery delivery)
+    /// <summary>
+    /// Returns the reason why the message, or the whole batch, was not stored, or success. The count is that of the messages, or 1
+    /// for a batch that cannot be read.
+    /// </summary>
+    private BrokerError Store(in IncomingDelivery delivery, out int count)
     {
+        count = 1;
         if (!delivery.TransactionId.IsEmpty)
         {
             // https://github.com/thomhurst/Route127/issues/35
@@ -69,7 +75,7 @@ internal sealed partial class IncomingEntityLink(
         return delivery.MessageFormat switch
         {
             0 => StoreMessage(delivery.Payload),
-            BatchDecoder.MessageFormat => StoreBatch(delivery.Payload),
+            BatchDecoder.MessageFormat => StoreBatch(delivery.Payload, ref count),
             _ => new BrokerError(BrokerErrorCode.NotSupported, "The message format is not supported."),
         };
     }
@@ -78,7 +84,7 @@ internal sealed partial class IncomingEntityLink(
         ? entity.Enqueue(item.Message, item.Options).Error
         : new BrokerError(invalid.Code, invalid.Text);
 
-    private BrokerError StoreBatch(ReadOnlySpan<byte> payload)
+    private BrokerError StoreBatch(ReadOnlySpan<byte> payload, ref int count)
     {
         if (!BatchDecoder.TryDecode(payload, out var batch, out var invalid))
         {
@@ -87,6 +93,8 @@ internal sealed partial class IncomingEntityLink(
 
         using (batch)
         {
+            count = batch.Items.Length;
+
             // The client gets one answer without numbers, but the broker needs room for them.
             var numbers = ArrayPool<long>.Shared.Rent(batch.Items.Length);
             try

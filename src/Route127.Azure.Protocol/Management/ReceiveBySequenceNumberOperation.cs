@@ -52,6 +52,7 @@ internal sealed class ReceiveBySequenceNumberOperation : IManagementOperation
 
         // The messages are immutable, so no entity lock is needed to encode them.
         var count = result.Value;
+        request.Metrics?.OnDelivered(count);
         return ManagementResult.Ok((ref writer) => WriteMessages(ref writer, messages.AsSpan(0, count)));
     }
 

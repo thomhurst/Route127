@@ -20,7 +20,11 @@ internal sealed class MessageExpiry
 
     private readonly MessageEntity _entity;
     private readonly LockTimer _timer;
+    private readonly IExpiryObserver? _observer;
     private ExpiryTracker _deadlines;
+
+    // The expired messages that the observer does not know yet.
+    private int _unreported;
 
     // Dead-lettering rewrites a message, so it happens after the lock.
     private List<ExpiredMessage>? _setAside;
@@ -30,9 +34,10 @@ internal sealed class MessageExpiry
     // sees it, and any other thread has nothing to do.
     private volatile bool _hasFollowUp;
 
-    public MessageExpiry(MessageEntity entity, TimeProvider clock)
+    public MessageExpiry(MessageEntity entity, TimeProvider clock, IExpiryObserver? observer)
     {
         _entity = entity;
+        _observer = observer;
         _timer = new LockTimer(clock, OnRing);
         _deadlines = CreateTracker();
     }
@@ -60,6 +65,15 @@ internal sealed class MessageExpiry
         if (_timer.RequestedTicks != LockTimer.Never && _deadlines.GetNextTicks() == ExpiryTime.Never)
         {
             _timer.Request(LockTimer.Never);
+        }
+    }
+
+    /// <summary>Counts a message that expired. <see cref="Complete"/> reports it. Called under the lock.</summary>
+    public void OnExpired()
+    {
+        if (_observer is not null)
+        {
+            Interlocked.Increment(ref _unreported);
         }
     }
 
@@ -106,6 +120,10 @@ internal sealed class MessageExpiry
         }
 
         _timer.Apply();
+        if (Volatile.Read(ref _unreported) > 0 && Interlocked.Exchange(ref _unreported, 0) is > 0 and var count)
+        {
+            _observer!.OnExpired(_entity.Path, count);
+        }
     }
 
     /// <summary>

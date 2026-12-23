@@ -31,6 +31,9 @@ internal readonly ref struct ManagementRequest
     /// <summary>The entity that the request is for.</summary>
     public required IMessageEntity Entity { get; init; }
 
+    /// <summary>Counts the messages of the entity, or null.</summary>
+    public EntityMetrics? Metrics { get; init; }
+
     /// <summary>The values in the body.</summary>
     public ManagementBody Body { get; init; }
 

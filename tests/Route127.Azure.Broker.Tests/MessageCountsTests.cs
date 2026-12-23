@@ -1,0 +1,95 @@
+using Route127.Testing;
+
+namespace Route127.Azure.Broker.Tests;
+
+/// <summary>The counts for metrics, which are read without a lock.</summary>
+public class MessageCountsTests
+{
+    [Test]
+    public async Task Counts_each_message_in_the_state_that_it_has()
+    {
+        var fixture = new EntityFixture();
+        fixture.SendMany(4);
+        fixture.Entity.Enqueue(TestMessages.CreateText(), new SendOptions { ScheduledEnqueueTime = fixture.Clock.GetUtcNow().AddHours(1) });
+        var locked = fixture.Lock(max: 3);
+
+        await Assert.That(fixture.Entity.GetMessageCounts()).IsEqualTo(new EntityMessageCounts("queue", 4, 1, 0, 0));
+
+        fixture.Settle(locked[0], SettlementKind.Defer);
+        fixture.Settle(locked[1], SettlementKind.DeadLetter);
+        await Assert.That(fixture.Entity.GetMessageCounts()).IsEqualTo(new EntityMessageCounts("queue", 2, 1, 1, 1));
+
+        // A deferred message is active while a client has it.
+        var fetched = new OutgoingDelivery[1];
+        fixture.Entity.ReceiveBySequenceNumber([locked[0].SequenceNumber], ReceiveMode.PeekLock, sessionId: null, fetched);
+        await Assert.That(fixture.Entity.GetMessageCounts()).IsEqualTo(new EntityMessageCounts("queue", 3, 1, 0, 1));
+
+        fixture.Settle(fetched[0], SettlementKind.Complete);
+        fixture.Settle(locked[2], SettlementKind.Complete);
+        fixture.Clock.Advance(TimeSpan.FromHours(1));
+        await Assert.That(fixture.Entity.GetMessageCounts()).IsEqualTo(new EntityMessageCounts("queue", 2, 0, 0, 1));
+    }
+
+    [Test]
+    public async Task Does_not_wait_for_the_lock_of_an_entity()
+    {
+        var fixture = new EntityFixture();
+        fixture.Send();
+        EntityMessageCounts counts;
+        lock (fixture.Entity.SyncRoot)
+        {
+            counts = Task.Run(fixture.Entity.GetMessageCounts).WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+        }
+
+        await Assert.That(counts.Active).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task Reports_expired_messages_once_and_without_the_lock(bool isDeadLettered, bool hasListener)
+    {
+        // More than one group, so that the work continues after the first.
+        const int Count = MessageExpiry.GroupSize + 10;
+        var observer = new ExpiryObserver();
+        var fixture = new EntityFixture(expiryObserver: observer);
+        observer.Entity = fixture.Entity;
+        fixture.Update(queue => queue with { DeadLetteringOnMessageExpiration = isDeadLettered });
+        for (var i = 0; i < Count; i++)
+        {
+            fixture.Entity.Enqueue(TestMessages.CreateText(), new SendOptions { TimeToLive = TimeSpan.FromMinutes(1) });
+        }
+
+        fixture.Send();
+        if (hasListener)
+        {
+            fixture.AddConsumer(new RecordingDeliverySink());
+        }
+
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+
+        // Without a listener, nothing expires until a client receives.
+        await Assert.That(observer.Count).IsEqualTo(hasListener ? Count : 0);
+        fixture.AddConsumer(new RecordingDeliverySink(), credit: 1);
+        await Assert.That(observer.Count).IsEqualTo(Count);
+        await Assert.That(observer.IsLocked).IsFalse();
+        await Assert.That(fixture.Entity.GetMessageCounts()).IsEqualTo(new EntityMessageCounts("queue", 0, 0, 0, isDeadLettered ? Count : 0));
+    }
+
+    private sealed class ExpiryObserver : IExpiryObserver
+    {
+        public MessageEntity? Entity { get; set; }
+
+        public int Count { get; private set; }
+
+        public bool IsLocked { get; private set; }
+
+        public void OnExpired(string entityPath, int count)
+        {
+            IsLocked |= entityPath != "queue" || Entity!.SyncRoot.IsHeldByCurrentThread;
+            Count += count;
+        }
+    }
+}

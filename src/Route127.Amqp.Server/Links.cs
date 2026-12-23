@@ -115,11 +115,42 @@ public sealed class LinkAttachResult
     /// </summary>
     public bool IgnoresMemoryBudget { get; init; }
 
+    /// <summary>Counts the messages of the link, or null when nobody does.</summary>
+    public ILinkObserver? Observer { get; init; }
+
     /// <summary>The filter to return to the client as an encoded AMQP map, or empty for none.</summary>
     public ReadOnlyMemory<byte> EncodedFilter { get; init; }
 
     /// <summary>The link properties to return to the client as an encoded AMQP map, or empty for none.</summary>
     public ReadOnlyMemory<byte> EncodedProperties { get; init; }
+}
+
+/// <summary>Why the engine refuses a message without passing it to <see cref="IIncomingLink.OnMessage"/>.</summary>
+public enum MessageRefusal : byte
+{
+    /// <summary>It is larger than the link accepts.</summary>
+    TooLarge,
+
+    /// <summary>It passed a <see cref="MemoryLimit"/> while it arrived.</summary>
+    Memory,
+}
+
+/// <summary>Learns what only the engine knows about the messages of a link. Implemented by the protocol layer.</summary>
+/// <remarks>Thread-safe, because calls can overlap. The engine holds no lock during a call. Calls must not block.</remarks>
+public interface ILinkObserver
+{
+    /// <summary>Whether to count deliveries. The writer reads it for each delivery, so it must be cheap.</summary>
+    bool CountsDeliveries { get; }
+
+    /// <summary>Tells how many deliveries the next flush starts to send to the client.</summary>
+    /// <remarks>
+    /// Called by the connection writer, at most once per flush and just before it, so the client cannot have them yet. It can come
+    /// after the end of the link.
+    /// </remarks>
+    void OnDelivered(int count);
+
+    /// <summary>Tells that the engine refused a message. Called by the read loop, before the client gets the answer.</summary>
+    void OnRefused(MessageRefusal reason);
 }
 
 /// <summary>Decides what a new link connects to. Implemented by the protocol layer and called by the engine.</summary>
