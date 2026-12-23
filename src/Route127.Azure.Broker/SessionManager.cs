@@ -39,6 +39,9 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
     private LinkedItems<SessionWaiter, SessionWaiter.Waiting> _waiters;
     private int _waiterCount;
 
+    /// <summary>Whether a caller waits for a session. Called under the lock.</summary>
+    internal bool HasWaiters => _waiterCount > 0;
+
     /// <summary>The number of session records in memory, for tests.</summary>
     internal int Count
     {
@@ -554,6 +557,7 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
     {
         if (_waiters.First is { } waiter)
         {
+            entity.RecordActivity(now);
             Complete(waiter, new BrokerResult<ISessionLock>(default, Lock(session, now)));
         }
         else
@@ -580,6 +584,7 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
     {
         if (held.Consumer is { } consumer)
         {
+            entity.RecordEndOfReceive(consumer, now);
             entity.RemoveConsumer(consumer);
             followUp.NotifyClosed(consumer);
         }
@@ -644,10 +649,12 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
     /// <summary>Ends the wait of one caller, unless it already has a session or an error. Called without a lock.</summary>
     private void EndWait(SessionWaiter waiter)
     {
+        var now = entity.GetNow();
         lock (entity.SyncRoot)
         {
             if (waiter.IsWaiting)
             {
+                entity.RecordActivity(now);
                 Complete(waiter, new BrokerResult<ISessionLock>(new BrokerError(BrokerErrorCode.Timeout), null));
             }
         }

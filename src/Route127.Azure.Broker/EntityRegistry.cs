@@ -17,6 +17,9 @@ internal sealed class EntityRegistry
     // Guarded by the namespace lock.
     private bool _isClosed;
 
+    /// <summary>The namespace lock. Held for every change, and taken before every other broker lock.</summary>
+    public Lock SyncRoot { get; } = new();
+
     public EntityRegistry() => _sorted = new SortedSnapshot<IMessageEntity>(_entities);
 
     /// <summary>The queues and topics at this moment, sorted by name.</summary>
@@ -89,8 +92,24 @@ internal sealed class EntityRegistry
     /// <summary>Refuses new queues and topics from now on. Called under the namespace lock.</summary>
     public void Close() => _isClosed = true;
 
-    /// <summary>Removes a queue or topic. Called under the namespace lock.</summary>
-    public void Remove(IMessageEntity entity)
+    /// <summary>Removes a queue and deletes it. Called under the namespace lock.</summary>
+    public DeletedEntities DeleteQueue(MessageEntity queue)
+    {
+        Remove(queue);
+
+        return new DeletedEntities(null, [queue.Delete()]);
+    }
+
+    /// <summary>Removes a topic, and deletes it with its subscriptions. Called under the namespace lock.</summary>
+    public DeletedEntities DeleteTopic(TopicEntity topic)
+    {
+        Remove(topic);
+        topic.Delete();
+
+        return new DeletedEntities(topic, [.. topic.Subscriptions.Select(subscription => subscription.Entity.Delete())]);
+    }
+
+    private void Remove(IMessageEntity entity)
     {
         _entities.TryRemove(entity.Path, out _);
         _sorted.Invalidate();

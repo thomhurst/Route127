@@ -47,7 +47,7 @@ The executable then writes the readiness line that container tools wait for to s
 
 1. **Lock order.** Namespace manager, then transaction, then entity, then connection outbox. The outbox is the queue of frames that one connection still has to write. It is always the last lock taken, and no code calls the broker while holding it.
 2. **One short lock per entity.** Each entity has one `System.Threading.Lock`. While it is held there is no `await`, I/O, logging, filter evaluation or message rewriting, and no call to a `TimeProvider` or a timer. A clock that a test controls, such as `FakeTimeProvider`, can run timer callbacks inside `GetUtcNow`, and those take entity locks. So read the time before taking the lock, and set timers after releasing it. A message lock therefore ends earlier by the time that its caller waited for the entity lock. To settle with changed properties: read the message under the lock, rewrite it outside, take the lock again, check that the lock token is still valid, and commit.
-3. **Several entity locks.** Hold more than one only to commit a transaction, to move a message from an entity to its own dead-letter subqueue, or to count the messages of both at the same moment. Take them in ascending internal entity id. A subqueue always has a higher id than its parent. Auto-forwarding claims, delivers and removes in separate steps, so it needs one lock at a time.
+3. **Several entity locks.** Hold more than one only to commit a transaction, to move a message from an entity to its own dead-letter subqueue, to count the messages of both at the same moment, or to delete an idle entity. Take them in ascending internal entity id. A subqueue always has a higher id than its parent. Auto-forwarding claims, delivers and removes in separate steps, so it needs one lock at a time.
 4. **Delivery.** The broker calls `IDeliverySink.TryDeliver` while it holds the entity lock, so the order of delivery is the order of assignment. The sink may only append to its outbox. The connection writer is signalled afterwards.
 5. **Publishing.** `TopicPublisher` first decides about every copy, without locks: it evaluates the rules, rewrites changed copies and reserves the size of each copy as it makes it, so a send that does not fit stops early. After that nothing can fail, so a send is accepted for all matching subscriptions or for none. Then it takes each subscription lock in turn, and that of a dead-letter subqueue on its own. A subscription that was deleted meanwhile is skipped, and gives its share of the size back.
 6. **Slow clients.** A consumer receives a message only when it has link credit, session window and outbox space. If `TryDeliver` returns `false`, the message stays available and its message lock does not start. The consumer is skipped until `NotifyWritable`.
@@ -141,6 +141,15 @@ A scheduled message of a queue is in its `MessageStore` with the state `Schedule
 - **Groups.** At most 256 messages expire before the lock is released. A dispatch that meets more of them stops, and `UpdateTimers` continues it. A drain ends only after that.
 - **Full entities.** A send that finds no room removes the expired messages of its queue, or of all subscriptions of its topic, and tries again. An entity that dead-letters them does not, because its subqueue counts towards the same limits.
 - **Scheduled messages.** The expiry time starts from the scheduled time and has only the time-to-live of the message. Activation applies that of the entity, and only then the message can expire. A topic only keeps the time-to-live with the message, and each subscription works out the expiry time of its copy at activation, from the scheduled time.
+
+## Idle entities
+
+`IdleDeletion` deletes entities that nobody has used for their `AutoDeleteOnIdle` time. It has one timer for the namespace, which is off while no entity has such a time.
+
+- **Using an entity.** The operation stores the time in the entity, under the lock that it already holds. It does not touch the timer. A new operation that uses an entity calls `RecordActivity`.
+- **Looking.** `IdleDeletion` plans a look for the earliest moment at which each entity can be idle. It then finds the last use, and deletes the entity or plans the next look. A consumer with credit, a caller that waits for a session, and forwarding keep an entity in use. The end of a receive is recorded, so the time starts then.
+- **Topics.** Using a subscription also uses its topic. Only the subscription stores the time, and the topic looks at all of its subscriptions. When a subscription goes, the topic keeps its last use.
+- **Races.** The last check and the deletion happen under the namespace lock and the locks of the topic, its subscriptions and their subqueues. An operation at the same moment either keeps the entity or finds it deleted.
 
 ## Clocks
 

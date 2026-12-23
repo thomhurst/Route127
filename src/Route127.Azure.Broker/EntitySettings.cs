@@ -23,6 +23,8 @@ internal sealed class EntitySettings
 
         DefaultMessageTimeToLive = description.DefaultMessageTimeToLive ?? TimeSpan.MaxValue;
         DeadLettersExpired = description is ReceivableDescription { DeadLetteringOnMessageExpiration: true };
+        IsForwarding = description is ReceivableDescription { ForwardTo: not null };
+        IdleTimeout = !IsForwarding && description.AutoDeleteOnIdle < TimeSpan.MaxValue ? description.AutoDeleteOnIdle : null;
         RequiresSession = description is ReceivableDescription { RequiresSession: true };
         DuplicateDetectionWindow = description switch
         {
@@ -64,6 +66,14 @@ internal sealed class EntitySettings
 
     /// <summary>Whether expired messages are dead-lettered instead of removed. False for a topic.</summary>
     public bool DeadLettersExpired { get; }
+
+    /// <summary>Whether another entity gets the messages.</summary>
+    public bool IsForwarding { get; }
+
+    /// <summary>
+    /// How long nobody may use the entity before it is deleted. Null when it is never deleted, as one that forwards its messages.
+    /// </summary>
+    public TimeSpan? IdleTimeout { get; }
 
     /// <summary>Whether consumers need the lock of a session.</summary>
     public bool RequiresSession { get; }

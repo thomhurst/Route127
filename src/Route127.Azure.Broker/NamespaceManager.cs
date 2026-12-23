@@ -16,7 +16,10 @@ internal sealed class NamespaceManager(
     private const string DefaultRuleName = "$Default";
 
     // Held for every change. It comes before every other broker lock, and sinks are told about closed consumers after it.
-    private readonly Lock _lock = new();
+    private readonly Lock _lock = registry.SyncRoot;
+
+    // Watches every entity that has a time after which it is deleted when nobody uses it.
+    private readonly IdleDeletion _idle = new(registry, clocks.Broker);
 
     private long _lastId;
 
@@ -49,8 +52,12 @@ internal sealed class NamespaceManager(
                 return new BrokerResult<QueueDescription>(error, null);
             }
 
-            registry.Add(CreateEntity(created.Name, EntityKind.Queue, created, now));
+            var entity = CreateEntity(created.Name, EntityKind.Queue, created, now);
+            registry.Add(entity);
+            _idle.Watch(entity, now);
         }
+
+        _idle.UpdateTimer();
 
         return new BrokerResult<QueueDescription>(default, created);
     }
@@ -91,8 +98,10 @@ internal sealed class NamespaceManager(
 
             updated = EntityUpdates.Merge(queue, (QueueDescription)entity.Description);
             closed = entity.Update(new EntitySettings(updated), now);
+            _idle.Watch(entity, now);
         }
 
+        _idle.UpdateTimer();
         entity.UpdateTimers();
         closed.Notify();
 
@@ -123,8 +132,12 @@ internal sealed class NamespaceManager(
                 return new BrokerResult<TopicDescription>(error, null);
             }
 
-            registry.Add(new TopicEntity(++_lastId, new EntitySettings(created), clocks, rewriter, readers, now, memory));
+            var entity = new TopicEntity(++_lastId, new EntitySettings(created), clocks, rewriter, readers, now, memory);
+            registry.Add(entity);
+            _idle.Watch(entity, now);
         }
+
+        _idle.UpdateTimer();
 
         return new BrokerResult<TopicDescription>(default, created);
     }
@@ -159,8 +172,10 @@ internal sealed class NamespaceManager(
 
             updated = EntityUpdates.Merge(topic, entity.Description);
             entity.Update(new EntitySettings(updated), now);
+            _idle.Watch(entity, now);
         }
 
+        _idle.UpdateTimer();
         entity.UpdateTimer();
 
         return new BrokerResult<TopicDescription>(default, updated);
@@ -214,7 +229,10 @@ internal sealed class NamespaceManager(
 
             var entity = CreateEntity(path, EntityKind.Subscription, created, now, topic);
             topic.AddSubscription(new Subscription(entity, rule.Value), now);
+            _idle.Watch(entity, now);
         }
+
+        _idle.UpdateTimer();
 
         return new BrokerResult<SubscriptionDescription>(default, created);
     }
@@ -246,8 +264,10 @@ internal sealed class NamespaceManager(
 
             updated = EntityUpdates.Merge(subscription, existing.Description);
             closed = existing.Entity.Update(new EntitySettings(updated), now);
+            _idle.Watch(existing.Entity, now);
         }
 
+        _idle.UpdateTimer();
         existing.Entity.UpdateTimers();
         closed.Notify();
 
@@ -263,6 +283,7 @@ internal sealed class NamespaceManager(
             return added.Error;
         }
 
+        var now = GetNow();
         lock (_lock)
         {
             if (!TryGetSubscription(topic, subscription, out var parent, out var existing))
@@ -288,6 +309,7 @@ internal sealed class NamespaceManager(
 
             existing.AddRule(added.Value);
             parent.OnRuleChanged(removed: null, added.Value);
+            existing.Entity.MarkUsed(now);
         }
 
         return default;
@@ -302,6 +324,7 @@ internal sealed class NamespaceManager(
             return prepared.Error;
         }
 
+        var now = GetNow();
         lock (_lock)
         {
             if (!TryGetRule(topic, subscription, rule.Name, out var parent, out var existing, out var current, out var error))
@@ -321,6 +344,7 @@ internal sealed class NamespaceManager(
 
             existing.ReplaceRule(updated);
             parent.OnRuleChanged(current, updated);
+            existing.Entity.MarkUsed(now);
         }
 
         return default;
@@ -328,7 +352,7 @@ internal sealed class NamespaceManager(
 
     public BrokerError DeleteQueue(string name)
     {
-        DeletedEntity deleted;
+        DeletedEntities deleted;
         lock (_lock)
         {
             if (!registry.TryGet<MessageEntity>(name, out var queue))
@@ -339,6 +363,7 @@ internal sealed class NamespaceManager(
             deleted = Remove(queue);
         }
 
+        _idle.UpdateTimer();
         deleted.Finish();
 
         return default;
@@ -346,11 +371,10 @@ internal sealed class NamespaceManager(
 
     public BrokerError DeleteTopic(string name)
     {
-        TopicEntity? topic;
-        List<DeletedEntity> deleted;
+        DeletedEntities deleted;
         lock (_lock)
         {
-            if (!registry.TryGet(name, out topic))
+            if (!registry.TryGet<TopicEntity>(name, out var topic))
             {
                 return EntityErrors.NotFound(name);
             }
@@ -358,7 +382,8 @@ internal sealed class NamespaceManager(
             deleted = Remove(topic);
         }
 
-        Finish(topic, deleted);
+        _idle.UpdateTimer();
+        deleted.Finish();
 
         return default;
     }
@@ -369,38 +394,27 @@ internal sealed class NamespaceManager(
     /// </summary>
     public void Close()
     {
-        List<DeletedEntity> queues = [];
-        List<(TopicEntity Topic, List<DeletedEntity> Subscriptions)> topics = [];
+        List<DeletedEntities> deleted = [];
         lock (_lock)
         {
             registry.Close();
             foreach (var entity in registry.Entities)
             {
-                if (entity is TopicEntity topic)
-                {
-                    topics.Add((topic, Remove(topic)));
-                }
-                else
-                {
-                    queues.Add(Remove((MessageEntity)entity));
-                }
+                deleted.Add(entity is TopicEntity topic ? Remove(topic) : Remove((MessageEntity)entity));
             }
         }
 
-        foreach (var queue in queues)
+        _idle.UpdateTimer();
+        foreach (var entities in deleted)
         {
-            queue.Finish();
-        }
-
-        foreach (var (topic, subscriptions) in topics)
-        {
-            Finish(topic, subscriptions);
+            entities.Finish();
         }
     }
 
     public BrokerError DeleteSubscription(string topic, string subscription)
     {
-        DeletedEntity deleted;
+        DeletedEntities deleted;
+        var now = GetNow();
         lock (_lock)
         {
             if (!TryGetSubscription(topic, subscription, out var parent, out var existing))
@@ -408,10 +422,11 @@ internal sealed class NamespaceManager(
                 return EntityErrors.NotFound(GetPath(topic, subscription));
             }
 
-            parent.RemoveSubscription(existing);
-            deleted = existing.Entity.Delete();
+            _idle.Forget(existing.Entity);
+            deleted = parent.DeleteSubscription(existing.Entity, now);
         }
 
+        _idle.UpdateTimer();
         deleted.Finish();
 
         return default;
@@ -420,6 +435,7 @@ internal sealed class NamespaceManager(
     public BrokerError DeleteRule(string topic, string subscription, string rule)
     {
         ArgumentNullException.ThrowIfNull(rule);
+        var now = GetNow();
         lock (_lock)
         {
             if (!TryGetRule(topic, subscription, rule, out var parent, out var existing, out var current, out var error))
@@ -429,6 +445,7 @@ internal sealed class NamespaceManager(
 
             existing.RemoveRule(rule);
             parent.OnRuleChanged(current, added: null);
+            existing.Entity.MarkUsed(now);
         }
 
         return default;
@@ -496,31 +513,23 @@ internal sealed class NamespaceManager(
         };
     }
 
-    /// <summary>Removes a queue and its messages. Called under the lock, and followed by <see cref="DeletedEntity.Finish"/>.</summary>
-    private DeletedEntity Remove(MessageEntity queue)
+    /// <summary>
+    /// Removes a queue and its messages. Called under the lock, and followed by <see cref="IdleDeletion.UpdateTimer"/> and
+    /// <see cref="DeletedEntities.Finish"/>.
+    /// </summary>
+    private DeletedEntities Remove(MessageEntity queue)
     {
-        registry.Remove(queue);
+        _idle.Forget(queue);
 
-        return queue.Delete();
+        return registry.DeleteQueue(queue);
     }
 
-    /// <summary>Removes a topic and its subscriptions. Called under the lock, and followed by <see cref="Finish"/>.</summary>
-    private List<DeletedEntity> Remove(TopicEntity topic)
+    /// <summary>Removes a topic and its subscriptions. Called and followed as for a queue.</summary>
+    private DeletedEntities Remove(TopicEntity topic)
     {
-        registry.Remove(topic);
-        topic.Delete();
+        _idle.Forget(topic);
 
-        return [.. topic.Subscriptions.Select(subscription => subscription.Entity.Delete())];
-    }
-
-    /// <summary>Does what is left for a deleted topic. Called without any broker lock.</summary>
-    private static void Finish(TopicEntity topic, List<DeletedEntity> subscriptions)
-    {
-        topic.UpdateTimer();
-        foreach (var subscription in subscriptions)
-        {
-            subscription.Finish();
-        }
+        return registry.DeleteTopic(topic);
     }
 
     private static string GetPath(string topic, string subscription) => $"{topic}/Subscriptions/{subscription}";
