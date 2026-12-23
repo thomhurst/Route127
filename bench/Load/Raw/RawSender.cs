@@ -17,7 +17,7 @@ internal sealed class RawSender(FrameOutput output, RawSession session, uint han
 
     // The server can allow more than one array can hold.
     private readonly int _maxPayload = (int)Math.Min(session.MaxFrameSize, RawConnection.MaxFrameSize) - TransferOverhead;
-    private bool _isAttached;
+    private string? _address;
     private uint _nextDeliveryId;
     private uint _credit;
     private Exception? _failure;
@@ -33,9 +33,14 @@ internal sealed class RawSender(FrameOutput output, RawSession session, uint han
                 return Task.FromException(_failure);
             }
 
-            if (!_isAttached)
+            if (_address is null)
             {
                 Attach(address);
+            }
+            else if (_address != address)
+            {
+                return Task.FromException(new NotSupportedException(
+                    $"This connection sends to {_address} already, and the raw client has one sending link."));
             }
 
             _waiting.Enqueue(send);
@@ -120,7 +125,7 @@ internal sealed class RawSender(FrameOutput output, RawSession session, uint han
             Target = target[..(int)targetWriter.BytesWritten],
             InitialDeliveryCount = 0,
         });
-        _isAttached = true;
+        _address = address;
     }
 
     private void SendWaiting()

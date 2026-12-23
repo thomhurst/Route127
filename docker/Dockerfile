@@ -18,7 +18,9 @@ RUN dotnet restore src/Route127.Azure.Server
 
 COPY .editorconfig ./
 COPY src/ src/
-RUN dotnet publish src/Route127.Azure.Server -c Release --no-restore -o /publish
+# Extra MSBuild properties, for experiments such as bench/collector.sh. They do not change the label route127.gc-mode.
+ARG SERVER_PUBLISH_PROPERTIES
+RUN dotnet publish src/Route127.Azure.Server -c Release --no-restore -o /publish $SERVER_PUBLISH_PROPERTIES
 # Keeps the label route127.gc-mode below true.
 RUN test "$(dotnet msbuild src/Route127.Azure.Server -p:Configuration=Release -getProperty:ServerGarbageCollection)" = true \
   && test "$(dotnet msbuild src/Route127.Azure.Server -p:Configuration=Release -getProperty:ConcurrentGarbageCollection)" != false \
@@ -38,7 +40,7 @@ WORKDIR /app
 COPY --from=build /publish/route127-azure ./
 COPY --from=build /config /
 
-# Limits glibc to one memory pool. bench/Footprint shows the effect on idle memory.
+# Limits glibc to one memory pool. Saves 19 to 31 MB when idle on arm64, and has no effect on amd64. See docs/performance.md.
 ENV GLIBC_TUNABLES=glibc.malloc.arena_max=1
 
 # Facts for the result files of bench/, which cannot be read from a Native AOT executable.

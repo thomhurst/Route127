@@ -8,7 +8,8 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <PublishAot>true</PublishAot>
     <OptimizationPreference>Speed</OptimizationPreference>
-    <!-- Native AOT chooses the garbage collector when linking, not at start-up. -->
+    <!-- Native AOT chooses the garbage collector when linking, not at start-up. Concurrent collection and adaptation are
+         on by default. docs/performance.md has the measurements behind this choice. -->
     <ServerGarbageCollection>true</ServerGarbageCollection>
     <!-- Keeps dotnet-counters and dotnet-trace usable. -->
     <EventSourceSupport>true</EventSourceSupport>

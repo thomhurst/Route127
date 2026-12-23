@@ -60,12 +60,13 @@ internal static class Program
         var clients = CreateNumber("--clients", "Connections. Each has its own senders and receivers.", 1, 1);
         var inFlight = CreateNumber("--in-flight", "Operations in flight for each client.", 16, 1);
         var rate = CreateNumber("--rate", "Messages per second over all clients.", 1_000.0, 0.001);
+        var held = CreateNumber("--held", $"Messages that wait in the queue {LoadOptions.HeldEntity} during the run.", 0, 0);
         var output = new Option<string>("--output") { Description = "Where to write the JSON result.", Required = true };
         var server = new ServerContainerOptions();
 
         var command = new Command(mode.ToString().ToLowerInvariant(), description)
         {
-            image, target, inProcess, client, preset, entity, size, messages, duration, warmUp, clients, inFlight, output,
+            image, target, inProcess, client, preset, entity, size, messages, duration, warmUp, clients, inFlight, held, output,
         };
         if (mode == LoadMode.Latency)
         {
@@ -79,6 +80,12 @@ internal static class Program
             if (targets != 1)
             {
                 result.AddError("Give exactly one of --image, --target and --in-process.");
+            }
+
+            if (result.GetValue(held) > 0 && result.GetValue(image) is null)
+            {
+                // Nothing removes the held messages, so a second run against the same server would hold more than it reports.
+                result.AddError("--held needs --image, which starts a new server for each run.");
             }
 
             if (result.GetValue(inProcess))
@@ -116,6 +123,7 @@ internal static class Program
                 WarmUp = TimeSpan.FromSeconds(arguments.GetValue(warmUp)),
                 Clients = arguments.GetValue(clients),
                 InFlight = arguments.GetValue(inFlight),
+                Held = arguments.GetValue(held),
                 Rate = mode == LoadMode.Latency ? arguments.GetValue(rate) : 0,
             };
 

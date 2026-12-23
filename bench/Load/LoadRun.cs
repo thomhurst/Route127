@@ -72,6 +72,7 @@ internal sealed class LoadRun
         using var stopSending = CancellationTokenSource.CreateLinkedTokenSource(abort.Token);
         using var stopReceiving = CancellationTokenSource.CreateLinkedTokenSource(abort.Token);
         var connections = new List<ILoadConnection>();
+        var entity = _options.Entity;
         try
         {
             for (var client = 0; client < _options.Clients; client++)
@@ -80,6 +81,14 @@ internal sealed class LoadRun
             }
 
             Task Guard(Task task) => AbortOnErrorAsync(task, abort);
+
+            if (_options.Held > 0)
+            {
+                entity = LoadOptions.HeldEntity;
+                await Guard(HoldMessagesAsync(abort.Token));
+                abort.Token.ThrowIfCancellationRequested();
+                entity = _options.Entity;
+            }
 
             var receivers = StartReceivers(connections, stopReceiving.Token).Select(Guard).ToArray();
             var measurement = await MeasureAsync(connections, stopSending, Guard, abort.Token);
@@ -94,7 +103,7 @@ internal sealed class LoadRun
         {
             return _tracker.Received == 0 && _target.IsUnsupported(_error)
                 ? throw new UnsupportedTargetException(
-                    $"The target cannot run the preset {_preset.Name} on {_options.Entity}. Its first operation failed: {_error.Message}", _error)
+                    $"The target cannot run the preset {_preset.Name} on {entity}. Its first operation failed: {_error.Message}", _error)
                 : new LoadOutcome($"An operation failed: {_error.GetType().Name}: {_error.Message}", [], null);
         }
         finally
@@ -105,6 +114,17 @@ internal sealed class LoadRun
                 await connection.DisposeAsync();
             }
         }
+    }
+
+    /// <summary>Fills the queue that nobody receives from, before anything is measured.</summary>
+    private async Task HoldMessagesAsync(CancellationToken cancellationToken)
+    {
+        // A connection of the raw client can send to one queue only.
+        await using var connection = await _target.ConnectAsync(cancellationToken);
+        await Parallel.ForEachAsync(
+            Enumerable.Range(0, _options.Held),
+            new ParallelOptions { MaxDegreeOfParallelism = 64, CancellationToken = cancellationToken },
+            async (index, token) => await connection.SendAsync(LoadOptions.HeldEntity, [new LoadMessage(_body.Create(index), null)], token));
     }
 
     private async Task AbortOnErrorAsync(Task task, CancellationTokenSource abort)
@@ -427,7 +447,7 @@ internal sealed class LoadRun
 
         // An open loop also counts what finishes after the end, so its throughput covers the time until the last of them.
         // Without that time, a server that falls behind would seem to keep up with the rate.
-        var countedSeconds = _time.GetElapsedTime(measurement.From, Math.Max(measurement.Until, Volatile.Read(ref _lastCounted))).TotalSeconds;
+        var countedSeconds = _time.GetElapsedTime(Volatile.Read(ref _measureFrom), Math.Max(measurement.Until, Volatile.Read(ref _lastCounted))).TotalSeconds;
         var unknownServer = _target.ContainsServer
             ? "The server runs in the process of the tool, so the values of the tool include it."
             : "The tool cannot see the server process.";

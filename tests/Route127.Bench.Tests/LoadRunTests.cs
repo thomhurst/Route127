@@ -28,6 +28,47 @@ public class LoadRunTests
     }
 
     [Test]
+    public async Task Held_messages_are_sent_first_and_not_measured()
+    {
+        var heldAtFirstSend = -1;
+        InMemoryTarget target = null!;
+        target = new InMemoryTarget
+        {
+            BeforeSend = () =>
+            {
+                Interlocked.CompareExchange(ref heldAtFirstSend, target.Held, -1);
+                return Task.CompletedTask;
+            },
+        };
+
+        var outcome = await RunAsync(target, CreateOptions("peek-lock-complete") with { Messages = 1_000, Held = 200 });
+
+        await Assert.That(outcome.Failure).IsNull();
+        await Assert.That(heldAtFirstSend).IsEqualTo(200);
+        await Assert.That(target.Held).IsEqualTo(200);
+    }
+
+    [Test]
+    public async Task A_target_without_the_queue_for_held_messages_is_unsupported()
+    {
+        var target = new InMemoryTarget { BeforeHeldSend = () => throw new NotSupportedException("no such queue") };
+
+        await Assert.That(() => RunAsync(target, CreateOptions("peek-lock-complete") with { Messages = 1, Held = 200 }))
+            .Throws<UnsupportedTargetException>()
+            .WithMessageContaining("on bench-held-queue").And.WithMessageContaining("no such queue");
+    }
+
+    [Test]
+    public async Task Another_error_while_sending_the_held_messages_fails_the_run()
+    {
+        var target = new InMemoryTarget { BeforeHeldSend = () => throw new IOException("connection reset") };
+
+        var outcome = await RunAsync(target, CreateOptions("peek-lock-complete") with { Messages = 1, Held = 200 });
+
+        await Assert.That(outcome.Failure!).Contains("connection reset");
+    }
+
+    [Test]
     public async Task Losing_one_message_fails_the_run()
     {
         var outcome = await RunAsync(

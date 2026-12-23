@@ -9,6 +9,10 @@ internal sealed class InMemoryTarget : ILoadTarget
 {
     private readonly ConcurrentDictionary<string, Channel<ReadOnlyMemory<byte>>> _entities = new();
     private int _sent;
+    private int _held;
+
+    /// <summary>How many messages the queue for held messages got.</summary>
+    public int Held => _held;
 
     public string ClientType => "in-memory";
 
@@ -21,8 +25,11 @@ internal sealed class InMemoryTarget : ILoadTarget
     /// <summary>The number of the message to deliver twice.</summary>
     public int? Duplicate { get; init; }
 
-    /// <summary>Runs before each send.</summary>
+    /// <summary>Runs before each send, except to the queue for held messages.</summary>
     public Func<Task> BeforeSend { get; init; } = () => Task.CompletedTask;
+
+    /// <summary>Runs before each send to the queue for held messages.</summary>
+    public Func<Task> BeforeHeldSend { get; init; } = () => Task.CompletedTask;
 
     public Task<ILoadConnection> ConnectAsync(CancellationToken cancellationToken) => Task.FromResult<ILoadConnection>(new Connection(this));
 
@@ -35,6 +42,13 @@ internal sealed class InMemoryTarget : ILoadTarget
     {
         public async Task SendAsync(string entity, IReadOnlyList<LoadMessage> messages, CancellationToken cancellationToken)
         {
+            if (entity == LoadOptions.HeldEntity)
+            {
+                await target.BeforeHeldSend();
+                Interlocked.Add(ref target._held, messages.Count);
+                return;
+            }
+
             await target.BeforeSend();
             var subscriptions = Preset.All.First(preset => preset.DefaultEntity == entity).Subscriptions;
             string?[] destinations = subscriptions == 0 ? [null] : [.. Enumerable.Range(0, subscriptions).Select(Preset.SubscriptionName)];

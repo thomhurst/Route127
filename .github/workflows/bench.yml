@@ -13,6 +13,14 @@ on:
       duration:
         description: Seconds to measure each load preset
         default: '30'
+      collector-rounds:
+        description: Compare the garbage collector settings instead, in this many rounds. 0 runs the usual benchmarks
+        default: '0'
+      collector-kinds:
+        description: What the comparison measures, as a JSON array
+        default: '["load", "backlog", "memory"]'
+      collector-settings:
+        description: The settings to compare, separated by spaces. Empty compares all
 
 permissions:
   contents: read
@@ -24,6 +32,7 @@ env:
 jobs:
   measure:
     name: measure (${{ matrix.runner }})
+    if: inputs.collector-rounds == '0'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -93,5 +102,91 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-${{ matrix.runner }}
+          path: results/**/*.json
+          if-no-files-found: error
+
+  # The measurements of one architecture use the same images, so they are built once.
+  collector-images:
+    name: collector images (${{ matrix.runner }})
+    if: inputs.collector-rounds != '0'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build an image for each setting
+        run: bench/collector.sh build
+
+      - name: Save the images
+        run: docker images route127-collector --format '{{.Repository}}:{{.Tag}}' | xargs docker save | gzip > collector-images.tar.gz
+
+      - name: Upload the images
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: collector-images-${{ matrix.runner }}
+          path: collector-images.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  # Every setting that is compared runs on the same machine, in turns. Different measurements use different machines.
+  collector:
+    name: collector ${{ matrix.kind }}, ${{ matrix.cpus }} CPUs (${{ matrix.runner }})
+    needs: collector-images
+    if: ${{ !cancelled() && inputs.collector-rounds != '0' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        kind: ${{ fromJSON(inputs.collector-kinds) }}
+        cpus: [1, 4]
+    env:
+      KIND: ${{ matrix.kind }}
+      CPUS: ${{ matrix.cpus }}
+      ROUNDS: ${{ inputs.collector-rounds }}
+      SETTINGS: ${{ inputs.collector-settings }}
+      # Messages per second of the latency runs. Every setting can keep up with it.
+      RATE: ${{ matrix.cpus == 1 && '5000' || '10000' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Build the tools
+        run: |
+          for project in bench/Load bench/Footprint; do
+            dotnet build "$project" -c Release
+          done
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: collector-images-${{ matrix.runner }}
+
+      - name: Load the images
+        run: docker load --input collector-images.tar.gz
+
+      - name: Measure
+        run: bench/collector.sh "$KIND" "$CPUS" "$ROUNDS" results
+
+      - name: Summarise
+        if: ${{ !cancelled() }}
+        run: bench/collector.sh summary results | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: collector-${{ matrix.kind }}-${{ matrix.cpus }}-${{ matrix.runner }}
           path: results/**/*.json
           if-no-files-found: error

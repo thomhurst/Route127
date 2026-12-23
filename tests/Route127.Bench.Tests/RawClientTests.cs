@@ -12,7 +12,7 @@ public class RawClientTests
     private const string Queue = "bench-queue";
 
     private const string Config = """
-        { "UserConfig": { "Namespaces": [ { "Name": "sbemulatorns", "Queues": [ { "Name": "bench-queue" } ] } ] } }
+        { "UserConfig": { "Namespaces": [ { "Name": "sbemulatorns", "Queues": [ { "Name": "bench-queue" }, { "Name": "bench-held-queue" } ] } ] } }
         """;
 
     [Test]
@@ -51,6 +51,39 @@ public class RawClientTests
         });
 
         await Assert.That(outcome.Failure).IsNull();
+    }
+
+    [Test]
+    [Arguments(LoadMode.Throughput)]
+    [Arguments(LoadMode.Latency)]
+    public async Task Measures_while_the_server_holds_other_messages(object mode)
+    {
+        await using var server = await StartServerAsync();
+
+        var outcome = await RunAsync(new RawTarget("127.0.0.1", server.AmqpPort), LoadRunTests.CreateOptions("peek-lock-complete") with
+        {
+            Mode = (LoadMode)mode,
+            Messages = 200,
+            Rate = 2_000,
+            Held = 100,
+        });
+
+        await Assert.That(outcome.Failure).IsNull();
+        await Assert.That(LoadRunTests.ValueOf(outcome, "messages")).IsGreaterThanOrEqualTo(200);
+    }
+
+    [Test]
+    public async Task A_connection_refuses_a_second_queue_through_the_task()
+    {
+        await using var connection = await new InProcessTarget(Queue).ConnectAsync(CancellationToken.None);
+        LoadMessage[] message = [new(new byte[1], null)];
+        await connection.SendAsync(Queue, message, CancellationToken.None);
+
+        // An exception from the call itself, instead of from the task, would end the test here.
+        var refused = connection.SendAsync("another-queue", message, CancellationToken.None);
+
+        await Assert.That(() => refused).Throws<NotSupportedException>().WithMessageContaining(Queue);
+        await connection.SendAsync(Queue, message, CancellationToken.None);
     }
 
     [Test]
