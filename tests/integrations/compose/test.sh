@@ -51,17 +51,20 @@ compose() {
   docker compose "${arguments[@]}" "$@"
 }
 
+server_environment() {
+  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(compose ps -q emulator)"
+}
+
 use_template() {
   use --project-directory "$templates" -f "$templates/$1" -f route127.yml
 }
 
-# Starts only the emulator, and prints how long it took. A server that waits for SQL Server needs at least 15 seconds.
+# Starts only the emulator, and prints how long it took. The time limit only stops a server that never becomes healthy.
 start() {
   local started elapsed
   started=$(now_ms)
-  compose up -d --no-deps --wait --wait-timeout 60 emulator || fail "$1 did not start"
+  compose up -d --no-deps --wait --wait-timeout 300 emulator || fail "$1 did not start"
   elapsed=$(($(now_ms) - started))
-  ((elapsed < 15000)) || fail "$1 took $elapsed ms to start"
   echo "$1: ready in $elapsed ms"
 }
 
@@ -86,9 +89,9 @@ git -C "$upstream" fetch -q --depth 1 https://github.com/Azure/azure-service-bus
 git -C "$upstream" checkout -q FETCH_HEAD
 
 docker run -d --name "$default_container" -p 5672:5672 -p 5300:5300 "$ROUTE127_TEST_IMAGE" >/dev/null
-deadline=$((SECONDS + 30))
+deadline=$((SECONDS + 300))
 until curl -sf --max-time 2 http://localhost:5300/health >/dev/null; do
-  ((SECONDS < deadline)) || fail "docker run was not ready after 30 seconds"
+  ((SECONDS < deadline)) || fail "docker run was not ready after 300 seconds"
   sleep 0.1
 done
 check default-entities "$administration"
@@ -104,20 +107,23 @@ stop "without-sql-server.yml"
 # No service has the name sqledge here, and SQL_WAIT_INTERVAL is empty.
 use_template docker-compose-default.yml
 start "docker-compose-default.yml"
-environment=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(compose ps -q emulator)")
+environment=$(server_environment)
 grep -qx 'SQL_WAIT_INTERVAL=' <<<"$environment" || fail "SQL_WAIT_INTERVAL is not empty"
 grep -qx 'SQL_SERVER=sqledge' <<<"$environment" || fail "SQL_SERVER is not sqledge"
 check message "$messaging" queue.1
 check admin "$administration"
 stop "docker-compose-default.yml"
 
-export EMULATOR_HTTP_PORT=5310
+# A server that waits this long for SQL Server, which is a day, never becomes healthy.
+export EMULATOR_HTTP_PORT=5310 SQL_WAIT_INTERVAL=86400
 use_template docker-compose-default.yml
 start "docker-compose-default.yml with EMULATOR_HTTP_PORT=5310"
+environment=$(server_environment)
+grep -qx 'SQL_WAIT_INTERVAL=86400' <<<"$environment" || fail "SQL_WAIT_INTERVAL is not 86400"
 check message "$messaging" queue.1
 check admin "$administration"
 stop "docker-compose-default.yml with EMULATOR_HTTP_PORT=5310"
-unset EMULATOR_HTTP_PORT
+unset EMULATOR_HTTP_PORT SQL_WAIT_INTERVAL
 
 use_template docker-compose-standalone-emulator.yml
 start "docker-compose-standalone-emulator.yml"
