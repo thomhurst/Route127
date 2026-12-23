@@ -129,7 +129,7 @@ A scheduled message of a queue is in its `MessageStore` with the state `Schedule
 - **Dead-lettering.** It rewrites the message, so it cannot happen under the entity lock. An expired message is set aside in the state `Locked` without a lock token, so nobody can receive it. `UpdateTimers`, with which every operation ends, then moves it.
 - **Groups.** At most 256 messages expire before the lock is released. A dispatch that meets more of them stops, and `UpdateTimers` continues it. A drain ends only after that.
 - **Full entities.** A send that finds no room removes the expired messages of its queue, or of all subscriptions of its topic, and tries again. An entity that dead-letters them does not, because its subqueue counts towards the same limits.
-- **Scheduled messages.** The expiry time starts from the scheduled time and has only the time-to-live of the message. Activation applies that of the entity, and only then the message can expire.
+- **Scheduled messages.** The expiry time starts from the scheduled time and has only the time-to-live of the message. Activation applies that of the entity, and only then the message can expire. A topic only keeps the time-to-live with the message, and each subscription works out the expiry time of its copy at activation, from the scheduled time.
 
 ## Clocks
 

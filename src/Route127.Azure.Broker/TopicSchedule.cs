@@ -46,7 +46,7 @@ internal sealed class TopicSchedule
     /// <summary>Holds a message until its scheduled time.</summary>
     public void Add(long number, in EnqueueItem item)
     {
-        _messages.Add(number, new HeldMessage(item.Message, item.Options.SessionId));
+        _messages.Add(number, new HeldMessage(item.Message, item.Options.SessionId, item.Options.TimeToLive));
         _bytes += item.Message.Bytes.Length;
         _overhead += GetOverhead(item.Options.SessionId);
         _times.Add(number, item.Options.ScheduledEnqueueTime.GetValueOrDefault().UtcTicks);
@@ -125,7 +125,8 @@ internal sealed class TopicSchedule
 /// <summary>A message that waits in a topic.</summary>
 /// <param name="Message">The message.</param>
 /// <param name="SessionId">Its session id, or null.</param>
-internal readonly record struct HeldMessage(EncodedMessage Message, string? SessionId);
+/// <param name="TimeToLive">Its own time-to-live, or null. It starts at the scheduled time.</param>
+internal readonly record struct HeldMessage(EncodedMessage Message, string? SessionId, TimeSpan? TimeToLive);
 
 /// <summary>Messages that a <see cref="TopicSchedule"/> gave up because their time has come. Used by one thread.</summary>
 internal sealed class DueMessages
@@ -152,7 +153,7 @@ internal sealed class DueMessages
 
     public void Add(in HeldMessage message, long enqueuedTicks)
     {
-        _items.Add(new EnqueueItem(message.Message, new SendOptions { SessionId = message.SessionId }));
+        _items.Add(new EnqueueItem(message.Message, new SendOptions { SessionId = message.SessionId, TimeToLive = message.TimeToLive }));
         _enqueuedTicks.Add(enqueuedTicks);
     }
 

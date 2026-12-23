@@ -492,22 +492,58 @@ public class TopicScheduleTests
         await AssertEverythingIsReleasedAsync(fixture);
     }
 
-    // Until https://github.com/thomhurst/Route127/issues/27. The time-to-live must not be ignored.
     [Test]
-    public async Task Copy_with_a_time_to_live_from_a_rule_is_dead_lettered()
+    [Arguments(null, 60)]
+    [Arguments(30, 30)]
+    [Arguments(90, 60)]
+    public async Task Time_to_live_starts_at_the_scheduled_time_in_each_subscription(int? own, int expected)
+    {
+        var fixture = new TopicFixture();
+        MessageEntity[] subscriptions =
+        [
+            fixture.Subscribe(new SubscriptionDescription("topic", "a") { DefaultMessageTimeToLive = Minute }),
+            fixture.Subscribe(new SubscriptionDescription("topic", "b") { DefaultMessageTimeToLive = Minute }),
+        ];
+        foreach (var subscription in subscriptions)
+        {
+            // Expired messages are only removed while somebody listens.
+            BrokerFixture.Receive(subscription, credit: 0);
+        }
+
+        var time = Now(fixture).AddHours(1);
+        Schedule(fixture, time, timeToLive: own is { } seconds ? TimeSpan.FromSeconds(seconds) : null);
+
+        fixture.Broker.Clock.Advance(TimeSpan.FromHours(1) + TimeSpan.FromSeconds(expected) - TimeSpan.FromMilliseconds(1));
+        foreach (var subscription in subscriptions)
+        {
+            await Assert.That(TopicFixture.Peek(subscription).Single().EnqueuedTime).IsEqualTo(time);
+        }
+
+        fixture.Broker.Clock.Advance(TimeSpan.FromMilliseconds(1));
+        foreach (var subscription in subscriptions)
+        {
+            await Assert.That(TopicFixture.Peek(subscription)).IsEmpty();
+        }
+
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
+        await AssertEverythingIsReleasedAsync(fixture);
+    }
+
+    [Test]
+    public async Task Time_to_live_that_a_rule_sets_starts_at_the_scheduled_time()
     {
         var fixture = new TopicFixture();
         var plain = fixture.Subscribe("a-plain");
         var subscription = fixture.Subscribe("sub", ("a", FakeRuleEvaluator.MatchAll(
             new PropertyChange("TimeToLive", IsSystem: true, IsRemoval: false, PropertyValue.FromTimeSpan(Minute)))));
-        Schedule(fixture, Now(fixture) + Minute);
+        var time = Now(fixture) + Minute;
+        Schedule(fixture, time);
 
         fixture.Broker.Clock.Advance(Minute);
 
-        await Assert.That(TopicFixture.Peek(plain).Length).IsEqualTo(1);
-        await Assert.That(TopicFixture.Peek(subscription)).IsEmpty();
-        await Assert.That(fixture.Get(TopicFixture.Peek(subscription.DeadLetterQueue!).Single(), "DeadLetterErrorDescription"))
-            .IsEqualTo("Message time-to-live is not supported yet.");
+        await Assert.That(TopicFixture.Peek(plain).Single().ExpiresAt).IsNull();
+        await Assert.That(TopicFixture.Peek(subscription).Single().ExpiresAt).IsEqualTo(time + Minute);
+        await Assert.That(TopicFixture.Peek(subscription.DeadLetterQueue!)).IsEmpty();
         await AssertEverythingIsReleasedAsync(fixture);
     }
 
@@ -544,10 +580,11 @@ public class TopicScheduleTests
 
     private static DateTimeOffset Now(TopicFixture fixture) => fixture.Broker.Clock.GetUtcNow();
 
-    private static long Schedule(TopicFixture fixture, DateTimeOffset time, EncodedMessage? message = null, string? sessionId = null)
+    private static long Schedule(TopicFixture fixture, DateTimeOffset time, EncodedMessage? message = null, string? sessionId = null,
+        TimeSpan? timeToLive = null)
     {
         var result = fixture.Topic.Enqueue(
-            message ?? TestMessages.CreateText(), new SendOptions { SessionId = sessionId, ScheduledEnqueueTime = time });
+            message ?? TestMessages.CreateText(), new SendOptions { SessionId = sessionId, ScheduledEnqueueTime = time, TimeToLive = timeToLive });
         BrokerFixture.Require(result.Error);
 
         return result.SequenceNumber;

@@ -266,12 +266,16 @@ public sealed class ScheduleTests(Route127Session broker)
             var received = (await receiver.ReceiveManyAsync(1, ct))[0];
             await Assert.That(received.MessageId).IsEqualTo(expected.MessageId);
             await AssertActivatedAsync(received, time);
+            await Assert.That(received.ExpiresAt).IsEqualTo(received.EnqueuedTime.AddHours(1));
             await receiver.CompleteMessageAsync(received, ct);
             await Assert.That(await receiver.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
         }
 
         static ServiceBusMessage CreateColored(string color) =>
-            new(color) { MessageId = Guid.NewGuid().ToString(), ApplicationProperties = { ["color"] = color } };
+            new(color)
+            {
+                MessageId = Guid.NewGuid().ToString(), TimeToLive = TimeSpan.FromHours(1), ApplicationProperties = { ["color"] = color },
+            };
     }
 
     /// <summary>Checks what the Python tests check, which holds for the first message after the scheduled time.</summary>
