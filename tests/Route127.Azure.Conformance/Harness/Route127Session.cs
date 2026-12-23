@@ -48,10 +48,15 @@ public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITest
     /// A test that expects a timeout or a retriable error uses a short timeout and no retries.
     /// </param>
     public ServiceBusClient CreateClient(ServiceBusClientOptions? options = null) =>
-        new(ConnectionString, options ?? new ServiceBusClientOptions
-        {
-            RetryOptions = new ServiceBusRetryOptions { TryTimeout = TimeSpan.FromSeconds(15), MaxRetries = 3 },
-        });
+        new(ConnectionString, options ?? CreateDefaultOptions());
+
+    /// <summary>
+    /// Creates a client that reaches the broker through a proxy of its own, for a test that breaks its connections. The test
+    /// ends with <see cref="ProxiedClient.AssertServerHoldsNoConnectionAsync"/>.
+    /// </summary>
+    /// <param name="options">The same defaults as for <see cref="CreateClient"/>. The idle timeout is replaced.</param>
+    public ProxiedClient CreateProxiedClient(ServiceBusClientOptions? options = null) =>
+        Container.CreateProxiedClient(options ?? CreateDefaultOptions());
 
     /// <summary>Creates a client that reaches the broker in one of the ways that it supports. The test disposes it.</summary>
     public ServiceBusClient CreateClientFor(ClientRoute route) => new(
@@ -78,6 +83,11 @@ public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITest
             await _container.WriteLogOnFailureAsync(context);
         }
     }
+
+    private static ServiceBusClientOptions CreateDefaultOptions() => new()
+    {
+        RetryOptions = new ServiceBusRetryOptions { TryTimeout = TimeSpan.FromSeconds(15), MaxRetries = 3 },
+    };
 
     public ValueTask DisposeAsync() => _container?.DisposeAsync() ?? ValueTask.CompletedTask;
 }

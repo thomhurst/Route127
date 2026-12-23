@@ -1,3 +1,5 @@
+using System.Net;
+using Azure.Messaging.ServiceBus;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Configurations;
 using DotNet.Testcontainers.Containers;
@@ -31,6 +33,7 @@ public sealed class Route127Container : IAsyncDisposable
 
     private readonly IContainer _container;
     private readonly DirectoryInfo? _configDirectory;
+    private ServerClock _clock = ServerClock.Same;
     private string? _finalLog;
 
     private Route127Container(Route127ContainerOptions options)
@@ -39,6 +42,8 @@ public sealed class Route127Container : IAsyncDisposable
             .WithImagePullPolicy(PullPolicy.Never)
             .WithPortBinding(AmqpPort, assignRandomHostPort: true)
             .WithPortBinding(HttpPort, assignRandomHostPort: true)
+            // The tests of network faults find their connections in the debug log.
+            .WithEnvironment("ROUTE127_LOG_LEVEL", "debug")
             .WithEnvironment(options.Environment)
             .WithCreateParameterModifier(parameters =>
             {
@@ -63,10 +68,13 @@ public sealed class Route127Container : IAsyncDisposable
     public string Id { get; private set; } = "";
 
     /// <summary>For <c>ServiceBusClient</c>.</summary>
-    public string ConnectionString => CreateConnectionString(AmqpPort);
+    public string ConnectionString => CreateConnectionString(AmqpEndPoint);
 
     /// <summary>For <c>ServiceBusAdministrationClient</c>, which takes the HTTP port from the connection string.</summary>
-    public string AdministrationConnectionString => CreateConnectionString(HttpPort);
+    public string AdministrationConnectionString => CreateConnectionString(GetEndPoint(HttpPort));
+
+    /// <summary>The target of a <see cref="FaultProxy"/>. The port can be another one after a restart.</summary>
+    public DnsEndPoint AmqpEndPoint => GetEndPoint(AmqpPort);
 
     public Uri HttpBaseAddress => new($"http://{_container.Hostname}:{_container.GetMappedPublicPort(HttpPort)}");
 
@@ -92,6 +100,7 @@ public sealed class Route127Container : IAsyncDisposable
         {
             await container._container.StartAsync(cancellationToken);
             container.Id = container._container.Id;
+            container._clock = await ServerClock.CompareAsync(container.HttpBaseAddress, cancellationToken);
             return container;
         }
         catch (Exception exception)
@@ -102,6 +111,21 @@ public sealed class Route127Container : IAsyncDisposable
                 $"The Route127 container did not become healthy ({exception.GetType().Name}). Its log:\n{container._finalLog}", exception);
         }
     }
+
+    /// <summary>
+    /// Stops the server and starts it again in the same container, and waits until it is healthy. Docker can choose other
+    /// ports, so read the connection strings and end points again.
+    /// </summary>
+    public async Task RestartAsync(CancellationToken cancellationToken)
+    {
+        await _container.StopAsync(cancellationToken);
+        await _container.StartAsync(cancellationToken);
+    }
+
+    /// <summary>Creates a client behind a proxy of its own, for a test that breaks connections.</summary>
+    public ProxiedClient CreateProxiedClient(ServiceBusClientOptions options) =>
+        // The extra second allows for the error of the comparison of the clocks.
+        new(AmqpEndPoint, options, (since, token) => GetLogAsync(_clock.ToServerTime(since).AddSeconds(-1), token));
 
     /// <summary>Returns the standard output and standard error of the server.</summary>
     /// <param name="since">Leaves out older lines.</param>
@@ -139,8 +163,13 @@ public sealed class Route127Container : IAsyncDisposable
             return;
         }
 
+        if (_clock.Warning is { } warning)
+        {
+            test.Output.WriteLine(warning);
+        }
+
         // The extra second allows for a small difference between the clocks of the host and the Docker engine.
-        var log = _finalLog ?? await GetLogAsync(test.Execution.TestStart?.AddSeconds(-1));
+        var log = _finalLog ?? await GetLogAsync(test.Execution.TestStart is { } start ? _clock.ToServerTime(start).AddSeconds(-1) : null);
         test.Output.WriteLine($"Log of container {Id[..12]} during this test, including lines from tests that ran at the same time:\n{log}");
     }
 
@@ -159,7 +188,9 @@ public sealed class Route127Container : IAsyncDisposable
         return path;
     }
 
-    private string CreateConnectionString(int port) =>
-        $"Endpoint=sb://{_container.Hostname}:{_container.GetMappedPublicPort(port)};"
+    internal static string CreateConnectionString(DnsEndPoint endPoint) =>
+        $"Endpoint=sb://{endPoint.Host}:{endPoint.Port};"
         + "SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
+
+    private DnsEndPoint GetEndPoint(int port) => new(_container.Hostname, _container.GetMappedPublicPort(port));
 }

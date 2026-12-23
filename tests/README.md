@@ -56,7 +56,29 @@ public sealed class QueueTests(Route127Session broker)
 - By default, a client has a 15 second try timeout and 3 retries. Pass other options to `CreateClient` when the test expects a timeout or a retriable error.
 - Do not add retries to a test. A test that fails once shows a defect in the server or in the test.
 
-When a test fails, its output includes the container log from the time of the test. Tests that ran at the same time also wrote to that log.
+When a test fails, its output includes the debug log of the container from the time of the test. Tests that ran at the same time also wrote to that log. The output also says when the clocks of Docker and the tests differ by more than two seconds, because tests of lock renewal then fail in a confusing way. Restart Docker to correct it.
+
+## Break the network
+
+`broker.CreateProxiedClient()` gives a test a client with a [`FaultProxy`](Route127.Azure.Conformance/Harness/FaultProxy.cs) of its own between it and the broker. Never break the connection of a shared client.
+
+```csharp
+await using var proxied = broker.CreateProxiedClient();
+await using var receiver = proxied.Client.CreateReceiver(scope["queue"]);
+var message = await receiver.ReceiveMessageAsync(cancellationToken: ct);
+
+proxied.Proxy.Reset();
+// assert that the client recovers
+
+await proxied.AssertServerHoldsNoConnectionAsync(ct);
+```
+
+- The proxy can also close connections cleanly, delay them, stop forwarding, cut them inside a frame, and refuse new ones. An operation applies to the connections that are open at that moment.
+- End each fault test with `AssertServerHoldsNoConnectionAsync`. It reads the debug log of the server, and recognises the connections of the client by their idle timeout.
+- `proxied.WaitForReconnectAsync` shows that the client has connected again. The client may not have noticed a reset yet when the next line of the test runs.
+- Do not use reflection to break a connection inside the SDK, as its own live tests do.
+- Assertions in a handler of a processor do not fail the test by themselves. Use [`ProcessorErrors`](Route127.Azure.Conformance/Recovery/ProcessorErrors.cs), which reports them.
+- After `Route127Container.RestartAsync`, set `Proxy.Target` to the new `AmqpEndPoint`, because Docker can choose another port.
 
 ## Add a topology
 

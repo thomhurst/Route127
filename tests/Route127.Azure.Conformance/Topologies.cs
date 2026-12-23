@@ -103,4 +103,22 @@ public static class Topologies
     {
         Queues = [new("queue") { RequiresSession = true, LockDuration = TimeSpan.FromSeconds(5) }],
     };
+
+    /// <summary>One queue that requires sessions, for a test that must see a processor renew the lock of a session, or lose it.</summary>
+    public static Topology ShortLockSessionQueue { get; } = new()
+    {
+        Queues = [new("queue") { RequiresSession = true, LockDuration = TimeSpan.FromSeconds(10) }],
+    };
+
+    /// <summary>One topic with a subscription that requires sessions, for a test that must see the lock of a session expire.</summary>
+    public static Topology ShortLockSessionTopic { get; } = new()
+    {
+        Topics = [new("topic") { Subscriptions = [new("sub") { RequiresSession = true, LockDuration = TimeSpan.FromSeconds(10) }] }],
+    };
+
+    /// <summary>One queue for a test that must see a message lock outlive a connection.</summary>
+    public static Topology HalfMinuteLockQueue { get; } = new()
+    {
+        Queues = [new("queue") { LockDuration = TimeSpan.FromSeconds(30) }],
+    };
 }
