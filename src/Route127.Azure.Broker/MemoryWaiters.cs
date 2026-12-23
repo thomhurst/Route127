@@ -3,28 +3,30 @@ namespace Route127.Azure.Broker;
 /// <summary>The forwarders of one broker that wait for memory. Wakes them when the <see cref="MemoryBudget"/> has room again.</summary>
 /// <remarks>
 /// It has a lock of its own, because memory can be freed under any entity lock. It takes no other lock while it holds that one.
+/// Each hop has its own list, because later hops have room again before the first one does. Waking the others too would let attempts
+/// that fail wake each other.
 /// </remarks>
 /// <param name="queue">Runs this on another thread, because memory can be freed under an entity lock.</param>
 internal sealed class MemoryWaiters(Action<IThreadPoolWorkItem> queue) : IThreadPoolWorkItem
 {
     private readonly Lock _lock = new();
-    private HashSet<Forwarder> _waiting = [];
-    private int _version;
+    private readonly Hop[] _hops = [.. Enumerable.Range(0, Forwarding.MaxHops).Select(static _ => new Hop())];
 
-    /// <summary>Changes each time that memory returns. Read it before an attempt, and pass it to <see cref="Add"/>.</summary>
-    public int Version => Volatile.Read(ref _version);
+    /// <summary>Changes each time that memory returns for a hop. Read it before an attempt, and pass it to <see cref="Add"/>.</summary>
+    public int GetVersion(int hop) => Volatile.Read(ref _hops[hop - 1].Version);
 
     /// <summary>
     /// Adds a forwarder, unless it is in the list already. Returns false when memory returned since the version was read, so that it
     /// should try again at once. It is in the list in both cases. Can be called under an entity lock.
     /// </summary>
-    public bool Add(Forwarder forwarder, int version)
+    public bool Add(Forwarder forwarder, int hop, int version)
     {
         lock (_lock)
         {
-            _waiting.Add(forwarder);
+            var list = _hops[hop - 1];
+            list.Waiting.Add(forwarder);
 
-            return _version == version;
+            return list.Version == version;
         }
     }
 
@@ -36,38 +38,66 @@ internal sealed class MemoryWaiters(Action<IThreadPoolWorkItem> queue) : IThread
     {
         lock (_lock)
         {
-            _waiting.Remove(forwarder);
+            // It can be in several: the timer ends a wait without a change here, and its next message can have other hops.
+            foreach (var list in _hops)
+            {
+                list.Waiting.Remove(forwarder);
+            }
         }
     }
 
-    /// <summary>Has the forwarders woken soon. Can be called under an entity lock.</summary>
-    public void OnRoomReturned()
+    /// <summary>Has the forwarders that wait for this hop woken soon. Can be called under an entity lock.</summary>
+    public void OnRoomReturned(int hop)
     {
         lock (_lock)
         {
-            Volatile.Write(ref _version, _version + 1);
-            if (_waiting.Count == 0)
+            var list = _hops[hop - 1];
+            Volatile.Write(ref list.Version, list.Version + 1);
+            if (list.Waiting.Count == 0)
             {
                 return;
             }
+
+            list.HasRoom = true;
         }
 
         queue(this);
     }
 
-    /// <summary>Wakes the forwarders that wait now. One that has to wait again comes back for the next time.</summary>
+    /// <summary>
+    /// Wakes the forwarders that wait now and whose hop has room. One that has to wait again comes back for the next time.
+    /// </summary>
     public void Execute()
     {
-        HashSet<Forwarder> woken;
-        lock (_lock)
+        foreach (var list in _hops)
         {
-            woken = _waiting;
-            _waiting = [];
-        }
+            HashSet<Forwarder> woken;
+            lock (_lock)
+            {
+                if (!list.HasRoom)
+                {
+                    continue;
+                }
 
-        foreach (var forwarder in woken)
-        {
-            forwarder.OnMemoryReturned();
+                list.HasRoom = false;
+                woken = list.Waiting;
+                list.Waiting = [];
+            }
+
+            foreach (var forwarder in woken)
+            {
+                forwarder.OnMemoryReturned();
+            }
         }
+    }
+
+    /// <summary>The forwarders whose next message makes the same hop. Changes under the lock.</summary>
+    private sealed class Hop
+    {
+        public HashSet<Forwarder> Waiting = [];
+        public int Version;
+
+        /// <summary>Whether <see cref="Execute"/> has to wake them.</summary>
+        public bool HasRoom;
     }
 }

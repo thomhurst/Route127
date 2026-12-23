@@ -85,7 +85,12 @@ internal sealed class Forwarding
         BrokerError error;
         try
         {
-            var values = transfer.Values with { HopCount = (byte)(transfer.Values.HopCount + 1) };
+            var hop = transfer.Values.HopCount + 1;
+            var values = transfer.Values with
+            {
+                HopCount = (byte)hop,
+                Credit = transfer.Values.Credit is { } credit ? credit with { Hop = hop } : null,
+            };
             var options = transfer.Options ?? ReadOptions(transfer.Message);
             error = Send(transfer.Destination, transfer.Message, options, values, out var isSessionMissing);
             if (isSessionMissing)

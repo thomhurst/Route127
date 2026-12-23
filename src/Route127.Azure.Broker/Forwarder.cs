@@ -201,12 +201,14 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     /// <summary>Handles one claimed message. Returns false when this run ends.</summary>
     private bool Forward(in ClaimedMessage transfer)
     {
-        var memoryVersion = Forwarding.MemoryWaiters.Version;
+        // A message with too many hops fails without a look at the memory.
+        var hop = Math.Min(transfer.Values.HopCount + 1, Forwarding.MaxHops);
+        var memoryVersion = Forwarding.MemoryWaiters.GetVersion(hop);
         var isMemoryUsed = Forwarding.Memory.IsAboveLimit;
         var error = Forwarding.Deliver(transfer, _sourcePath, out var failure);
         if (error.Code == BrokerErrorCode.ServerBusy)
         {
-            WaitAndRetry(transfer, memoryVersion, isMemoryUsed || Forwarding.Memory.IsAboveLimit);
+            WaitAndRetry(transfer, hop, memoryVersion, isMemoryUsed || Forwarding.Memory.IsAboveLimit);
 
             return false;
         }
@@ -236,12 +238,13 @@ internal abstract class Forwarder : IThreadPoolWorkItem
 
     /// <summary>Returns a message that its destination has no memory for, and tries again later.</summary>
     /// <param name="transfer">The message.</param>
-    /// <param name="memoryVersion">The value of <see cref="MemoryWaiters.Version"/> before the attempt.</param>
+    /// <param name="hop">The value of <see cref="ForwardingCredit.Hop"/>.</param>
+    /// <param name="memoryVersion">The value of <see cref="MemoryWaiters.GetVersion"/> before the attempt.</param>
     /// <param name="isMemoryUsed">
     /// Whether usage was above the limit. If not, another forward was above it for a moment. Only the timer then tries again: two
     /// attempts can each go above the limit and back, and would otherwise wake each other without end.
     /// </param>
-    private void WaitAndRetry(in ClaimedMessage transfer, int memoryVersion, bool isMemoryUsed)
+    private void WaitAndRetry(in ClaimedMessage transfer, int hop, int memoryVersion, bool isMemoryUsed)
     {
         var now = Forwarding.GetNow();
         var retryNow = Forwarding.RetryClock.GetUtcNow().UtcTicks;
@@ -252,7 +255,7 @@ internal abstract class Forwarder : IThreadPoolWorkItem
                 // The answer can be that of an old destination. Returning the message wakes the forwarder if it still has one.
                 _state = ForwarderState.Idle;
             }
-            else if (isMemoryUsed && !Forwarding.MemoryWaiters.Add(this, memoryVersion))
+            else if (isMemoryUsed && !Forwarding.MemoryWaiters.Add(this, hop, memoryVersion))
             {
                 // Memory was freed during the attempt, so it stays Running.
                 Forwarding.Queue(this);

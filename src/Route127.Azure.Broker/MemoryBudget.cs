@@ -25,20 +25,25 @@ public sealed class MemoryBudget
     internal const int ResumePercentage = 90;
 
     /// <summary>
-    /// How far forwarded messages may go above the limit, in percent of it. Nobody can receive a message that waits to be
-    /// forwarded, so without this, such messages could fill the budget and then wait forever for memory that only they can free.
-    /// One forward can go further, see <see cref="TryReserve(long, ForwardingCredit?)"/>.
+    /// How far messages that leave their first source may go above the limit, in percent of it. Nobody can receive a message that
+    /// waits to be forwarded, so messages that need a little more at their destination must not wait for memory that only they can free.
+    /// One forward can go further, and so can later hops: see <see cref="TryReserve(long, ForwardingCredit?)"/>.
     /// </summary>
-    /// <remarks>
-    /// With 105, a source could still get stuck in a small budget. More than 110 empties sources no faster, and only uses more memory.
-    /// Many sources together can use up any margin: see docs/architecture.md.
-    /// </remarks>
+    /// <remarks>More than 110 empties sources no faster, and only uses more memory: see docs/architecture.md.</remarks>
     internal const int ForwardingPercentage = 110;
 
     private const long NeverLogged = long.MinValue;
 
     private readonly long _resumeBelow;
     private readonly long _forwardingLimit;
+
+    // The most that messages which were forwarded so many times or fewer can hold, by that number. A forward of the next hop can start
+    // up to there. The first is the limit and never changes. The others only rise while usage is above the limit. Changed under
+    // _ceilingLock, and read without it.
+    private readonly long[] _ceilings = new long[Forwarding.MaxHops];
+    private readonly Lock _ceilingLock = new();
+    private volatile bool _hasRaisedCeiling;
+
     private readonly string _refusal;
     private readonly string _tooLarge;
     private long _used;
@@ -72,6 +77,7 @@ public sealed class MemoryBudget
         LimitInBytes = limitInBytes;
         _resumeBelow = (long)((Int128)limitInBytes * resumePercentage / 100);
         _forwardingLimit = (long)Int128.Min(long.MaxValue, (Int128)limitInBytes * forwardingPercentage / 100);
+        ResetCeilings();
         _refusal = string.Create(
             CultureInfo.InvariantCulture,
             $"The broker has used its memory budget of {limitInBytes} bytes. Receive messages to free memory, or raise the budget.");
@@ -89,7 +95,7 @@ public sealed class MemoryBudget
     /// </summary>
     public long UsedInBytes => Interlocked.Read(ref _used);
 
-    /// <summary>Whether more is in use than the limit. <see cref="RoomReturned"/> runs when that ends.</summary>
+    /// <summary>Whether more is in use than the limit. <see cref="RoomReturned"/> runs for every hop when that ends.</summary>
     internal bool IsAboveLimit => UsedInBytes > LimitInBytes;
 
     /// <summary>The number of operations that were refused so far.</summary>
@@ -112,10 +118,11 @@ public sealed class MemoryBudget
     public BrokerError Refusal => new(BrokerErrorCode.ServerBusy, _refusal);
 
     /// <summary>
-    /// Runs each time that usage is no longer above the limit. Can be called under an entity lock, so it must only pass this on to
+    /// Runs with the number of a hop each time that a forward which was refused could succeed: usage is no longer above the limit or
+    /// the ceiling of the hop, or that ceiling is higher now. Can be called under an entity lock, so it must only pass this on to
     /// another thread. Set once, before anything uses the budget.
     /// </summary>
-    internal Action? RoomReturned { get; set; }
+    internal Action<int>? RoomReturned { get; set; }
 
     /// <summary>Reserves bytes that are about to be stored, or returns false and changes nothing.</summary>
     public bool TryReserve(long bytes) => TryReserve(bytes, null);
@@ -124,16 +131,17 @@ public sealed class MemoryBudget
     /// <param name="bytes">The bytes.</param>
     /// <param name="credit">
     /// For a forwarded message: what its source gives back once it has left, and what this forward has reserved already. A forward that
-    /// needs no more than its source gives back always succeeds. One that needs more can use a little more than the limit, and an
-    /// earlier refusal does not stop it. While everything else is not above the limit, it can even need as much as the limit: a large
-    /// message can have a changed copy for each subscription, and subscriptions that share one give it back only after each has
-    /// forwarded it. Usage therefore stays below twice the limit and one message. One that needs more than the limit never succeeds,
-    /// however little is in use: see <see cref="GetRefusal"/>. Null for anything else.
+    /// needs no more than its source gives back always succeeds, and an earlier refusal stops none. One that needs more succeeds while
+    /// everything else is not above the ceiling of its hop, even if it needs as much as the limit: a large message can have a changed
+    /// copy for each subscription, and subscriptions that share one give it back only after each has forwarded it. The ceiling of the
+    /// first hop is the limit, and that of a later hop is the most that messages with fewer hops can hold. They can therefore never
+    /// take the room that it needs. The first hop can also use a little more than the limit. One that needs more than the limit never
+    /// succeeds, however little is in use: see <see cref="GetRefusal"/>. Null for anything else.
     /// </param>
     internal bool TryReserve(long bytes, ForwardingCredit? credit)
     {
         // What the whole forward adds in the end, and what of the usage is its own until then.
-        var (returned, reserved, shared) = credit.GetValueOrDefault();
+        var (returned, reserved, shared, hop) = credit.GetValueOrDefault();
         var needed = reserved + bytes - returned;
         if (credit is not null && needed <= 0)
         {
@@ -148,12 +156,18 @@ public sealed class MemoryBudget
             return false;
         }
 
+        // Later hops need no margin: their ceiling is never below that of the first one.
         var limit = credit is null ? LimitInBytes : _forwardingLimit;
-        while (needed <= limit - (used - reserved) || (credit is not null && used - reserved <= LimitInBytes))
+        while (needed <= limit - (used - reserved) || (credit is not null && used - reserved <= GetCeiling(hop)))
         {
             var found = Interlocked.CompareExchange(ref _used, used + bytes, used);
             if (found == used)
             {
+                if (credit is not null && hop < _ceilings.Length)
+                {
+                    RaiseCeilings(hop, used - reserved + needed);
+                }
+
                 return true;
             }
 
@@ -251,9 +265,9 @@ public sealed class MemoryBudget
         // Without this, the warning that there is room again would wait for the next send.
         IsFullAt(used);
         Trimmer?.OnReleased(used - bytes, used);
-        if (used <= LimitInBytes && used - bytes > LimitInBytes)
+        if (used - bytes > LimitInBytes)
         {
-            RoomReturned?.Invoke();
+            OnReleasedAboveLimit(used - bytes, used);
         }
     }
 
@@ -268,6 +282,76 @@ public sealed class MemoryBudget
     /// does not count against it. Otherwise, two sources that share one could wait for each other forever.
     /// </summary>
     private bool IsTooLarge(long needed, long shared) => needed - shared > LimitInBytes;
+
+    /// <summary>Returns the usage up to which a forward can start, however much it needs.</summary>
+    private long GetCeiling(int hop) => Volatile.Read(ref _ceilings[hop - 1]);
+
+    /// <summary>Notes that messages with this number of hops can now hold as much, so that the next hop can still start then.</summary>
+    private void RaiseCeilings(int hop, long used)
+    {
+        // Not even a reset sets one below this. A higher ceiling is only compared under the lock, because another thread can be about
+        // to reset it, after it read the usage without this reservation.
+        if (used <= _forwardingLimit)
+        {
+            return;
+        }
+
+        lock (_ceilingLock)
+        {
+            // Each one is at least as high as the one before. Waking the others for no change would let them wake each other.
+            if (used <= _ceilings[hop])
+            {
+                return;
+            }
+
+            for (var i = hop; i < _ceilings.Length; i++)
+            {
+                Volatile.Write(ref _ceilings[i], Math.Max(used, _ceilings[i]));
+            }
+
+            _hasRaisedCeiling = true;
+        }
+
+        // One of them can have been refused between the reservation and this.
+        for (var next = hop + 1; next <= _ceilings.Length; next++)
+        {
+            RoomReturned?.Invoke(next);
+        }
+    }
+
+    private void ResetCeilings()
+    {
+        _ceilings.AsSpan().Fill(_forwardingLimit);
+        _ceilings[0] = LimitInBytes;
+        _hasRaisedCeiling = false;
+    }
+
+    /// <summary>Tells the forwarders which can go on, after usage went down from more than the limit.</summary>
+    private void OnReleasedAboveLimit(long before, long used)
+    {
+        for (var hop = 1; hop <= _ceilings.Length; hop++)
+        {
+            // Within the limit, all of them can go on. Another thread can reset a ceiling at this moment, and none may miss that.
+            var ceiling = GetCeiling(hop);
+            if (used <= LimitInBytes || (used <= ceiling && before > ceiling))
+            {
+                RoomReturned?.Invoke(hop);
+            }
+        }
+
+        if (used <= LimitInBytes && _hasRaisedCeiling)
+        {
+            lock (_ceilingLock)
+            {
+                // Others can have used more since. A ceiling that is reset then could be below what they hold. A forward that reserves
+                // after this check raises it again, once it gets the lock.
+                if (UsedInBytes <= LimitInBytes)
+                {
+                    ResetCeilings();
+                }
+            }
+        }
+    }
 
     private bool IsFullAt(long used)
     {

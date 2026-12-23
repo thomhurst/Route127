@@ -65,6 +65,102 @@ public class MemoryBudgetTests
         await Assert.That(budget.TryReserve(500, new ForwardingCredit(0))).IsTrue();
     }
 
+    // What one hop can use at most is where the next one can still start. So each hop adds one message, and no more.
+    [Test]
+    public async Task Each_hop_can_start_above_what_earlier_hops_use()
+    {
+        var budget = new MemoryBudget(1000);
+        budget.Add(1000);
+
+        for (var hop = 1; hop <= Forwarding.MaxHops; hop++)
+        {
+            await Assert.That(budget.TryReserve(500, new ForwardingCredit(0, Hop: hop))).IsTrue();
+            await Assert.That(budget.TryReserve(500, new ForwardingCredit(0, Hop: hop))).IsFalse();
+        }
+
+        await Assert.That(budget.UsedInBytes).IsEqualTo(3000);
+
+        // The room of later hops ends once usage is within the limit.
+        budget.Release(2000);
+        budget.Add(101);
+
+        await Assert.That(budget.TryReserve(1, new ForwardingCredit(0, Hop: Forwarding.MaxHops))).IsFalse();
+        await Assert.That(budget.TryReserve(1)).IsFalse();
+    }
+
+    [Test]
+    public async Task Room_returns_for_later_hops_first()
+    {
+        var budget = new MemoryBudget(1000);
+        var hops = new List<int>();
+        budget.RoomReturned = hops.Add;
+        budget.Add(1200);
+
+        budget.Release(50);
+        await Assert.That(hops).IsEmpty();
+
+        budget.Release(50);
+        await Assert.That(hops).IsEquivalentTo([2, 3, 4]);
+
+        budget.Release(100);
+        await Assert.That(hops).IsEquivalentTo([2, 3, 4, 1, 2, 3, 4]);
+    }
+
+    // A later hop can be refused after the reservation and before the ceiling is higher.
+    [Test]
+    public async Task Higher_ceiling_wakes_later_hops()
+    {
+        var budget = new MemoryBudget(1000);
+        var hops = new List<int>();
+        budget.RoomReturned = hops.Add;
+        budget.Add(1000);
+
+        await Assert.That(budget.TryReserve(500, new ForwardingCredit(0, Hop: 2))).IsTrue();
+
+        await Assert.That(hops).IsEquivalentTo([3, 4]);
+    }
+
+    // The first forward raises the ceiling to 1500. The second one starts as soon as usage is within the limit, which is also when the
+    // ceiling is reset. Whichever is first, the later hops need a ceiling that is not below what the second one leaves in use.
+    [Test]
+    public async Task Ceiling_covers_a_forward_that_starts_while_it_is_reset()
+    {
+        // Without the lock, it took up to about 100 rounds to meet the moment between the check of the usage and the reset.
+        for (var round = 0; round < 5_000; round++)
+        {
+            var budget = new MemoryBudget(1000);
+            budget.Add(1000);
+            Require(budget.TryReserve(500, new ForwardingCredit(0)));
+            using var isTrying = new ManualResetEventSlim();
+            var forward = Task.Run(() =>
+            {
+                var wait = new SpinWait();
+                while (!budget.TryReserve(600, new ForwardingCredit(Returned: 100)))
+                {
+                    isTrying.Set();
+                    wait.SpinOnce(sleep1Threshold: -1);
+                }
+
+                budget.Release(100);
+            });
+
+            isTrying.Wait();
+            budget.Release(600);
+            await forward;
+
+            await Assert.That(budget.UsedInBytes).IsEqualTo(1400);
+            await Assert.That(budget.TryReserve(1, new ForwardingCredit(0, Hop: 2))).IsTrue().Because($"round {round} must leave room");
+        }
+
+        static void Require(bool isReserved)
+        {
+            if (!isReserved)
+            {
+                throw new InvalidOperationException("The first forward has to succeed.");
+            }
+        }
+    }
+
     // The answer must not depend on what is in use, or a message would be forwarded or not by chance.
     [Test]
     [Arguments(0, 0)]

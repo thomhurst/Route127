@@ -67,7 +67,7 @@ public class ForwardingMemoryTests
 
         var forwarded = ForwardingFixture.Peek(copies).Length;
         await Assert.That(forwarded).IsBetween(5, 15);
-        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsBetween(Limit, Limit * 110 / 100);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsBetween(Limit, (Limit * 110 / 100) + MessageCharge);
         await Assert.That(ForwardingFixture.Peek(first).Length).IsEqualTo(100 - forwarded);
 
         // The clock never moves, so only the freed memory lets it go on.
@@ -83,40 +83,75 @@ public class ForwardingMemoryTests
         await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
     }
 
-    // Both subscriptions forward what they share, so neither gives it back before the other one has room for its own copy. The source
-    // takes a little of the margin with each message, and what it leaves has to be enough for them.
+    // Both subscriptions forward what they share, so neither gives it back before the other one has room for its own copy. The margin
+    // only lets sources go on sooner, so forwarding has to end without it too.
     [Test]
-    [Arguments(100, false)]
-    [Arguments(105, false)]
-    [Arguments(MemoryBudget.ForwardingPercentage, true)]
-    public async Task Margin_is_large_enough_for_a_source_whose_messages_are_forwarded_twice(int percentage, bool isEnough)
+    [Arguments(100)]
+    [Arguments(105)]
+    [Arguments(MemoryBudget.ForwardingPercentage)]
+    public async Task Source_whose_messages_are_forwarded_twice_is_emptied_with_any_margin(int percentage)
     {
         var fixture = new ForwardingFixture(memoryBudgetInBytes: 200_000, forwardingPercentage: percentage);
-        MessageEntity[] targets = [fixture.CreateQueue("target-1"), fixture.CreateQueue("target-2")];
-        fixture.Subscribe("topic", "first", "target-1");
-        fixture.Subscribe("topic", "second", "target-2");
-        var source = fixture.CreateQueue("source", "topic");
-        var sent = 0;
-        while (source.Enqueue(new EncodedMessage(new byte[1_000], default), default).Error.IsSuccess)
+        var targets = SubscribeTwoTargets(fixture);
+        var sent = FillSources(fixture, count: 1, size: 1_000);
+
+        await AssertEmptiesAsync(fixture, targets, 2 * sent);
+    }
+
+    // The sources take a little of the margin with each message, and together all of it. A subscription then needs room for a whole
+    // copy, because the other one still holds what they share.
+    [Test]
+    [Arguments(1)]
+    [Arguments(20)]
+    [Arguments(100)]
+    public async Task Many_sources_do_not_take_the_room_that_later_hops_need(int sources)
+    {
+        var fixture = new ForwardingFixture(memoryBudgetInBytes: Limit);
+        var targets = SubscribeTwoTargets(fixture);
+        var sent = FillSources(fixture, sources, size: 100);
+
+        await AssertEmptiesAsync(fixture, targets, 2 * sent);
+    }
+
+    // Four hops, and each topic gives every message to two subscriptions that forward it. All messages of one hop can wait for the next
+    // one, so each hop needs room that the earlier ones cannot take.
+    [Test]
+    [Arguments(100)]
+    [Arguments(5_000)]
+    public async Task Messages_of_many_sources_make_every_hop(int size)
+    {
+        var fixture = new ForwardingFixture(memoryBudgetInBytes: Limit);
+        var target = fixture.CreateQueue("target");
+        fixture.Subscribe("topic-3", "first", "target");
+        fixture.Subscribe("topic-3", "second", "target");
+        fixture.Subscribe("topic-2", "first", "topic-3");
+        fixture.Subscribe("topic-2", "second", "topic-3");
+        fixture.Subscribe("topic", "first", "topic-2");
+        fixture.Subscribe("topic", "second", "topic-2");
+        var sent = FillSources(fixture, count: 20, size);
+
+        // The margin of the first hop, and one message for each later one.
+        var most = (Limit * MemoryBudget.ForwardingPercentage / 100) + (3 * (size + 1_000));
+        await AssertEmptiesAsync(fixture, [target], 8 * sent, most);
+    }
+
+    // The changed copies take more than the margin in one step, and the subscriptions then still need room for what they share.
+    [Test]
+    public async Task Large_copies_above_the_margin_leave_room_for_the_next_hop()
+    {
+        var fixture = CreateChanging(subscriptions: 2, budget: Limit);
+        MessageEntity[] targets = [fixture.CreateQueue("target-0"), fixture.CreateQueue("target-1")];
+        for (var i = 0; i < 2; i++)
         {
-            sent++;
+            var target = $"target-{i}";
+            BrokerFixture.Require(fixture.Namespace.UpdateSubscription(
+                fixture.Namespace.GetSubscription("topic", $"sub-{i}")! with { ForwardTo = target }));
         }
 
-        // Until nobody can receive anything. The timer tries again too.
-        var received = 0;
-        int last;
-        do
-        {
-            fixture.Forward();
-            fixture.Broker.ConnectionClock.Advance(TimeSpan.FromMinutes(1));
-            fixture.Forward();
-            last = targets.Sum(Drain);
-            received += last;
-        }
-        while (last > 0);
+        var sent = FillSources(fixture, count: 2, size: 120_000);
 
-        await Assert.That(received == 2 * sent).IsEqualTo(isEnough);
-        await Assert.That(fixture.Broker.Memory.UsedInBytes == 0).IsEqualTo(isEnough);
+        // One copy of the default rule and one of the other rule, for each subscription.
+        await AssertEmptiesAsync(fixture, targets, 4 * sent);
     }
 
     [Test]
@@ -546,6 +581,36 @@ public class ForwardingMemoryTests
         await Assert.That(fixture.Broker.Memory.RefusalCount).IsGreaterThan(0);
     }
 
+    // The clock for retries never moves here either.
+    [Test]
+    [Arguments(20)]
+    [Arguments(100)]
+    public async Task Many_sources_are_emptied_when_their_forwarders_run_at_the_same_time(int sources)
+    {
+        var fixture = new ForwardingFixture(runForwarders: true, memoryBudgetInBytes: Limit);
+        var targets = SubscribeTwoTargets(fixture);
+        var sinks = targets.Select(target =>
+        {
+            var sink = new NumberSink();
+            var consumer = BrokerFixture.Require(target.AddConsumer(sink, new ConsumerOptions(ReceiveMode.ReceiveAndDelete)));
+            consumer.UpdateCredit(1_000_000, drain: false);
+
+            return sink;
+        }).ToArray();
+        var sent = FillSources(fixture, sources, size: 100);
+
+        using var timeout = new CancellationTokenSource(TestLimit);
+        while (sinks.Any(sink => sink.Received.Count < sent) || fixture.Broker.Memory.UsedInBytes > 0)
+        {
+            await Task.Delay(1, timeout.Token);
+        }
+
+        foreach (var sink in sinks)
+        {
+            await Assert.That(sink.Received.Count).IsEqualTo(sent);
+        }
+    }
+
     /// <summary>Creates a source with a message that its destination has no memory for.</summary>
     private static ForwardingFixture CreateWithoutMemory()
     {
@@ -621,6 +686,53 @@ public class ForwardingMemoryTests
         {
             BrokerFixture.Require(source.Enqueue(new EncodedMessage(new byte[size], default), default).Error);
         }
+    }
+
+    /// <summary>Fills the budget through several queues, and then lets them forward to the topic.</summary>
+    private static int FillSources(ForwardingFixture fixture, int count, int size)
+    {
+        var sources = Enumerable.Range(0, count).Select(i => fixture.CreateQueue($"source-{i}")).ToArray();
+        var sent = 0;
+        while (sources[sent % count].Enqueue(new EncodedMessage(new byte[size], default), default).Error.IsSuccess)
+        {
+            sent++;
+        }
+
+        for (var i = 0; i < count; i++)
+        {
+            fixture.Update($"source-{i}", queue => queue with { ForwardTo = "topic" });
+        }
+
+        return sent;
+    }
+
+    /// <summary>Creates the topic with two subscriptions that each forward to a queue of their own.</summary>
+    private static MessageEntity[] SubscribeTwoTargets(ForwardingFixture fixture)
+    {
+        MessageEntity[] targets = [fixture.CreateQueue("target-1"), fixture.CreateQueue("target-2")];
+        fixture.Subscribe("topic", "first", "target-1");
+        fixture.Subscribe("topic", "second", "target-2");
+
+        return targets;
+    }
+
+    /// <summary>Receives until nothing arrives any more, and checks that everything did. The clock never moves, so no timer helps.</summary>
+    private static async Task AssertEmptiesAsync(
+        ForwardingFixture fixture, MessageEntity[] targets, int expected, long mostUsed = long.MaxValue)
+    {
+        var received = 0;
+        int last;
+        do
+        {
+            fixture.Forward();
+            await Assert.That(fixture.Broker.Memory.UsedInBytes).IsLessThanOrEqualTo(mostUsed);
+            last = targets.Sum(Drain);
+            received += last;
+        }
+        while (last > 0);
+
+        await Assert.That(received).IsEqualTo(expected);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
     }
 
     private static int Drain(MessageEntity entity)
