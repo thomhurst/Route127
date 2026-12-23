@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests TLS with the official SDKs, which only get the certificate to trust. Needs only Docker. See README.md.
 # Usage: run.sh [--image IMAGE] [dotnet|go|java|javascript|python...]
+# ROUTE127_MAVEN_REPOSITORY can name a directory with the saved Maven downloads of ../java/smoke, for java.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)
@@ -10,6 +11,16 @@ if [[ ${1:-} == --image ]]; then
   shift 2
 fi
 (($# > 0)) || set -- dotnet go java javascript python
+
+arguments=()
+if [[ -n ${ROUTE127_MAVEN_REPOSITORY:-} ]]; then
+  [[ $ROUTE127_MAVEN_REPOSITORY == /* ]] || { echo "ROUTE127_MAVEN_REPOSITORY must be an absolute path" >&2; exit 2; }
+  if [[ -d $ROUTE127_MAVEN_REPOSITORY ]]; then
+    arguments+=(--build-context "maven-repository=$ROUTE127_MAVEN_REPOSITORY")
+  else
+    echo "No saved Maven downloads in $ROUTE127_MAVEN_REPOSITORY, so Maven downloads everything."
+  fi
+fi
 
 name=route127-tls-$$
 work=$(mktemp -d)
@@ -59,7 +70,7 @@ for language in "$@"; do
   fi
 
   echo "== $language"
-  docker build -q -f "$root/$language/Dockerfile" -t "route127-tls-$language" "$root/.." >/dev/null
+  docker build -q -f "$root/$language/Dockerfile" -t "route127-tls-$language" ${arguments[@]+"${arguments[@]}"} "$root/.." >/dev/null
   # SAS_KEY_VALUE is literal text, not a secret.
   docker run --rm --network "$name" -v "$work/$host.pem:/tls/certificate.pem:ro" \
     -e "SERVICEBUS_CONNECTION_STRING=Endpoint=sb://$host:$port;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE" \

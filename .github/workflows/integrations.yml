@@ -6,6 +6,7 @@ on:
     # Drafts skip every job. Marking a PR ready runs them, and converting it back to a draft cancels the run.
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
+      - .github/actions/maven-cache/**
       - .github/workflows/integrations.yml
       - docker/**
       - src/**
@@ -59,6 +60,18 @@ jobs:
         with:
           python-version: '3.13'
 
+      - name: Restore the Maven downloads of the sample clients
+        id: maven-sample-clients
+        uses: ./.github/actions/maven-cache
+        with:
+          name: sample-clients
+
+      - name: Restore the Maven downloads of Testcontainers for Java
+        id: maven-testcontainers-java
+        uses: ./.github/actions/maven-cache
+        with:
+          name: testcontainers-java
+
       - name: Build the image
         id: image
         run: docker build -f docker/Dockerfile -t route127-azure:local .
@@ -70,6 +83,8 @@ jobs:
 
       - name: Microsoft's sample clients
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        env:
+          ROUTE127_MAVEN_REPOSITORY: ${{ steps.maven-sample-clients.outputs.repository }}
         run: tests/integrations/run.sh sample-clients
 
       - name: Testcontainers for .NET
@@ -78,6 +93,8 @@ jobs:
 
       - name: Testcontainers for Java
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        env:
+          ROUTE127_MAVEN_REPOSITORY: ${{ steps.maven-testcontainers-java.outputs.repository }}
         run: tests/integrations/run.sh testcontainers-java
 
       - name: Testcontainers for Go

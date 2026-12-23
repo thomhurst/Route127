@@ -256,16 +256,15 @@ jobs:
       - name: Run the conformance tests
         run: dotnet run --project tests/Route127.Azure.Conformance -c Release
 
-      # Maven Central limits the requests of hosted runners. java-smoke-cache.yml saves this on main, with the same key.
       - name: Restore the Maven downloads of the Java smoke test
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: maven
+        uses: ./.github/actions/maven-cache
         with:
-          path: artifacts/java-smoke-maven
-          key: java-smoke-maven-${{ hashFiles('tests/interop/java/settings.xml', 'tests/interop/java/smoke/pom.xml', 'tests/interop/java/smoke/Dockerfile') }}
+          name: java-smoke
 
       - name: Run the Java smoke test
         env:
-          ROUTE127_MAVEN_REPOSITORY: ${{ github.workspace }}/artifacts/java-smoke-maven
+          ROUTE127_MAVEN_REPOSITORY: ${{ steps.maven.outputs.repository }}
         run: tests/interop/java/smoke/run.sh route127-azure:local
 
   # The same tests as in the conformance job, without Docker.

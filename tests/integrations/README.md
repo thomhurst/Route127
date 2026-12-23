@@ -42,6 +42,7 @@ The image exists only for amd64.
 
 - `.github/workflows/integrations.yml` runs everything that needs no SQL Server on pull requests that change the server, the image or this directory.
 - `.github/workflows/integrations-sql-server.yml` runs the rest. A person starts it, and accepts the licence there. Whether CI may do that by itself is for the repository owner to decide in [#45](https://github.com/thomhurst/Route127/issues/45).
+- `.github/workflows/maven-cache.yml` saves the Maven downloads of `testcontainers-java` and `sample-clients` on `main`, because Maven Central limits the requests of hosted runners. `integrations.yml` gives them to the checks in `ROUTE127_MAVEN_REPOSITORY`. Without them, Maven downloads everything.
 
 Nothing here downloads Microsoft's Service Bus emulator or uses secrets.
 

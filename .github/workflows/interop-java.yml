@@ -6,6 +6,7 @@ on:
     # Drafts skip every job. Marking a PR ready runs them, and converting it back to a draft cancels the run.
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
+      - .github/actions/maven-cache/**
       - .github/workflows/interop-java.yml
       - tests/interop/java/**
 
@@ -26,8 +27,19 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Restore the Maven downloads
+        id: maven
+        uses: ./.github/actions/maven-cache
+        with:
+          name: java-suite
+
+      # An empty directory is the same as no saved downloads.
       - name: Build the suite
-        run: docker build -t route127-java-suite tests/interop/java
+        env:
+          REPOSITORY: ${{ steps.maven.outputs.repository }}
+        run: |
+          mkdir -p "$REPOSITORY"
+          docker build -t route127-java-suite --build-context "maven-repository=$REPOSITORY" tests/interop/java
 
       - name: Test the generator, the overlay and the runner
         run: tests/interop/java/test.sh

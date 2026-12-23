@@ -15,6 +15,11 @@ if [[ ! -x $root/$tool/test.sh ]]; then
   echo "usage: run.sh [--accept-sql-server-licence] <tool> [image]" >&2
   exit 2
 fi
+# The tools run in directories of their own.
+if [[ ${ROUTE127_MAVEN_REPOSITORY:-/} != /* ]]; then
+  echo "ROUTE127_MAVEN_REPOSITORY must be an absolute path" >&2
+  exit 2
+fi
 # A tool would try to download a missing image, with a confusing error.
 docker image inspect "$ROUTE127_TEST_IMAGE" >/dev/null || exit 1
 

@@ -47,7 +47,7 @@ Skipped tests do not count as run. The minimum is 256, which is every case that 
 tests/interop/java/smoke/run.sh route127-azure:local
 ```
 
-Maven Central limits how many requests a hosted runner can make. `java-smoke-cache.yml` therefore saves the downloads of Maven on `main`, once for both architectures, and CI gives them to the build in `ROUTE127_MAVEN_REPOSITORY`. Without them, the image builds from Maven Central.
+Maven Central limits how many requests a hosted runner can make. `maven-cache.yml` therefore saves the downloads of Maven on `main`, once for both architectures, and CI gives them to the build in `ROUTE127_MAVEN_REPOSITORY`. Without them, the image builds from Maven Central. CI does the same for the image of the suite, the Java client of [`tls`](../tls) and the Java checks of [the integrations](../../integrations/README.md#ci). [`maven-cache/action.yml`](../../../.github/actions/maven-cache/action.yml) lists the files that decide each cache.
 
 ## Overlay
 

@@ -1,0 +1,76 @@
+name: Maven cache
+
+# Saves what Maven downloads for the Java checks of pull requests. A pull request can read only its own caches and those of
+# main, so this has to run on main. .github/actions/maven-cache has the keys, and restores the downloads.
+on:
+  push:
+    branches: [main]
+    # More than the files in the keys, because a run that finds its caches takes seconds.
+    paths:
+      - .github/actions/maven-cache/**
+      - .github/workflows/maven-cache.yml
+      - tests/integrations/sample-clients/**
+      - tests/integrations/testcontainers-java/**
+      - tests/interop/java/**
+      - tests/interop/tls/java/**
+  schedule:
+    # GitHub deletes a cache that nobody used for 7 days. This uses it, or fills it again.
+    - cron: '41 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: maven-cache
+
+jobs:
+  # The downloads do not depend on the architecture, so arm64 jobs use the same caches.
+  save:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Also for the Java client of tests/interop/tls.
+          - name: java-smoke
+            download: docker build -f tests/interop/java/smoke/Dockerfile --target downloads --output "type=local,dest=$REPOSITORY" tests/interop/java
+          - name: java-suite
+            download: docker build --target downloads --output "type=local,dest=$REPOSITORY" tests/interop/java
+          - name: sample-clients
+            download: tests/integrations/sample-clients/save-maven.sh "$REPOSITORY"
+          # No test has this tag. Surefire still starts, so Maven also downloads what it needs to run tests.
+          - name: testcontainers-java
+            download: mvn -B -ntp -f tests/integrations/testcontainers-java/pom.xml "-Dmaven.repo.local=$REPOSITORY" test -Dgroups=none
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore the downloads
+        id: maven
+        uses: ./.github/actions/maven-cache
+        with:
+          name: ${{ matrix.name }}
+
+      # The same as in integrations.yml.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: matrix.name == 'testcontainers-java' && steps.maven.outputs.cache-hit != 'true'
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Download with Maven
+        if: steps.maven.outputs.cache-hit != 'true'
+        env:
+          REPOSITORY: ${{ steps.maven.outputs.repository }}
+        run: ${{ matrix.download }}
+
+      - name: Save the downloads
+        if: steps.maven.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.maven.outputs.path }}
+          key: ${{ steps.maven.outputs.key }}

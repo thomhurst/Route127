@@ -1,0 +1,52 @@
+name: Restore Maven downloads
+description: Restores what maven-cache.yml saved on main for one of the Java checks. Maven Central limits the requests of hosted runners.
+
+inputs:
+  name:
+    description: java-smoke, java-suite, sample-clients or testcontainers-java
+    required: true
+
+outputs:
+  repository:
+    description: The absolute path of the directory with the downloads. It does not exist when nothing is saved.
+    value: ${{ steps.key.outputs.repository }}
+  path:
+    description: The path to save
+    value: ${{ steps.key.outputs.path }}
+  key:
+    description: The key to save it with
+    value: ${{ steps.key.outputs.key }}
+  cache-hit:
+    description: "'true' when the downloads were restored"
+    value: ${{ steps.restore.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Find the key
+      id: key
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+      run: |
+        # The files that decide what Maven downloads.
+        case $NAME in
+          java-smoke) files=(tests/interop/java/settings.xml tests/interop/java/smoke/{pom.xml,Dockerfile} tests/interop/tls/java/Dockerfile) ;;
+          java-suite) files=(tests/interop/java/{settings.xml,Dockerfile,no-recording-proxy.patch}) ;;
+          sample-clients) files=(tests/integrations/sample-clients/{template.sh,save-maven.sh,override.yml}) ;;
+          testcontainers-java) files=(tests/integrations/testcontainers-java/pom.xml) ;;
+          *) echo "::error::Unknown name: $NAME"; exit 1 ;;
+        esac
+        hash=$(sha256sum "${files[@]}" | sha256sum | cut -d ' ' -f 1)
+        {
+          echo "path=artifacts/maven/$NAME"
+          echo "repository=$GITHUB_WORKSPACE/artifacts/maven/$NAME"
+          echo "key=maven-$NAME-$hash"
+        } >>"$GITHUB_OUTPUT"
+
+    - name: Restore the downloads
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.key.outputs.path }}
+        key: ${{ steps.key.outputs.key }}
