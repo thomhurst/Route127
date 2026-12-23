@@ -1,7 +1,8 @@
 name: Benchmarks
 
-# Runs the tools in bench/ every night and by hand. The results are for reading, so no number fails a run. Only a tool or
-# a server that does not work does, and a soak run that finds a leak. performance.yml compares a pull request with its base.
+# Runs the tools in bench/ every night and by hand. The usual run fails when a tool or the server does not work, or when a
+# value is outside its budget and allowance. The other numbers are for reading. A soak run also fails when it finds a leak.
+# performance.yml compares a pull request with its base.
 on:
   schedule:
     - cron: '23 4 * * *'
@@ -125,6 +126,17 @@ jobs:
             measure latency "$client" peek-lock-complete --rate 5000
           done
           exit "$failed"
+
+      # The loads above have other settings than the budgets.
+      - name: Load with the settings of the budgets
+        if: ${{ !cancelled() }}
+        run: bench/baseline.sh budgets route127-azure:local results/budgets
+
+      - name: Compare with the budgets
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          dotnet run --project bench/Load -c Release --no-build -- check results/footprint.json results/budgets | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the results
         if: ${{ !cancelled() }}

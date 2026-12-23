@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Measures everything that docs/performance.md has a budget for, except allocations. See bench/README.md.
 # Usage: bench/baseline.sh measure <image> <round> <output directory>
+#        bench/baseline.sh budgets <image> <output directory>
 #        bench/baseline.sh summary <output directory>
-# A round takes about 30 minutes. DURATION sets the seconds of each load run. SIZES and CLIENTS limit the matrix.
+# "budgets" only runs the loads that have a budget, which takes about 4 minutes. ROUNDS changes the 3 rounds.
+# A round of "measure" takes about 30 minutes. DURATION sets the seconds of each load run. SIZES and CLIENTS limit the matrix.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -101,6 +103,19 @@ check_matrix() {
   fi
 }
 
+# The settings must be those in bench/budgets.json, because the check refuses other results. The median of the rounds is
+# compared, so that one slow run does not look like a slow server.
+budgets() {
+  local round queue=(--preset peek-lock-complete --client raw)
+  DURATION=10
+  for ((round = 1; round <= ${ROUNDS:-3}; round++)); do
+    load latency "$output/latency-$round.json" "${queue[@]}" --clients 1 --rate 500
+    load throughput "$output/peek-lock-complete-$round.json" "${queue[@]}" --clients 8
+    load throughput "$output/one-cpu-$round.json" "${queue[@]}" --clients 8 --server-cpus 1
+    load throughput "$output/send-batch-$round.json" --preset send-batch --client sdk --clients 8
+  done
+}
+
 # Prints the median of each value, with the lowest and highest, from all rounds of each architecture. Failed runs are counted and left out.
 summary() {
   find "$1" -name '*.json' -path '*round-*' -print0 | sort -z | xargs -0 jq -nr '
@@ -131,6 +146,12 @@ case "${1:-}" in
     footprint
     exit "$failed"
     ;;
+  budgets)
+    image=$2
+    output=$3
+    budgets
+    exit "$failed"
+    ;;
   summary) summary "$2" ;;
-  *) sed -n '2,5s/^# //p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,7s/^# //p' "$0" >&2; exit 2 ;;
 esac

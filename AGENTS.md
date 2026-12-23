@@ -83,6 +83,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Check the allocations of the micro benchmarks | `dotnet run --project bench/Micro -c Release -- allocations` |
 | Measure the Docker image | `dotnet run --project bench/Footprint -c Release -- measure --image route127-azure:local --output results/footprint.json` |
 | Check the sizes and the idle memory of that result | `dotnet run --project bench/Footprint -c Release -- check --result results/footprint.json` |
+| Compare results with the speed, start and memory budgets, which are for GitHub-hosted runners | `dotnet run --project bench/Load -c Release -- check results/footprint.json results/budgets`, as [bench/README.md](bench/README.md#budgets) explains |
 | Run the conformance tests, after building the image | `dotnet run --project tests/Route127.Azure.Conformance -c Release` |
 | Run the same tests against the in-process server, without Docker | `dotnet run --project tests/Route127.Azure.Conformance.InProcess -c Release -f net11.0`, and again with `-f net10.0` |
 | Run the Java smoke test, after building the image | `tests/interop/java/smoke/run.sh` |

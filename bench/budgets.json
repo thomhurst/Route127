@@ -1,0 +1,232 @@
+[
+  {
+    "item": "Start time and memory",
+    "scenario": "footprint",
+    "server": {
+      "cpus": 4,
+      "memory": "512m"
+    },
+    "transparentHugePages": "madvise",
+    "parameters": {
+      "connections": "1000",
+      "containerRuns": "12",
+      "drainSettleSeconds": "30",
+      "entity": "bench-queue",
+      "idleRuns": "5",
+      "messageBytes": "1024",
+      "messages": "100000",
+      "processRuns": "30",
+      "ready": "health",
+      "settleSeconds": "10"
+    },
+    "metrics": [
+      {
+        "name": "process-start-p50",
+        "unit": "ms",
+        "limits": {
+          "arm64": {
+            "budget": 29,
+            "allowancePercent": 10
+          },
+          "x64": {
+            "budget": 40,
+            "allowancePercent": 10
+          }
+        }
+      },
+      {
+        "name": "container-start-p50",
+        "unit": "ms",
+        "limits": {
+          "arm64": {
+            "budget": 185,
+            "allowancePercent": 10
+          },
+          "x64": {
+            "budget": 250,
+            "allowancePercent": 10
+          }
+        }
+      },
+      {
+        "name": "memory-messages-rss",
+        "unit": "bytes",
+        "limits": {
+          "arm64": {
+            "budget": 170000000,
+            "allowancePercent": 0
+          },
+          "x64": {
+            "budget": 170000000,
+            "allowancePercent": 0
+          }
+        }
+      },
+      {
+        "name": "memory-drained-rss",
+        "unit": "bytes",
+        "limits": {
+          "arm64": {
+            "budget": 28000000,
+            "allowancePercent": 0
+          },
+          "x64": {
+            "budget": 28000000,
+            "allowancePercent": 0
+          }
+        }
+      }
+    ]
+  },
+  {
+    "item": "Latency at 500 messages/s",
+    "scenario": "latency/peek-lock-complete",
+    "server": {
+      "cpus": 4,
+      "memory": "512m"
+    },
+    "transparentHugePages": null,
+    "parameters": {
+      "client": "raw",
+      "clients": "1",
+      "durationSeconds": "10",
+      "entity": "bench-queue",
+      "inFlight": "16",
+      "messageBytes": "1024",
+      "rate": "500",
+      "warmUpSeconds": "3"
+    },
+    "metrics": [
+      {
+        "name": "latency-p50",
+        "unit": "us",
+        "limits": {
+          "arm64": {
+            "budget": 450,
+            "allowancePercent": 10
+          },
+          "x64": {
+            "budget": 350,
+            "allowancePercent": 10
+          }
+        }
+      },
+      {
+        "name": "latency-p99",
+        "unit": "us",
+        "limits": {
+          "arm64": {
+            "budget": 630,
+            "allowancePercent": 10
+          },
+          "x64": {
+            "budget": 1100,
+            "allowancePercent": 10
+          }
+        }
+      }
+    ]
+  },
+  {
+    "item": "Peek-lock and complete, 8 clients",
+    "scenario": "throughput/peek-lock-complete",
+    "server": {
+      "cpus": 4,
+      "memory": "512m"
+    },
+    "transparentHugePages": null,
+    "parameters": {
+      "client": "raw",
+      "clients": "8",
+      "durationSeconds": "10",
+      "entity": "bench-queue",
+      "inFlight": "16",
+      "messageBytes": "1024",
+      "warmUpSeconds": "3"
+    },
+    "metrics": [
+      {
+        "name": "throughput",
+        "unit": "messages/s",
+        "limits": {
+          "arm64": {
+            "budget": 70000,
+            "allowancePercent": 10
+          },
+          "x64": {
+            "budget": 70000,
+            "allowancePercent": 10
+          }
+        }
+      }
+    ]
+  },
+  {
+    "item": "The same, with 1 CPU for the server",
+    "scenario": "throughput/peek-lock-complete",
+    "server": {
+      "cpus": 1,
+      "memory": "512m"
+    },
+    "transparentHugePages": null,
+    "parameters": {
+      "client": "raw",
+      "clients": "8",
+      "durationSeconds": "10",
+      "entity": "bench-queue",
+      "inFlight": "16",
+      "messageBytes": "1024",
+      "warmUpSeconds": "3"
+    },
+    "metrics": [
+      {
+        "name": "throughput",
+        "unit": "messages/s",
+        "limits": {
+          "arm64": {
+            "budget": 66000,
+            "allowancePercent": 10
+          },
+          "x64": {
+            "budget": 56000,
+            "allowancePercent": 10
+          }
+        }
+      }
+    ]
+  },
+  {
+    "item": "Send in batches, 8 clients",
+    "scenario": "throughput/send-batch",
+    "server": {
+      "cpus": 4,
+      "memory": "512m"
+    },
+    "transparentHugePages": null,
+    "parameters": {
+      "client": "sdk",
+      "clients": "8",
+      "durationSeconds": "10",
+      "entity": "bench-queue",
+      "inFlight": "16",
+      "messageBytes": "1024",
+      "warmUpSeconds": "3"
+    },
+    "metrics": [
+      {
+        "name": "throughput",
+        "unit": "messages/s",
+        "limits": {
+          "arm64": {
+            "budget": 30000,
+            "allowancePercent": 10
+          },
+          "x64": {
+            "budget": 35000,
+            "allowancePercent": 10
+          }
+        }
+      }
+    ]
+  }
+]
