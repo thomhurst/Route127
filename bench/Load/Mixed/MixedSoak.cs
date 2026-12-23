@@ -33,12 +33,14 @@ internal sealed class MixedSoak
     private static readonly TimeSpan LateBy = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan ReceiveWait = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan ChurnReceiveWait = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan GaugeInterval = TimeSpan.FromMilliseconds(50);
 
     private readonly string _connectionString;
     private readonly MixedSoakOptions _options;
     private readonly IServerGaugeReader _gauges;
     private readonly Func<ProcessReading?> _readServer;
     private readonly Func<ServiceBusSessionReceiver, Task>? _beforeLeavingSession;
+    private readonly TimeProvider _time;
     private readonly SoakTracker _tracker = new();
     private readonly SoakPacer _pacer = new(TimeProvider.System);
     private readonly MessageBody _body;
@@ -48,6 +50,7 @@ internal sealed class MixedSoak
     private long _connectionsOpened;
     private long _foreign;
     private int _unanswered;
+    private int _statesToRemove;
     private Exception? _error;
 
     // Only the measurement adds to it.
@@ -58,10 +61,14 @@ internal sealed class MixedSoak
     /// <param name="gauges">Reads the gauges of the server.</param>
     /// <param name="readServer">Reads the memory and the CPU time of the server.</param>
     /// <param name="beforeLeavingSession">Runs before the state of a session is removed, so that a test can be too slow.</param>
+    /// <param name="time">
+    /// The clock of the measurement and of <see cref="MixedSoakOptions.SettleLimit"/>. The messages always use the real one.
+    /// </param>
     public MixedSoak(
         string connectionString, MixedSoakOptions options, IServerGaugeReader gauges, Func<ProcessReading?> readServer,
-        Func<ServiceBusSessionReceiver, Task>? beforeLeavingSession = null)
+        Func<ServiceBusSessionReceiver, Task>? beforeLeavingSession = null, TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
         _beforeLeavingSession = beforeLeavingSession;
         _connectionString = connectionString;
         _options = options;
@@ -70,6 +77,12 @@ internal sealed class MixedSoak
         _body = new MessageBody(options.MessageBytes);
     }
 
+    /// <summary>Messages that were settled everywhere until now.</summary>
+    public long Finished => _tracker.Finished;
+
+    /// <summary>Connections that the clients opened until now.</summary>
+    public long ConnectionsOpened => Interlocked.Read(ref _connectionsOpened);
+
     public async Task<LoadOutcome> RunAsync(CancellationToken cancellationToken)
     {
         // Something that has checked whether the server is ready can still be connected.
@@ -77,6 +90,12 @@ internal sealed class MixedSoak
         if (!isIdle)
         {
             return new LoadOutcome($"the server was in use before the run: {before}", [], null);
+        }
+
+        if (_options.Rate is { } rate)
+        {
+            // Before the senders start, because nobody waits without a rate.
+            _pacer.SetRate(rate);
         }
 
         Measurement measurement;
@@ -91,8 +110,10 @@ internal sealed class MixedSoak
             try
             {
                 receivers = [.. StartReceivers(clients, stopReceiving.Token).Select(task => AbortOnErrorAsync(task, abort))];
+                // Without a warm-up, the measurement must count from before the first message. A pause here could hide them all.
+                var measuring = MeasureAsync(abort.Token);
                 senders = [.. StartSenders(clients, stopSending.Token, abort.Token).Select(task => AbortOnErrorAsync(task, abort))];
-                measurement = await MeasureAsync(abort.Token);
+                measurement = await measuring;
                 await stopSending.CancelAsync();
                 await Task.WhenAll(senders);
                 drained = await DrainAsync(abort.Token);
@@ -331,6 +352,8 @@ internal sealed class MixedSoak
     {
         // The session whose lock was lost. It can be empty, and then only somebody who asks for it by name can remove its state.
         string? lost = null;
+        // This receiver has set the state of a session, and must still remove it.
+        var hasState = false;
         while (!stop.IsCancellationRequested)
         {
             ServiceBusSessionReceiver receiver;
@@ -369,6 +392,13 @@ internal sealed class MixedSoak
             {
                 try
                 {
+                    if (!hasState)
+                    {
+                        // Before the call, because the server can set the state and the answer can be lost.
+                        hasState = true;
+                        Interlocked.Increment(ref _statesToRemove);
+                    }
+
                     await receiver.SetSessionStateAsync(new BinaryData("busy"u8.ToArray()), stop);
                     while (await receiver.ReceiveMessagesAsync(100, SessionIdle, stop) is { Count: > 0 } messages)
                     {
@@ -383,6 +413,8 @@ internal sealed class MixedSoak
 
                     // A server keeps the state of a session until somebody removes it.
                     await receiver.SetSessionStateAsync(null, stop);
+                    hasState = false;
+                    Interlocked.Decrement(ref _statesToRemove);
                 }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested)
                 {
@@ -499,23 +531,18 @@ internal sealed class MixedSoak
     {
         double? peak = null;
         var rate = _options.Rate;
-        if (rate is { } given)
+        await Task.Delay(_options.WarmUp, _time, cancellationToken);
+        if (rate is null)
         {
-            _pacer.SetRate(given);
-            await Task.Delay(_options.WarmUp, cancellationToken);
-        }
-        else
-        {
-            await Task.Delay(_options.WarmUp, cancellationToken);
             var finishedBefore = _tracker.Finished;
-            var peakStart = Stopwatch.GetTimestamp();
-            await Task.Delay(_options.PeakDuration, cancellationToken);
-            peak = (_tracker.Finished - finishedBefore) / Stopwatch.GetElapsedTime(peakStart).TotalSeconds;
+            var peakStart = _time.GetTimestamp();
+            await Task.Delay(_options.PeakDuration, _time, cancellationToken);
+            peak = (_tracker.Finished - finishedBefore) / _time.GetElapsedTime(peakStart).TotalSeconds;
             rate = Math.Max(1, peak.Value * _options.Load);
             _pacer.SetRate(rate.Value);
         }
 
-        var start = Stopwatch.GetTimestamp();
+        var start = _time.GetTimestamp();
         var finished = _tracker.Finished;
         var toolCpu = Environment.CpuUsage.TotalTime;
         var serverCpu = _readServer()?.CpuTime;
@@ -529,7 +556,7 @@ internal sealed class MixedSoak
                 Math.Max(most.Messages, gauges.Messages), Math.Max(most.CountedBytes, gauges.CountedBytes));
             tool.Refresh();
             var server = _readServer();
-            var elapsed = Stopwatch.GetElapsedTime(start);
+            var elapsed = _time.GetElapsedTime(start);
             _samples.Add(new MemorySample(
                 elapsed.TotalSeconds, _tracker.Finished - finished, tool.WorkingSet64, server?.RssBytes, server?.CgroupBytes,
                 gauges.Connections, gauges.Links, gauges.Messages, gauges.CountedBytes));
@@ -539,28 +566,32 @@ internal sealed class MixedSoak
             }
 
             var next = _options.SampleInterval * _samples.Count;
-            var wait = (next < _options.Duration ? next : _options.Duration) - Stopwatch.GetElapsedTime(start);
+            var wait = (next < _options.Duration ? next : _options.Duration) - _time.GetElapsedTime(start);
             if (wait > TimeSpan.Zero)
             {
-                await Task.Delay(wait, cancellationToken);
+                await Task.Delay(wait, _time, cancellationToken);
             }
         }
 
-        var seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
+        var seconds = _time.GetElapsedTime(start).TotalSeconds;
         return new Measurement(
             peak, rate.Value, (_tracker.Finished - finished) / seconds, _tracker.Finished - finished,
             (Environment.CpuUsage.TotalTime - toolCpu).TotalSeconds / seconds, (_readServer()?.CpuTime - serverCpu)?.TotalSeconds / seconds, _samples, most);
     }
 
-    /// <summary>Returns false when messages are missing.</summary>
+    /// <summary>
+    /// Waits until every message is settled and the receivers have nothing left to do. Returns false when that does not happen.
+    /// </summary>
     private async Task<bool> DrainAsync(CancellationToken cancellationToken)
     {
         var limit = new ProgressLimit(TimeProvider.System, _options.DrainLimit);
-        var last = (_tracker.Finished, _tracker.Redelivered);
-        while (_tracker.UnderWay > 0 || Volatile.Read(ref _unanswered) > 0)
+        var last = ReadProgress();
+        // A receiver that lost a session needs as long as the lock to notice. If it stopped before it removed the state, the
+        // server would keep that state, and the run would report it as a leak.
+        while (_tracker.UnderWay > 0 || Volatile.Read(ref _unanswered) > 0 || Volatile.Read(ref _statesToRemove) > 0)
         {
             await Task.Delay(50, cancellationToken);
-            var now = (_tracker.Finished, _tracker.Redelivered);
+            var now = ReadProgress();
             if (now != last)
             {
                 last = now;
@@ -574,11 +605,14 @@ internal sealed class MixedSoak
 
         await Task.Delay(_options.QuietPeriod, cancellationToken);
         return true;
+
+        (long, long, int, int) ReadProgress() =>
+            (_tracker.Finished, _tracker.Redelivered, Volatile.Read(ref _unanswered), Volatile.Read(ref _statesToRemove));
     }
 
     private async Task<(bool IsMet, ServerGauges Last)> WaitForGaugesAsync(Func<ServerGauges, bool> condition, CancellationToken cancellationToken)
     {
-        var start = Stopwatch.GetTimestamp();
+        var limit = new ProgressLimit(_time, _options.SettleLimit);
         while (true)
         {
             var gauges = await _gauges.ReadAsync(cancellationToken);
@@ -587,10 +621,12 @@ internal sealed class MixedSoak
                 return (true, gauges);
             }
 
-            if (Stopwatch.GetElapsedTime(start) > _options.SettleLimit)
+            if (limit.HasPassed())
             {
                 return (false, gauges);
             }
+
+            await Task.Delay(GaugeInterval, _time, cancellationToken);
         }
     }
 
@@ -601,7 +637,9 @@ internal sealed class MixedSoak
         string?[] problems =
         [
             measurement.Finished == 0 ? "no message was measured" : null,
-            drained ? null : string.Create(CultureInfo.InvariantCulture, $"{_tracker.UnderWay} accepted messages were lost"),
+            drained ? null
+                : _tracker.UnderWay > 0 ? string.Create(CultureInfo.InvariantCulture, $"{_tracker.UnderWay} accepted messages were lost")
+                : string.Create(CultureInfo.InvariantCulture, $"the receivers did not finish: {_unanswered} late answers and {_statesToRemove} session states were left"),
             _tracker.Problems == 0 ? null : string.Create(
                 CultureInfo.InvariantCulture, $"{_tracker.Problems} messages arrived or lost their lock without a reason ({string.Join("; ", _tracker.Examples)})"),
             _foreign == 0 ? null : string.Create(CultureInfo.InvariantCulture, $"{_foreign} messages arrived at the wrong place or were changed"),

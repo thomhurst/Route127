@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using System.Text.Json.Nodes;
+using Azure.Messaging.ServiceBus;
 using Route127.Azure;
 using Route127.Bench.Common;
 using Route127.Bench.Load;
@@ -9,6 +10,10 @@ using Route127.Bench.Load.Mixed;
 namespace Route127.Bench.Tests;
 
 /// <summary>Short versions of the mixed soak run, against the real server in this process.</summary>
+/// <remarks>
+/// The times of the measurement are those of a <see cref="StepClock"/>, which moves only after enough messages have finished.
+/// The amount of work in a run therefore does not depend on the speed of the machine.
+/// </remarks>
 public class MixedSoakTests
 {
     private static readonly string ConfigPath = Path.Combine(AppContext.BaseDirectory, "Soak.json");
@@ -20,15 +25,18 @@ public class MixedSoakTests
         Rate = 500,
         WarmUp = TimeSpan.Zero,
         Clients = 2,
-        // Several for each quarter, also when the machine is busy.
         SampleInterval = TimeSpan.FromSeconds(0.2),
-        SettleLimit = TimeSpan.FromSeconds(10),
+        // Counted in looks of 50 ms, and only a server that keeps something reaches it.
+        SettleLimit = TimeSpan.FromMinutes(5),
     };
 
     [Test]
     public async Task A_healthy_server_passes(CancellationToken cancellationToken)
     {
-        var outcome = await RunAsync(Short, () => SteadyMemory, cancellationToken);
+        // Enough for every part of the mix, and until every client has connected and one has come and gone.
+        var outcome = await RunAsync(
+            Short, () => SteadyMemory, cancellationToken, messagesPerStep: 50,
+            mayStep: (soak, gauges) => soak.ConnectionsOpened > Short.Clients && gauges.Connections >= Short.Clients);
 
         await Assert.That(outcome.Failure).IsNull();
         await Assert.That(LoadRunTests.ValueOf(outcome, "messages")).IsGreaterThan(0);
@@ -48,11 +56,13 @@ public class MixedSoakTests
     [Test]
     public async Task A_run_without_a_rate_measures_the_peak_first(CancellationToken cancellationToken)
     {
-        var options = Short with { Rate = null, Load = 0.1, WarmUp = TimeSpan.FromSeconds(1), PeakDuration = TimeSpan.FromSeconds(1) };
+        // At least 100 messages finish in the 0.05 seconds, so the rate is far above the lowest one that the run uses.
+        var options = Short with { Rate = null, Load = 0.1, WarmUp = TimeSpan.FromSeconds(0.05), PeakDuration = TimeSpan.FromSeconds(0.05) };
 
-        var outcome = await RunAsync(options, () => SteadyMemory, cancellationToken);
+        var outcome = await RunAsync(options, () => SteadyMemory, cancellationToken, messagesPerStep: 100);
 
         await Assert.That(outcome.Failure).IsNull();
+        await Assert.That(LoadRunTests.ValueOf(outcome, "peak")).IsGreaterThanOrEqualTo(2_000);
         await Assert.That(LoadRunTests.ValueOf(outcome, "rate")).IsEqualTo(LoadRunTests.ValueOf(outcome, "peak") * 0.1).Within(0.001);
     }
 
@@ -71,7 +81,7 @@ public class MixedSoakTests
     {
         // The reader adds a connection to every reading after the first, as a leak would.
         var outcome = await RunAsync(
-            Short with { SettleLimit = TimeSpan.FromSeconds(1) }, () => SteadyMemory, cancellationToken,
+            Short, () => SteadyMemory, cancellationToken,
             (index, gauges) => index == 0 ? gauges : gauges with { Connections = gauges.Connections + 1 });
 
         await Assert.That(outcome.Failure!).StartsWith("the server did not return to its state before the run").And.Contains("now has 1 connections, 0 AMQP sessions");
@@ -89,7 +99,7 @@ public class MixedSoakTests
         // Longer than the short lock, whose messages are not lost.
         var options = Short with { Duration = TimeSpan.FromSeconds(2), DrainLimit = SoakPlan.LockQueueLock + TimeSpan.FromSeconds(2) };
 
-        var outcome = await new MixedSoak(ConnectionStringOf(server), options, gauges, () => SteadyMemory).RunAsync(cancellationToken);
+        var outcome = await RunAsync(server, options, gauges, () => SteadyMemory, cancellationToken);
 
         await Assert.That(outcome.Failure!).Contains("accepted messages were lost");
     }
@@ -103,12 +113,14 @@ public class MixedSoakTests
         queue["Properties"]!["LockDuration"] = "PT5S";
         await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = config.ToJsonString() }, cancellationToken);
         await using var gauges = new MeterGaugeReader(server.Metrics.Meter, (_, value) => value);
-        // One block. More messages would bring another receiver to the session, which would remove the state.
-        var options = Short with { Rate = 10, QuietPeriod = TimeSpan.FromSeconds(8) };
+        // One block, because the next one is more than a quarter of an hour later. More messages would bring another receiver to
+        // the session, which would remove the state. Without a quiet period, the run itself must wait for the slow receivers.
+        var options = Short with { Rate = 0.1, QuietPeriod = TimeSpan.Zero };
         var lost = new ConcurrentDictionary<string, bool>();
 
         // The first receiver of each session is too slow.
-        var outcome = await new MixedSoak(ConnectionStringOf(server), options, gauges, () => SteadyMemory, async receiver =>
+        var outcome = await RunAsync(server, options, gauges, () => SteadyMemory, cancellationToken, messagesPerStep: 0,
+            mayStep: (soak, _) => soak.Finished > 0 && !lost.IsEmpty, beforeLeavingSession: async receiver =>
         {
             if (lost.TryAdd(receiver.SessionId, true))
             {
@@ -117,7 +129,7 @@ public class MixedSoakTests
                     await Task.Delay(50, cancellationToken);
                 }
             }
-        }).RunAsync(cancellationToken);
+        });
 
         await Assert.That(lost).IsNotEmpty();
         await Assert.That(outcome.Failure).IsNull();
@@ -137,7 +149,7 @@ public class MixedSoakTests
         await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions(), cancellationToken);
         await using var gauges = new MeterGaugeReader(server.Metrics.Meter, (_, value) => value);
 
-        var outcome = await new MixedSoak(ConnectionStringOf(server), Short, gauges, () => SteadyMemory).RunAsync(cancellationToken);
+        var outcome = await RunAsync(server, Short, gauges, () => SteadyMemory, cancellationToken);
 
         await Assert.That(outcome.Failure!).StartsWith("An operation failed: ServiceBusException");
     }
@@ -178,17 +190,97 @@ public class MixedSoakTests
         await Assert.That(await Load.Program.Main(["mixed-soak", "--image", "unused", "--output", "unused.json", option, value])).IsEqualTo(1);
 
     private static async Task<LoadOutcome> RunAsync(
-        MixedSoakOptions options, Func<ProcessReading?> readServer, CancellationToken cancellationToken, Func<int, ServerGauges, ServerGauges>? change = null)
+        MixedSoakOptions options, Func<ProcessReading?> readServer, CancellationToken cancellationToken, Func<int, ServerGauges, ServerGauges>? change = null,
+        int messagesPerStep = 1, Func<MixedSoak, ServerGauges, bool>? mayStep = null)
     {
         await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigPath = ConfigPath }, cancellationToken);
         await using var gauges = new MeterGaugeReader(server.Metrics.Meter, change ?? ((_, value) => value));
-        return await new MixedSoak(ConnectionStringOf(server), options, gauges, readServer).RunAsync(cancellationToken);
+        return await RunAsync(server, options, gauges, readServer, cancellationToken, messagesPerStep, mayStep);
+    }
+
+    /// <param name="messagesPerStep">How many messages must finish before each step of the measurement ends.</param>
+    /// <param name="mayStep">What else must be true before a step of the measurement ends.</param>
+    private static async Task<LoadOutcome> RunAsync(
+        EmulatorServer server, MixedSoakOptions options, MeterGaugeReader gauges, Func<ProcessReading?> readServer, CancellationToken cancellationToken,
+        int messagesPerStep = 1, Func<MixedSoak, ServerGauges, bool>? mayStep = null, Func<ServiceBusSessionReceiver, Task>? beforeLeavingSession = null)
+    {
+        var measured = options.WarmUp + (options.Rate is null ? options.PeakDuration : TimeSpan.Zero) + options.Duration;
+        MixedSoak? soak = null;
+        var clock = new StepClock((elapsed, step) =>
+        {
+            if (elapsed >= measured)
+            {
+                // The run waits for the server to return to its state. The limit passes soon when it has done so, and only after
+                // many looks when it has not.
+                return () => gauges.Read() == gauges.First ? options.SettleLimit : step;
+            }
+
+            // Counted from the start of the wait, so that the messages finish in the time that the run measures.
+            var enough = soak!.Finished + messagesPerStep;
+            return () => soak.Finished >= enough && mayStep?.Invoke(soak, gauges.Read()) != false ? step : null;
+        });
+        soak = new MixedSoak(ConnectionStringOf(server), options, gauges, readServer, beforeLeavingSession, clock);
+        return await soak.RunAsync(cancellationToken);
     }
 
     private static string ConnectionStringOf(EmulatorServer server) =>
         $"Endpoint=sb://127.0.0.1:{server.AmqpPort};SharedAccessKeyName=bench;SharedAccessKey=bench;UseDevelopmentEmulator=true";
 
-    /// <summary>Reads the gauges of a server in this process.</summary>
+    /// <summary>
+    /// A clock that stands still until somebody waits on it. It then asks again and again how far it may move, and ends the wait
+    /// when it has moved. Only one task may wait at a time.
+    /// </summary>
+    /// <param name="startWait">
+    /// Gets the time since the start and the length of a wait that starts. Returns what the clock asks. Null means not yet.
+    /// </param>
+    private sealed class StepClock(Func<TimeSpan, TimeSpan, Func<TimeSpan?>> startWait) : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(GetTimestamp());
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            new StepTimer(this, callback, state, startWait(TimeSpan.FromTicks(GetTimestamp()), dueTime));
+
+        private sealed class StepTimer : ITimer
+        {
+            private readonly CancellationTokenSource _stop = new();
+
+            public StepTimer(StepClock clock, TimerCallback callback, object? state, Func<TimeSpan?> ask) =>
+                _ = Task.Run(() => RunAsync(clock, callback, state, ask, _stop.Token));
+
+            public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+
+            public void Dispose() => _stop.Cancel();
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+
+            private static async Task RunAsync(StepClock clock, TimerCallback callback, object? state, Func<TimeSpan?> ask, CancellationToken stop)
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    // Real time, so that the server and the clients can work.
+                    await Task.Delay(10, stop).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    if (!stop.IsCancellationRequested && ask() is { } move)
+                    {
+                        Interlocked.Add(ref clock._ticks, move.Ticks);
+                        callback(state);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>Reads the gauges of a server in this process. The run and its clock take turns, so no two threads read at a time.</summary>
     private sealed class MeterGaugeReader : IServerGaugeReader
     {
         private readonly Dictionary<string, long> _totals = [];
@@ -210,15 +302,24 @@ public class MixedSoakTests
             _listener.Start();
         }
 
-        public async Task<ServerGauges> ReadAsync(CancellationToken cancellationToken)
+        /// <summary>The first values that the run got, without the change.</summary>
+        public ServerGauges? First { get; private set; }
+
+        public Task<ServerGauges> ReadAsync(CancellationToken cancellationToken)
         {
-            // The run reads again and again while it waits.
-            await Task.Delay(20, cancellationToken);
+            var gauges = Read();
+            First ??= gauges;
+            return Task.FromResult(_change(_readings++, gauges));
+        }
+
+        /// <summary>The values without the change.</summary>
+        public ServerGauges Read()
+        {
             _totals.Clear();
             // A server without entities has no message counts.
             _totals["route127.entity.messages"] = 0;
             _listener.RecordObservableInstruments();
-            return _change(_readings++, ServerGauges.Create(_totals));
+            return ServerGauges.Create(_totals);
         }
 
         public ValueTask DisposeAsync()
