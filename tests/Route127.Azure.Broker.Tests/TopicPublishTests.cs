@@ -190,19 +190,6 @@ public class TopicPublishTests
         await Assert.That(sink.Deliveries.Count).IsEqualTo(1);
     }
 
-    // Until https://github.com/thomhurst/Route127/issues/27. The time-to-live must not be ignored.
-    [Test]
-    public async Task Action_that_sets_a_time_to_live_makes_the_send_fail()
-    {
-        var fixture = new TopicFixture();
-        var plain = fixture.Subscribe("a-plain");
-        fixture.Subscribe("sub", ("a", FakeRuleEvaluator.MatchAll(
-            new PropertyChange("TimeToLive", IsSystem: true, IsRemoval: false, PropertyValue.FromTimeSpan(TimeSpan.FromMinutes(1))))));
-
-        await Assert.That(BrokerFixture.Send(fixture.Topic).Code).IsEqualTo(BrokerErrorCode.NotSupported);
-        await AssertEmpty(fixture, plain);
-    }
-
     [Test]
     [Arguments(null, true)]
     [Arguments(true, true)]

@@ -52,6 +52,22 @@ public class MemoryChargeTests
     }
 
     [Test]
+    public async Task Messages_that_expire_use_what_is_counted()
+    {
+        var fixture = new BrokerFixture();
+        fixture.CreateQueue();
+        var queue = fixture.GetEntity();
+
+        await AssertChargeAsync(fixture, () =>
+        {
+            for (var i = 0; i < Messages; i++)
+            {
+                BrokerFixture.Require(queue.Enqueue(Create(), new SendOptions { TimeToLive = TimeSpan.FromSeconds(i + 1) }).Error);
+            }
+        });
+    }
+
+    [Test]
     [Arguments(1)]
     [Arguments(Messages)]
     public async Task Queue_with_sessions_uses_what_is_counted(int sessions)

@@ -6,8 +6,9 @@ namespace Route127.Azure.Broker;
 /// </param>
 /// <param name="Index">The position of the message in its batch, which gives its number in the topic.</param>
 /// <param name="SessionId">The session of the copy, or null.</param>
+/// <param name="TimeToLive">The time-to-live of the copy, or null when it has none of its own.</param>
 /// <param name="IsDeadLettered">Whether the copy goes to the dead-letter subqueue.</param>
-internal readonly record struct TopicCopy(TopicPayload Payload, int Index, string? SessionId, bool IsDeadLettered)
+internal readonly record struct TopicCopy(TopicPayload Payload, int Index, string? SessionId, TimeSpan? TimeToLive, bool IsDeadLettered)
 {
     /// <summary>Returns the overhead of the record for this copy, without its payload.</summary>
     /// <param name="requiresSession">Whether the subscription requires sessions. Its dead-letter subqueue never does.</param>

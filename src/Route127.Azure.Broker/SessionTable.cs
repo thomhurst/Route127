@@ -97,6 +97,17 @@ internal sealed class SessionTable(EntitySize size)
         return message.Session;
     }
 
+    /// <summary>Takes a message out of those that can be delivered. It stays in the session until <see cref="Remove"/>.</summary>
+    public void SetAside(long number)
+    {
+        var message = _messages[number];
+        LeaveGroup(message);
+        if (message.Session.Ready.First is null)
+        {
+            MakeUnavailable(message.Session);
+        }
+    }
+
     /// <summary>Marks the first ready message of a locked session as delivered.</summary>
     /// <param name="sessionLock">The lock of the session.</param>
     /// <param name="token">A token from <see cref="CreateToken"/>.</param>

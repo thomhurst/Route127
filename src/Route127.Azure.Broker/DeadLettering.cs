@@ -24,6 +24,16 @@ internal static class DeadLettering
     /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-dead-letter-queues</remarks>
     public const string MaxDeliveryCountExceeded = "MaxDeliveryCountExceeded";
 
+    /// <summary>The reason for a message that expired.</summary>
+    /// <remarks>
+    /// This and the description: https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-dead-letter-queues. The
+    /// description is provisional, see docs/compatibility.md.
+    /// </remarks>
+    public const string TimeToLiveExpired = "TTLExpiredException";
+
+    /// <summary>The description for a message that expired.</summary>
+    public const string TimeToLiveExpiredDescription = "The message expired and was dead-lettered.";
+
     /// <summary>The reason for a message without a session id in a subscription that requires sessions.</summary>
     /// <remarks>This and the description: https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-dead-letter-queues</remarks>
     public const string SessionIdIsNull = "Session ID is null";

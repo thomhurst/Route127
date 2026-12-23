@@ -258,7 +258,7 @@ public class SubscriptionCopiesTests
     [Test]
     public async Task Copy_has_the_session_and_time_to_live_that_an_action_set()
     {
-        var published = new PublishedMessage(_message, "old", _properties);
+        var published = new PublishedMessage(_message, new SendOptions { SessionId = "old" }, _properties);
         var evaluator = FakeRuleEvaluator.MatchAll(
             new PropertyChange("SessionId", IsSystem: true, IsRemoval: false, PropertyValue.FromString("new")),
             new PropertyChange("TimeToLive", IsSystem: true, IsRemoval: false, PropertyValue.FromTimeSpan(TimeSpan.FromMinutes(1))));
@@ -273,9 +273,29 @@ public class SubscriptionCopiesTests
     }
 
     [Test]
-    public async Task Copy_has_no_time_to_live_when_only_the_sender_set_one()
+    public async Task Copy_has_the_time_to_live_of_the_sender_until_an_action_clears_it()
     {
-        // As for a message that never expires: its header has a value, but the decoder gives none to the broker.
+        var timeToLive = TimeSpan.FromMinutes(1);
+        _properties.SetProperties(_message, new FakeMessagePropertyReader(system: new Dictionary<string, PropertyValue>
+        {
+            ["TimeToLive"] = PropertyValue.FromTimeSpan(timeToLive),
+        }));
+        var published = new PublishedMessage(_message, new SendOptions { TimeToLive = timeToLive }, _properties);
+        var clear = FakeRuleEvaluator.MatchAll(new PropertyChange("TimeToLive", IsSystem: true, IsRemoval: true, default));
+        var copies = new List<SubscriptionCopy>();
+
+        SubscriptionCopies.Add(
+            ref published, [Rule("a", FakeRuleEvaluator.MatchAll()), Rule("b", Set("Color", "blue")), Rule("c", clear)],
+            deadLetterOnError: true, _rewriter, ref _reservation, copies);
+
+        await Assert.That(copies.Select(copy => copy.TimeToLive))
+            .IsEquivalentTo(new TimeSpan?[] { timeToLive, timeToLive, null }, CollectionOrdering.Matching);
+    }
+
+    [Test]
+    public async Task Copy_has_no_time_to_live_when_the_message_never_expires()
+    {
+        // Its header has a value, but the decoder gives none to the broker.
         _properties.SetProperties(_message, new FakeMessagePropertyReader(system: new Dictionary<string, PropertyValue>
         {
             ["TimeToLive"] = PropertyValue.FromTimeSpan(TimeSpan.FromMilliseconds(uint.MaxValue)),
@@ -316,7 +336,7 @@ public class SubscriptionCopiesTests
     private static FakeRuleEvaluator Set(string name, string value) =>
         FakeRuleEvaluator.MatchAll(new PropertyChange(name, IsSystem: false, IsRemoval: false, PropertyValue.FromString(value)));
 
-    private PublishedMessage Publish() => new(_message, sessionId: null, _properties);
+    private PublishedMessage Publish() => new(_message, default, _properties);
 
     private List<SubscriptionCopy> GetCopies(params StoredRule[] rules) => GetCopies(deadLetterOnError: true, rules);
 

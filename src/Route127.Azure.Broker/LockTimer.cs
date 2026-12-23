@@ -1,8 +1,8 @@
 namespace Route127.Azure.Broker;
 
 /// <summary>
-/// The only timer of a <see cref="LockTracker"/>, a <see cref="DuplicateDetector"/> or a <see cref="ScheduleTracker"/>. Rings at
-/// or after a requested time.
+/// The only timer of a <see cref="LockTracker"/>, a <see cref="DuplicateDetector"/>, a <see cref="ScheduleTracker"/> or a
+/// <see cref="MessageExpiry"/>. Rings at or after a requested time.
 /// </summary>
 /// <remarks>
 /// The time is requested under the entity lock, and <see cref="Apply"/> passes it to the timer after the lock is released. A

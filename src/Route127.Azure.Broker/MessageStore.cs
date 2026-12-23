@@ -16,6 +16,7 @@ internal sealed class MessageStore(EntitySize size)
     // An entity whose messages come and go would otherwise allocate a segment and a block again and again.
     private MessageSegment? _spareSegment;
     private StoredMessage[]? _spareBlock;
+    private long[]? _spareExpiryBlock;
 
     private long _nextNumber = 1;
 
@@ -49,7 +50,10 @@ internal sealed class MessageStore(EntitySize size)
         Add(new StoredMessage(message) { EnqueuedTicks = enqueuedTicks }, state);
 
     /// <summary>Stores a message with its values under the next sequence number and returns that number.</summary>
-    public long Add(in StoredMessage message, StoredState state)
+    /// <param name="message">The message.</param>
+    /// <param name="state">Its state.</param>
+    /// <param name="expiryTicks">The value for <see cref="GetExpiryTicks"/>.</param>
+    public long Add(in StoredMessage message, StoredState state, long expiryTicks = ExpiryTime.Never)
     {
         var number = _nextNumber++;
         var firstNumber = FirstNumberOf(number);
@@ -61,13 +65,26 @@ internal sealed class MessageStore(EntitySize size)
             _segments.Add(added);
         }
 
-        _segments[_segments.Count - 1].Add(SlotOf(number), message, state, ref _spareBlock);
+        var segment = _segments[_segments.Count - 1];
+        segment.Add(SlotOf(number), message, state, ref _spareBlock);
+        if (expiryTicks != ExpiryTime.Never)
+        {
+            segment.SetExpiryTicks(SlotOf(number), expiryTicks, ref _spareExpiryBlock);
+        }
+
         SizeInBytes += message.Message.Bytes.Length;
         Count++;
         CountEntered(state, number);
 
         return number;
     }
+
+    /// <summary>
+    /// Returns when a message expires, in UTC ticks, or <see cref="ExpiryTime.Never"/>. While the message is scheduled, this does not
+    /// include the time-to-live of the entity, which applies when it becomes active.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">There is no message with this number.</exception>
+    public long GetExpiryTicks(long sequenceNumber) => GetSegment(sequenceNumber).GetExpiryTicks(SlotOf(sequenceNumber));
 
     /// <summary>Uses the next sequence number without a message, and returns that number.</summary>
     public long SkipNumber() => _nextNumber++;
@@ -92,7 +109,7 @@ internal sealed class MessageStore(EntitySize size)
     /// reservation.
     /// </summary>
     /// <exception cref="InvalidOperationException">There is no message with this number.</exception>
-    public long MoveToEnd(long sequenceNumber, long enqueuedTicks, StoredState state)
+    public long MoveToEnd(long sequenceNumber, long enqueuedTicks, long expiryTicks, StoredState state)
     {
         var segment = GetSegment(sequenceNumber);
         var slot = SlotOf(sequenceNumber);
@@ -102,7 +119,7 @@ internal sealed class MessageStore(EntitySize size)
         RemoveSlot(segment, slot, previousState);
         record.EnqueuedTicks = enqueuedTicks;
 
-        return Add(record, state);
+        return Add(record, state, expiryTicks);
     }
 
     /// <summary>Lets go of all messages. The store must not be used afterwards.</summary>
@@ -225,7 +242,7 @@ internal sealed class MessageStore(EntitySize size)
     {
         Count--;
         CountLeft(state);
-        segment.Remove(slot, state, ref _spareBlock);
+        segment.Remove(slot, state, ref _spareBlock, ref _spareExpiryBlock);
         if (segment.Count == 0)
         {
             _segments.RemoveAt(FindSegment(segment.FirstNumber));

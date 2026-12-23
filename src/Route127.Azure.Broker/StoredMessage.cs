@@ -20,7 +20,10 @@ internal enum StoredState : byte
 /// One slot of a <see cref="MessageStore"/>: a message and the values that belong to it in this entity only. The encoded
 /// message can be shared with other entities, so whatever changes per entity or per delivery belongs here.
 /// </summary>
-/// <remarks>A struct in an array, so that storing a message allocates no object. Each field costs memory for every slot.</remarks>
+/// <remarks>
+/// A struct in an array, so that storing a message allocates no object. Each field costs memory for every slot, so the expiry time,
+/// which most messages do not have, is apart from it: see <see cref="MessageStore.GetExpiryTicks"/>.
+/// </remarks>
 internal struct StoredMessage
 {
     // An EncodedMessage, or a TopicPayload in a subscription. One field for both, because only messages of topics need the second.
@@ -51,6 +54,9 @@ internal struct StoredMessage
     /// instead of <see cref="StoredState.Ready"/>.
     /// </summary>
     public bool IsDeferred;
+
+    /// <summary>Whether the message has a time-to-live of its own, and not only that of the entity. A peek shows only the first.</summary>
+    public bool HasOwnTimeToLive;
 
     /// <summary>
     /// Returns a record with another message, or the same one, and with the other values of this one. Both records hold their
@@ -88,12 +94,13 @@ internal struct StoredMessage
     }
 
     /// <summary>Describes the message for a consumer or a peek, without a lock.</summary>
-    public readonly OutgoingDelivery ToDelivery(long sequenceNumber, StoredState state) => new()
+    public readonly OutgoingDelivery ToDelivery(long sequenceNumber, StoredState state, long expiryTicks) => new()
     {
         Message = Message,
         SequenceNumber = sequenceNumber,
         EnqueuedSequenceNumber = EnqueuedSequenceNumber == 0 ? sequenceNumber : EnqueuedSequenceNumber,
         EnqueuedTime = new DateTimeOffset(EnqueuedTicks, TimeSpan.Zero),
+        ExpiresAt = expiryTicks == ExpiryTime.Never ? null : new DateTimeOffset(expiryTicks, TimeSpan.Zero),
         DeliveryCount = DeliveryCount,
         State = IsDeferred ? MessageState.Deferred : state == StoredState.Scheduled ? MessageState.Scheduled : MessageState.Active,
     };

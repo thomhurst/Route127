@@ -136,9 +136,8 @@ public sealed class MessageTests(Route127Session broker)
     [Test]
     public Task CanSendSequenceSection(CancellationToken ct) => AssertBodiesAsync([.. Sequences.Select(AmqpMessageBody.FromSequence)], ct);
 
-    // Without the time-to-live of the original, which is https://github.com/thomhurst/Route127/issues/27. The times are therefore
-    // those of the sender, as in CanRoundTripAbsoluteExpiryCreationTime. The original also expects the delivery annotations of the sender, which is
-    // https://github.com/thomhurst/Route127/issues/155.
+    // The time-to-live replaces both times of the sender. The original compares them with its own clock, and this test with the
+    // enqueued time. The original also expects the delivery annotations of the sender, which is https://github.com/thomhurst/Route127/issues/155.
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Message/MessageLiveTests.cs#L562-L669
     [Test]
     [Arguments(true)]
@@ -153,6 +152,7 @@ public sealed class MessageTests(Route127Session broker)
         sent.Header.Durable = true;
         sent.Header.FirstAcquirer = true;
         sent.Header.Priority = 1;
+        sent.Header.TimeToLive = TimeSpan.FromSeconds(50);
         sent.Footer.Add("footerKey1", "footerVal1");
         sent.Footer.Add("footerKey2", null);
         sent.Properties.AbsoluteExpiryTime = Date.AddYears(100);
@@ -172,7 +172,8 @@ public sealed class MessageTests(Route127Session broker)
         sent.MessageAnnotations.Add("messageAnnotationKey1", null);
         sent.MessageAnnotations.Add("messageAnnotationKey2", "messageAnnotationVal2");
 
-        var received = (await SendAndReceiveAsync(client, scope, message, ct, enableSession)).GetRawAmqpMessage();
+        var delivered = await SendAndReceiveAsync(client, scope, message, ct, enableSession);
+        var received = delivered.GetRawAmqpMessage();
 
         received.Body.TryGetValue(out var body);
         await Assert.That(body).IsEqualTo("body");
@@ -181,8 +182,9 @@ public sealed class MessageTests(Route127Session broker)
         await Assert.That(received.Header.Durable).IsTrue();
         await Assert.That(received.Header.FirstAcquirer).IsTrue();
         await Assert.That(received.Header.Priority).IsEqualTo((byte)1);
-        await Assert.That(received.Properties.AbsoluteExpiryTime).IsEqualTo(Date.AddYears(100));
-        await Assert.That(received.Properties.CreationTime).IsEqualTo(Date);
+        await Assert.That(received.Header.TimeToLive).IsEqualTo(TimeSpan.FromSeconds(50));
+        await Assert.That(received.Properties.CreationTime).IsEqualTo(delivered.EnqueuedTime);
+        await Assert.That(received.Properties.AbsoluteExpiryTime).IsEqualTo(delivered.EnqueuedTime.AddSeconds(50));
         await Assert.That(received.Properties.ContentEncoding).IsEqualTo("compress");
         await Assert.That(received.Properties.ContentType).IsEqualTo("application/json");
         await Assert.That(received.Properties.CorrelationId).IsEqualTo(new AmqpMessageId("correlationId"));

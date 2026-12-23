@@ -74,7 +74,7 @@ internal sealed class TopicPublisher(
     {
         foreach (ref readonly var item in items)
         {
-            var error = MessageEntity.CheckSendOptions(item.Options, transaction);
+            var error = MessageEntity.CheckTransaction(transaction);
             if (error.IsSuccess && MessageEntity.IsInFuture(item.Options.ScheduledEnqueueTime, now))
             {
                 // The topic has to hold the message until its time, and then evaluate the rules.
@@ -98,7 +98,8 @@ internal sealed class TopicPublisher(
 
     /// <summary>
     /// Decides which copies each subscription gets, and stores them. When they or the ids do not fit, it looks for messages that
-    /// became duplicates meanwhile, and tries again without them. Each try has fewer messages, so it ends.
+    /// became duplicates meanwhile, and tries again without them. Each try has fewer messages, so it ends. Before that, it tries
+    /// again for as long as expired messages can make room.
     /// </summary>
     private BrokerError StoreUnique(
         ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Span<long> sequenceNumbers, Lists lists, ref TopicReservation reservation)
@@ -112,13 +113,24 @@ internal sealed class TopicPublisher(
                 error = Store(items, isDuplicate, sequenceNumbers, lists, ref reservation);
             }
 
-            if (error.Code is not (BrokerErrorCode.QuotaExceeded or BrokerErrorCode.ServerBusy) || topic.Duplicates is null)
+            if (error.Code is not (BrokerErrorCode.QuotaExceeded or BrokerErrorCode.ServerBusy))
+            {
+                return error;
+            }
+
+            reservation.Release();
+            if (topic.RemoveExpired())
+            {
+                lists.ClearCopies();
+                continue;
+            }
+
+            if (topic.Duplicates is null)
             {
                 return error;
             }
 
             // A refused store can have found some of the duplicates already, so all of them are counted.
-            reservation.Release();
             topic.FindDuplicates(items, isDuplicate, clock.GetUtcNow().UtcTicks);
             if (isDuplicate.Count(true) == duplicates)
             {
@@ -136,7 +148,7 @@ internal sealed class TopicPublisher(
         var messages = lists.StartMessages(items.Length);
         for (var i = 0; i < items.Length; i++)
         {
-            messages[i] = new PublishedMessage(items[i].Message, items[i].Options.SessionId, readers);
+            messages[i] = new PublishedMessage(items[i].Message, items[i].Options, readers);
         }
 
         // One snapshot of the subscriptions, and one of the rules of each, so that a batch never sees half of a change.
@@ -168,12 +180,6 @@ internal sealed class TopicPublisher(
 
                 foreach (var copy in lists.Decided)
                 {
-                    if (copy.TimeToLive is not null)
-                    {
-                        // Only an action can have set it. https://github.com/thomhurst/Route127/issues/27 supports it.
-                        return MessageEntity.NotSupported("Message time-to-live");
-                    }
-
                     if (!TryPrepare(copy, i, entity.Sessions is not null, ref messages[i], ref reservation, out var prepared))
                     {
                         return Refuse(reservation.Error);
@@ -228,7 +234,7 @@ internal sealed class TopicPublisher(
         }
 
         // When the send is refused, nobody releases this hold: the payload is dropped, and its reserved size is returned as a whole.
-        prepared = new TopicCopy(payload.Hold(), index, copy.SessionId, isDeadLettered);
+        prepared = new TopicCopy(payload.Hold(), index, copy.SessionId, copy.TimeToLive, isDeadLettered);
 
         return true;
     }

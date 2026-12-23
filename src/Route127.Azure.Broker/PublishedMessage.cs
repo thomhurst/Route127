@@ -1,7 +1,7 @@
 namespace Route127.Azure.Broker;
 
 /// <summary>A message that a topic is publishing, with what its subscriptions share. Used by the thread that sends.</summary>
-internal struct PublishedMessage(EncodedMessage message, string? sessionId, IMessagePropertyReaderFactory readers)
+internal struct PublishedMessage(EncodedMessage message, in SendOptions options, IMessagePropertyReaderFactory readers)
 {
     private IMessagePropertyReader? _properties;
 
@@ -9,7 +9,10 @@ internal struct PublishedMessage(EncodedMessage message, string? sessionId, IMes
     public EncodedMessage Message { get; } = message;
 
     /// <summary>Its session id, or null.</summary>
-    public string? SessionId { get; } = sessionId;
+    public string? SessionId { get; } = options.SessionId;
+
+    /// <summary>Its time-to-live, or null when the sender set none.</summary>
+    public TimeSpan? TimeToLive { get; } = options.TimeToLive;
 
     /// <summary>
     /// Reads <see cref="Message"/>. One reader serves all rules, and it is not created before a rule needs it: the default rule

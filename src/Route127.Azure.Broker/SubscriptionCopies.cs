@@ -3,7 +3,7 @@ namespace Route127.Azure.Broker;
 /// <summary>One copy of a message for a subscription.</summary>
 /// <param name="Message">The message of the sender, or a new one with the changes of a rule.</param>
 /// <param name="SessionId">The session of the copy, which a rule can change, or null.</param>
-/// <param name="TimeToLive">The time-to-live that a rule set, or null.</param>
+/// <param name="TimeToLive">The time-to-live of the copy, which a rule can change, or null.</param>
 /// <param name="DeadLetterReason">Null for a copy that consumers receive. Otherwise the copy belongs in the dead-letter subqueue.</param>
 /// <param name="DeadLetterDescription">The description that goes with the reason. <paramref name="Message"/> has neither.</param>
 internal readonly record struct SubscriptionCopy(
@@ -90,7 +90,7 @@ internal static class SubscriptionCopies
 
         if (hasUnchangedCopy)
         {
-            copies.Insert(start, new SubscriptionCopy(published.Message, published.SessionId));
+            copies.Insert(start, new SubscriptionCopy(published.Message, published.SessionId, published.TimeToLive));
         }
 
         if (firstError is not null)
@@ -126,7 +126,7 @@ internal static class SubscriptionCopies
 
             var properties = published.Read(result.Value);
             var sessionId = properties.TryGetSystem("SessionId", out var session) ? session.Reference as string : null;
-            changed = new SubscriptionCopy(result.Value, sessionId, SetsTimeToLive(changes) ? ReadTimeToLive(properties) : null);
+            changed = new SubscriptionCopy(result.Value, sessionId, SetsTimeToLive(changes) ? ReadTimeToLive(properties) : published.TimeToLive);
 
             // A sender could not have used this id either.
             error = sessionId is null ? null : SessionManager.CheckSend(sessionId).Detail;

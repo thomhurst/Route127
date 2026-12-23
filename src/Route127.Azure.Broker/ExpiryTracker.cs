@@ -21,7 +21,8 @@ internal sealed class ExpiryTracker
     /// <summary>The number of heap entries up to which stale ones are left alone.</summary>
     public const int MinimumEntries = 64;
 
-    // Memory for this many entries is never given back, so that a small queue does not allocate it again and again.
+    // A heap is not trimmed while it has room for at most four times this many entries, so that a small queue does not allocate its
+    // memory again and again. Trimming a larger one keeps room for its current entries only, which can be fewer than this.
     private const int KeptEntries = 256;
 
     private readonly Func<long, bool> _isStored;

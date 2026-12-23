@@ -43,6 +43,10 @@ internal sealed class MessageEntity : IMessageEntity
     // thread has nothing to pass on.
     private ScheduleTracker? _schedule;
 
+    // Null until the first message with a deadline, under the same rules as the schedule. Always null in a subqueue, whose messages
+    // never expire.
+    private MessageExpiry? _expiry;
+
     // Null when the entity does not require sessions. Whether it does never changes.
     private readonly SessionManager? _sessions;
 
@@ -177,6 +181,31 @@ internal sealed class MessageEntity : IMessageEntity
         get { lock (_lock) { return (_locks.Count, _locks.EntryCount); } }
     }
 
+    /// <summary>
+    /// Whether messages expire at their time. Azure documents that expiry is not enforced while no client listens, but not what
+    /// listening means. Here it is a receiver of this entity, with or without credit. A peek or a receiver of the subqueue does not
+    /// count. That is unconfirmed: see docs/compatibility.md. Called under the lock.
+    /// </summary>
+    /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-expiration</remarks>
+    internal bool IsListenedTo => _consumers.Count > 0;
+
+    /// <summary>The longest time-to-live of a message, which also applies to a message without one.</summary>
+    private TimeSpan MaxTimeToLive
+    {
+        get
+        {
+            var own = _settings.DefaultMessageTimeToLive;
+
+            return _topic?.DefaultMessageTimeToLive is { } shared && shared < own ? shared : own;
+        }
+    }
+
+    /// <summary>The number of entries for messages that expire, and of those that fit without new memory, for tests.</summary>
+    internal (int Entries, int Capacity) ExpiryCounts
+    {
+        get { lock (_lock) { return _expiry?.Counts ?? default; } }
+    }
+
     /// <summary>The number of entries for scheduled messages, and of those that fit without new memory, for tests.</summary>
     internal (int Entries, int Capacity) ScheduleCounts
     {
@@ -237,8 +266,7 @@ internal sealed class MessageEntity : IMessageEntity
             return new SendResult(error, 0);
         }
 
-        _locks.UpdateTimer();
-        _schedule?.UpdateTimer();
+        UpdateTimers();
         if (isDeadLetteredAtOnce)
         {
             DeadLetterLargeHeader(number, message);
@@ -296,9 +324,7 @@ internal sealed class MessageEntity : IMessageEntity
             return error;
         }
 
-        _locks.UpdateTimer();
-        Duplicates?.UpdateTimer();
-        _schedule?.UpdateTimer();
+        UpdateTimers();
         for (var i = 0; hasLargeHeader && i < items.Length; i++)
         {
             if (IsDeadLetteredAtOnce(items[i].Message, items[i].Options, now) && (isDuplicate.IsEmpty || !isDuplicate[i]))
@@ -320,7 +346,18 @@ internal sealed class MessageEntity : IMessageEntity
         {
             var duplicates = isDuplicate.Count(true);
             var error = Store(items, isDuplicate, sequenceNumbers, now);
-            if (error.Code is not (BrokerErrorCode.QuotaExceeded or BrokerErrorCode.ServerBusy) || Duplicates is null)
+            if (error.Code is not (BrokerErrorCode.QuotaExceeded or BrokerErrorCode.ServerBusy))
+            {
+                return error;
+            }
+
+            if (RemoveExpired())
+            {
+                // There was no room for the ids. The messages themselves have tried this already.
+                continue;
+            }
+
+            if (Duplicates is null)
             {
                 return error;
             }
@@ -400,6 +437,12 @@ internal sealed class MessageEntity : IMessageEntity
             }
         }
 
+        if (error.IsSuccess)
+        {
+            // The consumer has no credit yet, so it cannot miss anything. This also starts the timer.
+            _expiry?.ExpireDue();
+        }
+
         Finish(followUp);
         return new BrokerResult<IConsumer>(error, error.IsSuccess ? consumer : null);
     }
@@ -462,7 +505,7 @@ internal sealed class MessageEntity : IMessageEntity
             _schedule!.AdjustTimer();
         }
 
-        _schedule.UpdateTimer();
+        UpdateTimers();
         return default;
     }
 
@@ -541,6 +584,7 @@ internal sealed class MessageEntity : IMessageEntity
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(destination.Length, sequenceNumbers.Length);
 
+        ExpireBeforeReceive();
         var error = default(BrokerError);
         bool hasMore;
         do
@@ -610,10 +654,13 @@ internal sealed class MessageEntity : IMessageEntity
     }
 
     /// <summary>
-    /// Passes changes to the timers of this entity and its subqueue. Called without any broker lock.
+    /// Finishes what expiry left for after the lock, and passes changes to the timers of this entity and its subqueue. Every
+    /// operation that can dispatch or change a timer ends with it. Called without any broker lock.
     /// </summary>
     internal void UpdateTimers()
     {
+        // First, because it can deliver messages, which starts their locks.
+        _expiry?.Complete();
         _locks.UpdateTimer();
         Duplicates?.UpdateTimer();
         _schedule?.UpdateTimer();
@@ -681,7 +728,8 @@ internal sealed class MessageEntity : IMessageEntity
                         continue;
                     }
 
-                    AddReady(CreateRecord(copy, firstNumber, now), copy.SessionId, now);
+                    var record = CreateRecord(copy, firstNumber, now);
+                    AddReady(record, copy.TimeToLive, copy.SessionId, now);
                 }
 
                 DispatchSent(now);
@@ -698,7 +746,7 @@ internal sealed class MessageEntity : IMessageEntity
             return;
         }
 
-        _locks.UpdateTimer();
+        UpdateTimers();
         if (hasDeadLettered)
         {
             DeadLetterQueue!.AddDeadLetteredCopies(copies, firstNumber, now);
@@ -727,6 +775,8 @@ internal sealed class MessageEntity : IMessageEntity
             MoveToDeadLetterQueue(sequenceNumber, message, now);
         }
 
+        // Not all timers, because expiry itself calls this method.
+        _expiry?.UpdateTimer();
         DeadLetterQueue!._locks.UpdateTimer();
     }
 
@@ -758,7 +808,7 @@ internal sealed class MessageEntity : IMessageEntity
             }
         }
 
-        _locks.UpdateTimer();
+        UpdateTimers();
     }
 
     /// <summary>Implements <see cref="IConsumer.NotifyWritable"/>.</summary>
@@ -777,7 +827,7 @@ internal sealed class MessageEntity : IMessageEntity
             DispatchAndMarkAccessed(now);
         }
 
-        _locks.UpdateTimer();
+        UpdateTimers();
     }
 
     /// <summary>Implements <see cref="IConsumer.Close"/>.</summary>
@@ -788,6 +838,8 @@ internal sealed class MessageEntity : IMessageEntity
             // Messages that this consumer holds in peek-lock stay locked until they are settled or their locks end.
             RemoveConsumer(consumer);
         }
+
+        _expiry?.UpdateTimer();
     }
 
     /// <summary>
@@ -828,10 +880,56 @@ internal sealed class MessageEntity : IMessageEntity
         SessionManager.Disconnect(consumer);
         _waiting.Remove(consumer);
         _consumers.Remove(consumer);
+        if (!IsListenedTo)
+        {
+            _expiry?.StopTimer();
+        }
     }
 
     /// <summary>
-    /// Makes a message that has no lock available again at its original position, or deferred again. Called under the lock.
+    /// Expires what is due before a client receives by number or accepts a session. Does nothing when the status does not let it
+    /// receive. Called without a lock.
+    /// </summary>
+    internal void ExpireBeforeReceive()
+    {
+        if (_settings.CanReceive)
+        {
+            _expiry?.ExpireDue();
+        }
+    }
+
+    /// <summary>
+    /// Removes expired messages to make room for others, also when nobody listens. Returns whether there were any. Called without a
+    /// lock.
+    /// </summary>
+    /// <remarks>Dead-lettering a message frees nothing, because the subqueue counts towards the same limits.</remarks>
+    internal bool RemoveExpired() => !_settings.DeadLettersExpired && _expiry is { } expiry && expiry.ExpireDue();
+
+    /// <summary>Whether the entity has a message, in any state. Called under the lock.</summary>
+    internal bool IsStored(long number) => _store.TryGetState(number, out _);
+
+    /// <summary>
+    /// Expires a message whose time has come, unless it is in a state in which it cannot expire. Called under the lock.
+    /// </summary>
+    internal bool TryExpire(long number)
+    {
+        // A locked message is checked again when it returns, and a deferred one when somebody asks for it.
+        if (!_store.TryGetState(number, out var state) || state != StoredState.Ready)
+        {
+            return false;
+        }
+
+        Expire(number);
+
+        return true;
+    }
+
+    /// <summary>Continues a dispatch that stopped at too many expired messages. Called under the lock.</summary>
+    internal void ContinueDispatch(long now) => DispatchAndMarkAccessed(now);
+
+    /// <summary>
+    /// Makes a message that has no lock available again at its original position, or deferred again. One that has expired is
+    /// removed or dead-lettered instead. Called under the lock.
     /// </summary>
     internal void MakeReady(long number, long now)
     {
@@ -841,13 +939,20 @@ internal sealed class MessageEntity : IMessageEntity
             return;
         }
 
+        if (GetExpiryTicks(number) <= now)
+        {
+            Expire(number);
+            return;
+        }
+
         _store.SetState(number, StoredState.Ready);
         _sessions?.MakeReady(number, now);
     }
 
     /// <summary>
     /// Makes a message without a lock available again after a failed delivery. When it failed too often, it keeps its state
-    /// instead, so that nobody receives it, and <see cref="Finish"/> dead-letters it. Called under the lock.
+    /// instead, so that nobody receives it, and <see cref="Finish"/> dead-letters it. When it has also expired, only that counts.
+    /// Called under the lock.
     /// </summary>
     /// <remarks>
     /// A deferred message is deferred again, however often it failed. That is unconfirmed: see docs/compatibility.md.
@@ -857,7 +962,7 @@ internal sealed class MessageEntity : IMessageEntity
         ref var stored = ref _store[number];
         stored.DeliveryCount++;
         var maximum = Settings.MaxDeliveryCount;
-        if (DeadLetterQueue is not null && stored.DeliveryCount >= maximum && !stored.IsDeferred)
+        if (DeadLetterQueue is not null && stored.DeliveryCount >= maximum && !stored.IsDeferred && GetExpiryTicks(number) > now)
         {
             followUp.DeadLetter(new ExhaustedMessage(number, stored.Message, maximum));
             return;
@@ -916,19 +1021,12 @@ internal sealed class MessageEntity : IMessageEntity
     {
         var error = _sessions is null ? default : SessionManager.CheckSend(options.SessionId);
 
-        return error.IsSuccess ? CheckSendOptions(options, transaction) : error;
+        return error.IsSuccess ? CheckTransaction(transaction) : error;
     }
 
-    /// <summary>Checks that everything that a sender asks for is supported. A topic also refuses scheduled messages.</summary>
-    internal static BrokerError CheckSendOptions(in SendOptions options, IBrokerTransaction? transaction)
-    {
-        if (transaction is not null)
-        {
-            return NotSupported("Sending in a transaction");
-        }
-
-        return options.TimeToLive is not null ? NotSupported("Message time-to-live") : default;
-    }
+    /// <summary>Refuses to send in a transaction.</summary>
+    internal static BrokerError CheckTransaction(IBrokerTransaction? transaction) =>
+        transaction is not null ? NotSupported("Sending in a transaction") : default;
 
     /// <summary>
     /// Whether a scheduled time schedules a message. One that has passed does not, for example when a message is received and sent
@@ -963,6 +1061,10 @@ internal sealed class MessageEntity : IMessageEntity
         }
 
         error = _size.TryReserve(bytes, overhead, MaxSizeInBytes);
+        if (!error.IsSuccess && RemoveExpired())
+        {
+            error = _size.TryReserve(bytes, overhead, MaxSizeInBytes);
+        }
 
         return error.IsSuccess;
     }
@@ -1060,6 +1162,7 @@ internal sealed class MessageEntity : IMessageEntity
             _locks.Clear();
             Duplicates?.Clear();
             _schedule?.Clear();
+            _expiry?.Clear();
             var reason = EntityErrors.NotFound(Path);
             _sessions?.Clear(reason);
             closed = RemoveConsumers(reason);
@@ -1248,12 +1351,22 @@ internal sealed class MessageEntity : IMessageEntity
             return _store.Add(CreateRecord(message, now), StoredState.Locked);
         }
 
+        var record = CreateRecord(message, now);
         if (!IsInFuture(options.ScheduledEnqueueTime, now))
         {
-            return AddReady(CreateRecord(message, now), options.SessionId, now);
+            return AddReady(record, options.TimeToLive, options.SessionId, now);
         }
 
-        var number = _store.Add(CreateRecord(message, now), StoredState.Scheduled);
+        var expiryTicks = ExpiryTime.Never;
+        if (options.TimeToLive is { } timeToLive)
+        {
+            // The time-to-live starts at the scheduled time. Activate then applies that of the entity.
+            var activationTicks = GetActivationTicks(options.ScheduledEnqueueTime.GetValueOrDefault().UtcTicks);
+            record.HasOwnTimeToLive = true;
+            expiryTicks = ExpiryTime.Calculate(timeToLive, TimeSpan.MaxValue, activationTicks);
+        }
+
+        var number = _store.Add(record, StoredState.Scheduled, expiryTicks);
         _sessions?.AddScheduled(number, options.SessionId!);
         _schedule ??= new ScheduleTracker(_clock, ActivateScheduled, IsScheduled);
         _schedule.Add(number, options.ScheduledEnqueueTime.GetValueOrDefault().UtcTicks);
@@ -1262,12 +1375,71 @@ internal sealed class MessageEntity : IMessageEntity
     }
 
     /// <summary>Stores a message that is available at once, and returns its number. The caller dispatches. Called under the lock.</summary>
-    private long AddReady(in StoredMessage message, string? sessionId, long now)
+    /// <param name="message">The message.</param>
+    /// <param name="timeToLive">Its own time-to-live, or null. That of the entity also applies.</param>
+    /// <param name="sessionId">Its session. Not null when the entity requires sessions.</param>
+    /// <param name="now">The time in UTC ticks.</param>
+    private long AddReady(StoredMessage message, TimeSpan? timeToLive, string? sessionId, long now)
     {
-        var number = _store.Add(message, StoredState.Ready);
+        message.HasOwnTimeToLive = timeToLive is not null;
+        var expiryTicks = ExpiryTime.Calculate(timeToLive, MaxTimeToLive, message.EnqueuedTicks);
+        var number = _store.Add(message, StoredState.Ready, expiryTicks);
+        TrackExpiry(number, expiryTicks);
         _sessions?.Add(number, sessionId!, now);
 
         return number;
+    }
+
+    /// <summary>
+    /// Returns when a message that is not scheduled expires, or <see cref="ExpiryTime.Never"/>. Called under the lock.
+    /// </summary>
+    private long GetExpiryTicks(long number) => _expiry is null ? ExpiryTime.Never : _store.GetExpiryTicks(number);
+
+    private void TrackExpiry(long number, long expiryTicks)
+    {
+        if (expiryTicks != ExpiryTime.Never)
+        {
+            _expiry ??= new MessageExpiry(this, _clock);
+            _expiry.Add(number, expiryTicks);
+        }
+    }
+
+    /// <summary>
+    /// Removes a message that has expired and that no receiver holds. When it has to be dead-lettered, it stays until
+    /// <see cref="UpdateTimers"/>, and nobody can receive it meanwhile. Called under the lock.
+    /// </summary>
+    private void Expire(long number)
+    {
+        if (!_settings.DeadLettersExpired)
+        {
+            RemoveMessage(number);
+            return;
+        }
+
+        _store.SetState(number, StoredState.Locked);
+        _sessions?.SetAside(number);
+        _expiry!.SetAside(new ExpiredMessage(number, _store[number].Message));
+    }
+
+    /// <summary>
+    /// Expires the requested messages that are deferred and whose time has come. The request then does not find them. Called under
+    /// the lock.
+    /// </summary>
+    private void ExpireDeferred(ReadOnlySpan<long> sequenceNumbers, Session? session, long now)
+    {
+        if (_expiry is null)
+        {
+            return;
+        }
+
+        foreach (var number in sequenceNumbers)
+        {
+            if (_store.TryGetState(number, out var state) && state == StoredState.Deferred && GetExpiryTicks(number) <= now
+                && (_sessions is null || _sessions.IsInSession(number, session!)))
+            {
+                Expire(number);
+            }
+        }
     }
 
     /// <summary>Whether a message waits for its scheduled time. Called under the lock.</summary>
@@ -1328,19 +1500,27 @@ internal sealed class MessageEntity : IMessageEntity
     private long Activate(long number, EncodedMessage message, long scheduledTicks, long now, out bool isHeaderTooLarge)
     {
         isHeaderTooLarge = DeadLettering.IsHeaderTooLarge(message);
-        var enqueuedTicks = EntityTimes.ToMilliseconds(scheduledTicks + TimeSpan.TicksPerMillisecond - 1);
-        var activated = _store.MoveToEnd(number, enqueuedTicks, isHeaderTooLarge ? StoredState.Locked : StoredState.Ready);
+        var enqueuedTicks = GetActivationTicks(scheduledTicks);
+        var expiryTicks = isHeaderTooLarge
+            ? ExpiryTime.Never
+            : Math.Min(_store.GetExpiryTicks(number), ExpiryTime.Calculate(null, MaxTimeToLive, enqueuedTicks));
+        var activated = _store.MoveToEnd(
+            number, enqueuedTicks, expiryTicks, isHeaderTooLarge ? StoredState.Locked : StoredState.Ready);
         if (isHeaderTooLarge)
         {
             _sessions?.Remove(number);
         }
         else
         {
+            TrackExpiry(activated, expiryTicks);
             _sessions?.Activate(number, activated, now);
         }
 
         return activated;
     }
+
+    private static long GetActivationTicks(long scheduledTicks) =>
+        EntityTimes.ToMilliseconds(scheduledTicks + TimeSpan.TicksPerMillisecond - 1);
 
     /// <summary>Moves a message that <see cref="AddSent"/> did not make available. Called without a lock.</summary>
     private void DeadLetterLargeHeader(long number, EncodedMessage message) =>
@@ -1349,8 +1529,13 @@ internal sealed class MessageEntity : IMessageEntity
     /// <summary>Removes a message in any state. Called under the lock.</summary>
     private void RemoveMessage(long number)
     {
+        var expiryTicks = GetExpiryTicks(number);
         _store.Remove(number);
         _sessions?.Remove(number);
+        if (expiryTicks != ExpiryTime.Never)
+        {
+            _expiry!.OnRemoved(expiryTicks);
+        }
     }
 
     /// <summary>
@@ -1362,6 +1547,7 @@ internal sealed class MessageEntity : IMessageEntity
         var target = DeadLetterQueue!;
         var moved = _store[number].CopyWith(message, _size);
         moved.IsDeferred = false;
+        moved.HasOwnTimeToLive = false;
         if (moved.EnqueuedSequenceNumber == 0)
         {
             moved.EnqueuedSequenceNumber = number;
@@ -1369,6 +1555,7 @@ internal sealed class MessageEntity : IMessageEntity
 
         lock (target._lock)
         {
+            // Without an expiry time, because messages in a subqueue never expire.
             target._store.Add(moved, StoredState.Ready);
             RemoveMessage(number);
             target.DispatchAndMarkAccessed(now);
@@ -1444,6 +1631,7 @@ internal sealed class MessageEntity : IMessageEntity
 
         if (error.IsSuccess)
         {
+            ExpireDeferred(sequenceNumbers, session, now);
             error = DeferredMessages.Reserve(_store, sequenceNumbers, session, _sessions);
         }
 
@@ -1456,7 +1644,7 @@ internal sealed class MessageEntity : IMessageEntity
         for (var i = 0; i < sequenceNumbers.Length; i++)
         {
             var number = sequenceNumbers[i];
-            var delivery = _store[number].ToDelivery(number, StoredState.Deferred);
+            var delivery = _store[number].ToDelivery(number, StoredState.Deferred, GetExpiryTicks(number));
             if (mode == ReceiveMode.ReceiveAndDelete)
             {
                 destination[i] = delivery;
@@ -1496,13 +1684,14 @@ internal sealed class MessageEntity : IMessageEntity
 
     /// <summary>
     /// Hands ready messages to waiting consumers, one per turn, until either runs out. Without a waiting consumer or a ready
-    /// message it looks at nothing. Called under the lock.
+    /// message it looks at nothing. Expired messages are removed or dead-lettered instead. Called under the lock.
     /// </summary>
     /// <param name="now">The time in UTC ticks at which message locks start.</param>
     /// <returns>Whether a consumer received a message.</returns>
     private bool Dispatch(long now)
     {
         var isDelivered = false;
+        var expired = 0;
         while (_waiting.First is { } consumer)
         {
             if (!TryFindReady(consumer, now, out var number))
@@ -1517,7 +1706,21 @@ internal sealed class MessageEntity : IMessageEntity
                 continue;
             }
 
-            if (!TryHandOver(consumer, number, now))
+            // Always checked here, because the timer can be late.
+            var expiryTicks = GetExpiryTicks(number);
+            if (expiryTicks <= now)
+            {
+                if (expired++ == MessageExpiry.GroupSize)
+                {
+                    _expiry!.OnDispatchStopped();
+                    break;
+                }
+
+                Expire(number);
+                continue;
+            }
+
+            if (!TryHandOver(consumer, number, expiryTicks, now))
             {
                 consumer.IsBlocked = true;
                 _waiting.Remove(consumer);
@@ -1566,9 +1769,9 @@ internal sealed class MessageEntity : IMessageEntity
     /// <summary>
     /// Offers a message to a consumer. The only place where the receive mode matters. A refused message stays ready.
     /// </summary>
-    private bool TryHandOver(Consumer consumer, long number, long now)
+    private bool TryHandOver(Consumer consumer, long number, long expiryTicks, long now)
     {
-        var delivery = _store[number].ToDelivery(number, StoredState.Ready);
+        var delivery = _store[number].ToDelivery(number, StoredState.Ready, expiryTicks);
         if (consumer.Mode == ReceiveMode.ReceiveAndDelete)
         {
             if (!consumer.Sink.TryDeliver(delivery))

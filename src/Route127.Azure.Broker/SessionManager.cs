@@ -64,6 +64,8 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
             ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero);
         }
 
+        // Otherwise the caller could get a session in which every message has expired.
+        entity.ExpireBeforeReceive();
         var now = entity.GetNow();
         var followUp = default(FollowUp);
         SessionWaiter? waiter = null;
@@ -341,6 +343,9 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
             entity.Resume(consumer);
         }
     }
+
+    /// <summary>Makes sure that nobody receives a message that is about to leave the entity. Called under the lock.</summary>
+    public void SetAside(long number) => _table.SetAside(number);
 
     /// <summary>Forgets a message that leaves the entity. Called under the lock.</summary>
     public void Remove(long number) => _table.Remove(number);

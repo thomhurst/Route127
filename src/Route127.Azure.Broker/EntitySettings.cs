@@ -21,6 +21,8 @@ internal sealed class EntitySettings
             MaxDeliveryCount = maxDeliveryCount;
         }
 
+        DefaultMessageTimeToLive = description.DefaultMessageTimeToLive ?? TimeSpan.MaxValue;
+        DeadLettersExpired = description is ReceivableDescription { DeadLetteringOnMessageExpiration: true };
         RequiresSession = description is ReceivableDescription { RequiresSession: true };
         DuplicateDetectionWindow = description switch
         {
@@ -56,6 +58,12 @@ internal sealed class EntitySettings
 
     /// <summary>The number of failed deliveries after which a message is dead-lettered. Zero for a topic.</summary>
     public int MaxDeliveryCount { get; }
+
+    /// <summary>The time-to-live of messages that set none, and the longest that a message can have.</summary>
+    public TimeSpan DefaultMessageTimeToLive { get; }
+
+    /// <summary>Whether expired messages are dead-lettered instead of removed. False for a topic.</summary>
+    public bool DeadLettersExpired { get; }
 
     /// <summary>Whether consumers need the lock of a session.</summary>
     public bool RequiresSession { get; }
