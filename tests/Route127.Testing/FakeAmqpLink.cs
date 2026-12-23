@@ -1,3 +1,4 @@
+using System.Buffers;
 using Route127.Amqp.Server;
 
 namespace Route127.Testing;
@@ -95,13 +96,31 @@ public sealed class FakeAmqpLink : IAmqpLink
 
             _credit--;
             _transfers.Add(new RecordedTransfer(
-                transfer.DeliveryTag.ToArray(), transfer.MessageFormat, transfer.Settled, transfer.Prefix.ToArray(), transfer.Payload)
+                transfer.DeliveryTag.ToArray(), transfer.MessageFormat, transfer.Settled, transfer.Prefix.ToArray(), Join(transfer))
             {
                 MessageCount = transfer.MessageCount,
                 CountsWhileQueued = transfer.CountsWhileQueued,
             });
             return true;
         }
+    }
+
+    /// <summary>Returns the whole payload. One that is not in one block is copied, which a real link never does.</summary>
+    private static ReadOnlyMemory<byte> Join(in LinkTransfer transfer)
+    {
+        if (transfer.Rest is null)
+        {
+            return transfer.Payload;
+        }
+
+        var payload = new ArrayBufferWriter<byte>(transfer.Payload.Length + transfer.RestLength);
+        payload.Write(transfer.Payload.Span);
+        for (var segment = transfer.Rest; segment is not null; segment = segment.Next)
+        {
+            payload.Write(segment.Memory.Span);
+        }
+
+        return payload.WrittenMemory;
     }
 
     public void Settle(uint deliveryId, in DeliveryOutcome outcome)

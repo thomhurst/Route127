@@ -63,7 +63,8 @@ internal sealed partial class MessageEntity : ITransactionTarget
             : message;
 
     long ITransactionTarget.GetOverhead(in EnqueueItem item, bool isScheduled) =>
-        GetOverhead(item.Options, isDeadLetteredAtOnce: !isScheduled && DeadLettering.IsHeaderTooLarge(item.Message));
+        GetOverhead(item.Options, isDeadLetteredAtOnce: !isScheduled && DeadLettering.IsHeaderTooLarge(item.Message))
+        + item.Message.GetChunkOverhead(withChunks: true);
 
     BrokerError ITransactionTarget.CheckCanSend() => CheckCanSend();
 
@@ -216,6 +217,7 @@ internal sealed partial class MessageEntity : ITransactionTarget
                 }
 
                 ref readonly var item = ref items[i];
+                item.Message.HoldChunks(queue._size.Memory, isReserved: true);
                 var record = CreateRecord(item.Message, forwarded: default, commit.Now);
                 if (DeadLettering.IsHeaderTooLarge(item.Message))
                 {
@@ -240,6 +242,7 @@ internal sealed partial class MessageEntity : ITransactionTarget
                 if (!isDuplicate[i])
                 {
                     ref readonly var item = ref Scheduled[i];
+                    item.Message.HoldChunks(queue._size.Memory, isReserved: true);
                     queue.AddScheduled(CreateRecord(item.Message, forwarded: default, commit.Now), item.Options, ScheduledNumbers[i]);
                 }
             }
@@ -271,9 +274,13 @@ internal sealed partial class MessageEntity : ITransactionTarget
             {
                 // As without a transaction, whatever the limit is.
                 entity._size.Memory.Add(ChangedCharge);
+
+                // The entity can be deleted before the transaction ends.
+                changed.HoldChunks(entity._size.Memory, isReserved: false);
             }
         }
 
+        // Without the chunks of a large message.
         private long ChangedCharge => _changed is null ? 0 : _changed.Bytes.Length + MemoryOverhead.Message;
 
         public override void Include(TransactionCommit commit) => commit.Include(_entity);
@@ -337,6 +344,7 @@ internal sealed partial class MessageEntity : ITransactionTarget
             if (_changed is not null)
             {
                 _entity._size.Memory.Release(ChangedCharge);
+                _changed.ReleaseChunks(_entity._size.Memory);
             }
         }
     }

@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace Route127.Amqp.Server;
 
 /// <summary>The link fields of a flow frame. The outbox adds those of the session.</summary>
@@ -40,6 +42,12 @@ internal abstract class TransferQueue(SessionWindow session, uint handle)
     /// <summary>The number of bytes of the first item that have been handed to the writer.</summary>
     internal int Offset { get; set; }
 
+    /// <summary>
+    /// The segment of <see cref="Item.Rest"/> with the next byte of the first item, so that no frame has to look for it from the
+    /// start. Null before the first frame that needs one.
+    /// </summary>
+    internal ReadOnlySequenceSegment<byte>? RestPosition { get; set; }
+
     /// <summary>Whether the first frame of the first item has been handed to the writer.</summary>
     internal bool IsStarted { get; set; }
 
@@ -51,6 +59,9 @@ internal abstract class TransferQueue(SessionWindow session, uint handle)
 
     /// <summary>Whether all deliveries that were refused are unsettled, so that they also need room for those.</summary>
     internal bool IsRefusedUnsettled { get; set; }
+
+    /// <summary>Whether all deliveries that were refused are large, so that they also need the place of the only large one.</summary>
+    internal bool IsRefusedLarge { get; set; }
 
     /// <summary>Whether the link takes no more deliveries.</summary>
     internal bool IsClosed { get; set; }
@@ -86,6 +97,11 @@ internal abstract class TransferQueue(SessionWindow session, uint handle)
 
         public ReadOnlyMemory<byte> Payload { get; init; }
 
+        /// <inheritdoc cref="LinkTransfer.Rest"/>
+        public ReadOnlySequenceSegment<byte>? Rest { get; init; }
+
+        public int RestLength { get; init; }
+
         public uint MessageFormat { get; init; }
 
         public bool Settled { get; init; }
@@ -99,7 +115,10 @@ internal abstract class TransferQueue(SessionWindow session, uint handle)
         /// <summary>When set, the item is this frame and not a delivery.</summary>
         public TrailingFrame? Trailing { get; init; }
 
-        public int Length => PrefixLength + Payload.Length;
+        /// <summary>Whether the payload is not in one block.</summary>
+        public bool IsLarge => Rest is not null;
+
+        public int Length => PrefixLength + Payload.Length + RestLength;
     }
 }
 

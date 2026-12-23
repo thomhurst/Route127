@@ -8,6 +8,7 @@
   <ItemGroup>
     <!-- Part of the ASP.NET Core shared framework, so the server image and its memory use do not grow. -->
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <Compile Include="../Shared/ContentSegment.cs" LinkBase="Shared" />
     <Compile Include="../Shared/LogLimit.cs" LinkBase="Shared" />
     <Compile Include="../Shared/LogText.cs" LinkBase="Shared" />
     <Compile Include="../Shared/SafeLogger.cs" LinkBase="Shared" />

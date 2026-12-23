@@ -257,7 +257,10 @@ public sealed class MessageRewriter : IMessageRewriter
         writer.EndMap(map, properties.Length);
     }
 
-    /// <summary>Puts new sections before the body and footer of a message.</summary>
+    /// <summary>
+    /// Puts new sections before the body and footer of a message. Copies those two, unless they are in chunks, which both messages
+    /// then share.
+    /// </summary>
     private static EncodedMessage Join(
         EncodedMessage message,
         ReadOnlySpan<byte> header,
@@ -265,7 +268,8 @@ public sealed class MessageRewriter : IMessageRewriter
         ReadOnlySpan<byte> properties,
         ReadOnlySpan<byte> applicationProperties)
     {
-        // No change affects the delivery annotations. The sections have no gaps, so the body and footer are the rest of the message.
+        // No change affects the delivery annotations. The sections have no gaps, so the body and footer are the rest of the block.
+        // It is empty when they are in chunks.
         var sections = message.Sections;
         var rest = message.Bytes.Span[(sections.Header.Length + sections.DeliveryAnnotations.Length + sections.MessageAnnotations.Length
             + sections.Properties.Length + sections.ApplicationProperties.Length)..];
@@ -283,6 +287,11 @@ public sealed class MessageRewriter : IMessageRewriter
             ApplicationProperties: Append(applicationProperties, bytes, ref position),
             Body: new SectionRange(position, sections.Body.Length),
             Footer: new SectionRange(position + sections.Body.Length, sections.Footer.Length));
+        if (message.Chunks is { } chunks)
+        {
+            return new ChunkedMessage(bytes, result, chunks);
+        }
+
         rest.CopyTo(bytes.AsSpan(position));
 
         return new EncodedMessage(bytes, result);

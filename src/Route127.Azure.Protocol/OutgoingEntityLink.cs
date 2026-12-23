@@ -136,12 +136,15 @@ internal sealed partial class OutgoingEntityLink(
         Span<byte> tag = stackalloc byte[MessageEncoder.DeliveryTagLength];
         MessageEncoder.WriteDeliveryTag(delivery, tag);
 
+        var chunks = delivery.Message.Chunks;
         var isSent = _link.TrySend(new LinkTransfer
         {
             DeliveryTag = tag,
             Settled = mode == ReceiveMode.ReceiveAndDelete,
             Prefix = prefix[..MessageEncoder.WritePrefix(delivery, prefix)],
             Payload = MessageEncoder.GetPayload(delivery),
+            Rest = chunks?.First,
+            RestLength = chunks?.Length ?? 0,
         });
         if (!isSent)
         {

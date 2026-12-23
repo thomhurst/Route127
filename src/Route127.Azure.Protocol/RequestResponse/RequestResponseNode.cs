@@ -4,6 +4,7 @@ using Route127.Amqp;
 using Route127.Amqp.Server;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Errors;
+using Route127.Buffers;
 using Route127.Logging;
 
 namespace Route127.Azure.Protocol.RequestResponse;
@@ -260,15 +261,15 @@ internal sealed partial class RequestResponseNode(
     {
         try
         {
-            return new EncodedResponse(Encode(in response, messageId, replyTo), response.DeliveredMessages);
+            return Encode(in response, messageId, replyTo);
         }
         catch (Exception exception)
         {
-            return new EncodedResponse(Encode(Fail(link, exception), messageId, replyTo), DeliveredMessages: 0);
+            return Encode(Fail(link, exception), messageId, replyTo);
         }
     }
 
-    private ReadOnlyMemory<byte> Encode(in NodeResponse response, ReadOnlySpan<byte> messageId, AmqpOptionalBytes replyTo)
+    private EncodedResponse Encode(in NodeResponse response, ReadOnlySpan<byte> messageId, AmqpOptionalBytes replyTo)
     {
         var output = new ArrayBufferWriter<byte>();
         scoped var writer = new AmqpWriter(output);
@@ -298,11 +299,42 @@ internal sealed partial class RequestResponseNode(
             }
 
             writer.Flush();
-            return output.WrittenMemory;
+            return writer.External is { Count: > 0 } external
+                ? Join(output.WrittenMemory, external, response.DeliveredMessages)
+                : new EncodedResponse(output.WrittenMemory, response.DeliveredMessages);
         }
         finally
         {
             writer.Dispose();
+        }
+    }
+
+    /// <summary>Puts the chunks of large messages between the parts of a response that were written.</summary>
+    private static EncodedResponse Join(ReadOnlyMemory<byte> written, IReadOnlyList<ExternalContent> external, int deliveredMessages)
+    {
+        ContentSegment? first = null;
+        ContentSegment? last = null;
+        for (var i = 0; i < external.Count; i++)
+        {
+            foreach (var chunk in external[i].Content)
+            {
+                Append(chunk);
+            }
+
+            var end = i + 1 < external.Count ? (int)external[i + 1].Position : written.Length;
+            Append(written[(int)external[i].Position..end]);
+        }
+
+        var length = last is null ? 0 : checked((int)last.RunningIndex + last.Memory.Length);
+        return new EncodedResponse(written[..(int)external[0].Position], deliveredMessages, first, length);
+
+        void Append(ReadOnlyMemory<byte> memory)
+        {
+            if (!memory.IsEmpty)
+            {
+                last = new ContentSegment(memory, last);
+                first ??= last;
+            }
         }
     }
 

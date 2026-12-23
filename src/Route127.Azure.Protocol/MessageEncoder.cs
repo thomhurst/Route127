@@ -7,9 +7,9 @@ namespace Route127.Azure.Protocol;
 
 /// <summary>Writes the parts of a delivery that differ from the stored message.</summary>
 /// <remarks>
-/// On the wire, a delivery is the prefix that <see cref="WritePrefix"/> writes, followed by <see cref="GetPayload"/>. The
-/// methods run while the entity lock is held, so they do not allocate, log or parse strings. The message must come from
-/// <see cref="MessageDecoder"/> or <see cref="MessageRewriter"/>.
+/// On the wire, a delivery is the prefix that <see cref="WritePrefix"/> writes, followed by <see cref="GetPayload"/>, and by the
+/// <see cref="EncodedMessage.Chunks"/> of a large message. The methods run while the entity lock is held, so they do not allocate,
+/// log or parse strings. The message must come from <see cref="MessageDecoder"/> or <see cref="MessageRewriter"/>.
 /// </remarks>
 internal static class MessageEncoder
 {
@@ -94,8 +94,8 @@ internal static class MessageEncoder
     }
 
     /// <summary>
-    /// Returns the stored bytes from the properties to the footer. For a message that expires, the properties are in the
-    /// prefix, so the payload starts after them.
+    /// Returns the stored bytes from the properties to the footer, or to the body when that is in chunks. For a message that expires,
+    /// the properties are in the prefix, so the payload starts after them.
     /// </summary>
     public static ReadOnlyMemory<byte> GetPayload(in OutgoingDelivery delivery)
     {

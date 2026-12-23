@@ -321,8 +321,15 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         var now = GetNow();
         var error = CheckSend(options);
         var isDeadLetteredAtOnce = IsDeadLetteredAtOnce(message, options, now);
-        var overhead = GetOverhead(options, isDeadLetteredAtOnce);
-        var isReserved = TryReserve(message.Bytes.Length, overhead, forwarded.Credit, ref error);
+        var length = message.Bytes.Length;
+        long overhead = GetOverhead(options, isDeadLetteredAtOnce);
+        if (message.Chunks is { } chunks)
+        {
+            length += chunks.Length;
+            overhead += message.GetChunkOverhead(withChunks: !forwarded.AreChunksHeld);
+        }
+
+        var isReserved = TryReserve(length, overhead, forwarded.Credit, ref error);
         long number = 0;
         lock (_lock)
         {
@@ -340,7 +347,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         {
             if (isReserved)
             {
-                _size.Release(message.Bytes.Length, overhead);
+                _size.Release(length, overhead);
             }
 
             RecordRefusal(error.Code);
@@ -464,7 +471,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Span<long> sequenceNumbers, in ForwardedValues forwarded, long now)
     {
         var error = default(BrokerError);
-        var (bytes, overhead) = GetCharge(items, isDuplicate, now);
+        var (bytes, overhead) = GetCharge(items, isDuplicate, forwarded.AreChunksHeld, now);
 
         // Usually there is room for everything, and one step reserves it. Otherwise each id looks for its own room under the lock,
         // where it can take that of expired ids.
@@ -498,7 +505,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         // Give back what was not stored.
         if (isReserved && (!error.IsSuccess || found > 0))
         {
-            var (storedBytes, storedOverhead) = error.IsSuccess ? GetCharge(items, isDuplicate, now) : default;
+            var (storedBytes, storedOverhead) = error.IsSuccess ? GetCharge(items, isDuplicate, forwarded.AreChunksHeld, now) : default;
             if (isIdReserved)
             {
                 overhead += idCharge;
@@ -915,7 +922,9 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         {
             if (!_isDeleted)
             {
-                _size.Add(message.Bytes.Length, StoredMessage.OwnedOverhead);
+                // The entity that sends it holds the chunks of a large one until this has returned.
+                _size.Add(message.Length, StoredMessage.OwnedOverhead + message.GetChunkOverhead(withChunks: false));
+                message.HoldChunks(_size.Memory, isReserved: false);
                 _store.Add(CreateRecord(message, values, now), StoredState.Ready);
                 DispatchAndMarkAccessed(now);
             }
@@ -1585,7 +1594,8 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     }
 
     /// <summary>Returns what storing the messages takes. A duplicate takes nothing.</summary>
-    private (long Bytes, long Overhead) GetCharge(ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<bool> isDuplicate, long now)
+    private (long Bytes, long Overhead) GetCharge(
+        ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<bool> isDuplicate, bool areChunksHeld, long now)
     {
         var bytes = 0L;
         var overhead = 0L;
@@ -1593,8 +1603,10 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         {
             if (isDuplicate.IsEmpty || !isDuplicate[i])
             {
-                bytes += items[i].Message.Bytes.Length;
-                overhead += GetOverhead(items[i].Options, IsDeadLetteredAtOnce(items[i].Message, items[i].Options, now));
+                var message = items[i].Message;
+                bytes += message.Length;
+                overhead += GetOverhead(items[i].Options, IsDeadLetteredAtOnce(message, items[i].Options, now))
+                    + message.GetChunkOverhead(withChunks: !areChunksHeld);
             }
         }
 
@@ -1923,6 +1935,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     private long AddSent(
         EncodedMessage message, in SendOptions options, in ForwardedValues forwarded, bool isDeadLetteredAtOnce, long now)
     {
+        message.HoldChunks(_size.Memory, isReserved: !forwarded.AreChunksHeld);
         if (isDeadLetteredAtOnce)
         {
             return _store.Add(CreateRecord(message, forwarded, now), StoredState.Locked);

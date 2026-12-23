@@ -47,12 +47,14 @@ internal sealed class TopicSchedule
     /// <param name="number">Its number in the topic.</param>
     /// <param name="item">The message.</param>
     /// <param name="hopCount">See <see cref="ForwardedValues.HopCount"/>.</param>
-    public void Add(long number, in EnqueueItem item, byte hopCount)
+    /// <param name="areChunksReserved">See <see cref="MessageChunks.Hold"/>. Nothing for a message without chunks.</param>
+    public void Add(long number, in EnqueueItem item, byte hopCount, bool areChunksReserved = true)
     {
         _messages.Add(number, new HeldMessage(item.Message, item.Options.SessionId, item.Options.TimeToLive, hopCount));
         Count++;
-        _bytes += item.Message.Bytes.Length;
-        _overhead += GetOverhead(item.Options.SessionId);
+        _bytes += item.Message.Length;
+        _overhead += GetOverhead(item.Options.SessionId) + item.Message.GetChunkOverhead(withChunks: false);
+        item.Message.HoldChunks(_size.Memory, isReserved: areChunksReserved);
         _times.Add(number, item.Options.ScheduledEnqueueTime.GetValueOrDefault().UtcTicks);
     }
 
@@ -63,7 +65,7 @@ internal sealed class TopicSchedule
     public BrokerError Cancel(ReadOnlySpan<long> numbers)
     {
         var (bytes, overhead) = (_bytes, _overhead);
-        var error = _times.Cancel(numbers, number => Remove(number));
+        var error = _times.Cancel(numbers, number => Remove(number).Message.ReleaseChunks(_size.Memory));
         _size.Release(bytes - _bytes, overhead - _overhead);
         LimitMemory();
 
@@ -72,7 +74,7 @@ internal sealed class TopicSchedule
 
     /// <summary>
     /// Moves a group of due messages to an empty list, in the order in which they become active. They stay counted, and the
-    /// caller takes that over. When it finds none, it sets the timer for the next message.
+    /// caller takes that over, also the hold on the chunks of large ones. When it finds none, it sets the timer for the next message.
     /// </summary>
     /// <returns>Whether it found any.</returns>
     public bool TakeDue(long now, DueMessages due)
@@ -97,6 +99,11 @@ internal sealed class TopicSchedule
     /// <summary>Lets go of every message and turns the timer off, because the topic is deleted.</summary>
     public void Clear()
     {
+        foreach (var message in _messages.Values)
+        {
+            message.Message.ReleaseChunks(_size.Memory);
+        }
+
         _messages.Clear();
         _messages.TrimExcess();
         _times.Clear();
@@ -115,8 +122,8 @@ internal sealed class TopicSchedule
     {
         _messages.Remove(number, out var message);
         Count--;
-        _bytes -= message.Message.Bytes.Length;
-        _overhead -= GetOverhead(message.SessionId);
+        _bytes -= message.Message.Length;
+        _overhead -= GetOverhead(message.SessionId) + message.Message.GetChunkOverhead(withChunks: false);
 
         return message;
     }

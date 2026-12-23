@@ -41,7 +41,8 @@ internal sealed partial class TopicEntity : ITransactionTarget
     // Each subscription decides about its copy at the commit.
     EncodedMessage ITransactionTarget.Prepare(EncodedMessage message, bool isScheduled) => message;
 
-    long ITransactionTarget.GetOverhead(in EnqueueItem item, bool isScheduled) => TopicSchedule.GetOverhead(item.Options.SessionId);
+    long ITransactionTarget.GetOverhead(in EnqueueItem item, bool isScheduled) =>
+        TopicSchedule.GetOverhead(item.Options.SessionId) + item.Message.GetChunkOverhead(withChunks: true);
 
     long ITransactionTarget.ReserveNumber() => ++_lastSequenceNumber;
 
@@ -106,7 +107,7 @@ internal sealed partial class TopicEntity : ITransactionTarget
             {
                 if (!isDuplicate[i])
                 {
-                    topic.HoldScheduled(ScheduledNumbers[i], Scheduled[i], hopCount: 0);
+                    topic.HoldScheduled(ScheduledNumbers[i], Scheduled[i], forwarded: default);
                 }
             }
 

@@ -29,7 +29,10 @@ internal interface ITransactionTarget
     /// <summary>Returns the message as the entity will store it. Called without a lock.</summary>
     EncodedMessage Prepare(EncodedMessage message, bool isScheduled);
 
-    /// <summary>Returns the overhead of a message while it waits for the commit, and afterwards.</summary>
+    /// <summary>
+    /// Returns the overhead of a message while it waits for the commit, and afterwards. Includes its chunks, which nobody holds before
+    /// the commit.
+    /// </summary>
     long GetOverhead(in EnqueueItem item, bool isScheduled);
 
     /// <summary>Checks that the entity accepts messages. Called under its lock.</summary>
@@ -258,7 +261,7 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
         {
             if (isDuplicate[i])
             {
-                target.Size.Release(items[i].Message.Bytes.Length, target.GetOverhead(items[i], isScheduled));
+                target.Size.Release(items[i].Message.Length, target.GetOverhead(items[i], isScheduled));
             }
         }
     }
@@ -292,7 +295,7 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
         {
             if (!isDuplicate[i])
             {
-                bytes += items[i].Message.Bytes.Length;
+                bytes += items[i].Message.Length;
                 overhead += target.GetOverhead(items[i], IsScheduled(items[i], now)) + GetIdCharge(target, items[i]);
             }
         }
@@ -314,7 +317,7 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
 
             ref readonly var item = ref items[i];
             var isScheduled = IsScheduled(item, now);
-            var bytes = item.Message.Bytes.Length;
+            var bytes = item.Message.Length;
             var overhead = target.GetOverhead(item, isScheduled);
             if (isScheduled)
             {
@@ -372,8 +375,8 @@ internal sealed class PendingTransfer : TransactionOperation
         foreach (ref readonly var item in items)
         {
             ArgumentNullException.ThrowIfNull(item.Message, nameof(items));
-            bytes += item.Message.Bytes.Length;
-            overhead += MemoryOverhead.GetTransfer(item.Options);
+            bytes += item.Message.Length;
+            overhead += MemoryOverhead.GetTransfer(item.Options) + item.Message.GetChunkOverhead(withChunks: true);
         }
 
         var error = forwarding.HasDestination(destination) ? default : EntityErrors.NotFound(destination);

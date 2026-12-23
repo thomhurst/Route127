@@ -133,11 +133,11 @@ internal sealed class Forwarding
 
         // Clients cannot send such a message, because the limit of their link stops it.
         var limit = entity.GetSendLimit();
-        if (limit.IsSuccess && message.Bytes.Length > limit.Value)
+        if (limit.IsSuccess && message.Length > limit.Value)
         {
             return new BrokerError(
                 BrokerErrorCode.MessageSizeExceeded,
-                $"The message has {message.Bytes.Length} bytes, but '{entity.Path}' accepts at most {limit.Value}.");
+                $"The message has {message.Length} bytes, but '{entity.Path}' accepts at most {limit.Value}.");
         }
 
         // A topic accepts a message without a session, and each subscription then decides about its copy.

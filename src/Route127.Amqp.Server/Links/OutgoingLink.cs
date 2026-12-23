@@ -99,6 +99,8 @@ internal sealed class OutgoingLink(LinkRegistry registry, uint handle, AttachReq
                     CountsWhileQueued = transfer.CountsWhileQueued,
                     Prefix = transfer.Prefix,
                     Payload = transfer.Payload,
+                    Rest = transfer.Rest,
+                    RestLength = transfer.RestLength,
                     MessageCount = transfer.MessageCount,
                 })
                 : Outbox.TryEnqueue(this, transfer);

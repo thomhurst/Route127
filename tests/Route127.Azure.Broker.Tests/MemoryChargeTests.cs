@@ -1,4 +1,5 @@
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Broker.Tests;
 
@@ -110,6 +111,26 @@ public class MemoryChargeTests
             for (var i = 0; i < Messages; i++)
             {
                 fixture.Send(Create());
+            }
+        });
+    }
+
+    /// <summary>The chunks are small, so that the objects around them are a large part of what is counted.</summary>
+    [Test]
+    [Arguments(100)]
+    [Arguments(ChunkedContent.ChunkSize)]
+    public async Task Chunks_of_a_topic_use_what_is_counted(int chunkSize)
+    {
+        var fixture = new TopicFixture();
+        fixture.Subscribe("plain");
+        fixture.Subscribe("changed", ("rule", TopicFixture.Set("a", "b")));
+        var messages = chunkSize == 100 ? Messages / 10 : 100;
+
+        await AssertChargeAsync(fixture.Broker, () =>
+        {
+            for (var i = 0; i < messages; i++)
+            {
+                fixture.Send(TestMessages.CreateChunked(new byte[100], ChunkedContent.Split(new byte[chunkSize == 100 ? 2_000 : 1_000_000], chunkSize)));
             }
         });
     }
