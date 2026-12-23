@@ -3,6 +3,7 @@ using Route127.Amqp.Server;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Cbs;
 using Route127.Azure.Protocol.Management;
+using Route127.Azure.Protocol.Sessions;
 
 namespace Route127.Azure.Protocol;
 
@@ -10,6 +11,7 @@ namespace Route127.Azure.Protocol;
 public sealed class ServiceBusLinkResolver : ILinkEndpointResolver
 {
     private readonly CbsNode _cbs;
+    private readonly SessionLinks _sessionLinks = new();
     private readonly ILinkNode[] _nodes;
 
     /// <summary>Creates a resolver for the links of one server.</summary>
@@ -35,18 +37,21 @@ public sealed class ServiceBusLinkResolver : ILinkEndpointResolver
             _cbs,
             .. furtherNodes,
 
-            new ManagementNode(broker, connectionClock, loggerFactory.CreateLogger<ManagementNode>()),
+            new ManagementNode(broker, _sessionLinks, connectionClock, loggerFactory.CreateLogger<ManagementNode>()),
 
             // https://github.com/thomhurst/Route127/issues/35
             new UnsupportedNode(static context => context.IsCoordinator, "Transactions are not supported yet.", connectionClock),
 
             // The last one, because it answers every address.
-            new EntityLinkResolver(broker, connectionClock, loggerFactory.CreateLogger<EntityLinkResolver>()),
+            new EntityLinkResolver(broker, _sessionLinks, connectionClock, loggerFactory.CreateLogger<EntityLinkResolver>()),
         ];
     }
 
     /// <summary>The number of connections that have sent a token and not ended, for tests.</summary>
     internal int ConnectionCount => _cbs.ConnectionCount;
+
+    /// <summary>The number of open links to a session, not counting repeated names, for tests.</summary>
+    internal int SessionLinkCount => _sessionLinks.Count;
 
     /// <inheritdoc/>
     public ValueTask<LinkAttachResult> AttachAsync(AttachContext context, CancellationToken ct)

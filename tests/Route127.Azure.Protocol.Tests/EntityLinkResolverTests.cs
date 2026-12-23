@@ -84,8 +84,6 @@ public class EntityLinkResolverTests
     [Test]
     public async Task What_is_not_supported_yet_is_refused_as_not_implemented()
     {
-        await Assert.That(_fixture.GetRefusal(LinkDirection.Outgoing, "orders", filter: "com.microsoft:session-filter")?.Condition)
-            .IsEqualTo("amqp:not-implemented");
         await Assert.That(_fixture.GetRefusal(LinkDirection.Incoming, null, isCoordinator: true)?.Condition).IsEqualTo("amqp:not-implemented");
     }
 

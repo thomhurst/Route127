@@ -97,12 +97,11 @@ public class ManagementNodeTests
         await Assert.That(deadLetter.Responses).IsEmpty();
     }
 
-    // Until https://github.com/thomhurst/Route127/issues/20 adds links to sessions.
     [Test]
     [Arguments("com.microsoft:renew-session-lock")]
     [Arguments("com.microsoft:get-session-state")]
     [Arguments("com.microsoft:set-session-state")]
-    public async Task Session_that_a_request_names_is_never_locked_yet(string operation)
+    public async Task Session_of_a_link_that_is_not_open_is_lost(string operation)
     {
         _fixture.Broker.Add(new FakeMessageEntity("sessions", sessions: new FakeSessionManager()));
         var receiver = _fixture.Client.OpenReceiver(_session, address: "sessions/$management");

@@ -108,16 +108,16 @@ public sealed class BatchTests(Route127Session broker)
         await Assert.That(received.Body.ToMemory().Length).IsEqualTo(size);
     }
 
-    // The original uses partitions and sessions, and repeats the test with tracing. Receiving from a session is
-    // https://github.com/thomhurst/Route127/issues/20.
+    // The original also uses partitions, and repeats the test with tracing.
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Sender/ServiceBusMessageBatchLiveTests.cs#L14-L70
     [Test]
     public async Task CanSendLargeMessageBatch(CancellationToken ct)
     {
-        await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
+        await using var scope = await broker.CreateAsync(Topologies.SessionQueue, ct);
         await using var client = broker.CreateClient();
         var sender = client.CreateSender(scope["queue"]);
-        await using var receiver = client.CreateReceiver(scope["queue"], ReceiveAndDelete);
+        await using var receiver = await client.AcceptSessionAsync(
+            scope["queue"], "sessionId", new ServiceBusSessionReceiverOptions { ReceiveMode = ServiceBusReceiveMode.ReceiveAndDelete }, ct);
 
         // The original clears the batch and fills it again, with a method that is not public.
         for (var round = 0; round < 2; round++)

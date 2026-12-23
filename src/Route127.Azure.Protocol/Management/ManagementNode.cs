@@ -27,13 +27,14 @@ internal sealed class ManagementNode : ILinkNode
 
     /// <summary>Creates the node for the entities of one broker.</summary>
     /// <param name="broker">Holds the entities.</param>
+    /// <param name="sessionLinks">Finds the links that have locked a session of these entities.</param>
     /// <param name="connectionClock">The clock for the times in errors. Never the broker clock.</param>
     /// <param name="logger">Gets the refused requests.</param>
-    public ManagementNode(IBroker broker, TimeProvider connectionClock, ILogger logger)
+    public ManagementNode(IBroker broker, ISessionLinkFinder sessionLinks, TimeProvider connectionClock, ILogger logger)
     {
         _broker = broker;
         _connectionClock = connectionClock;
-        var operations = ManagementOperations.CreateAll(broker.Namespace, new NoSessionLinks());
+        var operations = ManagementOperations.CreateAll(broker.Namespace, sessionLinks);
         var handler = new ManagementRequestHandler(broker, connectionClock, logger, operations);
         _requests = new RequestResponseNode(
             handler, new RequestResponseOptions("statusCode", "statusDescription", MaxRequestSize), connectionClock, logger);
@@ -66,15 +67,5 @@ internal sealed class ManagementNode : ILinkNode
             new ErrorContext { Host = context.HostName, EntityPath = entityPath },
             _connectionClock.GetUtcNow());
         return new LinkAttachResult { Refusal = error.Error };
-    }
-
-    /// <summary>
-    /// Links to a session are still refused, so there is none to find, and the broker has no locked session. Every operation on a
-    /// session then answers that its lock is lost. https://github.com/thomhurst/Route127/issues/20 replaces this.
-    /// </summary>
-    private sealed class NoSessionLinks : ISessionLinkFinder
-    {
-        /// <inheritdoc/>
-        public ISessionLock? Find(ConnectionInfo connection, IMessageEntity entity, ReadOnlySpan<byte> linkName) => null;
     }
 }

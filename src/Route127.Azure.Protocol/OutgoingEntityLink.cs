@@ -3,15 +3,22 @@ using Microsoft.Extensions.Logging;
 using Route127.Amqp.Server;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Errors;
+using Route127.Azure.Protocol.Sessions;
 
 namespace Route127.Azure.Protocol;
 
 /// <summary>Delivers the messages of an entity on one client link, and settles them as the client asks.</summary>
 /// <remarks>
-/// The end of the link closes the consumer but settles nothing. The locks of its messages stay until they are settled or end.
+/// The end of the link closes the consumer but settles nothing. The locks of its messages stay until they are settled or end,
+/// unless the link has a session: it releases the session, whose lock is also that of its messages.
 /// </remarks>
 internal sealed partial class OutgoingEntityLink(
-    IMessageEntity entity, AttachContext context, ReceiveMode mode, TimeProvider connectionClock, ILogger logger)
+    IMessageEntity entity,
+    AttachContext context,
+    ReceiveMode mode,
+    TimeProvider connectionClock,
+    ILogger logger,
+    SessionLinks.SessionLink? session = null)
     : IOutgoingLink, IDeliverySink
 {
     // Enough for the usual message, whose annotations are only those of the broker.
@@ -28,7 +35,7 @@ internal sealed partial class OutgoingEntityLink(
     /// <summary>Adds the consumer. Called once, before the engine gets this object.</summary>
     public BrokerError Open()
     {
-        var result = entity.AddConsumer(this, new ConsumerOptions(mode));
+        var result = entity.AddConsumer(this, new ConsumerOptions(mode, session?.Lock));
         if (result.IsSuccess)
         {
             _consumer = result.Value;
@@ -60,7 +67,12 @@ internal sealed partial class OutgoingEntityLink(
     public void OnWritable() => _consumer.NotifyWritable();
 
     /// <inheritdoc/>
-    public void OnDetached() => _consumer.Close();
+    public void OnDetached()
+    {
+        // The consumer first, because the broker would otherwise report the end of the session to it.
+        _consumer.Close();
+        session?.End();
+    }
 
     /// <inheritdoc/>
     /// <remarks>
@@ -147,7 +159,7 @@ internal sealed partial class OutgoingEntityLink(
         var lockToken = new Guid(deliveryTag);
         if (DispositionMapper.TryMap(outcome, out var settlement, out var error))
         {
-            error = entity.Settle(lockToken, settlement);
+            error = entity.Settle(lockToken, settlement with { SessionId = session?.Lock.SessionId });
         }
 
         return error.IsSuccess ? null : Map(error);

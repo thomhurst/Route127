@@ -88,6 +88,12 @@ public static class Topologies
         ],
     };
 
+    /// <summary>One queue that requires sessions, for a test that must see the lock of a session expire.</summary>
+    public static Topology MinimalLockSessionQueue { get; } = new()
+    {
+        Queues = [new("queue") { RequiresSession = true, LockDuration = TimeSpan.FromSeconds(5) }],
+    };
+
     internal static IReadOnlyList<Topology> All { get; } =
     [
         .. typeof(Topologies)
