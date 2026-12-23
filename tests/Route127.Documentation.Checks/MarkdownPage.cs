@@ -54,7 +54,7 @@ internal sealed partial class MarkdownPage
                 case HtmlInline html:
                     page.AddHtml(html.Tag, html.Line + 1);
                     break;
-                case HtmlBlock { Type: not HtmlBlockType.Comment } html:
+                case HtmlBlock html:
                     page.AddHtml(markdown.Substring(html.Span.Start, html.Span.Length), html.Line + 1);
                     break;
             }
@@ -112,6 +112,9 @@ internal sealed partial class MarkdownPage
 
     private void AddHtml(string html, int firstLine)
     {
+        // Comments are not shown. Their line breaks stay, so that the lines of the links after them are right.
+        html = HtmlComment().Replace(html, comment => new string('\n', comment.ValueSpan.Count('\n')));
+
         foreach (Match match in HtmlAttribute().Matches(html))
         {
             var value = match.Groups["value"].Value;
@@ -129,4 +132,8 @@ internal sealed partial class MarkdownPage
 
     [GeneratedRegex("""(?<=<[^<>]*\s)(?<name>href|src|id|name)\s*=\s*(?<quote>["'])(?<value>.*?)\k<quote>""", RegexOptions.IgnoreCase)]
     private static partial Regex HtmlAttribute();
+
+    // "<!-->" and "<!--->" are complete comments, and a comment without an end hides the rest of its block.
+    [GeneratedRegex(@"<!--(?:-?>|.*?(?:-->|\z))", RegexOptions.Singleline)]
+    private static partial Regex HtmlComment();
 }

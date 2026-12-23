@@ -49,6 +49,9 @@ public class LinkCheckerTests
     [Arguments("[a][b]\n\n[b]: missing.md", 3)]
     [Arguments("<p>\n  <img alt=\"a\"\n    src=\"missing.md\">\n</p>", 5)]
     [Arguments("text <a href='missing.md'>a</a>", 3)]
+    [Arguments("<!-- a\n--> <a href='missing.md'>a</a>", 4)]
+    [Arguments("<div>\n<!-- a\nb --> <a href='missing.md'>a</a>\n</div>", 5)]
+    [Arguments("<!--> <a href='missing.md'>a</a> -->", 3)]
     public async Task Reports_the_line_of_each_kind_of_link(string markdown, int line) =>
         await Assert.That(Check(markdown)).IsEquivalentTo(
             [$"docs/page.md:{line}: missing.md (docs/missing.md does not exist, or is not added to Git)"]);
@@ -58,6 +61,10 @@ public class LinkCheckerTests
     [Arguments("text\n\n    [a](missing.md)")]
     [Arguments("`[a](missing.md)`")]
     [Arguments("<!-- <a href=\"missing.md\">a</a> -->")]
+    [Arguments("text <!-- <a href=\"missing.md\">a</a> -->")]
+    [Arguments("text <!--\n<a href=\"missing.md\">a</a>\n--> text")]
+    [Arguments("<div>\n<!-- <a href=\"missing.md\">a</a> -->\n</div>")]
+    [Arguments("<!-- a\n\n<a href=\"missing.md\">a</a>")]
     public async Task Ignores_code_and_comments(string markdown) => await Assert.That(Check(markdown)).IsEmpty();
 
     private static IReadOnlyList<string> Check(string markdown)
