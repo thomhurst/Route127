@@ -50,7 +50,7 @@ public sealed class RotatingLogFileTests : IDisposable
             }
         }
 
-        await Assert.That(Directory.GetFiles(LogDirectory).Length).IsEqualTo(3);
+        await Assert.That(Directory.GetFiles(LogDirectory, "*.log").Length).IsEqualTo(3);
         await Assert.That(Read("route127.2.log")).IsEqualTo("  4\n");
         await Assert.That(Read("route127.1.log")).IsEqualTo("  5\n");
         await Assert.That(Read("route127.log")).IsEqualTo("  6\n");
@@ -95,6 +95,47 @@ public sealed class RotatingLogFileTests : IDisposable
         using var file = new RotatingLogFile(LogDirectory);
 
         await Assert.That(() => new RotatingLogFile(LogDirectory)).Throws<IOException>();
+    }
+
+    [Test]
+    public async Task A_second_server_cannot_use_the_directory_while_the_next_file_starts()
+    {
+        using var file = new RotatingLogFile(LogDirectory, maxBytes: 4, maxFiles: 2);
+        Write(file, "one\n");
+        // The next file cannot start, so the log file stays closed, as it is for a moment between two files.
+        var obstacle = Directory.CreateDirectory(PathOf("route127.1.log"));
+        await Assert.That(() => Write(file, "two\n")).Throws<IOException>();
+        obstacle.Delete();
+
+        await Assert.That(() => new RotatingLogFile(LogDirectory)).Throws<IOException>();
+    }
+
+    [Test]
+    public async Task Another_server_can_use_the_directory_after_the_first_one()
+    {
+        new RotatingLogFile(LogDirectory).Dispose();
+
+        await Assert.That(() => new RotatingLogFile(LogDirectory).Dispose()).ThrowsNothing();
+    }
+
+    [Test]
+    [Arguments(0L, 2)]
+    [Arguments(1L, 1)]
+    public async Task Rejects_limits_that_leave_no_room_for_a_line(long maxBytes, int maxFiles)
+    {
+        await Assert.That(() => new RotatingLogFile(LogDirectory, maxBytes, maxFiles)).Throws<ArgumentOutOfRangeException>();
+    }
+
+    [Test]
+    public async Task The_smallest_limits_still_write_every_line()
+    {
+        using (var file = new RotatingLogFile(LogDirectory, maxBytes: 1, maxFiles: 2))
+        {
+            Write(file, "one\ntwo\nnew\n");
+        }
+
+        await Assert.That(Read("route127.1.log")).IsEqualTo("two\n");
+        await Assert.That(Read("route127.log")).IsEqualTo("new\n");
     }
 
     private static void Write(RotatingLogFile file, string text) => file.Write(text.ToCharArray(), 0, text.Length);

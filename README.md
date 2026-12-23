@@ -117,7 +117,7 @@ The container writes one line for each event to standard output. `ROUTE127_LOG_L
 
 If the output is blocked, the server continues and drops lines when its queue is full. A `Warning` then says how many, with the time of the first one. Logging scopes are not in the output. A very long line ends in `...(cut)`, which can be inside a quoted value.
 
-When `Logging.Type` in `Config.json` includes `File`, as in the default file, the same lines also go to `/home/app/EmulatorLogs/route127.log`. At 10 MB that file becomes `route127.1.log` and a new one starts. At most 5 files are kept. Standard output always has the log, whatever `Logging.Type` says.
+When `Logging.Type` in `Config.json` includes `File`, as in the default file, the same lines also go to `/home/app/EmulatorLogs/route127.log`. At 10 MB that file becomes `route127.1.log` and a new one starts. At most 5 files are kept. The empty `route127.lock` stops a second container from using the same files. Standard output always has the log, whatever `Logging.Type` says.
 
 To keep the files, mount a named volume at `/home/app/EmulatorLogs`, or a host directory that user 1654 can write to. Use one volume for each container. If the directory cannot be written, for example with `--read-only`, the server logs one `Warning` and continues without the files.
 

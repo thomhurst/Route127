@@ -100,9 +100,10 @@ internal static partial class ServerCommand
         {
             output.AddFile(new RotatingLogFile(directory));
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception)
         {
-            // Normal with a read-only file system, so without the stack trace.
+            // The files are optional, so no failure may stop the server. Normal with a read-only file system, so without
+            // the stack trace.
             LogFileFailed(logger, directory, exception.Message);
         }
     }
