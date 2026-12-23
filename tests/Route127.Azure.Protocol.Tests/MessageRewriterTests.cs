@@ -124,14 +124,14 @@ public class MessageRewriterTests
     [Test]
     public async Task Handles_names_that_differ_only_in_case()
     {
-        var message = Decode(ApplicationProperties(("COLOR", Number(1)), ("color", Number(2)))).Message;
+        var message = Decode(ApplicationProperties(("COLOR", Number(1)))).Message;
 
-        var exact = Rewrite(message, [Set("color", PropertyValue.FromInt64(3))]);
-        var first = Rewrite(message, [Set("Color", PropertyValue.FromInt64(3))]);
+        var changed = Rewrite(message, [Set("color", PropertyValue.FromInt64(2)), Set("Color", PropertyValue.FromInt64(3))]);
+        var added = Rewrite(message, [Set("size", PropertyValue.FromInt64(2)), Set("SIZE", PropertyValue.FromInt64(3))]);
         var removed = Rewrite(message, [Remove("Color")]);
 
-        await Assert.That(GetPairs(exact)).IsEqualTo($"COLOR={Number(1)};color={Number(3)}");
-        await Assert.That(GetPairs(first)).IsEqualTo($"COLOR={Number(3)};color={Number(2)}");
+        await Assert.That(GetPairs(changed)).IsEqualTo($"COLOR={Number(3)}");
+        await Assert.That(GetPairs(added)).IsEqualTo($"COLOR={Number(1)};size={Number(3)}");
         await Assert.That(removed.Bytes.Length).IsEqualTo(0);
     }
 

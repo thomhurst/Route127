@@ -32,8 +32,8 @@ public sealed class MessageRewriter : IMessageRewriter
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Names are compared without regard to case, and a property that exists keeps its spelling. When several names differ
-    /// only in case, setting changes the one with the same case or else the first, and removing removes them all.
+    /// Names are compared without regard to case, and a property that exists keeps its spelling. So the new message, too, has no
+    /// names that differ only in case.
     /// </remarks>
     /// <exception cref="ArgumentException">
     /// A change is for a system property that cannot be set, or its value does not have the type of that property. The filter
@@ -195,40 +195,24 @@ public sealed class MessageRewriter : IMessageRewriter
         IReadOnlyList<PropertyChange> changes, int index, ReadOnlySpan<byte> section, Span<Property> properties, ref int count)
     {
         var change = changes[index];
-        var found = -1;
-        for (var i = 0; i < count; i++)
+        var found = 0;
+        while (found < count && !Matches(properties[found], section, changes, change.Name))
         {
-            if (!Matches(properties[i], section, changes, change.Name, out var isExact))
-            {
-                continue;
-            }
-
-            if (change.IsRemoval)
-            {
-                properties[(i + 1)..count].CopyTo(properties[i..]);
-                count--;
-                i--;
-                continue;
-            }
-
-            if (isExact)
-            {
-                found = i;
-                break;
-            }
-
-            if (found < 0)
-            {
-                found = i;
-            }
+            found++;
         }
 
         if (change.IsRemoval)
         {
+            if (found < count)
+            {
+                properties[(found + 1)..count].CopyTo(properties[found..]);
+                count--;
+            }
+
             return;
         }
 
-        if (found < 0)
+        if (found == count)
         {
             properties[count++] = new Property(0, 0, 0, NameChange: index, ValueChange: index);
         }
@@ -239,10 +223,10 @@ public sealed class MessageRewriter : IMessageRewriter
     }
 
     private static bool Matches(
-        in Property property, ReadOnlySpan<byte> section, IReadOnlyList<PropertyChange> changes, string name, out bool isExact) =>
+        in Property property, ReadOnlySpan<byte> section, IReadOnlyList<PropertyChange> changes, string name) =>
         property.NameChange >= 0
-            ? PropertyName.Matches(changes[property.NameChange].Name, name, out isExact)
-            : PropertyName.Matches(section[property.Key..property.Value], name, out isExact);
+            ? PropertyName.Matches(changes[property.NameChange].Name, name)
+            : PropertyName.Matches(section[property.Key..property.Value], name);
 
     private static void Write(
         ref AmqpWriter writer, ReadOnlySpan<byte> section, IReadOnlyList<PropertyChange> changes, ReadOnlySpan<Property> properties)

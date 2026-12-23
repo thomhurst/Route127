@@ -94,7 +94,8 @@ public class RandomRewriteTests
                 model._annotations.Add((PartitionKey, Text("f10")));
             }
 
-            foreach (var name in UserNames.Where(_ => random.Next(2) == 0))
+            // MessageDecoderTests checks what the decoder does with names that differ only in case.
+            foreach (var name in UserNames.Where(_ => random.Next(2) == 0).DistinctBy(name => name, StringComparer.OrdinalIgnoreCase))
             {
                 model._user.Add((name, Number(random.Next())));
             }
@@ -149,8 +150,7 @@ public class RandomRewriteTests
                 return;
             }
 
-            var index = _user.FindIndex(item => item.Key == change.Name);
-            index = index < 0 ? _user.FindIndex(item => IsSame(item.Key)) : index;
+            var index = _user.FindIndex(item => IsSame(item.Key));
             if (index < 0)
             {
                 _user.Add((change.Name, EncodeValue(change.Value)));

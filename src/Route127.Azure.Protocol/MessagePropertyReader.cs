@@ -53,7 +53,6 @@ internal sealed class MessagePropertyReader : IMessagePropertyReader
     }
 
     /// <inheritdoc/>
-    /// <remarks>When names differ only in case, the one with the same case as <paramref name="name"/> is found first.</remarks>
     public bool TryGetUser(string name, out PropertyValue value)
     {
         ArgumentNullException.ThrowIfNull(name);
@@ -72,7 +71,7 @@ internal sealed class MessagePropertyReader : IMessagePropertyReader
         return true;
     }
 
-    /// <summary>Finds a remembered value. The case of the name must be the same, because it can decide which property is found.</summary>
+    /// <summary>Finds a remembered value. The case of the name must be the same, because comparing without it costs more.</summary>
     private bool TryRecall(string name, bool isSystem, out PropertyValue value)
     {
         if (_count > 0)
@@ -152,30 +151,19 @@ internal sealed class MessagePropertyReader : IMessagePropertyReader
 
     private bool TryReadUser(string name, out PropertyValue value)
     {
-        ReadOnlySpan<byte> found = default;
+        // The decoder leaves only one property for names that differ in case.
         var properties = new AmqpMapReader(_message.GetSection(_message.Sections.ApplicationProperties));
         while (properties.MoveNext())
         {
-            if (!PropertyName.Matches(properties.Key, name, out var isExact))
+            if (PropertyName.Matches(properties.Key, name))
             {
-                continue;
-            }
-
-            if (isExact)
-            {
-                found = properties.Value;
-                break;
-            }
-
-            if (found.IsEmpty)
-            {
-                found = properties.Value;
+                value = PropertyValueCodec.Read(properties.Value);
+                return true;
             }
         }
 
-        // An encoded value has at least one byte, also when it is null.
-        value = found.IsEmpty ? default : PropertyValueCodec.Read(found);
-        return !found.IsEmpty;
+        value = default;
+        return false;
     }
 
     private static bool Is(string name, string expected) => name.Equals(expected, StringComparison.OrdinalIgnoreCase);

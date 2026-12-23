@@ -1,3 +1,5 @@
+using System.Buffers;
+using Route127.Amqp;
 using Route127.Amqp.Tests;
 using Route127.Azure.Broker;
 using static Route127.Azure.Protocol.Tests.TestMessage;
@@ -183,6 +185,122 @@ public class MessageDecoderTests
         await Assert.That(Wire.Hex(message.Bytes.Span)).IsEqualTo(Data);
     }
 
+    // Microsoft says that Azure keeps the first name with the last value:
+    // https://github.com/Azure/azure-service-bus-emulator-installer/issues/95
+    // The last cases have too many names to compare each with all others.
+    [Test]
+    [Arguments(0)]
+    [Arguments(PropertyMerger.MaxCompared - 5)]
+    [Arguments(PropertyMerger.MaxCompared - 4)]
+    [Arguments(300)]
+    public async Task Merges_application_properties_whose_names_differ_only_in_case(int others)
+    {
+        (string, string)[] rest = [.. Enumerable.Range(0, others).Select(i => ($"p{i}", Number(i)))];
+
+        var message = Decode(
+            ApplicationProperties([("Test", Text("v1")), ("a", "40"), ("tEst", Number(2)), .. rest, ("teSt", "40"), ("tesT", Text("v4"))]),
+            Wire.Bytes(Data)).Message;
+
+        await Assert.That(Hex(message, message.Sections.ApplicationProperties))
+            .IsEqualTo(Wire.Hex(ApplicationProperties([("Test", Text("v4")), ("a", "40"), .. rest])));
+        await Assert.That(Hex(message, message.Sections.Body)).IsEqualTo(Data);
+        await Assert.That(HasNoGaps(message)).IsTrue();
+    }
+
+    [Test]
+    [Arguments("a", "A", DisplayName = "One letter")]
+    [Arguments("same", "same", DisplayName = "The same name twice")]
+    [Arguments("", "", DisplayName = "Empty names")]
+    [Arguments("é", "É", DisplayName = "Not ASCII")]
+    [Arguments("ⱥ", "Ⱥ", DisplayName = "Different lengths in UTF-8")]
+    public async Task Merges_names_as_rules_compare_them(string first, string second)
+    {
+        var longName = new string('x', 300);
+
+        var message = Decode(ApplicationProperties((first, "40"), (second, "41"))).Message;
+        var longer = Decode(ApplicationProperties((longName + first, "40"), (longName + second, "41"))).Message;
+
+        await Assert.That(GetPairs(message)).IsEqualTo($"{first}=41");
+        await Assert.That(GetPairs(longer)).IsEqualTo($"{longName}{first}=41");
+    }
+
+    [Test]
+    [Arguments("é", "e")]
+    [Arguments("\u017f", "s", DisplayName = "Long s")]
+    [Arguments("\u212a", "k", DisplayName = "Kelvin sign")]
+    [Arguments("\u0131", "I", DisplayName = "Dotless i")]
+    public async Task Keeps_names_that_differ_in_more_than_case(string first, string second)
+    {
+        var sent = ApplicationProperties((first, "40"), (second, "41"));
+
+        await Assert.That(Wire.Hex(Decode(sent).Message.Bytes.Span)).IsEqualTo(Wire.Hex(sent));
+    }
+
+    // A symbol has the same name as a string, and keys that are not text have no name.
+    [Test]
+    [Arguments("00 53 74 c1 09 04 a3 01 61 41 a1 01 41 42", "00 53 74 c1 05 02 a3 01 61 42", DisplayName = "Symbol and string")]
+    [Arguments("00 53 74 c1 07 04 53 01 41 53 01 42", "00 53 74 c1 07 04 53 01 41 53 01 42", DisplayName = "Numbers")]
+    [Arguments(
+        "00 53 74 c1 0c 06 a1 01 61 41 53 01 41 a1 01 41 42", "00 53 74 c1 08 04 a1 01 61 42 53 01 41", DisplayName = "Number between names")]
+    public async Task Merges_only_keys_that_are_text(string sent, string expected)
+    {
+        await Assert.That(Wire.Hex(Decode(Wire.Bytes(sent)).Message.Bytes.Span)).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task Merges_the_same_names_as_a_model()
+    {
+        string[] parts = ["a", "A", "b", "B", "1", "é", "É", "[", "{"];
+        var random = new Random(375);
+        var differences = new List<string>();
+        for (var i = 0; i < 2_000; i++)
+        {
+            // Few messages have names that are not ASCII, so that both ways to compare are used.
+            var letters = random.Next(4) == 0 ? parts : [.. parts.Where(part => char.IsAscii(part[0]))];
+            (string Name, string Value)[] sent =
+            [
+                .. Enumerable.Range(0, random.Next(1, 2 * PropertyMerger.MaxCompared))
+                    .Select(value => (string.Concat(random.GetItems(letters, random.Next(5))), Number(value))),
+            ];
+
+            var message = Decode(ApplicationProperties(sent)).Message;
+
+            var expected = sent.GroupBy(property => property.Name, StringComparer.OrdinalIgnoreCase).Select(same => $"{same.First().Name}={same.Last().Value}");
+            if (GetPairs(message) != Join(expected))
+            {
+                differences.Add(Join(sent.Select(property => $"{property.Name}={property.Value}")));
+            }
+        }
+
+        await Assert.That(differences).IsEmpty();
+    }
+
+    [Test]
+    public async Task Merges_the_most_application_properties()
+    {
+        // Each name is there twice, apart from the last.
+        const int Count = MessageLimits.MaxApplicationProperties;
+        const int Names = (Count + 1) / 2;
+        var output = new ArrayBufferWriter<byte>();
+        var writer = new AmqpWriter(output);
+        writer.WriteDescriptor(AmqpDescriptor.ApplicationProperties);
+        var map = writer.BeginMap();
+        for (var i = 0; i < Count; i++)
+        {
+            writer.WriteString(i < Names ? $"name{i}" : $"NAME{i - Names}");
+            writer.WriteInt64(i);
+        }
+
+        writer.EndMap(map, Count);
+        writer.Flush();
+        writer.Dispose();
+
+        var message = Decode(output.WrittenSpan.ToArray()).Message;
+
+        var expected = Enumerable.Range(0, Names).Select(i => $"name{i}={Number(i + Names < Count ? i + Names : i)}");
+        await Assert.That(GetPairs(message)).IsEqualTo(Join(expected));
+    }
+
     [Test]
     [Arguments("ff", DisplayName = "No section")]
     [Arguments("00 53 79 45", DisplayName = "An unknown section")]
@@ -259,4 +377,6 @@ public class MessageDecoderTests
 
         await Assert.That(Wire.Hex(DecodeWithId(payload).Message.Bytes.Span)).IsEqualTo(Wire.Hex(payload));
     }
+
+    private static string GetPairs(EncodedMessage message) => Pairs(message.GetSection(message.Sections.ApplicationProperties));
 }
