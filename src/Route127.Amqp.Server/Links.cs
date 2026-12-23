@@ -173,6 +173,20 @@ public interface ILinkEndpointResolver
     /// <param name="context">The request of the client.</param>
     /// <param name="ct">Cancelled when the link, its AMQP session or its connection ends.</param>
     ValueTask<LinkAttachResult> AttachAsync(AttachContext context, CancellationToken ct);
+
+    /// <summary>
+    /// Tells that a client has settled a delivery in a transaction, but that no endpoint got the outcome, because the link had
+    /// ended. The transaction must not commit then: the client would believe that the delivery is settled.
+    /// </summary>
+    /// <remarks>
+    /// Called by the read loop, before it processes the next frame, so it must not block. The engine holds no lock. Does nothing by
+    /// default, for a resolver without transactions.
+    /// </remarks>
+    /// <param name="connection">The connection of the client.</param>
+    /// <param name="transactionId">What the client sent as the id. It can be unknown. Valid only during the call.</param>
+    void OnSettlementLost(ConnectionInfo connection, ReadOnlySpan<byte> transactionId)
+    {
+    }
 }
 
 /// <summary>The engine's side of one link. Implemented by the engine and called by the protocol layer.</summary>

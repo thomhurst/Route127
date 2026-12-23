@@ -39,6 +39,14 @@ public interface ITransactionManager
     /// <param name="fail">True to roll back, false to commit.</param>
     BrokerError Discharge(IBrokerTransaction transaction, bool fail);
 
+    /// <summary>
+    /// Makes sure that a transaction cannot commit, because a settlement that the client made in it was not applied. A commit then rolls back and
+    /// returns <see cref="BrokerErrorCode.TransactionRolledBack"/>. Does nothing when the transaction has ended.
+    /// </summary>
+    /// <remarks>Called on any thread. The transaction stays active and takes further operations. Its time starts, if it has not.</remarks>
+    /// <param name="transaction">The transaction.</param>
+    void RefuseCommit(IBrokerTransaction transaction);
+
     /// <summary>Rolls back every active transaction of an owner. Does nothing when there is none.</summary>
     /// <remarks>Called on any thread when the owner ends.</remarks>
     void RollbackAll(object owner);

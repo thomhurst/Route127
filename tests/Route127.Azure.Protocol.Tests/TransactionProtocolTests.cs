@@ -627,20 +627,5 @@ public class TransactionProtocolTests
     private static string ReadId(byte[] frame) =>
         Wire.Hex(AmqpTransactionalState.Decode(AmqpDisposition.Decode(frame).State).TransactionId);
 
-    private static string? ReadError(byte[] frame) =>
-        ReadRejected(frame) is { IsEmpty: false } error ? Encoding.ASCII.GetString(AmqpError.Decode(error).Condition) : null;
-
     private static string ReadDescription(byte[] frame) => Encoding.ASCII.GetString(AmqpError.Decode(ReadRejected(frame)).Description.Value);
-
-    /// <summary>Returns the encoded error of a rejected outcome, inside of a transactional-state or not, or empty.</summary>
-    private static ReadOnlySpan<byte> ReadRejected(byte[] frame)
-    {
-        var state = AmqpDisposition.Decode(frame).State;
-        if (AmqpDescriptor.Peek(state).Code == AmqpDescriptor.TransactionalState)
-        {
-            state = AmqpTransactionalState.Decode(state).Outcome;
-        }
-
-        return AmqpDescriptor.Peek(state).Code == AmqpDescriptor.Rejected ? AmqpRejected.Decode(state).Error : default;
-    }
 }

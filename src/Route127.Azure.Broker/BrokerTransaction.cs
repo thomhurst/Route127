@@ -78,6 +78,9 @@ internal sealed class BrokerTransaction : IBrokerTransaction
     /// <summary>Whether the <see cref="TransactionManager"/> watches the time. It alone uses this member.</summary>
     public bool IsWatched => _watched.IsLinked;
 
+    /// <summary>Whether the transaction must not commit. Read by whoever has ended it, after which it does not change.</summary>
+    public bool IsCommitRefused { get; private set; }
+
     /// <summary>Whether a transaction belongs to a manager.</summary>
     public bool IsFrom(TransactionManager manager) => ReferenceEquals(_manager, manager);
 
@@ -126,6 +129,22 @@ internal sealed class BrokerTransaction : IBrokerTransaction
             }
 
             return error;
+        }
+    }
+
+    /// <summary>
+    /// Makes an active transaction unable to commit. Followed by <see cref="TransactionManager.UpdateTimer"/>, and called without any
+    /// broker lock.
+    /// </summary>
+    public void RefuseCommit(long now)
+    {
+        lock (_lock)
+        {
+            if (_state == State.Active)
+            {
+                IsCommitRefused = true;
+                StartTime(now);
+            }
         }
     }
 
@@ -228,6 +247,16 @@ internal sealed class BrokerTransaction : IBrokerTransaction
         _ => new BrokerError(BrokerErrorCode.TransactionUnknown),
     };
 
+    /// <summary>Starts the time limit, unless it runs already. Called under the lock.</summary>
+    private void StartTime(long now)
+    {
+        if (DeadlineTicks == LockTimer.Never)
+        {
+            Volatile.Write(ref _deadlineTicks, now + TimeLimit.Ticks);
+            _manager.Watch(this);
+        }
+    }
+
     private BrokerError Start(object group, int messages, long now, out bool isTimedOut)
     {
         isTimedOut = IsOver(now);
@@ -242,13 +271,8 @@ internal sealed class BrokerTransaction : IBrokerTransaction
             return error;
         }
 
-        if (DeadlineTicks == LockTimer.Never)
-        {
-            // Also when the operation fails, so that every transaction that was used ends.
-            Volatile.Write(ref _deadlineTicks, now + TimeLimit.Ticks);
-            _manager.Watch(this);
-        }
-
+        // Also when the operation fails, so that every transaction that was used ends.
+        StartTime(now);
         if (_group is not null && !ReferenceEquals(_group, group))
         {
             return new BrokerError(BrokerErrorCode.NotAllowed, SeveralGroups);

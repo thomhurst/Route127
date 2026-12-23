@@ -66,6 +66,7 @@ internal sealed class OutgoingLink(LinkRegistry registry, uint handle, AttachReq
     {
         if (IsIgnored)
         {
+            Registry.OnSettlementLost(outcome);
             return;
         }
 
@@ -75,6 +76,7 @@ internal sealed class OutgoingLink(LinkRegistry registry, uint handle, AttachReq
         }
         catch (Exception exception)
         {
+            Registry.OnSettlementLost(outcome);
             Fail(exception);
         }
     }
@@ -128,9 +130,19 @@ internal sealed class OutgoingLink(LinkRegistry registry, uint handle, AttachReq
     protected internal override void OnDeliveryStarted(uint deliveryId, ReadOnlySpan<byte> deliveryTag, bool settled)
     {
         // A link that we have closed still sends what it has accepted, but it no longer takes an answer.
-        if (!settled && !IsClosed)
+        if (settled)
         {
-            Registry.GetDeliveries(LinkDirection.Outgoing).Add(deliveryId, this, deliveryTag);
+            return;
+        }
+
+        var deliveries = Registry.GetDeliveries(LinkDirection.Outgoing);
+        if (IsClosed)
+        {
+            deliveries.NoteLost(deliveryId);
+        }
+        else
+        {
+            deliveries.Add(deliveryId, this, deliveryTag);
         }
     }
 

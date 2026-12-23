@@ -15,6 +15,12 @@ internal interface ISessionHandler
 
     /// <summary>Handles a disposition. Its range can cover deliveries of several links, and any other id.</summary>
     void OnDisposition(in AmqpDisposition disposition);
+
+    /// <summary>
+    /// Handles a disposition that arrives after we have ended the session, and before the client's end frame. It settles nothing, but
+    /// a transaction that it belongs to must not commit.
+    /// </summary>
+    void OnDispositionAfterEnd(in AmqpDisposition disposition);
 }
 
 /// <summary>Handles what a client sends for one link. The rules of <see cref="ISessionHandler"/> apply.</summary>

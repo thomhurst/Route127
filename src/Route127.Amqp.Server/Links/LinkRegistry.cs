@@ -65,18 +65,31 @@ internal sealed class LinkRegistry(AmqpSession session, ILinkEndpointResolver re
             return;
         }
 
+        if (disposition.Settled && disposition.IsReceiver)
+        {
+            outcome = outcome with { IsSettled = true };
+        }
+
         var first = disposition.First;
         var distance = unchecked((disposition.Last ?? first) - first);
+        var isInTransaction = disposition.IsReceiver && !outcome.TransactionId.IsEmpty;
+        bool isLost;
         var deliveries = GetDeliveries(disposition.IsReceiver ? LinkDirection.Outgoing : LinkDirection.Incoming);
         int count;
         ArraySegment<uint> found = default;
         lock (Session.Outbox.Lock)
         {
             count = deliveries.Count;
+            isLost = isInTransaction && deliveries.IsAnyLost(first, distance);
             if (distance >= (uint)count && count > 0)
             {
                 found = deliveries.FindRange(first, distance);
             }
+        }
+
+        if (isLost)
+        {
+            OnSettlementLost(outcome);
         }
 
         if (count == 0)
@@ -105,6 +118,44 @@ internal sealed class LinkRegistry(AmqpSession session, ILinkEndpointResolver re
         finally
         {
             ArrayPool<uint>.Shared.Return(found.Array);
+        }
+    }
+
+    public void OnDispositionAfterEnd(in AmqpDisposition disposition)
+    {
+        if (!disposition.IsReceiver)
+        {
+            return;
+        }
+
+        var outcome = OutcomeCodec.Decode(disposition.State, out _);
+        if (outcome.TransactionId.IsEmpty)
+        {
+            return;
+        }
+
+        bool isLost;
+        lock (Session.Outbox.Lock)
+        {
+            isLost = Session.Window.Unsettled.IsAnyLost(
+                disposition.First, unchecked((disposition.Last ?? disposition.First) - disposition.First));
+        }
+
+        if (isLost)
+        {
+            OnSettlementLost(outcome);
+        }
+    }
+
+    /// <summary>
+    /// Tells the resolver that no endpoint handles an outcome of the client, if it belongs to a transaction. Without a transaction,
+    /// the message is only delivered again. Called by the read loop, without a lock.
+    /// </summary>
+    public void OnSettlementLost(in DeliveryOutcome outcome)
+    {
+        if (!outcome.TransactionId.IsEmpty)
+        {
+            resolver.OnSettlementLost(Session.Connection, outcome.TransactionId);
         }
     }
 

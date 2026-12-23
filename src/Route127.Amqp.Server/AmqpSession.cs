@@ -192,6 +192,19 @@ internal sealed class AmqpSession
 
     public void OnDisposition(ReadOnlySpan<byte> body) => _handler.OnDisposition(AmqpDisposition.Decode(body));
 
+    /// <summary>Handles a disposition that the client sent before it saw our end frame.</summary>
+    public void OnDispositionAfterEnd(ReadOnlySpan<byte> body)
+    {
+        try
+        {
+            _handler.OnDispositionAfterEnd(AmqpDisposition.Decode(body));
+        }
+        catch (AmqpDecodeException)
+        {
+            // Every frame is ignored here, so an invalid one is no reason to close the connection.
+        }
+    }
+
     public void OnDetach(ReadOnlySpan<byte> body)
     {
         var detach = AmqpDetach.Decode(body);

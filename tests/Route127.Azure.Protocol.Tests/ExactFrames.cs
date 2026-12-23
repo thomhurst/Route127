@@ -39,6 +39,22 @@ internal static class ExactFrames
 
     public static string List8(string fields, int count) => $"c0 {Wire.Bytes(fields).Length + 1:x2} {count:x2} {fields}";
 
+    /// <summary>Returns the condition of a rejected outcome in a disposition, or null.</summary>
+    public static string? ReadError(byte[] frame) =>
+        ReadRejected(frame) is { IsEmpty: false } error ? Encoding.ASCII.GetString(AmqpError.Decode(error).Condition) : null;
+
+    /// <summary>Returns the encoded error of a rejected outcome, inside of a transactional-state or not, or empty.</summary>
+    public static ReadOnlySpan<byte> ReadRejected(byte[] frame)
+    {
+        var state = AmqpDisposition.Decode(frame).State;
+        if (AmqpDescriptor.Peek(state).Code == AmqpDescriptor.TransactionalState)
+        {
+            state = AmqpTransactionalState.Decode(state).Outcome;
+        }
+
+        return AmqpDescriptor.Peek(state).Code == AmqpDescriptor.Rejected ? AmqpRejected.Decode(state).Error : default;
+    }
+
     /// <summary>Reads the next disposition, and returns the frame without its header.</summary>
     public static async Task<byte[]> ReadDispositionAsync(this ProtocolClient client) =>
         (await client.ExpectAsync<RawBody<DispositionCode>>()).Bytes;

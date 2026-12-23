@@ -3,7 +3,7 @@ namespace Route127.Amqp.ProtocolTests.BrokerJ;
 /// <summary>Single deliveries in both directions (part 2, sections 2.6.12 and 2.7.5).</summary>
 /// <remarks>
 /// Same scenarios as https://github.com/apache/qpid-broker-j/blob/20f23f40fc1583867067f8595dd327940a859fa3/systests/protocol-tests-amqp-1-0/src/test/java/org/apache/qpid/tests/protocol/v1_0/messaging/TransferTest.java
-/// Left out: transactions, which belong to issue #35, and durable messages, because nothing is kept after a restart.
+/// Left out: transactions, which <c>TransactionProtocolTests</c> in <c>Route127.Azure.Protocol.Tests</c> covers, and durable messages, because nothing is kept after a restart.
 /// </remarks>
 public class TransferTests
 {
