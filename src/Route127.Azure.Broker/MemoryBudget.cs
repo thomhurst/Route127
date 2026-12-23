@@ -463,7 +463,15 @@ public sealed class MemoryBudget
     {
         if (Interlocked.Exchange(ref _isLogQueued, 1) == 0)
         {
-            QueueLog(this);
+            try
+            {
+                QueueLog(this);
+            }
+            catch (OutOfMemoryException)
+            {
+                // The caller can be in the middle of a release. A later change of the state asks again.
+                Interlocked.Exchange(ref _isLogQueued, 0);
+            }
         }
     }
 

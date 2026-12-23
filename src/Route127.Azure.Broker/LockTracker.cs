@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 namespace Route127.Azure.Broker;
 
 /// <summary>The lock of one message.</summary>
@@ -36,7 +38,8 @@ internal sealed class LockTracker
     /// <summary>Creates a tracker without locks.</summary>
     /// <param name="clock">The broker clock.</param>
     /// <param name="onDue">Called without a lock when a lock may have ended. It has to end with <see cref="RestartTimer"/>.</param>
-    public LockTracker(TimeProvider clock, Action onDue) => _timer = new LockTimer(clock, onDue);
+    /// <param name="logger">Learns when the timer has no memory. Must not throw. Null logs nothing.</param>
+    public LockTracker(TimeProvider clock, Action onDue, ILogger? logger = null) => _timer = new LockTimer(clock, onDue, logger);
 
     /// <summary>The number of locks, with the suspended ones and those that ended but were not taken yet.</summary>
     public int Count => _locks.Count + (_suspended?.Count ?? 0);

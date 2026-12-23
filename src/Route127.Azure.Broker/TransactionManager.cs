@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 namespace Route127.Azure.Broker;
 
 /// <summary>The active transactions of one broker, by the owner that they belong to.</summary>
@@ -38,10 +40,11 @@ internal sealed class TransactionManager : ITransactionManager
 
     /// <summary>Creates a manager without transactions.</summary>
     /// <param name="clock">The broker clock.</param>
-    public TransactionManager(TimeProvider clock)
+    /// <param name="logger">Learns when the timer has no memory. Must not throw.</param>
+    public TransactionManager(TimeProvider clock, ILogger? logger = null)
     {
         _clock = clock;
-        _timer = new LockTimer(clock, EndDue);
+        _timer = new LockTimer(clock, EndDue, logger);
     }
 
     /// <summary>The number of active transactions, and of those whose time runs, for tests.</summary>

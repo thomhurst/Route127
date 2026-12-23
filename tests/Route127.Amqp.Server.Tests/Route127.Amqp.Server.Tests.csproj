@@ -6,6 +6,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Lets AllocationFault make allocations of the engine fail. -->
+    <RuntimeHostConfigurationOption Include="Route127.Amqp.Server.AllocationFaults" Value="true" Trim="true" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="AMQPNetLite.Core" />
   </ItemGroup>
 

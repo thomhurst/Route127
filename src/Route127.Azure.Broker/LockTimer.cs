@@ -1,3 +1,6 @@
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
 namespace Route127.Azure.Broker;
 
 /// <summary>
@@ -8,6 +11,9 @@ namespace Route127.Azure.Broker;
 /// <remarks>
 /// The time is requested under the entity lock, and <see cref="Apply"/> passes it to the timer after the lock is released. A
 /// clock that a test controls can run callbacks inside any of its calls, so none is made under the lock.
+/// <para>
+/// A callback that runs out of memory would end the process, and all messages would be lost. The timer rings again instead.
+/// </para>
 /// </remarks>
 internal sealed class LockTimer
 {
@@ -18,10 +24,14 @@ internal sealed class LockTimer
     // callback finds nothing to do and requests the time again.
     private static readonly TimeSpan MaxWait = TimeSpan.FromDays(1);
 
+    /// <summary>When the timer rings again after its callback had no memory.</summary>
+    internal static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(1);
+
     private const int MarginGrowth = 8;
 
     private readonly TimeProvider _clock;
     private readonly Action _ring;
+    private readonly ILogger _logger;
 
     // Created when it is first needed, because most entities never need it. Only the thread that sets it uses it.
     private ITimer? _timer;
@@ -29,10 +39,15 @@ internal sealed class LockTimer
     private bool _isStale;
     private int _calls;
 
-    public LockTimer(TimeProvider clock, Action ring)
+    /// <summary>Creates a timer that is off.</summary>
+    /// <param name="clock">The clock.</param>
+    /// <param name="ring">The callback. It can ring early, and has to request the next time.</param>
+    /// <param name="logger">Learns when there is no memory. Must not throw. Null logs nothing.</param>
+    public LockTimer(TimeProvider clock, Action ring, ILogger? logger = null)
     {
         _clock = clock;
         _ring = ring;
+        _logger = logger ?? NullLogger.Instance;
     }
 
     /// <summary>The requested time in UTC ticks, or <see cref="Never"/>. Read under the entity lock.</summary>
@@ -48,7 +63,7 @@ internal sealed class LockTimer
 
     /// <summary>
     /// Sets the timer to the requested time. Does nothing when it is already set, so every call to the entity can end with it.
-    /// Called without a lock.
+    /// Called without a lock. When there is no memory for the timer, the next call tries again.
     /// </summary>
     public void Apply()
     {
@@ -80,7 +95,17 @@ internal sealed class LockTimer
                 return;
             }
 
-            _timer = _clock.CreateTimer(static state => ((Action)state!)(), _ring, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            try
+            {
+                _timer = _clock.CreateTimer(
+                    static state => ((LockTimer)state!).Ring(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            }
+            catch (OutOfMemoryException exception)
+            {
+                Volatile.Write(ref _isStale, true);
+                BrokerLog.TimerFailed(_logger, exception);
+                return;
+            }
         }
 
         // A clock that a test controls can advance between reading it and setting the timer. The timer then counts from the later
@@ -105,6 +130,22 @@ internal sealed class LockTimer
             }
 
             wait = Max(left - margin, TimeSpan.Zero);
+        }
+    }
+
+    private void Ring()
+    {
+        try
+        {
+            _ring();
+        }
+        catch (OutOfMemoryException exception)
+        {
+            BrokerLog.TimerFailed(_logger, exception);
+
+            // Not a request, which needs the lock. If another thread sets the timer at this moment, either time is fine: the callback
+            // can ring early, and a requested time is never later than the first thing to do.
+            _timer!.Change(RetryDelay, Timeout.InfiniteTimeSpan);
         }
     }
 

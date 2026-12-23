@@ -120,7 +120,18 @@ internal sealed partial class OutgoingEntityLink(
             return TryDeliver(delivery, stackalloc byte[StackPrefixLength]);
         }
 
-        var rented = ArrayPool<byte>.Shared.Rent(length);
+        byte[] rented;
+        try
+        {
+            rented = ArrayPool<byte>.Shared.Rent(length);
+        }
+        catch (OutOfMemoryException)
+        {
+            // The broker is in the middle of a change. The message stays there, and the client can open a new link.
+            _link.Detach(ErrorMapper.OutOfMemory);
+            return false;
+        }
+
         try
         {
             return TryDeliver(delivery, rented);
@@ -158,7 +169,21 @@ internal sealed partial class OutgoingEntityLink(
     public void OnDrained() => _link.CompleteDrain();
 
     /// <inheritdoc/>
-    public void OnClosed(BrokerError reason) => _link.Detach(Map(reason));
+    public void OnClosed(BrokerError reason)
+    {
+        AmqpErrorInfo error;
+        try
+        {
+            error = Map(reason);
+        }
+        catch (OutOfMemoryException)
+        {
+            // A timer can be the caller, and other links can wait for their turn.
+            error = ErrorMapper.OutOfMemory;
+        }
+
+        _link.Detach(error);
+    }
 
     /// <summary>Returns the reason why the message was not settled, or null. In a transaction, the message is settled at the commit.</summary>
     private AmqpErrorInfo? Settle(ReadOnlySpan<byte> deliveryTag, in DeliveryOutcome outcome)

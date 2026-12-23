@@ -43,7 +43,7 @@ internal sealed class IdleDeletion
         _registry = registry;
         _clock = clock;
         _logger = logger;
-        _timer = new LockTimer(clock, DeleteIdle);
+        _timer = new LockTimer(clock, DeleteIdle, logger);
     }
 
     /// <summary>The number of entities that can become idle, for tests.</summary>

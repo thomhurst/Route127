@@ -23,7 +23,7 @@ public class CbsNodeTests
     private const long Expiry = 1767225600;
     private static readonly DateTime ExpiryTime = DateTime.UnixEpoch.AddSeconds(Expiry);
 
-    private readonly FakeTimeProvider _clock = new(new DateTimeOffset(ExpiryTime).AddHours(-1));
+    private readonly HookedClock _clock = new(new DateTimeOffset(ExpiryTime).AddHours(-1));
     private readonly RecordingLogger _logger = new();
     private readonly object _session = new();
     private readonly CbsNode _node;
@@ -362,6 +362,24 @@ public class CbsNodeTests
         await Assert.That(responses[1000])
             .IsEqualTo(Failure(403, "The maximum number of '1000' tokens per connection has been reached."));
         await Assert.That(responses[1001].Properties).IsEqualTo(Accepted);
+    }
+
+    // The timer runs on the thread pool, where the exception would end the process.
+    [Test]
+    public async Task Expired_token_is_removed_later_when_there_was_no_memory()
+    {
+        var sender = _client.OpenSender(_session);
+        _client.OpenReceiver(_session);
+        sender.Send(Request(audience: "first"));
+        _clock.OnNextRead = () => throw new OutOfMemoryException();
+
+        _clock.Advance(TimeSpan.FromHours(1));
+        await Assert.That(GetExpired()).IsEmpty();
+        await Assert.That(_logger.GetTexts(LogLevel.Error).Length).IsEqualTo(1);
+
+        _clock.Advance(ConnectionTokens.RetryDelay);
+        await Assert.That(GetExpired().Single()).Contains("first");
+        await Assert.That(_logger.GetTexts(LogLevel.Error).Length).IsEqualTo(1);
     }
 
     [Test]

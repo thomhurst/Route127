@@ -142,6 +142,13 @@ internal sealed class ConnectionOutbox
     /// </summary>
     public bool IsWaitingForOthers { get; set; }
 
+    /// <summary>The place in the list of <see cref="SharedConnectionMemory"/>, which alone uses these three members.</summary>
+    internal bool IsInWaitingList { get; set; }
+
+    internal ConnectionOutbox? PreviousWaiting { get; set; }
+
+    internal ConnectionOutbox? NextWaiting { get; set; }
+
     /// <summary>The time at which something was last written, as a timestamp of the connection clock.</summary>
     public long LastSent => Volatile.Read(ref _lastSent);
 
@@ -339,6 +346,7 @@ internal sealed class ConnectionOutbox
             {
                 if (!queue.IsRefused)
                 {
+                    AllocationFaults.BeforeAllocation();
                     _refused.Add(queue);
                     queue.IsRefused = true;
                     queue.IsRefusedUnsettled = true;
@@ -353,6 +361,7 @@ internal sealed class ConnectionOutbox
             // Everything that allocates comes before the first change that matters. A queue without items may have a turn.
             var item = CreateItem(transfer);
             Schedule(queue);
+            AllocationFaults.BeforeAllocation();
             _items.Enqueue(queue, item);
             queue.LastFlow = null;
             queue.Session.QueuedDeliveries++;
@@ -773,6 +782,7 @@ internal sealed class ConnectionOutbox
         var headLength = transfer.DeliveryTag.Length + transfer.Prefix.Length;
         if (headLength > 0)
         {
+            AllocationFaults.BeforeAllocation();
             head = ArrayPool<byte>.Shared.Rent(headLength);
             transfer.DeliveryTag.CopyTo(head);
             transfer.Prefix.CopyTo(head.AsSpan(transfer.DeliveryTag.Length));
@@ -1128,6 +1138,7 @@ internal sealed class ConnectionOutbox
     {
         if (!queue.IsScheduled)
         {
+            AllocationFaults.BeforeAllocation();
             _ready.Enqueue(queue);
             queue.IsScheduled = true;
         }

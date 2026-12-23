@@ -113,6 +113,18 @@ public class OutgoingEntityLinkTests
         await Assert.That(receiver.Link.DetachError?.Condition).IsEqualTo("amqp:not-found");
     }
 
+    // The broker can call this from a timer, and tells other consumers after it.
+    [Test]
+    public async Task A_closed_consumer_detaches_the_link_also_without_memory_for_the_reason()
+    {
+        var receiver = _fixture.OpenReceiver();
+        _fixture.Clock.OnNextRead = () => throw new OutOfMemoryException();
+
+        Consumer.Sink.OnClosed(new BrokerError(BrokerErrorCode.EntityNotFound));
+
+        await Assert.That(receiver.Link.DetachError?.Condition).IsEqualTo("amqp:internal-error");
+    }
+
     [Test]
     [Arguments(OutcomeKind.Accepted, SettlementKind.Complete)]
     [Arguments(OutcomeKind.Released, SettlementKind.Release)]

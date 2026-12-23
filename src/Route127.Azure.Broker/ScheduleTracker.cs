@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 namespace Route127.Azure.Broker;
 
 /// <summary>
@@ -19,10 +21,11 @@ internal sealed class ScheduleTracker
     /// <param name="clock">The broker clock.</param>
     /// <param name="onDue">Called without a lock when a message may be due. It has to end with <see cref="RestartTimer"/>.</param>
     /// <param name="isScheduled">Whether the message with a number is still scheduled. Called under the entity lock.</param>
-    public ScheduleTracker(TimeProvider clock, Action onDue, Func<long, bool> isScheduled)
+    /// <param name="logger">Learns when the timer has no memory. Must not throw.</param>
+    public ScheduleTracker(TimeProvider clock, Action onDue, Func<long, bool> isScheduled, ILogger? logger = null)
     {
         _isScheduled = isScheduled;
-        _timer = new LockTimer(clock, onDue);
+        _timer = new LockTimer(clock, onDue, logger);
         _times = new ExpiryTracker(isScheduled);
     }
 

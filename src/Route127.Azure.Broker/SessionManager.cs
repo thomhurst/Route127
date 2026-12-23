@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 namespace Route127.Azure.Broker;
 
 /// <summary>
@@ -10,7 +12,9 @@ namespace Route127.Azure.Broker;
 /// </param>
 /// <param name="connectionClock">The clock for the time that a caller waits.</param>
 /// <param name="size">Counts what the sessions hold.</param>
-internal sealed partial class SessionManager(MessageEntity entity, LockTracker ends, TimeProvider connectionClock, EntitySize size) : ISessionManager
+/// <param name="logger">Learns when there is no memory. Must not throw.</param>
+internal sealed partial class SessionManager(
+    MessageEntity entity, LockTracker ends, TimeProvider connectionClock, EntitySize size, ILogger logger) : ISessionManager
 {
     /// <summary>The largest number of characters in a session id.</summary>
     /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas</remarks>
@@ -677,8 +681,9 @@ internal sealed partial class SessionManager(MessageEntity entity, LockTracker e
     {
         BrokerResult<ISessionLock> result;
 
-        // Both are disposed without the entity lock. Disposing the registration waits for its callback, which takes that lock.
-        using (connectionClock.CreateTimer(_ => EndWait(waiter), null, timeout, Timeout.InfiniteTimeSpan))
+        // Both are disposed without the entity lock. Disposing the registration waits for its callback, which takes that lock. The timer
+        // rings again until then, in case that its callback had no memory. When the wait has ended, that does nothing.
+        using (connectionClock.CreateTimer(_ => OnWaitTimeout(waiter), null, timeout, LockTimer.RetryDelay))
         using (ct.UnsafeRegister(_ => EndWait(waiter), null))
         {
             result = await waiter.Task.ConfigureAwait(false);
@@ -692,6 +697,19 @@ internal sealed partial class SessionManager(MessageEntity entity, LockTracker e
         }
 
         return result;
+    }
+
+    /// <summary>The callback of a timer, which rings again. An exception would end the process.</summary>
+    private void OnWaitTimeout(SessionWaiter waiter)
+    {
+        try
+        {
+            EndWait(waiter);
+        }
+        catch (OutOfMemoryException exception)
+        {
+            BrokerLog.EndingWaitFailed(logger, exception, entity.Path);
+        }
     }
 
     /// <summary>Ends the wait of one caller, unless it already has a session or an error. Called without a lock.</summary>

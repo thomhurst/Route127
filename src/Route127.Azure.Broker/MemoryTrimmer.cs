@@ -118,11 +118,33 @@ public sealed class MemoryTrimmer : IThreadPoolWorkItem, IDisposable
         if (IsDrained(used, peak) && !IsPending && Interlocked.CompareExchange(ref _isPending, 1, 0) == 0)
         {
             // The caller can hold the lock of an entity, under which no timer may be set.
-            ThreadPool.UnsafeQueueUserWorkItem(this, preferLocal: false);
+            try
+            {
+                ThreadPool.UnsafeQueueUserWorkItem(this, preferLocal: false);
+            }
+            catch (OutOfMemoryException)
+            {
+                // The next release tries again.
+                Interlocked.Exchange(ref _isPending, 0);
+            }
         }
     }
 
     private void OnTimer()
+    {
+        try
+        {
+            Trim();
+        }
+        catch (OutOfMemoryException exception)
+        {
+            // It would end the process.
+            BrokerLog.TimerFailed(_budget.Logger, exception);
+            Wait(LockTimer.RetryDelay);
+        }
+    }
+
+    private void Trim()
     {
         if (!IsDrained(_budget.UsedInBytes, Volatile.Read(ref _peak)))
         {

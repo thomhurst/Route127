@@ -8,6 +8,7 @@ namespace Route127.Azure.Broker;
 /// It claims a message under the lock of the source, delivers it without that lock, and then takes the lock again to remove it.
 /// It therefore needs one entity lock at a time, also when entities forward to each other in a circle. All state is in memory, so
 /// nothing can stop it between two steps and deliver a message twice.
+/// <para>When there is no memory for a step, it returns the message and waits, as when the destination has no room.</para>
 /// </remarks>
 internal abstract class Forwarder : IThreadPoolWorkItem
 {
@@ -16,6 +17,9 @@ internal abstract class Forwarder : IThreadPoolWorkItem
 
     private static readonly TimeSpan FirstRetry = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan LastRetry = TimeSpan.FromSeconds(30);
+
+    // A request for the timer to ring at once, for code that has no time because it holds a lock.
+    private const long Now = 0;
 
     private readonly Lock _lock;
     private readonly LockTimer _retryTimer;
@@ -38,7 +42,7 @@ internal abstract class Forwarder : IThreadPoolWorkItem
         _sourcePath = sourcePath;
         _reasonLog = reasonLog;
         _lock = sourceLock;
-        _retryTimer = new LockTimer(forwarding.RetryClock, Retry);
+        _retryTimer = new LockTimer(forwarding.RetryClock, Retry, forwarding.Logger);
     }
 
     private enum ForwarderState : byte
@@ -62,8 +66,7 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     {
         if (_state == ForwarderState.Idle)
         {
-            _state = ForwarderState.Running;
-            Forwarding.Queue(this);
+            Start(Now);
         }
     }
 
@@ -100,7 +103,7 @@ internal abstract class Forwarder : IThreadPoolWorkItem
         {
             if (_state == ForwarderState.Waiting)
             {
-                EndWait();
+                EndWait(Now);
             }
         }
 
@@ -110,15 +113,29 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     /// <summary>Forwards messages until there is none, or until it is the turn of other work.</summary>
     public void Execute()
     {
-        for (var i = 0; i < GroupSize; i++)
+        var claim = default(Claim);
+        try
         {
-            if (!TryClaimNext(out var transfer) || !Forward(transfer))
+            for (var i = 0; i < GroupSize; i++)
             {
-                return;
+                if (!TryClaimNext(ref claim) || !Forward(ref claim))
+                {
+                    return;
+                }
             }
         }
+        catch (OutOfMemoryException exception)
+        {
+            // This runs on the thread pool, where it would end the process.
+            BrokerLog.ForwarderFailed(Forwarding.Logger, exception, _sourcePath);
+            WaitAfterFailure(claim);
+            return;
+        }
 
-        Forwarding.Queue(this);
+        if (!Forwarding.TryQueue(this))
+        {
+            WaitAfterFailure(claim);
+        }
     }
 
     /// <summary>
@@ -161,7 +178,7 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     protected abstract bool Fail(in ClaimedMessage transfer, EncodedMessage message, bool isUndeliverable);
 
     /// <summary>Claims the next message. Returns false, and becomes idle, when there is none. Called without a lock.</summary>
-    private bool TryClaimNext(out ClaimedMessage transfer)
+    private bool TryClaimNext(ref Claim claim)
     {
         while (true)
         {
@@ -177,7 +194,8 @@ internal abstract class Forwarder : IThreadPoolWorkItem
                     continue;
                 }
 
-                isClaimed = TryClaim(now, out transfer);
+                isClaimed = TryClaim(now, out claim.Transfer);
+                claim.IsHeld = isClaimed;
                 if (isClaimed)
                 {
                     _hasNewSettings = false;
@@ -199,8 +217,10 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     }
 
     /// <summary>Handles one claimed message. Returns false when this run ends.</summary>
-    private bool Forward(in ClaimedMessage transfer)
+    private bool Forward(ref Claim claim)
     {
+        ref readonly var transfer = ref claim.Transfer;
+
         // A message with too many hops fails without a look at the memory.
         var hop = Math.Min(transfer.Values.HopCount + 1, Forwarding.MaxHops);
         var memoryVersion = Forwarding.MemoryWaiters.GetVersion(hop);
@@ -208,11 +228,13 @@ internal abstract class Forwarder : IThreadPoolWorkItem
         var error = Forwarding.Deliver(transfer, _sourcePath, out var failure);
         if (error.Code == BrokerErrorCode.ServerBusy)
         {
-            WaitAndRetry(transfer, hop, memoryVersion, isMemoryUsed || Forwarding.Memory.IsAboveLimit);
+            WaitAndRetry(ref claim, hop, memoryVersion, isMemoryUsed || Forwarding.Memory.IsAboveLimit);
 
             return false;
         }
 
+        // From here on, trying again could deliver the message twice.
+        claim.IsHeld = false;
         if (!error.IsSuccess
             && Fail(transfer, Forwarding.AddReason(transfer.Message, failure, _reasonLog), failure.IsUndeliverable))
         {
@@ -237,14 +259,14 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     }
 
     /// <summary>Returns a message that its destination has no memory for, and tries again later.</summary>
-    /// <param name="transfer">The message.</param>
+    /// <param name="claim">The message.</param>
     /// <param name="hop">The value of <see cref="ForwardingCredit.Hop"/>.</param>
     /// <param name="memoryVersion">The value of <see cref="MemoryWaiters.GetVersion"/> before the attempt.</param>
     /// <param name="isMemoryUsed">
     /// Whether usage was above the limit. If not, another forward was above it for a moment. Only the timer then tries again: two
     /// attempts can each go above the limit and back, and would otherwise wake each other without end.
     /// </param>
-    private void WaitAndRetry(in ClaimedMessage transfer, int hop, int memoryVersion, bool isMemoryUsed)
+    private void WaitAndRetry(ref Claim claim, int hop, int memoryVersion, bool isMemoryUsed)
     {
         var now = Forwarding.GetNow();
         var retryNow = Forwarding.RetryClock.GetUtcNow().UtcTicks;
@@ -257,8 +279,8 @@ internal abstract class Forwarder : IThreadPoolWorkItem
             }
             else if (isMemoryUsed && !Forwarding.MemoryWaiters.Add(this, hop, memoryVersion))
             {
-                // Memory was freed during the attempt, so it stays Running.
-                Forwarding.Queue(this);
+                // Memory was freed during the attempt.
+                Start(retryNow + FirstRetry.Ticks);
             }
             else
             {
@@ -267,7 +289,9 @@ internal abstract class Forwarder : IThreadPoolWorkItem
                 _nextRetry = _nextRetry * 2 < LastRetry ? _nextRetry * 2 : LastRetry;
             }
 
-            if (!Return(transfer, now))
+            // Not a second time, when there is no memory for this one.
+            claim.IsHeld = false;
+            if (!Return(claim.Transfer, now))
             {
                 Stop();
             }
@@ -291,7 +315,7 @@ internal abstract class Forwarder : IThreadPoolWorkItem
                 }
                 else
                 {
-                    EndWait();
+                    EndWait(now + FirstRetry.Ticks);
                 }
             }
         }
@@ -299,11 +323,65 @@ internal abstract class Forwarder : IThreadPoolWorkItem
         UpdateTimer();
     }
 
-    private void EndWait()
+    private void EndWait(long retryTicks)
     {
         _retryTimer.Request(LockTimer.Never);
+        Start(retryTicks);
+    }
+
+    /// <summary>
+    /// Runs the forwarder soon. Called under the lock of the source, and followed by <see cref="UpdateTimer"/>.
+    /// </summary>
+    /// <param name="retryTicks">When the timer tries again if there is no memory to queue it, in UTC ticks of the retry clock.</param>
+    private void Start(long retryTicks)
+    {
+        // First, because it can run before this returns.
         _state = ForwarderState.Running;
-        Forwarding.Queue(this);
+        if (!Forwarding.TryQueue(this))
+        {
+            _state = ForwarderState.Waiting;
+            _retryTimer.Request(retryTicks);
+        }
+    }
+
+    /// <summary>Returns the claimed message, if there is one, and tries again later. Never throws for a lack of memory.</summary>
+    private void WaitAfterFailure(in Claim claim)
+    {
+        try
+        {
+            var now = Forwarding.GetNow();
+            var retryNow = Forwarding.RetryClock.GetUtcNow().UtcTicks;
+            lock (_lock)
+            {
+                if (_state == ForwarderState.Running)
+                {
+                    _state = ForwarderState.Waiting;
+                    _retryTimer.Request(retryNow + FirstRetry.Ticks);
+                }
+
+                if (claim.IsHeld && !Return(claim.Transfer, now))
+                {
+                    Stop();
+                }
+            }
+
+            UpdateSourceTimers();
+        }
+        catch (OutOfMemoryException exception)
+        {
+            BrokerLog.ReturningFailed(Forwarding.Logger, exception, claim.Transfer.Number, _sourcePath);
+        }
+
+        UpdateTimer();
+    }
+
+    /// <summary>The message that a run works on.</summary>
+    private struct Claim
+    {
+        public ClaimedMessage Transfer;
+
+        /// <summary>Whether the message has to go back when the run fails.</summary>
+        public bool IsHeld;
     }
 }
 

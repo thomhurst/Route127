@@ -11,6 +11,9 @@ internal sealed partial class ConnectionTokens(string connectionId, TimeProvider
     /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-troubleshooting-guide</remarks>
     public const int MaxAudiences = 1000;
 
+    /// <summary>When the timer fires again after there was no memory to remove tokens.</summary>
+    internal static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(1);
+
     // A timer cannot wait for more than about 49 days. It is started again when it fires early.
     private static readonly TimeSpan MaxWait = TimeSpan.FromDays(40);
 
@@ -18,6 +21,7 @@ internal sealed partial class ConnectionTokens(string connectionId, TimeProvider
     private readonly Dictionary<string, DateTime> _expiries = new(StringComparer.OrdinalIgnoreCase);
     private DateTime _nextCheck = DateTime.MaxValue;
     private ITimer? _timer;
+    private bool _isDisposed;
 
     /// <summary>The number of audiences whose token has not expired.</summary>
     public int Count
@@ -69,6 +73,7 @@ internal sealed partial class ConnectionTokens(string connectionId, TimeProvider
         lock (_lock)
         {
             // A callback of the timer that has already started then finds nothing.
+            _isDisposed = true;
             _expiries.Clear();
             _timer?.Dispose();
         }
@@ -84,11 +89,31 @@ internal sealed partial class ConnectionTokens(string connectionId, TimeProvider
         if (_timer is null)
         {
             _timer = clock.CreateTimer(
-                static state => ((ConnectionTokens)state!).RemoveExpired(), this, wait, Timeout.InfiniteTimeSpan);
+                static state => ((ConnectionTokens)state!).OnTimer(), this, wait, Timeout.InfiniteTimeSpan);
         }
         else
         {
             _timer.Change(wait, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void OnTimer()
+    {
+        try
+        {
+            RemoveExpired();
+        }
+        catch (OutOfMemoryException exception)
+        {
+            // It would end the process. The tokens that are left are removed later.
+            LogNotRemoved(logger, exception, connectionId);
+            lock (_lock)
+            {
+                if (!_isDisposed)
+                {
+                    Schedule(clock.GetUtcNow().UtcDateTime + RetryDelay);
+                }
+            }
         }
     }
 
@@ -127,6 +152,9 @@ internal sealed partial class ConnectionTokens(string connectionId, TimeProvider
             }
         }
     }
+
+    [LoggerMessage(EventId = 18, Level = LogLevel.Error, Message = "Connection {ConnectionId}: there was no memory to remove its expired tokens. The server tries again in a second.")]
+    private static partial void LogNotRemoved(ILogger logger, Exception exception, string connectionId);
 
     [LoggerMessage(EventId = 4, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: the token for {Audience} expired. Its links stay open.", SkipEnabledCheck = true)]
     private static partial void LogExpired(ILogger logger, string connectionId, LogAddress audience);

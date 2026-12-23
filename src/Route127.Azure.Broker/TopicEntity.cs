@@ -75,7 +75,7 @@ internal sealed partial class TopicEntity : IMessageEntity, IIdleEntity
         _lastActivity = createdTicks;
         if (settings.DuplicateDetectionWindow is { } window)
         {
-            Duplicates = new DuplicateDetector(window, clocks.Broker, _lock, memory);
+            Duplicates = new DuplicateDetector(window, clocks.Broker, _lock, memory, _logger);
         }
     }
 
@@ -274,7 +274,7 @@ internal sealed partial class TopicEntity : IMessageEntity, IIdleEntity
     /// <summary>Holds a message until its scheduled time. Its size is reserved. Called under the lock.</summary>
     private void HoldScheduled(long number, in EnqueueItem item, in ForwardedValues forwarded)
     {
-        _schedule ??= new TopicSchedule(_clocks.Broker, Size, ActivateScheduled);
+        _schedule ??= new TopicSchedule(_clocks.Broker, Size, ActivateScheduled, _logger);
         _schedule.Add(number, item, forwarded.HopCount, areChunksReserved: !forwarded.AreChunksHeld);
     }
 

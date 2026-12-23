@@ -106,12 +106,12 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         _expiryObserver = expiryObserver;
         if (settings.RequiresSession)
         {
-            _sessions = new SessionManager(this, _locks, clocks.Connection, size);
+            _sessions = new SessionManager(this, _locks, clocks.Connection, size, _logger);
         }
 
         if (settings.DuplicateDetectionWindow is { } window)
         {
-            Duplicates = new DuplicateDetector(window, _clock, _lock, size.Memory);
+            Duplicates = new DuplicateDetector(window, _clock, _lock, size.Memory, _logger);
         }
 
         if (kind is not (EntityKind.Queue or EntityKind.Subscription))
@@ -144,7 +144,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         _rewriter = rewriter;
         _forwarding = forwarding;
         _parent = parent;
-        _locks = new LockTracker(_clock, ExpireLocks);
+        _locks = new LockTracker(_clock, ExpireLocks, logger);
         _times = new EntityTimes(createdTicks);
         _lastActivity = createdTicks;
         if (kind == EntityKind.Subscription)
@@ -1976,7 +1976,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         }
 
         _sessions?.AddScheduled(number, options.SessionId!);
-        _schedule ??= new ScheduleTracker(_clock, ActivateScheduled, IsScheduled);
+        _schedule ??= new ScheduleTracker(_clock, ActivateScheduled, IsScheduled, _logger);
         _schedule.Add(number, options.ScheduledEnqueueTime.GetValueOrDefault().UtcTicks);
 
         return number;
@@ -2007,7 +2007,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     {
         if (expiryTicks != ExpiryTime.Never)
         {
-            _expiry ??= new MessageExpiry(this, _store, _clock, _expiryObserver);
+            _expiry ??= new MessageExpiry(this, _store, _clock, _expiryObserver, _logger);
             _expiry.Add(number, expiryTicks, isOfEntity);
         }
     }
@@ -2175,16 +2175,22 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         {
             var now = GetNow();
             var followUp = default(FollowUp);
-            lock (_lock)
+            try
             {
-                hasMore = EndLocks(now, ref followUp);
-                if (!hasMore)
+                lock (_lock)
                 {
-                    _locks.RestartTimer();
+                    hasMore = EndLocks(now, ref followUp);
+                    if (!hasMore)
+                    {
+                        _locks.RestartTimer();
+                    }
                 }
             }
-
-            Finish(followUp);
+            finally
+            {
+                // Also when there was no memory for all of it. The locks that have ended are not found again.
+                Finish(followUp);
+            }
         }
         while (hasMore);
     }

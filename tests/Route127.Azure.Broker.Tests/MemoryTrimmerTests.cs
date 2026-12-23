@@ -28,6 +28,24 @@ public class MemoryTrimmerTests
         await Assert.That(test.Collections).IsEqualTo(1);
     }
 
+    // An exception from the timer would end the process.
+    [Test]
+    public async Task Trim_without_memory_is_tried_again()
+    {
+        var test = new Fixture();
+        await test.DrainAsync();
+        test.Collecting = () => throw new OutOfMemoryException();
+
+        test.Clock.Advance(MemoryTrimmer.IdleTime);
+        await Assert.That(test.Collections).IsEqualTo(1);
+        await Assert.That(test.Trimmer.IsPending).IsTrue();
+
+        test.Collecting = null;
+        test.Clock.Advance(LockTimer.RetryDelay);
+        await Assert.That(test.Collections).IsEqualTo(2);
+        await Assert.That(test.IsIdle).IsTrue();
+    }
+
     [Test]
     public async Task Budget_without_a_drained_peak_starts_no_timer()
     {
@@ -333,6 +351,7 @@ public class MemoryTrimmerTests
             Trimmer = new MemoryTrimmer(Budget, _timers, () =>
             {
                 Collections++;
+                Collecting?.Invoke();
                 return Pause;
             });
         }
@@ -344,6 +363,9 @@ public class MemoryTrimmerTests
         public MemoryTrimmer Trimmer { get; }
 
         public int Collections { get; private set; }
+
+        /// <summary>Runs during each collection.</summary>
+        public Action? Collecting { get; set; }
 
         /// <summary>How long each collection says that it took.</summary>
         public TimeSpan Pause { get; init; }

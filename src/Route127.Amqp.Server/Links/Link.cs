@@ -50,6 +50,8 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
     /// <summary>Asks the resolver for an endpoint. Called by the read loop.</summary>
     public void Start(ILinkEndpointResolver resolver)
     {
+        // Before the call, because a result that nobody waits for would never be released.
+        var attach = new PendingAttach(this);
         ValueTask<LinkAttachResult> pending;
         try
         {
@@ -68,7 +70,16 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
         }
 
         Owner.PendingAttaches++;
-        _ = WaitAsync(pending);
+        try
+        {
+            attach.Wait(pending);
+        }
+        catch
+        {
+            // The read loop never hears of it, so the connection must not wait for it.
+            Owner.PendingAttaches--;
+            throw;
+        }
     }
 
     /// <summary>Ends the link with an error. Called by the read loop, but not from inside a call to the endpoint.</summary>
@@ -148,14 +159,23 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
     public void Settle(uint deliveryId, in DeliveryOutcome outcome)
     {
         var hasFreedRoom = false;
-        lock (Outbox.Lock)
+        try
         {
-            var wasFull = Session.IsUnsettledFull;
-            if (!IsClosed && Registry.GetDeliveries(Direction).Remove(deliveryId, this))
+            lock (Outbox.Lock)
             {
-                Outbox.SendDisposition(Session, isReceiver: Direction == LinkDirection.Incoming, deliveryId, outcome);
-                hasFreedRoom = wasFull && !Session.IsUnsettledFull;
+                var wasFull = Session.IsUnsettledFull;
+                if (!IsClosed && Registry.GetDeliveries(Direction).Remove(deliveryId, this))
+                {
+                    Outbox.SendDisposition(Session, isReceiver: Direction == LinkDirection.Incoming, deliveryId, outcome);
+                    hasFreedRoom = wasFull && !Session.IsUnsettledFull;
+                }
             }
+        }
+        catch (OutOfMemoryException exception)
+        {
+            // Without the end of the session, the client would wait for the outcome for ever.
+            Owner.OnOutOfMemory(exception);
+            return;
         }
 
         if (hasFreedRoom)
@@ -166,34 +186,36 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
 
     public void Detach(AmqpErrorInfo? error)
     {
-        lock (Outbox.Lock)
+        try
         {
-            if (IsClosed || _isDetachRequested)
+            RequestedDetach release;
+            lock (Outbox.Lock)
             {
-                return;
+                if (IsClosed || _isDetachRequested)
+                {
+                    return;
+                }
+
+                AllocationFaults.BeforeAllocation();
+                release = new RequestedDetach(this, error);
+                _isDetachRequested = true;
+                _detachError = error;
+                if (!IsAttached)
+                {
+                    // The answer of the resolver is still on its way. It will be a refusal.
+                    return;
+                }
+
+                Outbox.SendAfterTransfers(this, new TrailingFrame.Detach(error));
             }
 
-            _isDetachRequested = true;
-            _detachError = error;
-            if (!IsAttached)
-            {
-                // The answer of the resolver is still on its way. It will be a refusal.
-                return;
-            }
-
-            Outbox.SendAfterTransfers(this, new TrailingFrame.Detach(error));
+            Owner.RunOnReadLoop(release);
         }
-
-        Owner.RunOnReadLoop(() =>
+        catch (OutOfMemoryException exception)
         {
-            // Not logged earlier, because the caller can hold a lock.
-            if (!IsReleased)
-            {
-                LinkLog.Detached(this, Owner, error);
-            }
-
-            Release();
-        });
+            // The end of the session ends the link too.
+            Owner.OnOutOfMemory(exception);
+        }
     }
 
     /// <summary>Takes over the endpoint of an accepted link. Throws when the result does not fit the link.</summary>
@@ -217,27 +239,6 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
     {
         Owner.OnHandlerFailed(exception);
         End(new AmqpErrorInfo(AmqpErrorConditions.InternalError, "The server failed to process the link."));
-    }
-
-    private async Task WaitAsync(ValueTask<LinkAttachResult> pending)
-    {
-        LinkAttachResult? result = null;
-        Exception? failure = null;
-        try
-        {
-            result = await pending.ConfigureAwait(false);
-        }
-        catch (Exception exception)
-        {
-            failure = exception;
-        }
-
-        // The connection waits for this, so it always runs.
-        Owner.RunOnReadLoop(() =>
-        {
-            Owner.PendingAttaches--;
-            OnResolved(result, failure);
-        });
     }
 
     private void OnResolved(LinkAttachResult? result, Exception? exception)
@@ -399,6 +400,68 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
         catch (Exception exception)
         {
             Owner.OnHandlerFailed(exception);
+        }
+    }
+
+    /// <summary>
+    /// Waits for the resolver and passes its answer to the read loop. The connection does not finish before that, so nothing here
+    /// allocates once the resolver has been called. An async method would.
+    /// </summary>
+    private sealed class PendingAttach : ReadLoopWork
+    {
+        private readonly Link _link;
+        private readonly Action _onAnswered;
+        private ValueTask<LinkAttachResult> _pending;
+        private LinkAttachResult? _result;
+        private Exception? _failure;
+
+        public PendingAttach(Link link)
+            : base(link.Owner)
+        {
+            _link = link;
+            _onAnswered = OnAnswered;
+        }
+
+        public void Wait(ValueTask<LinkAttachResult> pending)
+        {
+            _pending = pending;
+            pending.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(_onAnswered);
+        }
+
+        public override void Run()
+        {
+            Session.PendingAttaches--;
+            _link.OnResolved(_result, _failure);
+        }
+
+        private void OnAnswered()
+        {
+            try
+            {
+                _result = _pending.GetAwaiter().GetResult();
+            }
+            catch (Exception exception)
+            {
+                _failure = exception;
+            }
+
+            _pending = default;
+            Session.RunOnReadLoop(this);
+        }
+    }
+
+    /// <summary>Releases a link that its endpoint has ended.</summary>
+    private sealed class RequestedDetach(Link link, AmqpErrorInfo? error) : ReadLoopWork(link.Owner)
+    {
+        public override void Run()
+        {
+            // Not logged earlier, because the caller of Detach can hold a lock.
+            if (!link.IsReleased)
+            {
+                LinkLog.Detached(link, Session, error);
+            }
+
+            link.Release();
         }
     }
 }

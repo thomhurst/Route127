@@ -70,6 +70,7 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
     /// <summary>Adds a delivery. It replaces one with the same id, which only a client that repeats an id can cause.</summary>
     public void Add(uint id, Link link, ReadOnlySpan<byte> tag)
     {
+        AllocationFaults.BeforeAllocation();
         ref var entry = ref CollectionsMarshal.GetValueRefOrAddDefault(_deliveries, id, out var exists);
         if (exists)
         {
@@ -279,6 +280,7 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
         {
             try
             {
+                AllocationFaults.BeforeAllocation();
                 _deliveries = [];
             }
             catch (OutOfMemoryException)
@@ -300,7 +302,7 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
 
         if (capacity > KeptCapacity)
         {
-            _deliveries.TrimExcess(Math.Max(_deliveries.Count * 2, KeptCapacity / 2));
+            TryTrim(Math.Max(_deliveries.Count * 2, KeptCapacity / 2));
             capacity = _deliveries.Capacity;
             if (_deliveries.Count >= capacity / 4)
             {
@@ -321,7 +323,20 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
         }
 
         SetSparseCapacity(0);
-        _deliveries.TrimExcess(Math.Max(_deliveries.Count * 2, SmallCapacity));
+        TryTrim(Math.Max(_deliveries.Count * 2, SmallCapacity));
+    }
+
+    private void TryTrim(int capacity)
+    {
+        try
+        {
+            AllocationFaults.BeforeAllocation();
+            _deliveries.TrimExcess(capacity);
+        }
+        catch (OutOfMemoryException)
+        {
+            // The large table does the same. The next removal tries again.
+        }
     }
 
     private void SetSparseCapacity(int capacity)

@@ -42,7 +42,7 @@ internal sealed class Forwarding
         _queue = queue ?? (static item => ThreadPool.UnsafeQueueUserWorkItem(item, preferLocal: false));
         Memory = memory;
         Logger = logger;
-        MemoryWaiters = new MemoryWaiters(_queue);
+        MemoryWaiters = new MemoryWaiters(TryQueue);
         memory.RoomReturned = MemoryWaiters.OnRoomReturned;
     }
 
@@ -58,8 +58,23 @@ internal sealed class Forwarding
     /// <summary>The forwarders that wait for memory.</summary>
     public MemoryWaiters MemoryWaiters { get; }
 
-    /// <summary>Lets a forwarder run on another thread. Can be called under an entity lock, because it only adds to a queue.</summary>
-    public void Queue(Forwarder forwarder) => _queue(forwarder);
+    /// <summary>
+    /// Lets a work item run on another thread. Returns false when there was no memory for that. Can be called under an entity lock,
+    /// because it only adds to a queue.
+    /// </summary>
+    public bool TryQueue(IThreadPoolWorkItem item)
+    {
+        try
+        {
+            _queue(item);
+
+            return true;
+        }
+        catch (OutOfMemoryException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>The time of the broker clock in UTC ticks. Never called under a lock.</summary>
     public long GetNow() => _clocks.Broker.GetUtcNow().UtcTicks;
@@ -69,6 +84,7 @@ internal sealed class Forwarding
     /// succeed later, so not for a message that needs more than the whole memory budget. For every other one,
     /// <paramref name="failure"/> says what becomes of the message. Called without a lock.
     /// </summary>
+    /// <exception cref="OutOfMemoryException">Nothing was sent yet, so it can succeed later.</exception>
     /// <param name="transfer">The message.</param>
     /// <param name="source">The path of the entity that the message leaves, for the log.</param>
     /// <param name="failure">Why the message could not be delivered.</param>
@@ -83,6 +99,7 @@ internal sealed class Forwarding
         }
 
         BrokerError error;
+        var isSending = false;
         try
         {
             var hop = transfer.Values.HopCount + 1;
@@ -92,6 +109,7 @@ internal sealed class Forwarding
                 Credit = transfer.Values.Credit is { } credit ? credit with { Hop = hop } : null,
             };
             var options = transfer.Options ?? ReadOptions(transfer.Message);
+            isSending = true;
             error = Send(transfer.Destination, transfer.Message, options, values, out var isSessionMissing);
             if (isSessionMissing)
             {
@@ -100,9 +118,10 @@ internal sealed class Forwarding
                 return error;
             }
         }
-        catch (Exception exception)
+        catch (Exception exception) when (isSending || exception is not OutOfMemoryException)
         {
-            // A defect, for example of a rule. This runs on the thread pool, where an exception would end the process.
+            // A defect, for example of a rule. This runs on the thread pool, where an exception would end the process. Without memory,
+            // some subscriptions can have their copy already, so this does not try again.
             BrokerLog.ForwardingThrew(Logger, exception, transfer.Number, source, transfer.Destination);
             error = new BrokerError(BrokerErrorCode.InternalError, exception.Message);
         }

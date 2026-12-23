@@ -46,6 +46,9 @@ public sealed class FakeMessagePropertyReaderFactory : IMessagePropertyReaderFac
 {
     private readonly ConcurrentDictionary<EncodedMessage, FakeMessagePropertyReader> _readers = new(ReferenceEqualityComparer.Instance);
 
+    /// <summary>Runs before the broker gets a reader.</summary>
+    public Action? Creating { get; set; }
+
     /// <summary>Sets the properties of a message and returns the message.</summary>
     public EncodedMessage SetProperties(EncodedMessage message, FakeMessagePropertyReader properties)
     {
@@ -57,7 +60,12 @@ public sealed class FakeMessagePropertyReaderFactory : IMessagePropertyReaderFac
     public FakeMessagePropertyReader Create(EncodedMessage message) =>
         _readers.TryGetValue(message, out var reader) ? reader : new FakeMessagePropertyReader();
 
-    IMessagePropertyReader IMessagePropertyReaderFactory.Create(EncodedMessage message) => Create(message);
+    IMessagePropertyReader IMessagePropertyReaderFactory.Create(EncodedMessage message)
+    {
+        Creating?.Invoke();
+
+        return Create(message);
+    }
 }
 
 /// <summary>A call to <see cref="IMessageRewriter.Apply"/>.</summary>

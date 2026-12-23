@@ -56,4 +56,16 @@ internal static partial class BrokerLog
     // bench/Footprint reads the number from this text.
     [LoggerMessage(EventId = 16, Level = LogLevel.Information, Message = "Gave memory back after a load peak, which stopped the server for {Milliseconds:0.0} ms.")]
     public static partial void MemoryGivenBack(ILogger logger, double milliseconds);
+
+    [LoggerMessage(EventId = 17, Level = LogLevel.Error, Message = "A timer of the broker had no memory for its work. It tries again in a second.")]
+    public static partial void TimerFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 18, Level = LogLevel.Error, Message = "Forwarding the messages of {Entity} stopped because there was no memory. It tries again in a second.")]
+    public static partial void ForwarderFailed(ILogger logger, Exception exception, LogText entity);
+
+    [LoggerMessage(EventId = 19, Level = LogLevel.Error, Message = "There was no memory to return message {SequenceNumber} to {Entity} after it could not be forwarded. If it is still there, nobody can receive it.")]
+    public static partial void ReturningFailed(ILogger logger, Exception exception, long sequenceNumber, LogText entity);
+
+    [LoggerMessage(EventId = 20, Level = LogLevel.Error, Message = "There was no memory to end the wait for a session of {Entity}. The server tries again in a second.")]
+    public static partial void EndingWaitFailed(ILogger logger, Exception exception, LogText entity);
 }

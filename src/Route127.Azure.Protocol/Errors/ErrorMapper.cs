@@ -16,6 +16,9 @@ namespace Route127.Azure.Protocol.Errors;
 /// </remarks>
 internal static class ErrorMapper
 {
+    /// <summary>The error for a link that ends because there was no memory, also not for the text of another error. Has no tracking id.</summary>
+    public static AmqpErrorInfo OutOfMemory => new(ErrorConditions.InternalError, "The server ran out of memory.");
+
     /// <summary>Translates a failure.</summary>
     /// <param name="error">The failure. A success is a programming error.</param>
     /// <param name="context">What the text can mention.</param>

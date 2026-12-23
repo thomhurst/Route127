@@ -98,18 +98,25 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
 
     public override void GrantCredit(uint credit)
     {
-        lock (Outbox.Lock)
+        try
         {
-            if (IsClosed)
+            lock (Outbox.Lock)
             {
-                return;
-            }
+                if (IsClosed)
+                {
+                    return;
+                }
 
-            Volatile.Write(ref _credit, credit > uint.MaxValue - _credit ? uint.MaxValue : _credit + credit);
-            if (IsAttached)
-            {
-                SendCredit();
+                Volatile.Write(ref _credit, credit > uint.MaxValue - _credit ? uint.MaxValue : _credit + credit);
+                if (IsAttached)
+                {
+                    SendCredit();
+                }
             }
+        }
+        catch (OutOfMemoryException exception)
+        {
+            Owner.OnOutOfMemory(exception);
         }
     }
 
