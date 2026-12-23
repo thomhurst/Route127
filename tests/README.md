@@ -80,7 +80,9 @@ public sealed class QueueTests(Route127Session broker)
 - By default, a client has a 15 second try timeout and 3 retries. Pass other options to `CreateClient` when the test expects a timeout or a retriable error.
 - Follow [Reliable tests](../AGENTS.md#reliable-tests): the result must not depend on the speed or load of the machine.
 - Do not expect the .NET SDK to throw when the server refuses a message on an open link. The SDK can [report it as sent](../docs/compatibility.md#limitations-of-the-sdks). Check the state of the server, or send raw frames, as `SenderTests` does. Refused links, management requests and settlements are not affected.
-- Do not add retries to a test. A test that fails once shows a defect in the server or in the test.
+- Do not expect it to throw when the server refuses a commit either. Check the state of the server.
+- Start transactions of the .NET SDK with [`SdkTransaction.RunAsync`](Route127.Azure.Conformance/Messaging/SdkTransaction.cs), not with a `TransactionScope` of your own. The SDK can [fail to start a transaction](../docs/compatibility.md#limitations-of-the-sdks), and then this runs the test's transaction again.
+- Do not add other retries to a test. A test that fails once shows a defect in the server or in the test.
 
 When a test fails, its output includes the debug log of the server from the time of the test. Tests that ran at the same time also wrote to that log. The output also says when the clocks of Docker and the tests differ by more than two seconds, because tests of lock renewal then fail in a confusing way. Restart Docker to correct it.
 
