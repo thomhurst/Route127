@@ -13,13 +13,15 @@ A budget is the worst of 5 rounds with a margin of at least 10%, rounded. The co
 | `docker run` to ready, p50, ms | | 171 (130 to 185) | 142 (131 to 151) | 210 or less | 170 or less |
 | Memory when idle, MB | | 21.7 | 23.5 (23.4 to 23.5) | 23.1 or less | 25.3 or less |
 | Memory holding 100,000 messages, MB | .NET SDK | 140.6 (140.3 to 141.0) | 142.4 (142.4 to 143.9) | 160 or less | 160 or less |
-| Memory 30 seconds after they are settled, MB | .NET SDK | 141.4 (141.2 to 141.7) | 143.4 (143.4 to 144.9) | 160 or less | 160 or less |
+| Memory 30 seconds after they are settled, MB | .NET SDK | 20.4 | 22.1 (22.0 to 22.2) | 25 or less | 25 or less |
 | Latency at 500 messages/s, p50, ms | Raw | 0.24 (0.23 to 0.25) | 0.32 (0.31 to 0.34) | 0.28 or less | 0.38 or less |
 | Latency at 500 messages/s, p99, ms | Raw | 0.41 (0.33 to 0.95) | 0.52 (0.51 to 0.54) | 1.1 or less | 0.6 or less |
 | Peek-lock and complete, 8 clients, thousand messages/s | Raw | 100.7 (96.1 to 135.8) | 72.1 (69.0 to 72.9) | 86 or more | 62 or more |
 | The same, with 1 CPU for the server | Raw | 94.0 (85.8 to 129.1) | 73.2 (71.7 to 75.8) | 77 or more | 64 or more |
 | Send in batches, 8 clients, thousand messages/s | .NET SDK | 70.5 (67.6 to 101.6) | 39.2 (35.9 to 40.3) | 60 or more | 32 or more |
 | Allocated for each message, bytes | Raw | | 1,190 | The payload plus 200 | The payload plus 200 |
+
+The memory after the messages are settled is from [a later run with 3 rounds](#memory-after-a-load-peak), because the server did not give memory back before.
 
 "Ready" is the first `200` from `/health`, not the first AMQP `open`. The allocation was measured once, on the normal .NET runtime and an arm64 laptop, because Native AOT has no allocation profile. 97% of it is byte arrays, nearly all of them the stored copy of the message.
 
@@ -31,12 +33,11 @@ These come from the first targets of the project, which were estimates. They sta
 
 | Goal | amd64 | arm64 | Notes |
 |---|---|---|---|
-| 60 MB or less, 30 seconds after 100,000 messages are settled | **Not met:** 141 MB | **Not met:** 143 MB | The memory is not returned to the system. [#24](https://github.com/thomhurst/Route127/issues/24) adds the trimming |
 | 200,000 messages/s or more, peek-lock and complete, raw client | **Not met:** 101,000 | **Not met:** 72,000 | The client uses more CPU time than the server on the same 4 CPUs. What the server reaches with a client on another machine was not measured |
 | 100,000 messages/s or more, sent in batches by the .NET SDK | **Not met:** 70,000 | **Not met:** 39,000 | The client uses about 2.2 CPUs, and the server 1.1 to 1.3 |
 | p50 latency of 0.3 ms or less at a low rate | Met: 0.24 ms | **Not met:** 0.32 ms | Raw client. With the .NET SDK it is 0.28 and 0.44 ms |
 
-The other first targets are met on both architectures: an image of 20 MB, a start in 50 ms, `docker run` in 250 ms, 35 MB when idle, 170 MB with 100,000 messages, a p99 of 2 ms at a low rate, and allocations of the payload plus 200 bytes. The budgets above replace them.
+The other first targets are met on both architectures: an image of 20 MB, a start in 50 ms, `docker run` in 250 ms, 35 MB when idle, 170 MB with 100,000 messages, 60 MB 30 seconds after they are settled, a p99 of 2 ms at a low rate, and allocations of the payload plus 200 bytes. The budgets above replace them.
 
 ### What protects the budgets
 
@@ -53,7 +54,6 @@ Measure the budgets again before each release, and after a change that moves one
 
 ## Known weak points
 
-- **Memory stays high after a backlog.** 30 seconds after 100,000 messages are settled, the server still holds as much memory as before.
 - **Many clients on one queue are slower than a few.** With 1 KB messages and the raw client, 64 clients send 71,000 messages/s on amd64 and 23,000 on arm64. 8 clients send 158,000 and 118,000. The .NET SDK client does not show this. The cause is not known.
 - **Latency rises early.** At 30% of the peak, p99 is 3 to 5 ms. At 60%, the .NET SDK client has a p99 of about 1 second, and at 90% a queue builds up with both clients. The server and the client together use 3 to 4 of the 4 CPUs in these runs, so this can be the machine and not the server.
 - **More CPUs give little more throughput on one queue.** Peek-lock and complete reaches 94,000 messages/s on amd64 with 1 CPU for the server, and 101,000 with 4. On arm64 it is 73,000 and 72,000. The shared machine has a part in this too, because the client needs about 2 CPUs.
@@ -63,7 +63,7 @@ Measure the budgets again before each release, and after a change that moves one
 
 ## Measurements
 
-All numbers in this section are from [one workflow run](https://github.com/thomhurst/Route127/actions/runs/51236088086) on 23 December 2026. The server was that of [commit 5287d6c](https://github.com/thomhurst/Route127/commit/5287d6c), so features that were added later are not in these numbers. GitHub keeps its raw JSON files and CPU profiles for 90 days.
+All numbers in this section are from [one workflow run](https://github.com/thomhurst/Route127/actions/runs/51236088086) on 23 December 2026. The server was that of [commit 5287d6c](https://github.com/thomhurst/Route127/commit/5287d6c), so features that were added later, such as [giving memory back after a load peak](#memory-after-a-load-peak), are not in these numbers. GitHub keeps its raw JSON files and CPU profiles for 90 days.
 
 ### Method
 
@@ -210,7 +210,7 @@ Raw client:
 
 Native AOT fixes the collector when it links, so this cannot be changed when the container starts. The settings were compared in this order: the memory budget, then p99 latency, then throughput.
 
-1. **Memory budget:** no collector setting is ruled out. Every setting is within the [budgets](#budgets) for idle memory and for holding 100,000 messages. None reaches the goal of 60 MB after the drain, which needs [#24](https://github.com/thomhurst/Route127/issues/24).
+1. **Memory budget:** no collector setting is ruled out. Every setting is within the [budgets](#budgets) for idle memory and for holding 100,000 messages. None reached the goal of 60 MB after the drain. That now takes [a collection when the server is idle](#memory-after-a-load-peak), which these measurements do not have.
 2. **p99 latency:** no setting is reliably better. In the first run, non-concurrent collection with the Server collector had a 7% lower p99 on amd64 with 4 CPUs. [A second run with 12 rounds](#12-rounds-of-the-two-adaptive-settings) did not confirm it: the change was 0% on amd64 and +3% on arm64, with no clear difference. With a backlog and 1 CPU, the results of the Workstation collector without concurrent collection pointed in opposite directions: 10% better on arm64, and 17% worse on amd64.
 3. **Throughput:** no clear difference.
 
@@ -346,3 +346,18 @@ The repeat of the load runs, without a backlog. The changes given above come fro
 | arm64 | 4 | Server, adaptive, non-concurrent | 99 (96 to 100) | 2.40 (1.93 to 2.60) | 3.7 (3.2 to 4.0) |
 
 The raw results are in the artifacts of the workflow runs, until GitHub deletes them: [all settings](https://github.com/thomhurst/Route127/actions/runs/51211839409), [with a backlog](https://github.com/thomhurst/Route127/actions/runs/51220411414), and [12 rounds of the two adaptive settings](https://github.com/thomhurst/Route127/actions/runs/51220415475).
+
+## Memory after a load peak
+
+**Decision:** the container runs one aggressive, blocking collection when its messages are gone and it is idle. The [architecture page](https://github.com/thomhurst/Route127/blob/main/docs/architecture.md#memory) has the exact conditions.
+
+Resident memory of the server in MB, as the median of 3 rounds with the lowest and highest value in brackets. The server had 4 CPUs and 512 MB. "After the drain" is 30 seconds after the last of 100,000 messages of 1 KB was settled.
+
+| Architecture | Trimming | Idle | Holding 100,000 messages | After the drain |
+|---|---|---:|---:|---:|
+| amd64 | Off | 21.7 (21.6 to 21.8) | 140.8 (140.5 to 140.9) | 141.5 (141.2 to 141.5) |
+| amd64 | On | 21.8 (21.6 to 21.8) | 140.7 (140.6 to 141.1) | 20.4 |
+| arm64 | Off | 23.5 (23.4 to 23.5) | 141.9 (141.8 to 143.5) | 142.9 (142.8 to 144.5) |
+| arm64 | On | 23.5 (23.5 to 23.6) | 142.0 (141.9 to 142.1) | 22.1 (22.0 to 22.2) |
+
+Throughput and latency showed no clear difference in 5 rounds on each architecture. The results are in the artifacts of [the workflow run](https://github.com/thomhurst/Route127/actions/runs/51246473259), until GitHub deletes them.

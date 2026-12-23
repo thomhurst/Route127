@@ -47,23 +47,14 @@ internal static partial class ServerCommand
         try
         {
             server = await EmulatorServer.StartAsync(
-                new EmulatorServerOptions
+                CreateOptions(httpPort, memoryBudgetInBytes, loggerFactory, logging =>
                 {
-                    ListenAddress = IPAddress.IPv6Any,
-                    AmqpPort = EmulatorPorts.Amqp,
-                    HttpPort = httpPort,
-                    ConfigPath = ConfigPath,
-                    MemoryBudgetInBytes = memoryBudgetInBytes,
-                    LoggerFactory = loggerFactory,
-                    LoggingConfigured = logging =>
+                    // The console always has the log, whatever the file says.
+                    if (logging.HasFlag(ConfigFileLogging.File))
                     {
-                        // The console always has the log, whatever the file says.
-                        if (logging.HasFlag(ConfigFileLogging.File))
-                        {
-                            AddLogFile(logOutput, logger, LogDirectory);
-                        }
-                    },
-                },
+                        AddLogFile(logOutput, logger, LogDirectory);
+                    }
+                }),
                 shutdown.Token);
         }
         catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
@@ -93,6 +84,21 @@ internal static partial class ServerCommand
             shutdown.Cancel();
         }
     }
+
+    /// <summary>How the container runs the emulator. Visible for tests.</summary>
+    internal static EmulatorServerOptions CreateOptions(
+        int httpPort, long? memoryBudgetInBytes, ILoggerFactory loggerFactory, Action<ConfigFileLogging> loggingConfigured) =>
+        new()
+        {
+            ListenAddress = IPAddress.IPv6Any,
+            AmqpPort = EmulatorPorts.Amqp,
+            HttpPort = httpPort,
+            ConfigPath = ConfigPath,
+            MemoryBudgetInBytes = memoryBudgetInBytes,
+            TrimMemory = true,
+            LoggerFactory = loggerFactory,
+            LoggingConfigured = loggingConfigured,
+        };
 
     /// <summary>Also writes the log to files in this directory, or logs a warning when that is not possible.</summary>
     internal static void AddLogFile(LogOutput output, ILogger logger, string directory)

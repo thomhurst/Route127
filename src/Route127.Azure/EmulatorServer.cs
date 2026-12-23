@@ -26,13 +26,14 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
     private Task? _stopTask;
 
     private EmulatorServer(
-        WebApplication app, AmqpConnectionHandler amqp, ConfiguredBroker configured, ReadinessState readiness, ILogger logger,
-        int amqpPort, int httpPort)
+        WebApplication app, AmqpConnectionHandler amqp, ConfiguredBroker configured, MemoryTrimmer? trimmer, ReadinessState readiness,
+        ILogger logger, int amqpPort, int httpPort)
     {
         _app = app;
         Amqp = amqp;
         _logger = logger;
         Broker = configured.Broker;
+        Trimmer = trimmer;
         NamespaceName = configured.NamespaceName;
         Readiness = readiness;
         AmqpPort = amqpPort;
@@ -56,6 +57,9 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
     /// <summary>The services of the host, for tests.</summary>
     internal IServiceProvider Services => _app.Services;
 
+    /// <summary>Gives memory back after a load peak, or null when that is off. Visible for tests.</summary>
+    internal MemoryTrimmer? Trimmer { get; }
+
     /// <summary>Runs the AMQP connections. Visible for tests.</summary>
     internal AmqpConnectionHandler Amqp { get; }
 
@@ -77,6 +81,8 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         var loggerFactory = options.LoggerFactory ?? NullLoggerFactory.Instance;
         // First, so that no client can connect before all entities exist.
         var configured = await ConfigLoader.LoadAsync(options, loggerFactory, cancellationToken).ConfigureAwait(false);
+        // Before a client can use memory. Its timer does not run until much is released, so a failed start leaves nothing behind.
+        var trimmer = options.TrimMemory ? new MemoryTrimmer(configured.Memory, configured.Clocks.Connection) : null;
         var amqp = new AmqpConnectionHandler(configured.Broker, configured.Memory, configured.Clocks.Connection, loggerFactory);
         var webSockets = new WebSocketEndpoint(amqp, configured.Clocks.Connection, loggerFactory.CreateLogger<WebSocketEndpoint>());
         var readiness = new ReadinessState();
@@ -134,11 +140,12 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
 
             var logger = loggerFactory.CreateLogger<EmulatorServer>();
             LogListening(logger, amqpPort, httpPort);
-            return new EmulatorServer(app, amqp, configured, readiness, logger, amqpPort, httpPort);
+            return new EmulatorServer(app, amqp, configured, trimmer, readiness, logger, amqpPort, httpPort);
         }
         catch
         {
             await app.DisposeAsync().ConfigureAwait(false);
+            trimmer?.Dispose();
             throw;
         }
     }
@@ -183,6 +190,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         finally
         {
             await _app.DisposeAsync().ConfigureAwait(false);
+            Trimmer?.Dispose();
         }
     }
 

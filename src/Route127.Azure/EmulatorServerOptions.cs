@@ -50,6 +50,12 @@ internal sealed class EmulatorServerOptions
     /// </summary>
     public long? MemoryBudgetInBytes { get; init; }
 
+    /// <summary>
+    /// Whether the server gives memory back to the operating system after a load peak. That takes a collection that stops the
+    /// whole process, so it is off by default: the process can belong to an application.
+    /// </summary>
+    public bool TrimMemory { get; init; }
+
     /// <summary>Receives all log output. The caller keeps ownership. Without it, the server logs nothing.</summary>
     public ILoggerFactory? LoggerFactory { get; init; }
 

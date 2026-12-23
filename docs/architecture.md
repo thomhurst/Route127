@@ -158,6 +158,14 @@ The engine counts partly received messages through its own contract, `IMemoryBud
 
 Unsettled deliveries and waiting responses are not counted yet: [#182](https://github.com/thomhurst/Route127/issues/182).
 
+`MemoryTrimmer` gives memory back after a load peak, because the garbage collector keeps it otherwise. It is off unless `EmulatorServerOptions.TrimMemory` is set, and the container sets it.
+
+- **When.** The budget is below 25% of its peak since the last time, the peak was over 32 MB, and no message was sent or delivered for 10 seconds. It then runs one aggressive collection, which stops the whole process, at most once a minute.
+- **No clock on the hot paths.** Sending and delivering only set a flag, which the timer looks at every 10 seconds. The collection therefore comes 10 to 20 seconds after the last message.
+- **No timer when idle.** The release that brings the budget below 25% starts the timer. It does so on another thread, because its caller can hold an entity lock. The timer stops when there is nothing to trim.
+
+A new way to send or deliver messages calls `MemoryBudget.RecordTraffic`.
+
 ## Buffer ownership
 
 | Memory | Owner | Rule |
