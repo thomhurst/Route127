@@ -65,7 +65,9 @@ public class ScheduleMessageOperationTests
     [Test]
     public async Task Receivers_see_the_values_that_an_entry_adds_to_its_message()
     {
-        var broker = new Broker.Broker(new BrokerClocks(new FakeTimeProvider(DateTimeOffset.UnixEpoch), new FakeTimeProvider()), new MessageRewriter());
+        var broker = new Broker.Broker(
+            new BrokerClocks(new FakeTimeProvider(DateTimeOffset.UnixEpoch), new FakeTimeProvider()), new MessageRewriter(),
+            new MessagePropertyReaderFactory(), new FakeRuleCompiler());
         broker.Namespace.CreateQueue(new QueueDescription("orders") { RequiresSession = true });
         broker.TryGetEntity("orders", out var queue);
         var fixture = new ManagementFixture(broker, "orders");
@@ -210,7 +212,9 @@ public class ScheduleMessageOperationTests
     [Arguments("events/Subscriptions/all", "Messages cannot be sent to a subscription.")]
     public async Task Entity_that_clients_cannot_send_to_is_refused(string path, string expected)
     {
-        var broker = new Broker.Broker(new BrokerClocks(new FakeTimeProvider(), new FakeTimeProvider()), new MessageRewriter());
+        var broker = new Broker.Broker(
+            new BrokerClocks(new FakeTimeProvider(), new FakeTimeProvider()), new MessageRewriter(),
+            new MessagePropertyReaderFactory(), new FakeRuleCompiler());
         broker.Namespace.CreateQueue(new QueueDescription("orders"));
         broker.Namespace.CreateTopic(new TopicDescription("events"));
         broker.Namespace.CreateSubscription(new SubscriptionDescription("events", "all"), null);
@@ -234,7 +238,9 @@ public class ScheduleMessageOperationTests
     public async Task Message_can_be_scheduled_peeked_and_cancelled_on_the_real_broker()
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var broker = new Broker.Broker(new BrokerClocks(clock, new FakeTimeProvider()), new MessageRewriter());
+        var broker = new Broker.Broker(
+            new BrokerClocks(clock, new FakeTimeProvider()), new MessageRewriter(),
+            new MessagePropertyReaderFactory(), new FakeRuleCompiler());
         broker.Namespace.CreateQueue(new QueueDescription("orders"));
         broker.TryGetEntity("orders", out var queue);
         var fixture = new ManagementFixture(broker, "orders");
