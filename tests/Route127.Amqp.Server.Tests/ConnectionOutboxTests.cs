@@ -779,6 +779,108 @@ public class ConnectionOutboxTests
         }
     }
 
+    [Test]
+    public async Task What_the_read_loop_queues_is_written_on_its_thread_after_the_buffer()
+    {
+        var pipe = new Pipe();
+        var test = new OutboxTest();
+        test.Start(pipe.Writer);
+
+        // Nothing here awaits, so all of it runs on one thread, and the writer has no other thread to run on.
+        test.Outbox.BeginProcessing();
+        test.Outbox.SendFlow(test.Session, link: null);
+        test.Outbox.SendFlow(test.Session, link: null);
+        var isWrittenEarly = pipe.Reader.TryRead(out _);
+        test.Outbox.EndProcessing();
+        var isWritten = pipe.Reader.TryRead(out _);
+
+        await Assert.That(isWrittenEarly).IsFalse();
+        await Assert.That(isWritten).IsTrue();
+        await test.CompleteAsync();
+    }
+
+    [Test]
+    public async Task What_another_thread_queues_does_not_wait_for_the_read_loop()
+    {
+        var test = new OutboxTest();
+        test.Start();
+
+        test.Outbox.BeginProcessing();
+        var other = new Thread(() => test.Outbox.SendFlow(test.Session, link: null));
+        other.Start();
+        other.Join();
+        var code = (await test.Received.ReadAsync()).Code;
+        test.Outbox.EndProcessing();
+
+        await Assert.That(code).IsEqualTo(AmqpDescriptor.Flow);
+        await test.CompleteAsync();
+    }
+
+    [Test]
+    public async Task The_writer_leaves_the_read_loop_when_there_is_always_more_to_write()
+    {
+        var test = new OutboxTest();
+        using var output = new EndlessWriter(() => test.Outbox.SendFlow(test.Session, link: null));
+        test.Start(output);
+
+        // Without a limit, this never returns.
+        test.Outbox.BeginProcessing();
+        test.Outbox.SendFlow(test.Session, link: null);
+        output.CountOnThisThread();
+        test.Outbox.EndProcessing();
+        var flushes = output.StopCounting();
+
+        await Assert.That(flushes).IsEqualTo(2);
+        output.Stop();
+        await test.CompleteAsync();
+    }
+
+    /// <summary>Queues another frame during each flush, as other connections can, and drops what is written.</summary>
+    private sealed class EndlessWriter(Action queueMore) : PipeWriter, IDisposable
+    {
+        private readonly PipeWriter _inner = Create(Stream.Null);
+        private volatile bool _isStopped;
+        private volatile int _countedThread;
+        private int _flushes;
+
+        public void CountOnThisThread() => _countedThread = Environment.CurrentManagedThreadId;
+
+        public int StopCounting()
+        {
+            _countedThread = 0;
+            return _flushes;
+        }
+
+        public void Stop() => _isStopped = true;
+
+        public void Dispose() => _isStopped = true;
+
+        public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
+        {
+            if (_countedThread == Environment.CurrentManagedThreadId)
+            {
+                _flushes++;
+            }
+
+            if (!_isStopped)
+            {
+                queueMore();
+            }
+
+            return _inner.FlushAsync(cancellationToken);
+        }
+
+        public override void Advance(int bytes) => _inner.Advance(bytes);
+
+        public override Memory<byte> GetMemory(int sizeHint = 0) => _inner.GetMemory(sizeHint);
+
+        public override Span<byte> GetSpan(int sizeHint = 0) => _inner.GetSpan(sizeHint);
+
+        public override void CancelPendingFlush() => _inner.CancelPendingFlush();
+
+        public override void Complete(Exception? exception = null) => _inner.Complete(exception);
+    }
+
     private sealed class OutboxTest
     {
         private readonly Pipe _pipe = new();

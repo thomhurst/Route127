@@ -60,6 +60,10 @@ internal sealed class ConnectionOutbox
     // The transfer frames that are taken in one go, to take the lock less often.
     private const int MaxPicks = 16;
 
+    // The flushes that the writer may do on the thread of the read loop before it moves to another one. The second is for what
+    // other threads queued during the first.
+    private const int MaxFlushesOnReadLoop = 2;
+
     private readonly Lock _lock = new();
     private readonly AsyncSignal _writerSignal = new();
     private readonly TimeProvider _clock;
@@ -94,6 +98,13 @@ internal sealed class ConnectionOutbox
     private volatile bool _isControlFull;
     private volatile bool _isAborted;
     private volatile bool _isWriterEnded;
+
+    // The managed ids of the threads that run the read loop, and the writer for the read loop. 0 is no thread.
+    private volatile int _readLoopThread;
+    private volatile int _borrowedThread;
+
+    // Belongs to the read loop.
+    private bool _isWakeDeferred;
 
     /// <summary>Creates the outbox of one connection.</summary>
     /// <param name="clock">The connection clock.</param>
@@ -165,6 +176,30 @@ internal sealed class ConnectionOutbox
         }
     }
 
+    /// <summary>
+    /// The read loop starts to process what it has received. Until <see cref="EndProcessing"/>, what this thread queues does
+    /// not wake the writer.
+    /// </summary>
+    public void BeginProcessing() => _readLoopThread = Environment.CurrentManagedThreadId;
+
+    /// <summary>
+    /// Writes what was queued since <see cref="BeginProcessing"/>, on this thread when the writer waits for work. That saves
+    /// waking another thread, and moving the frames to its CPU. Called by the read loop, without a lock.
+    /// </summary>
+    public void EndProcessing()
+    {
+        _readLoopThread = 0;
+        if (!_isWakeDeferred)
+        {
+            return;
+        }
+
+        _isWakeDeferred = false;
+        _borrowedThread = Environment.CurrentManagedThreadId;
+        _writerSignal.SetAndRun();
+        _borrowedThread = 0;
+    }
+
     /// <summary>Queues bytes that are not a frame.</summary>
     public void SendBytes(ReadOnlySpan<byte> bytes)
     {
@@ -178,7 +213,7 @@ internal sealed class ConnectionOutbox
             _control.AppendBytes(bytes);
         }
 
-        _writerSignal.Set();
+        WakeWriter();
     }
 
     /// <summary>Queues a frame that belongs to the connection.</summary>
@@ -198,7 +233,7 @@ internal sealed class ConnectionOutbox
             }
         }
 
-        _writerSignal.Set();
+        WakeWriter();
     }
 
     /// <summary>
@@ -223,7 +258,7 @@ internal sealed class ConnectionOutbox
             UpdateControlFull();
         }
 
-        _writerSignal.Set();
+        WakeWriter();
         return true;
     }
 
@@ -241,7 +276,7 @@ internal sealed class ConnectionOutbox
             UpdateControlFull();
         }
 
-        _writerSignal.Set();
+        WakeWriter();
     }
 
     /// <summary>
@@ -265,7 +300,7 @@ internal sealed class ConnectionOutbox
             UpdateControlFull();
         }
 
-        _writerSignal.Set();
+        WakeWriter();
     }
 
     /// <summary>
@@ -321,7 +356,7 @@ internal sealed class ConnectionOutbox
             Schedule(queue);
         }
 
-        _writerSignal.Set();
+        WakeWriter();
         return true;
     }
 
@@ -356,7 +391,7 @@ internal sealed class ConnectionOutbox
             }
         }
 
-        _writerSignal.Set();
+        WakeWriter();
     }
 
     /// <summary>Closes the queue of a link and sends its detach, before anything that waits. Does nothing when it was sent already.</summary>
@@ -374,7 +409,7 @@ internal sealed class ConnectionOutbox
             UpdateControlFull();
         }
 
-        _writerSignal.Set();
+        WakeWriter();
     }
 
     /// <summary>Drops what a link still has to send and closes its queue, because the client has ended the link.</summary>
@@ -416,7 +451,7 @@ internal sealed class ConnectionOutbox
             session.Parked.Clear();
         }
 
-        _writerSignal.Set();
+        WakeWriter();
     }
 
     /// <summary>
@@ -464,7 +499,7 @@ internal sealed class ConnectionOutbox
             UpdateControlFull();
         }
 
-        _writerSignal.Set();
+        WakeWriter();
     }
 
     /// <summary>
@@ -495,7 +530,7 @@ internal sealed class ConnectionOutbox
             AppendError(channel: 0, new ErrorFrame(AmqpDescriptor.Close, error));
         }
 
-        _writerSignal.Set();
+        WakeWriter();
     }
 
     /// <summary>Asks for an empty frame, unless something else is written first.</summary>
@@ -506,7 +541,7 @@ internal sealed class ConnectionOutbox
             _isHeartbeatDue = !_isSealed;
         }
 
-        _writerSignal.Set();
+        WakeWriter();
     }
 
     /// <summary>
@@ -565,7 +600,7 @@ internal sealed class ConnectionOutbox
             _isCompleted = true;
         }
 
-        _writerSignal.Set();
+        WakeWriter();
     }
 
     /// <summary>
@@ -585,7 +620,7 @@ internal sealed class ConnectionOutbox
             // this, because completing the output can wait for the client, and only this call ends that wait.
         }
 
-        _writerSignal.Set();
+        WakeWriter();
     }
 
     /// <summary>Writes until <see cref="Complete"/>, <see cref="Abort"/> or the client is gone. Then completes the output.</summary>
@@ -594,6 +629,7 @@ internal sealed class ConnectionOutbox
     {
         Exception? failure = null;
         Volatile.Write(ref _output, output);
+        var flushesOnReadLoop = 0;
         try
         {
             while (!_isAborted)
@@ -607,6 +643,17 @@ internal sealed class ConnectionOutbox
                     {
                         break;
                     }
+
+                    // Other threads can queue frames without end, and the read loop has to go on.
+                    if (_borrowedThread != Environment.CurrentManagedThreadId)
+                    {
+                        flushesOnReadLoop = 0;
+                    }
+                    else if (++flushesOnReadLoop == MaxFlushesOnReadLoop)
+                    {
+                        flushesOnReadLoop = 0;
+                        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                    }
                 }
                 else if (IsFinished())
                 {
@@ -614,6 +661,7 @@ internal sealed class ConnectionOutbox
                 }
                 else
                 {
+                    flushesOnReadLoop = 0;
                     await _writerSignal.WaitAsync().ConfigureAwait(false);
                 }
             }
@@ -639,6 +687,18 @@ internal sealed class ConnectionOutbox
         _isWriterEnded = true;
         _wakeReadLoop();
         return failure;
+    }
+
+    private void WakeWriter()
+    {
+        if (_readLoopThread == Environment.CurrentManagedThreadId)
+        {
+            _isWakeDeferred = true;
+        }
+        else
+        {
+            _writerSignal.Set();
+        }
     }
 
     private static TransferQueue.Item CreateItem(in LinkTransfer transfer)

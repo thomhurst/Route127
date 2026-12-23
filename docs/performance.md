@@ -53,7 +53,7 @@ These come from the first targets of the project, which were estimates. They sta
 |---|---|---|---|
 | 200,000 messages/s or more, peek-lock and complete, raw client | **Not met:** 173,000 | **Not met:** 85,000 | With 64 clients on 64 queues it is 195,000 and 122,000. With [CPUs of its own](#cpus-for-the-server-alone), the server reaches it on two of seven processors. [#325](https://github.com/thomhurst/Route127/issues/325) is to reduce its CPU time |
 | 100,000 messages/s or more, sent in batches by the .NET SDK | **Not met:** 98,000 | **Not met:** 36,000 | It depends on the machine, and [a server that used less CPU time was not clearly faster](#batches-of-the-net-sdk) |
-| p50 latency of 0.3 ms or less at a low rate | Met: 0.19 ms | **Not met:** 0.36 ms | Raw client. With the .NET SDK it is 0.20 and 0.48 ms. The server is almost idle at this rate, so it is not a lack of CPU time. It depends on the processor, and [some amd64 machines miss it too](#where-the-time-goes-at-a-low-rate). [#328](https://github.com/thomhurst/Route127/issues/328) is to reduce the server's share |
+| p50 latency of 0.3 ms or less at a low rate | Met: 0.19 ms | **Not met:** 0.36 ms | Raw client. With the .NET SDK it is 0.20 and 0.48 ms. The server is almost idle at this rate, so it is not a lack of CPU time. It depends on the processor, and [some amd64 machines miss it too](#where-the-time-goes-at-a-low-rate). [Writing on the thread of the read loop](#what-wakes-the-threads-of-the-server) has since made it 8% to 9% lower on the arm64 machines that miss it, to 0.31 to 0.34 ms. What is left is mostly in .NET and the kernel |
 
 The other first targets are met on both architectures: an image of 20 MB, a start in 50 ms, `docker run` in 250 ms, 35 MB when idle, 170 MB with 100,000 messages, 60 MB 30 seconds after they are settled, a p99 of 2 ms at a low rate, and allocations of the payload plus 200 bytes. The budgets above replace them.
 
@@ -475,10 +475,42 @@ The raw client with 1 client at 500 messages/s, on [5 machines of each architect
 
 - **The server has 53% to 57% of the time**, on every processor. The client has the rest, so the p50 is not the latency of the server alone.
 - **On arm64, no part stands out.** System calls are 41% of the time, code is 30%, and waiting for woken threads is 27%. On amd64, that waiting is 39% to 44%.
-- **Each message passes through 9 to 12 threads**, one after the other. [#328](https://github.com/thomhurst/Route127/issues/328) is to find out which of the server's are needed. The socket settings that remove some of them [did not help](#rejected-settings).
+- **Each message passes through 9 to 12 threads**, one after the other. The [next section](#what-wakes-the-threads-of-the-server) names those of the server.
 - **The goal depends on the processor.** Two of the five amd64 machines are just above 0.3 ms too, and an earlier arm64 machine with part 0xd84 had 0.15 ms. The goal stays, because the server has more than half of the time.
 - **Tracing makes the latency 13% to 34% longer**, so use the parts for their shares and not as absolute times. On every machine, the p50 of the followed messages is within 1.5% of the p50 that the client measured in the same run. At most 0.5% of the messages could not be followed.
-- **Not confirmed on part 0xd84.** No machine of this run has it. An older version of the analysis found less time there than the client measured. Its defects are fixed, but the fixes were not checked on that part.
+- **Part 0xd84 is confirmed separately.** No machine of this run has it. In the runs of the next section, the p50 of the followed messages on three such machines is within 4% of the one that the client measured.
+
+#### What wakes the threads of the server
+
+[`limits.sh wake-ups`](https://github.com/thomhurst/Route127/blob/main/bench/README.md#what-limits-peek-lock-and-complete) also records the code that wakes each thread. A message needs two round trips: the send, which delivers it to the receiver, and the settlement, which the server answers. Threads of the server that wake one after the other, for each message, [before](https://github.com/thomhurst/Route127/actions/runs/51365583970) and [after](https://github.com/thomhurst/Route127/actions/runs/51365590628) the change below:
+
+| Woken by | Why | arm64, part 0xd49 | amd64, AMD EPYC 9V45 |
+|---|---|---:|---:|
+| The client | Data arrives, and the event loop of the sockets waits for it | 2.0 and 2.0 | 2.0 and 2.0 |
+| The event loop of the sockets | It [gives the work to the thread pool](https://github.com/dotnet/runtime/blob/v11.0.1/src/libraries/System.Net.Sockets/src/System/Net/Sockets/SocketAsyncEngine.Unix.cs), and never runs our code itself | 2.0 and 2.0 | 2.0 and 2.0 |
+| `ConnectionOutbox`, for a delivery | The writer always continued on another thread | 0.88 and 0 | 0 and 0 |
+| `ConnectionOutbox`, for the answer to a settlement | The same | 0.26 and 0 | 0 and 0 |
+| The thread pool | A worker takes one piece of work, sees more, and [wakes another worker for it](https://github.com/dotnet/runtime/blob/v11.0.1/src/libraries/System.Private.CoreLib/src/System/Threading/ThreadPoolWorkQueue.cs) | 0.19 and 0.35 | 0.86 and 0.66 |
+| Kestrel | Its receive loop hands the data to our read loop | 0.03 and 0.05 | 0.14 and 0.19 |
+
+The values are from 2 and 1 machines with part 0xd49, and from one with the EPYC in each run. Kestrel and the outbox often queue work without a wake-up on this path, because the worker that queued it takes it next.
+
+- **Four wake-ups are not ours.** They are the event loop and one worker for each round trip. The [socket settings](#rejected-settings) that remove them made the server slower.
+- **The change:** after each received buffer, the read loop runs the waiting writer on its own thread. It holds no lock there, and [the writer moves away after two flushes](architecture.md#connection-outbox). That removes both wake-ups of the outbox.
+
+[Both servers took turns](https://github.com/thomhurst/Route127/actions/runs/51366747111) on five arm64 machines, in 8 rounds of 10 seconds. Raw client, 1 client at 500 messages/s:
+
+| Machine | p50 before and after, µs | Change of the p50, median of the rounds | Change of the server's CPU time |
+|---|---:|---:|---:|
+| Part 0xd49 | 369 and 339 | -8.7% | -9% |
+| Part 0xd49 | 354 and 322 | -8.7% | -10% |
+| Part 0xd49 | 341 and 311 | -8.0% | -8% |
+| Part 0xd84 | 148 and 149 | 0.0% | -2% |
+| Part 0xd84 | 146 and 144 | -1.4% | -3% |
+
+- **On part 0xd49 the p50 is lower in 23 of the 24 rounds.** On part 0xd84 the change is within the noise: there the outbox hardly ever woke a thread on this path.
+- **Throughput is not lower.** [The comparison](https://github.com/thomhurst/Route127/actions/runs/51362633243) of single sends, receive-and-delete, and peek-lock and complete with 8 or 64 clients, with 1, 2 and 4 CPUs for the server, has median changes between -0.5% and +3.8%. The clearest is peek-lock and complete with 4 CPUs on arm64, part 0xd84: +2.7%, and higher in all 8 rounds.
+- **The goal of 0.3 ms stays.** Part 0xd49 still misses it by 4% to 13%. None of the wake-ups that are left on that part starts in our code, so the next step would have to be less code or fewer system calls.
 
 ### Where the CPU time goes
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Finds out what limits peek-lock and complete, and where its latency at a low rate comes from. See bench/README.md.
 # Usage: bench/limits.sh measure <image> <round> <output directory>
+#        bench/limits.sh wake-ups <round> <output directory>
 #        bench/limits.sh summary <output directory>
 # A round takes about 5 minutes. DURATION sets the seconds of each throughput run. Needs jq, and a machine that does nothing else.
 set -euo pipefail
@@ -50,11 +51,12 @@ low_rate() {
   WARM_UP=10 DURATION=10 run latency "$1" --image "$image" --client raw --server-config bench/Config.json --clients 1 --rate 500
 }
 
-# Records what the scheduler does during a run, and follows each message through it.
+# Records what the scheduler does during a run, and follows each message through it. Writes <name>-traced and <name>-parts.
+# With "stacks", the trace also has the code of each wake-up, which needs a server with symbols.
 traced() {
-  local server='' client='' id i running
+  local name=$1 stacks=${2:-} server='' client='' id i running binary
   # A background job has its own copy of the variables, so its exit status says whether the run failed.
-  (failed=0; low_rate low-rate-traced; exit "$failed") &
+  (failed=0; low_rate "$name-traced"; exit "$failed") &
   running=$!
   # Other runs of the tool can use this machine, so the client is the container that shares the processes of our server.
   for ((i = 0; i < 120; i++)); do
@@ -66,24 +68,29 @@ traced() {
     sleep 0.5
   done
   if [ -z "$client" ]; then echo "The client did not start." >&2; wait "$running" || true; failed=1; return; fi
+  # Mounted at the path that the server has in its own container, so that perf finds the symbols.
+  binary=$(mktemp -d)
+  docker cp --quiet "$server:/app/route127-azure" "$binary/route127-azure"
   server=$(docker inspect --format '{{.State.Pid}}' "$server")
   client=$(docker inspect --format '{{.State.Pid}}' "$client")
 
   # --exclude-perf belongs to the event before it. Without it, perf records its own calls without end.
-  docker run --rm --privileged --pid=host --env CLIENT="$client" -v "$output:/output" route127-perf:local bash -c '
+  docker run --rm --privileged --pid=host --env CLIENT="$client" --env STACKS="$stacks" --env NAME="$name" \
+    -v "$binary/route127-azure:/app/route127-azure:ro" -v "$output:/output" route127-perf:local bash -c '
     set -euo pipefail
     mountpoint -q /sys/kernel/tracing || mount -t tracefs tracefs /sys/kernel/tracing
     # Most of the warm-up. The rest is in the trace, up to the end of the client.
     sleep 6
-    perf record -a -m 8M -o /tmp/perf.data \
-      -e sched:sched_switch --exclude-perf -e sched:sched_waking --exclude-perf \
+    perf record -a -m 8M ${STACKS:+--user-callchains} -o /tmp/perf.data \
+      -e sched:sched_switch --exclude-perf -e "sched:sched_waking${STACKS:+/call-graph=fp/}" --exclude-perf \
       -e raw_syscalls:sys_enter --exclude-perf -e raw_syscalls:sys_exit --exclude-perf -- tail --pid="$CLIENT" -f /dev/null
     # The analysis refuses a trace with lost events, and only this option writes them into it.
-    perf script -i /tmp/perf.data --show-lost-events --ns -F pid,tid,cpu,time,event,trace > /output/trace.txt' 2> "$output/perf.log" || { cat "$output/perf.log" >&2; failed=1; }
+    perf script -i /tmp/perf.data --show-lost-events --ns -F "pid,tid,cpu,time,event,trace${STACKS:+,ip,sym}" > "/output/$NAME.txt"' 2> "$output/perf.log" || { cat "$output/perf.log" >&2; failed=1; }
+  rm -rf "$binary"
   wait "$running" || failed=1
-  "${load[@]}" latency-parts "$output/trace.txt" "$output/low-rate-traced.json" --server-pid "$server" --client-pid "$client" \
-    --output "$output/low-rate-parts.json" || failed=1
-  rm -f "$output/trace.txt"
+  "${load[@]}" latency-parts "$output/$name.txt" "$output/$name-traced.json" --server-pid "$server" --client-pid "$client" \
+    --output "$output/$name-parts.json" || failed=1
+  rm -f "$output/$name.txt"
 }
 
 # Prints the median of each value, with the lowest and highest, for each processor. The machines of one runner differ, and
@@ -110,7 +117,7 @@ summary() {
 
 case "${1:-}" in
   measure)
-    if [ $# -ne 4 ]; then sed -n '3,5s/^# //p' "$0" >&2; exit 2; fi
+    if [ $# -ne 4 ]; then sed -n '3,6s/^# //p' "$0" >&2; exit 2; fi
     image=$2
     mkdir -p "$4/round-$3"
     output=$(cd "$4/round-$3" && pwd)
@@ -120,9 +127,20 @@ case "${1:-}" in
     bench/perf-image.sh
     throughput
     low_rate low-rate
-    traced
+    traced low-rate
+    exit "$failed"
+    ;;
+  wake-ups)
+    if [ $# -ne 3 ]; then sed -n '3,6s/^# //p' "$0" >&2; exit 2; fi
+    mkdir -p "$3/round-$2"
+    output=$(cd "$3/round-$2" && pwd)
+    # The published image has no symbols. The code is the same.
+    image=route127-profile:local
+    docker build -f docker/Dockerfile -t "$image" --build-arg SERVER_PUBLISH_PROPERTIES=-p:StripSymbols=false .
+    bench/perf-image.sh
+    traced wake-ups stacks
     exit "$failed"
     ;;
   summary) summary "$2" ;;
-  *) sed -n '3,5s/^# //p' "$0" >&2; exit 2 ;;
+  *) sed -n '3,6s/^# //p' "$0" >&2; exit 2 ;;
 esac

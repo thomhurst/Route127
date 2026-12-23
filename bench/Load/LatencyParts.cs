@@ -27,10 +27,18 @@ internal enum LatencyPart
 
 /// <summary>One message of a trace.</summary>
 /// <param name="Microseconds">The time of each part, by the number of the part.</param>
-internal sealed record TracedMessage(double[] Microseconds, int ClientWakeUps, int ServerWakeUps)
+/// <param name="ServerWaits">The threads of the server that were woken, from the last to the first.</param>
+internal sealed record TracedMessage(double[] Microseconds, int ClientWakeUps, IReadOnlyList<TracedWakeUp> ServerWaits)
 {
     public double Total { get; } = Microseconds.Sum();
+
+    public int ServerWakeUps => ServerWaits.Count;
 }
+
+/// <summary>One thread of the server that was woken.</summary>
+/// <param name="Reason">The code that woke it, or null when the trace has no call stack for it.</param>
+/// <param name="Microseconds">How long it took until the thread ran.</param>
+internal readonly record struct TracedWakeUp(string? Reason, double Microseconds);
 
 /// <summary>
 /// Splits the latency of messages into parts, from the events of the Linux scheduler. It starts where the client has read
@@ -46,6 +54,9 @@ internal sealed class LatencyParts
 {
     /// <summary>The numbers of <c>recvfrom</c> and <c>recvmsg</c> on x64, and then on arm64. The other architecture uses none of them for a call that .NET makes.</summary>
     private static readonly int[] ReceiveCalls = [45, 47, 207, 212];
+
+    /// <summary>The reason of a wake-up of the server by the client.</summary>
+    private const string ClientReason = "client";
 
     /// <summary>Two starts that are closer belong to the same message.</summary>
     private const double SameMessageSeconds = 0.000_5;
@@ -82,9 +93,18 @@ internal sealed class LatencyParts
         double? first = null;
         var last = 0.0;
         var lost = 0L;
+        List<string>? stack = null;
         foreach (var line in lines)
         {
-            if (SchedulerEvent.TryParse(line) is { } entry)
+            if (SchedulerEvent.TryParse(line) is not { } entry)
+            {
+                // The call stack of an event follows it, one function in each line.
+                if (stack is not null && WakeUpReason.TryParseFrame(line) is { } frame)
+                {
+                    stack.Add(frame);
+                }
+            }
+            else
             {
                 if (entry.Kind == SchedulerEventKind.Lost)
                 {
@@ -94,7 +114,8 @@ internal sealed class LatencyParts
 
                 first ??= entry.Time;
                 last = entry.Time;
-                parts.Add(entry, wakes);
+                stack = entry.Kind == SchedulerEventKind.Wake && entry.Process == serverProcess ? [] : null;
+                parts.Add(entry, wakes, stack);
             }
         }
 
@@ -159,6 +180,17 @@ internal sealed class LatencyParts
 
         metrics.Add(new Metric("client-threads-woken", "threads", middle.Average(message => message.ClientWakeUps), Better.Lower, "For each message, one after the other."));
         metrics.Add(new Metric("server-threads-woken", "threads", middle.Average(message => message.ServerWakeUps), Better.Lower, "For each message, one after the other."));
+        // Only a trace with call stacks has reasons.
+        var waits = middle.SelectMany(message => message.ServerWaits).ToArray();
+        if (waits.Any(wait => wait.Reason is not (null or ClientReason)))
+        {
+            foreach (var reason in waits.GroupBy(wait => wait.Reason ?? "unknown").OrderByDescending(reason => reason.Count()))
+            {
+                metrics.Add(new Metric($"woken-by {reason.Key}", "threads", (double)reason.Count() / middle.Length, Better.Lower, "Threads of the server, for each message."));
+                metrics.Add(new Metric($"wait-after {reason.Key}", "us", reason.Average(wait => wait.Microseconds), Better.Lower, "For each of these threads, until it runs."));
+            }
+        }
+
         metrics.Add(new Metric("messages", "messages", _messages.Count, Better.Neither));
         metrics.Add(new Metric("messages-dropped", "messages", Dropped, Better.Neither, "Their path could not be followed."));
         metrics.Add(new Metric("messages-dropped-share", "%", DroppedPercent, Better.Neither, "When it is high, the parts describe only some of the messages."));
@@ -176,7 +208,7 @@ internal sealed class LatencyParts
         _ => "other",
     };
 
-    private void Add(SchedulerEvent entry, List<(TracedThread Waker, double Time)> wakes)
+    private void Add(SchedulerEvent entry, List<(TracedThread Waker, double Time)> wakes, IReadOnlyList<string>? stack)
     {
         // The idle task has the same number on every CPU, so it cannot be followed.
         var thread = entry.Thread == 0 ? null : ThreadOf(entry.Thread);
@@ -199,7 +231,7 @@ internal sealed class LatencyParts
                     thread = null;
                 }
 
-                ThreadOf(entry.Other).Wake(entry.Time, thread);
+                ThreadOf(entry.Other).Wake(entry.Time, thread, stack);
                 if (thread is not null && entry.Process == _client)
                 {
                     wakes.Add((thread, entry.Time));
@@ -257,7 +289,8 @@ internal sealed class LatencyParts
     private TracedMessage? Follow(TracedThread thread, double end, TracedThread starter, double start)
     {
         var microseconds = new double[Enum.GetValues<LatencyPart>().Length];
-        var (clientWakeUps, serverWakeUps) = (0, 0);
+        var clientWakeUps = 0;
+        var serverWaits = new List<TracedWakeUp>();
         var time = end;
         void Count(LatencyPart part, double seconds) => microseconds[(int)part] += seconds * 1_000_000;
 
@@ -278,7 +311,12 @@ internal sealed class LatencyParts
             {
                 Count(isClient ? LatencyPart.ClientWakeUps : isServer ? LatencyPart.ServerWakeUps : LatencyPart.Other, run.Start - run.WokenAt);
                 clientWakeUps += isClient ? 1 : 0;
-                serverWakeUps += isServer ? 1 : 0;
+                if (isServer)
+                {
+                    var reason = waker.Process == _client ? ClientReason : run.WakerStack is { } stack ? WakeUpReason.Find(stack) : null;
+                    serverWaits.Add(new TracedWakeUp(reason, (run.Start - run.WokenAt) * 1_000_000));
+                }
+
                 (thread, time) = (waker, run.WokenAt);
             }
             else if (index > 0 && thread.Runs[index - 1].StillRunnable)
@@ -310,7 +348,7 @@ internal sealed class LatencyParts
             Count(LatencyPart.ClientSystemCalls, inCalls);
             if (from <= start)
             {
-                return new TracedMessage(microseconds, clientWakeUps, serverWakeUps);
+                return new TracedMessage(microseconds, clientWakeUps, serverWaits);
             }
 
             // When it slept instead, it waited for something that this path does not have.
@@ -329,7 +367,7 @@ internal sealed class LatencyParts
     {
         private readonly List<(double Start, double End)> _calls = [];
         private double? _callStart;
-        private (double Time, TracedThread? Waker)? _wake;
+        private (double Time, TracedThread? Waker, IReadOnlyList<string>? Stack)? _wake;
 
         public int Process { get; set; }
 
@@ -339,7 +377,7 @@ internal sealed class LatencyParts
 
         public void SwitchIn(double time)
         {
-            Runs.Add(new Run(time, double.PositiveInfinity, false, _wake?.Waker, _wake?.Time ?? time));
+            Runs.Add(new Run(time, double.PositiveInfinity, false, _wake?.Waker, _wake?.Time ?? time, _wake?.Stack));
             _wake = null;
         }
 
@@ -354,7 +392,7 @@ internal sealed class LatencyParts
             if (Runs.Count == 0)
             {
                 // It has run since before the trace.
-                Runs.Add(new Run(double.NegativeInfinity, time, stillRunnable, null, 0));
+                Runs.Add(new Run(double.NegativeInfinity, time, stillRunnable, null, 0, null));
                 return;
             }
 
@@ -362,7 +400,7 @@ internal sealed class LatencyParts
         }
 
         /// <summary>The last wake-up before a run counts. An earlier one came before the thread slept, and had no effect.</summary>
-        public void Wake(double time, TracedThread? waker) => _wake = (time, waker);
+        public void Wake(double time, TracedThread? waker, IReadOnlyList<string>? stack) => _wake = (time, waker, stack);
 
         public void StartCall(double time) => _callStart = time;
 
@@ -435,5 +473,6 @@ internal sealed class LatencyParts
     /// <summary>One time on a CPU.</summary>
     /// <param name="StillRunnable">The thread did not end the run itself.</param>
     /// <param name="Waker">Null when the thread did not sleep before the run, or an idle CPU woke it.</param>
-    private readonly record struct Run(double Start, double End, bool StillRunnable, TracedThread? Waker, double WokenAt);
+    /// <param name="WakerStack">The functions of the server that woke it, from the innermost. The trace adds them after the event.</param>
+    private readonly record struct Run(double Start, double End, bool StillRunnable, TracedThread? Waker, double WokenAt, IReadOnlyList<string>? WakerStack);
 }

@@ -414,6 +414,10 @@ jobs:
       - name: Measure
         run: bench/limits.sh measure route127-azure:local "$ROUND" results
 
+      - name: Name the wake-ups of the server
+        if: ${{ !cancelled() }}
+        run: bench/limits.sh wake-ups "$ROUND" results
+
       - name: Summarise
         if: ${{ !cancelled() }}
         run: bench/limits.sh summary results | tee -a "$GITHUB_STEP_SUMMARY"

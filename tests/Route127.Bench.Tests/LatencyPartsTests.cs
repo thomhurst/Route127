@@ -237,8 +237,67 @@ public class LatencyPartsTests
     }
 
     [Test]
+    public async Task Names_the_code_that_wakes_a_thread_of_the_server()
+    {
+        // The server wakes one of its own threads after 72, and that thread wakes the client instead.
+        const int serverWorker = 101;
+        (double, string)[] message =
+        [
+            .. Message[..10],
+            (72, $"{Server}/{Server} [002] {{0}}: sched:sched_waking: comm=.NET TP Worker pid={serverWorker} prio=120 target_cpu=003"),
+            (72, "\t    ffffa98a42a8 [unknown]"),
+            (72, "\t    aaaae58c49a0 S_P_CoreLib_System_Threading_PortableThreadPool_WorkerThread__MaybeAddWorkingWorker"),
+            (72, "\t    aaaae580d8e0 S_P_CoreLib_System_Threading_ThreadPoolWorkQueue__Enqueue"),
+            (72, "\t    aaaae577f9f8 System_Net_Sockets_System_Net_Sockets_SocketAsyncEngine__HandleAndDispatchSocketEvents"),
+            (72, "\t    aaaae5802664 S_P_CoreLib_System_Threading_Thread__StartThread"),
+            (73, $"{Server}/{Server} [002] {{0}}: raw_syscalls:sys_exit: NR 206 = 31"),
+            (76, $"0/0 [003] {{0}}: sched:sched_switch: prev_comm=swapper/3 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=.NET TP Worker next_pid={serverWorker} next_prio=120"),
+            (76.5, $"{Server}/{serverWorker} [003] {{0}}: raw_syscalls:sys_enter: NR 206 (29, ffbf74400050, 51, 0, 0, 0)"),
+            (77, Message[10].Line.Replace($"{Server}/{Server} ", $"{Server}/{serverWorker} ", StringComparison.Ordinal)),
+            (78, $"{Server}/{serverWorker} [003] {{0}}: raw_syscalls:sys_exit: NR 206 = 31"),
+            .. Message[12..],
+        ];
+
+        var parts = LatencyParts.Read(TraceOf(messages: 3, message), Server, Client);
+
+        await Assert.That(parts.Dropped).IsEqualTo(0);
+        await Assert.That(ValueOf(parts, "server-threads-woken")).IsEqualTo(2);
+        await Assert.That(ValueOf(parts, "woken-by client")).IsEqualTo(1);
+        await Assert.That(ValueOf(parts, "wait-after client")).IsEqualTo(30).Within(0.01);
+        await Assert.That(ValueOf(parts, "woken-by SocketAsyncEngine.HandleAndDispatchSocketEvents")).IsEqualTo(1);
+        await Assert.That(ValueOf(parts, "wait-after SocketAsyncEngine.HandleAndDispatchSocketEvents")).IsEqualTo(4).Within(0.01);
+    }
+
+    [Test]
+    [Arguments("ConnectionOutbox.TryEnqueue < OutgoingLink.TrySend", new[]
+    {
+        "S_P_CoreLib_System_Threading_ThreadPoolWorkQueue__Enqueue", "S_P_CoreLib_System_Threading_Tasks_Sources_ManualResetValueTaskSourceCore_1<Bool>__SignalCompletion",
+        "Route127_Amqp_Server_Route127_Amqp_Server_ConnectionOutbox__TryEnqueue", "Route127_Amqp_Server_Route127_Amqp_Server_OutgoingLink__TrySend",
+        "Route127_Azure_Protocol_Route127_Azure_Protocol_OutgoingEntityLink__Deliver",
+    })]
+    [Arguments("Pipe.FlushAsync < SocketConnection.DoReceive", new[]
+    {
+        "System_IO_Pipelines_System_IO_Pipelines_Pipe__FlushAsync",
+        "Kestrel_Internal_SocketConnection__<AsyncCallable>Kestrel_Internal_SocketConnection__DoReceive",
+        "Module___<Resume>Kestrel_Internal_SocketConnection__<AsyncCallable>Kestrel_Internal_SocketConnection__DoReceive",
+    })]
+    [Arguments("IOQueue.Schedule < ConnectionOutbox.RunWriterAsync", new[] { "Kestrel_Internal_IOQueue__Schedule", "Server_ConnectionOutbox__RunWriterAsync_d__71__MoveNext" })]
+    [Arguments("ThreadPoolWorkQueue.Dispatch", new[]
+    {
+        "S_P_CoreLib_System_Threading_ThreadPoolWorkQueue__Dispatch", "S_P_CoreLib_System_Threading_PortableThreadPool_WorkerThread__WorkerDoWork",
+    })]
+    [Arguments(null, new[] { "[unknown]", "argp_parse" })]
+    public async Task Shortens_the_functions_that_wake_a_thread(string? reason, string[] stack) =>
+        await Assert.That(WakeUpReason.Find(stack)).IsEqualTo(reason);
+
+    [Test]
     public async Task Reads_the_lines_of_perf()
     {
+        // With call stacks, a line without one ends with a function.
+        await Assert.That(SchedulerEvent.TryParse("   4854/4945    [009] 70469.373063719: raw_syscalls:sys_exit: NR 207 = -11 ffff8000800354d4 syscall_trace_exit"))
+            .IsEqualTo(new SchedulerEvent(SchedulerEventKind.CallEnd, 4854, 4945, 70469.373063719, 207, false, -11));
+        await Assert.That(WakeUpReason.TryParseFrame("\t    aaaae580d8e0 Some_Type__Method")).IsEqualTo("Some_Type__Method");
+        await Assert.That(WakeUpReason.TryParseFrame("")).IsNull();
         await Assert.That(SchedulerEvent.TryParse("   4731/4783    [009] 70469.373079928:     sched:sched_switch: prev_comm=a next_pid=1 b prev_pid=4783 prev_prio=120 prev_state=R+ ==> next_comm=.NET TP Worker next_pid=4779 next_prio=120"))
             .IsEqualTo(new SchedulerEvent(SchedulerEventKind.Switch, 4731, 4783, 70469.373079928, 4779, true, 0));
         await Assert.That(SchedulerEvent.TryParse("   4854/4945    [009] 70469.373063719: raw_syscalls:sys_exit: NR 207 = -11"))
