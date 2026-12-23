@@ -76,7 +76,31 @@ public class PackageTests
             var references = Directory.GetFiles(Path.Combine(PackageDirectory, "ref", framework)).Select(Path.GetFileName).Order(StringComparer.Ordinal);
 
             await Assert.That(string.Join(' ', references)).IsEqualTo("Route127.Azure.dll Route127.Azure.xml");
-            await Assert.That(File.Exists(Path.Combine(PackageDirectory, "lib", framework, "Route127.Azure.Broker.dll"))).IsTrue();
+        }
+    }
+
+    [Test]
+    public async Task Every_assembly_has_its_symbols()
+    {
+        string[] assemblies =
+        [
+            "Route127.Amqp",
+            "Route127.Amqp.Server",
+            "Route127.Azure",
+            "Route127.Azure.Admin",
+            "Route127.Azure.Broker",
+            "Route127.Azure.Filters",
+            "Route127.Azure.Protocol",
+        ];
+
+        foreach (var framework in new[] { "net10.0", "net11.0" })
+        {
+            var files = Directory.GetFiles(Path.Combine(PackageDirectory, "lib", framework)).Select(Path.GetFileName).ToHashSet();
+            foreach (var assembly in assemblies)
+            {
+                await Assert.That(files).Contains($"{assembly}.dll");
+                await Assert.That(files).Contains($"{assembly}.pdb");
+            }
         }
     }
 
