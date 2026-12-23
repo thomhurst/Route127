@@ -3,10 +3,12 @@ using Aspire.Hosting.Azure;
 
 var builder = DistributedApplication.CreateBuilder(args);
 
+// Set both. WithImage alone keeps the registry mcr.microsoft.com, and the pull fails.
+// docs:start
 var messaging = builder.AddAzureServiceBus("messaging").RunAsEmulator(emulator => emulator
-    // Set both. WithImage alone keeps the registry mcr.microsoft.com, and the pull fails.
     .WithImageRegistry("ghcr.io")
     .WithImage("thomhurst/route127-azure", "local"));
+// docs:end
 
 messaging.AddServiceBusQueue("orders");
 messaging.AddServiceBusQueue("invoices").WithProperties(queue => queue.LockDuration = TimeSpan.FromSeconds(30.5));

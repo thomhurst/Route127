@@ -13,10 +13,12 @@ public sealed class ServiceBusModuleTests
     [Test]
     public async Task Service_Bus_module_works(CancellationToken ct)
     {
+        // docs:start
         await using var container = new ServiceBusBuilder(Checks.Image)
             .WithAcceptLicenseAgreement(true)
             .WithConfig("Config.json")
             .Build();
+        // docs:end
         await Checks.StartAsync(container, ct);
 
         await Checks.SendAndCompleteAsync(container.GetConnectionString(), ct);

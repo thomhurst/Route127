@@ -4,9 +4,7 @@ import Heading from '@theme/Heading';
 import Layout from '@theme/Layout';
 import styles from './index.module.css';
 
-const progress = 'https://github.com/thomhurst/Route127/issues/1';
-
-// Short names for the first release. docs/intro.md has the full list.
+// Short names of the features. docs/intro.md has the full list.
 const stops = [
   'Queues and topics',
   'Peek-lock and dead-lettering',
@@ -31,8 +29,8 @@ export default function Home() {
             connection string.
           </p>
           <div className={styles.actions}>
-            <Link className={styles.primary} to="/docs">Read the docs</Link>
-            <Link className={styles.secondary} to={progress}>Follow progress</Link>
+            <Link className={styles.primary} to="/docs#quick-start">Quick start</Link>
+            <Link className={styles.secondary} to="/docs/switching">Switch from Microsoft's emulator</Link>
           </div>
         </div>
         <img
@@ -45,11 +43,12 @@ export default function Home() {
       </header>
       <main>
         <p className={styles.status}>
-          <strong>Not in service yet.</strong> It cannot send or receive messages, and nothing has been published.
+          <strong>In service.</strong> Get it as a Docker image or a NuGet package. The{' '}
+          <Link to="/docs/compatibility">compatibility page</Link> lists what works.
         </p>
 
         <section className={styles.map}>
-          <Heading as="h2">Stops on the first release</Heading>
+          <Heading as="h2">Stops on the route</Heading>
           <ul>
             {stops.map((stop) => <li key={stop}>{stop}</li>)}
           </ul>
@@ -59,14 +58,14 @@ export default function Home() {
           <div>
             <Heading as="h2">Docker image</Heading>
             <p>
-              For any language. Planned as a drop-in replacement for Microsoft's emulator, with the same{' '}
+              For any language. A drop-in replacement for Microsoft's emulator, with the same{' '}
               <code>Config.json</code> and ports, and no SQL Server.
             </p>
           </div>
           <div>
             <Heading as="h2">NuGet package</Heading>
             <p>
-              Planned for .NET tests. It runs inside the test process, and a test can move the broker's clock with{' '}
+              For .NET tests. It runs inside the test process, and a test can move the broker's clock with{' '}
               <code>TimeProvider</code>.
             </p>
           </div>

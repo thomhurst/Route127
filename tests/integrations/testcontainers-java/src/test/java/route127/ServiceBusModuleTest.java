@@ -20,8 +20,10 @@ import org.testcontainers.utility.MountableFile;
 class ServiceBusModuleTest {
     @Test
     void serviceBusModule() throws Exception {
+        // docs:start
         DockerImageName image = DockerImageName.parse(Checks.IMAGE)
             .asCompatibleSubstituteFor("mcr.microsoft.com/azure-messaging/servicebus-emulator");
+        // docs:end
 
         try (Network network = Network.newNetwork();
             MSSQLServerContainer sqlServer = new MSSQLServerContainer("mcr.microsoft.com/mssql/server:2022-CU14-ubuntu-22.04")

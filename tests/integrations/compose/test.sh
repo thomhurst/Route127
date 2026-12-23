@@ -98,11 +98,14 @@ check default-entities "$administration"
 docker rm -f "$default_container" >/dev/null
 echo "passed: docker run without a file has the default entities"
 
+# The file expects a Config.json beside it.
+export CONFIG_PATH=../Config.json
 use -f without-sql-server.yml
 start "without-sql-server.yml"
 check message "$messaging" orders
 check admin "$administration"
 stop "without-sql-server.yml"
+unset CONFIG_PATH
 
 # No service has the name sqledge here, and SQL_WAIT_INTERVAL is empty.
 use_template docker-compose-default.yml

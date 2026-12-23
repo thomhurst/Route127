@@ -61,7 +61,7 @@ Start the server with a volume for `/tmp`, and find the name of the socket:
 ```shell
 docker volume create route127-diagnostics
 docker run -d --name route127 --read-only --cap-drop ALL \
-  -v route127-diagnostics:/tmp -p 5672:5672 -p 5300:5300 route127-azure:local
+  -v route127-diagnostics:/tmp -p 5672:5672 -p 5300:5300 ghcr.io/thomhurst/route127-azure:latest
 docker run --rm -v route127-diagnostics:/tmp --entrypoint ls counters /tmp
 ```
 

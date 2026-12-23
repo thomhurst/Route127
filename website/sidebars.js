@@ -5,7 +5,7 @@ const sidebars = {
       type: 'category',
       label: 'Get started',
       collapsed: false,
-      items: ['intro', 'run-from-source', 'connecting', 'in-process', 'troubleshooting'],
+      items: ['intro', 'switching', 'connecting', 'in-process', 'troubleshooting'],
     },
     {
       type: 'category',
@@ -17,7 +17,7 @@ const sidebars = {
       type: 'category',
       label: 'Contributing',
       collapsed: false,
-      items: ['architecture', 'performance', 'releasing'],
+      items: ['run-from-source', 'architecture', 'performance', 'releasing'],
     },
   ],
 };

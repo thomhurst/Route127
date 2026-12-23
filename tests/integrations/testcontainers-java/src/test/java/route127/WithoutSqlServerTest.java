@@ -9,10 +9,14 @@ import org.testcontainers.utility.MountableFile;
 class WithoutSqlServerTest {
     @Test
     void genericContainer() throws Exception {
-        try (GenericContainer<?> container = new GenericContainer<>(Checks.IMAGE)
+        // docs:start
+        GenericContainer<?> container = new GenericContainer<>(Checks.IMAGE)
             .withExposedPorts(5672, 5300)
             .withCopyFileToContainer(MountableFile.forHostPath("../Config.json", 0644), "/ServiceBus_Emulator/ConfigFiles/Config.json")
-            .waitingFor(Wait.forHttp("/health").forPort(5300))) {
+            .waitingFor(Wait.forHttp("/health").forPort(5300));
+        // docs:end
+
+        try (container) {
             Checks.start(container);
 
             Checks.sendAndComplete(connectionString(container, 5672));

@@ -6,20 +6,46 @@ description: Lightweight, in-memory service bus emulators for development and te
 
 Route127 is a family of lightweight, in-memory service bus emulators for development and testing. The first is **Route127.Azure**, which emulates Azure Service Bus.
 
-The aim is for an application using an official Azure Service Bus SDK to work against it by changing only the connection string.
+An application that uses an official Azure Service Bus SDK works against it with a different connection string. It needs neither SQL Server nor an Azure subscription.
 
-> **Route127 is at an early stage.** Clients can send messages to queues and topics, one at a time or in a batch, over TCP or WebSockets, schedule and cancel them, and peek, receive, complete, abandon and dead-letter them from queues and subscriptions, and renew their locks. Sessions work, including session state, and so do transactions, including across entities. Clients can manage the rules of a subscription over the messaging connection, for example with `ServiceBusRuleManager`. `ServiceBusAdministrationClient` can manage queues, topics, subscriptions and rules, and read their counts. Duplicate detection, message time-to-live, auto-forwarding and the automatic deletion of idle entities work too. The other features below do not work yet, and no Docker image or NuGet package has been published. Follow [the tracking issue](https://github.com/thomhurst/Route127/issues/1) for progress.
+> Route127 is new, and its version is below 1.0. [Compatibility](compatibility.md) lists what works, what does not, and the SDK versions that are tested.
 
-## What it will do
+## Quick start
 
-Route127.Azure is planned in two forms, both using the same broker and protocol code:
+Start the server with Docker:
 
-- **Docker image:** works with any language. It is designed as a drop-in replacement for Microsoft's Service Bus emulator, with the same `Config.json`, ports and connection string.
-- **NuGet package:** runs inside a .NET application's own process, mainly for tests. Tests can control its clock through `TimeProvider`.
+```shell
+docker run -d --rm --name route127 -p 5672:5672 -p 5300:5300 ghcr.io/thomhurst/route127-azure:latest
+```
 
-Two more NuGet packages start the Docker image from .NET: `Route127.Azure.Testcontainers` for tests, and `Route127.Azure.Aspire.Hosting` for Aspire.
+It is ready when `http://localhost:5300/health` answers. Connect with this string, where `SAS_KEY_VALUE` is literal text:
 
-### Planned for the first release
+```text
+Endpoint=sb://localhost:5672;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
+```
+
+[Connect with an SDK](connecting.md) has a complete program for .NET, Java, Python, JavaScript and Go. It uses `queue.1`, which the server has by default. To use your own queues and topics, [mount a `Config.json`](configuration.md#configjson).
+
+`docker stop route127` stops the server. Its messages are lost.
+
+## Where to go next
+
+- [Switch from Microsoft's emulator](switching.md), in `docker run`, Compose, Testcontainers or Aspire.
+- [Connect with an SDK](connecting.md), also over WebSockets or TLS, and with the administration client.
+- [Run inside a .NET process](in-process.md) to use it in .NET tests without Docker, and control its clock.
+- [Troubleshooting](troubleshooting.md) for common errors.
+- [Configuration](configuration.md) for `Config.json`, the environment variables, memory, TLS and the log.
+- [Compatibility](compatibility.md) for the features and SDK versions that work, and the differences from Azure Service Bus.
+- [Metrics](metrics.md) to see what a running server is doing.
+- [Run from source](run-from-source.md) and [Architecture](architecture.md), if you want to contribute.
+
+## What you can install
+
+- **Docker image:** `ghcr.io/thomhurst/route127-azure:latest`, with a copy at `docker.io/tomhurst/route127-azure`. It works with any language, and takes the place of Microsoft's emulator, with the same `Config.json`, ports and connection string. `latest` is the newest release. To get the same server each time, use the number of a [release](https://github.com/thomhurst/Route127/releases).
+- **`Route127.Azure`:** a NuGet package that runs inside a .NET process, mainly for tests. Tests can control its clock through `TimeProvider`.
+- **[`Route127.Azure.Testcontainers`](https://github.com/thomhurst/Route127/blob/main/src/Route127.Azure.Testcontainers/README.md) and [`Route127.Azure.Aspire.Hosting`](https://github.com/thomhurst/Route127/blob/main/src/Route127.Azure.Aspire.Hosting/README.md):** NuGet packages that start the Docker image from .NET.
+
+## What works
 
 - Queues, topics and subscriptions
 - Peek-lock and receive-and-delete, lock renewal, dead-lettering and message time-to-live
@@ -28,20 +54,12 @@ Two more NuGet packages start the Docker image from .NET: `Route127.Azure.Testco
 - Scheduled messages, deferral, duplicate detection and auto-forwarding
 - Transactions, including across entities
 - The management API used by `ServiceBusAdministrationClient`
-- AMQP over WebSockets
+- AMQP over WebSockets, and optional TLS
 
-The main compatibility target is the .NET SDK, `Azure.Messaging.ServiceBus`. The Python, JavaScript and Go SDKs are tested with a [shared list of scenarios](https://github.com/thomhurst/Route127/blob/main/tests/interop/scenarios.md). The Java SDK is tested with a [smoke test](https://github.com/thomhurst/Route127/blob/main/tests/interop/java/README.md#smoke-test) on every pull request, and with [Microsoft's own tests](https://github.com/thomhurst/Route127/blob/main/tests/interop/java/README.md) every night.
+The main compatibility target is the .NET SDK, `Azure.Messaging.ServiceBus`. The Java, Python, JavaScript and Go SDKs are [tested too](compatibility.md#tested-sdk-versions).
 
 ## What it is not for
 
 Route127 is not a production message broker. All state is in memory and is lost when it stops.
 
-## Where to go next
-
-- [Run from source](run-from-source.md) to build the server and its Docker image.
-- [Connect with an SDK](connecting.md) for the connection string, and a program for .NET, Java, Python, JavaScript and Go.
-- [Run inside a .NET process](in-process.md) to use it in .NET tests without Docker, and control its clock.
-- [Configuration](configuration.md) for `Config.json`, the environment variables, memory, TLS and the log.
-- [Metrics](metrics.md) to see what a running server is doing.
-- [Compatibility](compatibility.md) for the features and SDK versions that work, and the differences from Azure Service Bus.
-- [Architecture](architecture.md) for how the parts work together, if you want to contribute.
+It also gives no protection. It accepts every shared access key and token, and checks no rights. The management API also answers web pages of any origin. Do not make its ports available to a network that you do not trust.

@@ -96,6 +96,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Test the Java suite's tooling, after building its image | `tests/interop/java/test.sh` |
 | Run the interop scenarios of the other SDKs | `tests/interop/route127.sh`, as [tests/interop/README.md](tests/interop/README.md) explains |
 | Run the programs of `docs/connecting.md`, after building the image | `tests/interop/connecting/run.sh` |
+| Check the examples of `README.md`, `docs/intro.md`, `docs/run-from-source.md` and `docs/switching.md`, and run the quick start, after building the image | `python3 -B tests/documentation/examples.py run`, as [tests/documentation/README.md](tests/documentation/README.md) explains |
 | Test TLS with the SDKs, after building the image | `tests/interop/tls/run.sh` |
 | Show which `az servicebus` commands work, after building the image | `tests/interop/azure-cli/run.sh` |
 | Test the interop tooling | `tests/interop/test.sh`, then `tests/interop/test.sh python`, `tests/interop/test.sh js` and `tests/interop/test.sh go` |
@@ -164,6 +165,7 @@ Changes that only edit documentation (including this file and the agent skills),
 - These do not qualify: comments that tools act on (such as `#pragma` or `// ReSharper disable`), workflow files, configuration and dependencies.
 - Programs in `docs/connecting.md` do not qualify either. They must match the tested code in `tests/interop/connecting`, which only CI on a pull request runs.
 - C# examples in `docs/in-process.md` and `src/Route127.Azure/README.md` do not qualify either. They must match the tested code in `tests/Route127.Azure.PackageConsumer/Examples`, which only CI on a pull request checks. The same applies to `src/Route127.Azure.Testcontainers/README.md` and `src/Route127.Azure.Aspire.Hosting/README.md`, with the compiled code in `tests/Route127.Azure.ContainerPackageConsumer/Examples`.
+- Code blocks in the pages that `tests/documentation` checks do not qualify either, and neither does the name of the image. Run `python3 -B tests/documentation/examples.py check` after editing the text of those pages.
 - Compile the project after editing XML documentation comments, because warnings are errors.
 - Run `Route127.Azure.Server.Tests` and `Route127.Azure.Tests` after editing `docs/configuration.md`, because they compare it with the source and load its example.
 - Build the documentation site after editing `docs/`, because a broken link stops it from being published. In `docs/`, link to files outside that folder with full GitHub URLs.

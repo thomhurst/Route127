@@ -87,7 +87,7 @@ const config = {
         logo: {alt: '', src: 'img/favicon.svg'},
         items: [
           {type: 'docSidebar', sidebarId: 'docsSidebar', position: 'left', label: 'Docs'},
-          {to: '/docs/run-from-source', label: 'Run from source', position: 'left'},
+          {to: '/docs/switching', label: 'Switch', position: 'left'},
           {to: '/docs/compatibility', label: 'Compatibility', position: 'left'},
           {href: 'https://tomlonghurst.dev/', label: 'More libraries', position: 'right'},
           {href: repository, label: 'GitHub', position: 'right'},
@@ -101,7 +101,7 @@ const config = {
             title: 'Learn',
             items: [
               {label: 'What is Route127?', to: '/docs'},
-              {label: 'Run from source', to: '/docs/run-from-source'},
+              {label: "Switch from Microsoft's emulator", to: '/docs/switching'},
               {label: 'Compatibility', to: '/docs/compatibility'},
               {label: 'Architecture', to: '/docs/architecture'},
             ],
@@ -132,7 +132,7 @@ const config = {
       prism: {
         theme: route127Light,
         darkTheme: route127Dark,
-        additionalLanguages: ['csharp', 'java', 'bash', 'json'],
+        additionalLanguages: ['csharp', 'java', 'bash', 'json', 'diff'],
       },
     }),
 };
