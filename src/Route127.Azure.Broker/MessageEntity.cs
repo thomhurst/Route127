@@ -1056,8 +1056,12 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         var deferred = store.DeferredCount;
 
         return new EntityMessageCounts(
-            Path, Math.Max(store.Count - scheduled - deferred, 0), scheduled, deferred, Volatile.Read(ref DeadLetterQueue!._store).Count);
+            Path, Math.Max(store.Count - scheduled - deferred, 0), scheduled, deferred,
+            DeadLetterQueue!.GetStoredCount() + (_transferDeadLetterQueue?.GetStoredCount() ?? 0));
     }
+
+    /// <summary>The number of messages in any state. Takes no lock, for metrics.</summary>
+    internal long GetStoredCount() => Volatile.Read(ref _store).Count;
 
     /// <summary>
     /// Stores the copies that a topic made for this subscription, in order. They are already accepted and their size is reserved,

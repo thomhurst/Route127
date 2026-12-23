@@ -117,9 +117,64 @@ public class MessageCountsTests
             [new EntityMessageCounts("topic", 0, 0, 0, 0), new EntityMessageCounts("topic/Subscriptions/sub", 1, 0, 0, 0)]);
     }
 
+    [Test]
+    public async Task Counts_messages_that_wait_to_be_forwarded_and_those_that_could_not_be()
+    {
+        var fixture = new ForwardingFixture();
+        fixture.CreateQueue(new QueueDescription("target") { Status = "Disabled" });
+        fixture.CreateQueue("source", "target");
+        fixture.Send("source");
+        var source = fixture.Get("source");
+        await Assert.That(source.GetMessageCounts()).IsEqualTo(new EntityMessageCounts("source", 1, 0, 0, 0));
+
+        fixture.Forward();
+
+        await Assert.That(source.GetMessageCounts()).IsEqualTo(new EntityMessageCounts("source", 0, 0, 0, 1));
+    }
+
+    [Test]
+    public async Task Counts_the_messages_that_could_not_be_sent_via_a_topic()
+    {
+        var fixture = new ForwardingFixture();
+        fixture.Broker.CreateTopic("topic");
+        var topic = (TopicEntity)fixture.Broker.GetEntity("topic");
+        await Assert.That(topic.AddTransfer("missing", fixture.CreateMessage(), default)).IsEqualTo(default(BrokerError));
+
+        fixture.Forward();
+
+        await Assert.That(topic.GetMessageCounts()).IsEqualTo(new EntityMessageCounts("topic", 0, 0, 0, 1));
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Reports_messages_that_expired_before_they_were_forwarded(bool isDeadLettered)
+    {
+        const int Count = MessageExpiry.GroupSize + 10;
+        var observer = new ExpiryObserver { Path = "source" };
+        var fixture = new ForwardingFixture(expiryObserver: observer);
+        fixture.CreateQueue("target");
+        observer.Entity = fixture.CreateQueue(
+            new QueueDescription("source") { ForwardTo = "target", DeadLetteringOnMessageExpiration = isDeadLettered });
+        for (var i = 0; i < Count; i++)
+        {
+            fixture.Send("source", timeToLive: TimeSpan.FromMinutes(1));
+        }
+
+        fixture.Broker.Clock.Advance(TimeSpan.FromMinutes(1));
+        fixture.Forward();
+
+        await Assert.That(observer.Count).IsEqualTo(Count);
+        await Assert.That(observer.IsLocked).IsFalse();
+        await Assert.That(observer.Entity.GetMessageCounts()).IsEqualTo(
+            new EntityMessageCounts("source", 0, 0, 0, isDeadLettered ? Count : 0));
+    }
+
     private sealed class ExpiryObserver : IExpiryObserver
     {
         public MessageEntity? Entity { get; set; }
+
+        public string Path { get; init; } = "queue";
 
         public int Count { get; private set; }
 
@@ -127,7 +182,7 @@ public class MessageCountsTests
 
         public void OnExpired(string entityPath, int count)
         {
-            IsLocked |= entityPath != "queue" || Entity!.SyncRoot.IsHeldByCurrentThread;
+            IsLocked |= entityPath != Path || Entity!.SyncRoot.IsHeldByCurrentThread;
             Count += count;
         }
     }

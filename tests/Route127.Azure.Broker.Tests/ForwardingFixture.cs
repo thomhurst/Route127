@@ -4,9 +4,11 @@ namespace Route127.Azure.Broker.Tests;
 
 /// <summary>Entities that forward to each other. Unless a test asks for the thread pool, <see cref="Forward"/> runs the forwarders.</summary>
 internal sealed class ForwardingFixture(
-    bool runForwarders = false, IRuleCompiler? ruleCompiler = null, long memoryBudgetInBytes = long.MaxValue)
+    bool runForwarders = false, IRuleCompiler? ruleCompiler = null, long memoryBudgetInBytes = long.MaxValue,
+    IExpiryObserver? expiryObserver = null)
 {
-    public BrokerFixture Broker { get; } = new(ruleCompiler, memoryBudgetInBytes: memoryBudgetInBytes, runForwarders: runForwarders);
+    public BrokerFixture Broker { get; } = new(
+        ruleCompiler, memoryBudgetInBytes: memoryBudgetInBytes, runForwarders: runForwarders, expiryObserver: expiryObserver);
 
     public INamespaceManager Namespace => Broker.Namespace;
 

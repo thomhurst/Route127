@@ -493,10 +493,11 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
     }
 
     /// <summary>
-    /// Returns the counts for metrics. A topic only holds scheduled messages: its subscriptions have the others. Takes no lock, so
-    /// that reading metrics never delays messages.
+    /// Returns the counts for metrics. A topic only holds scheduled messages and those in its subqueue: its subscriptions have the
+    /// others. Takes no lock, so that reading metrics never delays messages.
     /// </summary>
-    internal EntityMessageCounts GetMessageCounts() => new(Path, 0, Volatile.Read(ref _schedule)?.Count ?? 0, 0, 0);
+    internal EntityMessageCounts GetMessageCounts() =>
+        new(Path, 0, Volatile.Read(ref _schedule)?.Count ?? 0, 0, _transferDeadLetterQueue?.GetStoredCount() ?? 0);
 
     /// <summary>Gives every scheduled message whose time has come to the subscriptions. The callback of the timer.</summary>
     /// <remarks>
