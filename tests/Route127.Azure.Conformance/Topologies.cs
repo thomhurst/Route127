@@ -1,4 +1,5 @@
 using System.Reflection;
+using Azure.Messaging.ServiceBus.Administration;
 using Route127.Azure.Conformance.Harness;
 
 namespace Route127.Azure.Conformance;
@@ -32,6 +33,47 @@ public static class Topologies
     public static Topology SessionQueue { get; } = new()
     {
         Queues = [new("queue") { RequiresSession = true }],
+    };
+
+    /// <summary>One topic with two subscriptions that get every message.</summary>
+    public static Topology Topic { get; } = new()
+    {
+        Topics = [new("topic") { Subscriptions = [new("first"), new("second")] }],
+    };
+
+    /// <summary>One topic with a subscription for a test that must see a lock expire.</summary>
+    public static Topology MinimalLockTopic { get; } = new()
+    {
+        Topics = [new("topic") { Subscriptions = [new("sub") { LockDuration = TimeSpan.FromSeconds(5) }] }],
+    };
+
+    /// <summary>One topic with a subscription for each kind of result that rules can have.</summary>
+    public static Topology TopicWithRules { get; } = new()
+    {
+        Topics =
+        [
+            new("topic")
+            {
+                Subscriptions =
+                [
+                    new("all"),
+                    new("none") { Rules = [new("BooleanFilter", new FalseRuleFilter())] },
+                    new("red") { Rules = [new("color", new SqlRuleFilter("color = 'red'"))] },
+                    new("five-rules")
+                    {
+                        Rules =
+                        [
+                            new("a", new TrueRuleFilter(), new SqlRuleAction("SET color = 'blue'")),
+                            new("b", new TrueRuleFilter()),
+                            new("c", new TrueRuleFilter()),
+                            new("d", new TrueRuleFilter()),
+                            new("e", new TrueRuleFilter(), new SqlRuleAction("SET size = 'large'")),
+                        ],
+                    },
+                    new("failing") { Rules = [new("broken", new SqlRuleFilter("sys.DoesNotExist = 'x'"))] },
+                ],
+            },
+        ],
     };
 
     internal static IReadOnlyList<Topology> All { get; } =

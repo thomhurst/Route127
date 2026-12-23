@@ -23,7 +23,16 @@ internal enum StoredState : byte
 /// <remarks>A struct in an array, so that storing a message allocates no object. Each field costs memory for every slot.</remarks>
 internal struct StoredMessage
 {
-    public EncodedMessage Message;
+    // An EncodedMessage, or a TopicPayload in a subscription. One field for both, because only messages of topics need the second.
+    private object _content;
+
+    /// <summary>Creates a record for a message that did not come from a topic.</summary>
+    public StoredMessage(EncodedMessage message) => _content = message;
+
+    /// <summary>Creates a record for a message of a topic. The record takes over the caller's hold on it.</summary>
+    public StoredMessage(TopicPayload payload) => _content = payload;
+
+    public readonly EncodedMessage Message => _content as EncodedMessage ?? ((TopicPayload)_content).Message;
 
     /// <summary>The enqueued time in UTC ticks, in whole milliseconds.</summary>
     public long EnqueuedTicks;
@@ -33,6 +42,21 @@ internal struct StoredMessage
 
     /// <summary>The number of failed deliveries.</summary>
     public int DeliveryCount;
+
+    /// <summary>
+    /// Returns a record with another message, or the same one, and with the other values of this one. Both records hold their
+    /// messages afterwards.
+    /// </summary>
+    public readonly StoredMessage CopyWith(EncodedMessage message)
+    {
+        var copy = this;
+        copy._content = _content is TopicPayload payload ? payload.HoldFor(message) : message;
+
+        return copy;
+    }
+
+    /// <summary>Lets go of the message when the record is removed or replaced. The size of a topic depends on it.</summary>
+    public readonly void Release() => (_content as TopicPayload)?.Release();
 
     /// <summary>Describes the message for a consumer or a peek, without a lock.</summary>
     public readonly OutgoingDelivery ToDelivery(long sequenceNumber, StoredState state) => new()

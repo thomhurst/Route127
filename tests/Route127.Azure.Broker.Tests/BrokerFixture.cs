@@ -9,13 +9,17 @@ internal sealed class BrokerFixture
     public BrokerFixture(IRuleCompiler? ruleCompiler = null, IMessageRewriter? rewriter = null)
     {
         Timers = new RecordingTimers(Clock);
-        Broker = new Broker(new BrokerClocks(Timers, new FakeTimeProvider()), rewriter ?? CreateRewriter(), ruleCompiler);
+        Broker = new Broker(
+            new BrokerClocks(Timers, new FakeTimeProvider()), rewriter ?? new FakeMessageRewriter(Properties), Properties,
+            ruleCompiler ?? CreateRuleCompiler());
     }
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
 
     /// <summary>The timers of all entities. Each is created when its entity first locks a message.</summary>
     public RecordingTimers Timers { get; }
+
+    public FakeMessagePropertyReaderFactory Properties { get; } = new();
 
     public Broker Broker { get; }
 
@@ -33,6 +37,10 @@ internal sealed class BrokerFixture
 
     public static IMessageRewriter CreateRewriter() => new FakeMessageRewriter(new FakeMessagePropertyReaderFactory());
 
+    /// <summary>Accepts every rule. All filters match, except the false filter.</summary>
+    public static IRuleCompiler CreateRuleCompiler() => new FakeRuleCompiler(rule => new BrokerResult<IRuleEvaluator>(
+        default, rule.Filter is FalseFilter ? FakeRuleEvaluator.MatchNone() : FakeRuleEvaluator.MatchAll()));
+
     public static T Require<T>(BrokerResult<T> result)
         where T : notnull =>
         result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.ToString());
@@ -47,6 +55,10 @@ internal sealed class BrokerFixture
 
     public static BrokerError Send(IMessageEntity entity, string body = "body") =>
         entity.Enqueue(TestMessages.CreateText(body), default).Error;
+
+    /// <summary>Sends a message to a queue, or to the topic of a subscription.</summary>
+    public BrokerError SendTo(IMessageEntity entity) =>
+        Send(entity.Kind == EntityKind.Subscription ? GetEntity(entity.Path[..entity.Path.IndexOf('/', StringComparison.Ordinal)]) : entity);
 
     public static long[] Peek(IMessageEntity entity)
     {

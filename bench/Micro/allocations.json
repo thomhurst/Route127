@@ -11,7 +11,11 @@
     "QueueBenchmarks.SendAndDelete": 0,
     "QueueBenchmarks.SendLockAndComplete": 0,
     "QueueBenchmarks.SendLockAndRelease": 0,
-    "SectionScanBenchmarks.Scan": 0
+    "SectionScanBenchmarks.Scan": 0,
+    "TopicPublishBenchmarks.Publish[Subscriptions=1, SqlFilter=False]": 40,
+    "TopicPublishBenchmarks.Publish[Subscriptions=1, SqlFilter=True]": 96,
+    "TopicPublishBenchmarks.Publish[Subscriptions=100, SqlFilter=False]": 40,
+    "TopicPublishBenchmarks.Publish[Subscriptions=100, SqlFilter=True]": 3264
   },
   "in-process-native-aot": {
     "LatencyHistogramBenchmarks.Record": 0,
@@ -25,6 +29,10 @@
     "QueueBenchmarks.SendAndDelete": 0,
     "QueueBenchmarks.SendLockAndComplete": 0,
     "QueueBenchmarks.SendLockAndRelease": 0,
-    "SectionScanBenchmarks.Scan": 0
+    "SectionScanBenchmarks.Scan": 0,
+    "TopicPublishBenchmarks.Publish[Subscriptions=1, SqlFilter=False]": 40,
+    "TopicPublishBenchmarks.Publish[Subscriptions=1, SqlFilter=True]": 96,
+    "TopicPublishBenchmarks.Publish[Subscriptions=100, SqlFilter=False]": 40,
+    "TopicPublishBenchmarks.Publish[Subscriptions=100, SqlFilter=True]": 3264
   }
 }

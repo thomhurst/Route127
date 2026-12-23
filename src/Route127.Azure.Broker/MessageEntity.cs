@@ -131,6 +131,9 @@ internal sealed class MessageEntity : IMessageEntity
     /// <summary>The size limit of one message, which is also that of the state of a session.</summary>
     internal long MaxMessageSizeInBytes => _topic?.MaxMessageSizeInBytes ?? Settings.MaxMessageSizeInBytes;
 
+    /// <summary>Whether a subscription gets the messages of its topic. A disabled one does. Takes no lock.</summary>
+    internal bool IsCollecting => _settings.CanSend;
+
     /// <summary>The number of store segments in memory, for tests.</summary>
     internal int SegmentCount
     {
@@ -153,7 +156,7 @@ internal sealed class MessageEntity : IMessageEntity
     {
         lock (_lock)
         {
-            // Only the topic of a subscription adds messages to it, through Enqueue.
+            // Only the topic of a subscription adds messages to it, through AddCopies.
             var error = Kind == EntityKind.Subscription && !_isDeleted
                 ? new BrokerError(BrokerErrorCode.NotAllowed, "Messages cannot be sent to a subscription.")
                 : CheckCanSend();
@@ -288,10 +291,10 @@ internal sealed class MessageEntity : IMessageEntity
     }
 
     public BrokerError CancelScheduled(ReadOnlySpan<long> sequenceNumbers, IBrokerTransaction? transaction = null) =>
-        RefuseUnsupported("Cancelling scheduled messages");
+        RefuseSend("Cancelling scheduled messages");
 
     public SendResult EnqueueTransfer(string destinationPath, EncodedMessage message, in SendOptions options, IBrokerTransaction transaction) =>
-        new(RefuseUnsupported("Sending via another entity"), 0);
+        new(RefuseSend("Sending via another entity"), 0);
 
     public BrokerError Settle(Guid lockToken, in Settlement settlement, IBrokerTransaction? transaction = null)
     {
@@ -465,34 +468,52 @@ internal sealed class MessageEntity : IMessageEntity
     }
 
     /// <summary>
-    /// Stores the copy that a topic made for this subscription. The sender's message was already accepted, so a copy without a
-    /// session id is dead-lettered when the subscription requires sessions, instead of refused.
+    /// Stores the copies that a topic made for this subscription, in order. They are already accepted and their size is reserved,
+    /// so this cannot fail. When the subscription was deleted or stopped collecting meanwhile, it gives up their size instead.
     /// </summary>
-    /// <remarks>Called without a lock. https://github.com/thomhurst/Route127/issues/21 calls it.</remarks>
-    internal SendResult EnqueueCopy(EncodedMessage message, in SendOptions options)
+    /// <remarks>Called without a lock. Takes the lock of the subscription and then, on its own, that of the subqueue.</remarks>
+    /// <param name="copies">The copies. Does not keep the span.</param>
+    /// <param name="firstNumber">The number in the topic of the first message of the batch.</param>
+    /// <param name="now">When the topic accepted the messages, in UTC ticks.</param>
+    internal void AddCopies(ReadOnlySpan<TopicCopy> copies, long firstNumber, long now)
     {
-        if (_sessions is null || options.SessionId is not null)
-        {
-            return Enqueue(message, options);
-        }
-
-        var now = GetNow();
-        var error = CheckSendOptions(options, transaction: null, now);
-        long number;
+        var hasDeadLettered = false;
+        bool isCollecting;
         lock (_lock)
         {
-            var stateError = CheckCanSend();
-            if (!stateError.IsSuccess || !error.IsSuccess)
+            isCollecting = !_isDeleted && IsCollecting;
+            if (isCollecting)
             {
-                return new SendResult(stateError.IsSuccess ? error : stateError, 0);
-            }
+                foreach (ref readonly var copy in copies)
+                {
+                    if (copy.IsDeadLettered)
+                    {
+                        hasDeadLettered = true;
+                        continue;
+                    }
 
-            // It belongs to no session, so nobody can receive it.
-            number = _store.Add(message, EntityTimes.ToMilliseconds(now), StoredState.Locked);
+                    AddReady(CreateRecord(copy, firstNumber, now), copy.SessionId, now);
+                }
+
+                DispatchSent(now);
+            }
         }
 
-        DeadLetter(number, message, DeadLettering.SessionIdIsNull, DeadLettering.SessionIdIsNullDescription);
-        return new SendResult(default, number);
+        if (!isCollecting)
+        {
+            foreach (ref readonly var copy in copies)
+            {
+                copy.Payload.Release();
+            }
+
+            return;
+        }
+
+        _locks.UpdateTimer();
+        if (hasDeadLettered)
+        {
+            DeadLetterQueue!.AddDeadLetteredCopies(copies, firstNumber, now);
+        }
     }
 
     /// <summary>
@@ -500,25 +521,11 @@ internal sealed class MessageEntity : IMessageEntity
     /// </summary>
     /// <remarks>
     /// Called without a lock. The caller has made sure that nobody else can receive or remove the message: it is in the state
-    /// <see cref="StoredState.Locked"/>, but has no lock token. If the properties cannot be added, the message moves without
-    /// them: it would otherwise stay in that state for ever. Does nothing when the entity was deleted meanwhile.
+    /// <see cref="StoredState.Locked"/>, but has no lock token. Does nothing when the entity was deleted meanwhile.
     /// </remarks>
     internal void DeadLetter(long sequenceNumber, EncodedMessage message, string? reason, string? description)
     {
-        if (DeadLettering.GetChanges(null, reason, description) is { } changes)
-        {
-            try
-            {
-                var rewritten = _rewriter.Apply(message, changes);
-                message = rewritten.IsSuccess ? rewritten.Value : message;
-            }
-            catch (Exception)
-            {
-                // Also called by the timer, where an exception would end the process. Logging it is
-                // https://github.com/thomhurst/Route127/issues/52.
-            }
-        }
-
+        message = DeadLettering.AddReason(message, reason, description, _rewriter);
         var now = GetNow();
         lock (_lock)
         {
@@ -711,7 +718,8 @@ internal sealed class MessageEntity : IMessageEntity
         return error.IsSuccess ? CheckSendOptions(options, transaction, now) : error;
     }
 
-    private static BrokerError CheckSendOptions(in SendOptions options, IBrokerTransaction? transaction, long now)
+    /// <summary>Checks that everything that a sender asks for is supported.</summary>
+    internal static BrokerError CheckSendOptions(in SendOptions options, IBrokerTransaction? transaction, long now)
     {
         if (transaction is not null)
         {
@@ -730,11 +738,19 @@ internal sealed class MessageEntity : IMessageEntity
     private static BrokerError CheckNoSession(bool isNamed) =>
         isNamed ? new BrokerError(BrokerErrorCode.NotAllowed, "The entity does not require sessions.") : default;
 
-    private static BrokerError NotSupported(string operation) =>
+    internal static BrokerError NotSupported(string operation) =>
         new(BrokerErrorCode.NotSupported, $"{operation} is not supported yet.");
 
     /// <summary>Refuses an operation that does not exist yet.</summary>
     private BrokerError RefuseUnsupported(string operation) => Refuse(NotSupported(operation));
+
+    /// <summary>Refuses an operation of senders that does not exist yet, and that only a queue will have.</summary>
+    private BrokerError RefuseSend(string operation)
+    {
+        var error = CheckIsQueue();
+
+        return Refuse(error.IsSuccess ? NotSupported(operation) : error);
+    }
 
     /// <summary>Returns an error, or that the entity does not exist when it was deleted.</summary>
     private BrokerError Refuse(in BrokerError error)
@@ -749,10 +765,17 @@ internal sealed class MessageEntity : IMessageEntity
     {
         var error = CheckState(_parent is not null || _settings.CanSend);
 
-        return error.IsSuccess && _parent is not null
-            ? new BrokerError(BrokerErrorCode.NotAllowed, "Messages cannot be sent to a subqueue.")
-            : error;
+        return error.IsSuccess ? CheckIsQueue() : error;
     }
+
+    /// <summary>Checks that clients can send to this kind of entity.</summary>
+    private BrokerError CheckIsQueue() => Kind switch
+    {
+        EntityKind.Queue => default,
+        EntityKind.Subscription =>
+            new BrokerError(BrokerErrorCode.NotAllowed, "Messages cannot be sent to a subscription. Send them to its topic."),
+        _ => new BrokerError(BrokerErrorCode.NotAllowed, "Messages cannot be sent to a subqueue."),
+    };
 
     private BrokerError CheckState(bool isEnabled) =>
         _isDeleted ? EntityErrors.NotFound(Path) : isEnabled ? default : EntityErrors.Disabled(Path);
@@ -760,18 +783,28 @@ internal sealed class MessageEntity : IMessageEntity
     /// <summary>Removes everything from an entity that is being deleted.</summary>
     private ClosedConsumers Clear()
     {
+        MessageStore removed;
+        ClosedConsumers closed;
         lock (_lock)
         {
             _isDeleted = true;
 
             // A link or a settlement can hold this object for a long time, so let go of the messages.
+            removed = _store;
             _store = new MessageStore();
             _locks.Clear();
             var reason = EntityErrors.NotFound(Path);
             _sessions?.Clear(reason);
-
-            return RemoveConsumers(reason);
+            closed = RemoveConsumers(reason);
         }
+
+        // Nobody else can reach the old store. Only the size of a topic depends on it.
+        if ((_parent ?? this).Kind == EntityKind.Subscription)
+        {
+            removed.ReleaseAll();
+        }
+
+        return closed;
     }
 
     /// <summary>Removes every consumer. The caller notifies them after it has released all locks. Called under the lock.</summary>
@@ -891,18 +924,57 @@ internal sealed class MessageEntity : IMessageEntity
         }
     }
 
+    private static StoredMessage CreateRecord(EncodedMessage message, long now) =>
+        new(message) { EnqueuedTicks = EntityTimes.ToMilliseconds(now) };
+
+    private static StoredMessage CreateRecord(in TopicCopy copy, long firstNumber, long now) => new(copy.Payload)
+    {
+        EnqueuedTicks = EntityTimes.ToMilliseconds(now),
+        EnqueuedSequenceNumber = firstNumber + copy.Index,
+    };
+
+    /// <summary>Stores the copies of a topic that go straight to this dead-letter subqueue. Called without a lock.</summary>
+    private void AddDeadLetteredCopies(ReadOnlySpan<TopicCopy> copies, long firstNumber, long now)
+    {
+        lock (_lock)
+        {
+            foreach (ref readonly var copy in copies)
+            {
+                if (!copy.IsDeadLettered)
+                {
+                    continue;
+                }
+
+                if (_isDeleted)
+                {
+                    copy.Payload.Release();
+                    continue;
+                }
+
+                _store.Add(CreateRecord(copy, firstNumber, now), StoredState.Ready);
+            }
+
+            DispatchAndMarkAccessed(now);
+        }
+
+        _locks.UpdateTimer();
+    }
+
     /// <summary>
     /// Stores a message, and returns its number. It is available at once, unless its header is too large: then nobody can
     /// receive it, and the caller dead-letters it after the lock. The caller also dispatches. Called under the lock.
     /// </summary>
     private long AddSent(EncodedMessage message, string? sessionId, bool isHeaderTooLarge, long now)
     {
-        if (isHeaderTooLarge)
-        {
-            return _store.Add(message, EntityTimes.ToMilliseconds(now), StoredState.Locked);
-        }
+        var record = CreateRecord(message, now);
 
-        var number = _store.Add(message, EntityTimes.ToMilliseconds(now), StoredState.Ready);
+        return isHeaderTooLarge ? _store.Add(record, StoredState.Locked) : AddReady(record, sessionId, now);
+    }
+
+    /// <summary>Stores a message that is available at once, and returns its number. The caller dispatches. Called under the lock.</summary>
+    private long AddReady(in StoredMessage message, string? sessionId, long now)
+    {
+        var number = _store.Add(message, StoredState.Ready);
         _sessions?.Add(number, sessionId!, now);
 
         return number;
@@ -926,8 +998,7 @@ internal sealed class MessageEntity : IMessageEntity
     private void MoveToDeadLetterQueue(long number, EncodedMessage message, long now)
     {
         var target = DeadLetterQueue!;
-        var moved = _store[number];
-        moved.Message = message;
+        var moved = _store[number].CopyWith(message);
         if (moved.EnqueuedSequenceNumber == 0)
         {
             moved.EnqueuedSequenceNumber = number;

@@ -12,6 +12,9 @@ internal sealed class RecordingTimers(TimeProvider clock) : TimeProvider
         get { lock (_lock) { return [.. _timers]; } }
     }
 
+    /// <summary>Called when an entity creates its timer, which it does without a lock.</summary>
+    public Action OnCreate { get; set; } = () => { };
+
     public override DateTimeOffset GetUtcNow() => clock.GetUtcNow();
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
@@ -21,6 +24,8 @@ internal sealed class RecordingTimers(TimeProvider clock) : TimeProvider
         {
             _timers.Add(timer);
         }
+
+        OnCreate();
 
         return timer;
     }

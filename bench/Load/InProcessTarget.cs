@@ -26,7 +26,7 @@ internal sealed class InProcessTarget : ILoadTarget
     public InProcessTarget(string queue)
     {
         var clock = TimeProvider.System;
-        var broker = new Broker(new BrokerClocks(clock, clock), new MessageRewriter(), new RuleCompiler());
+        var broker = new Broker(new BrokerClocks(clock, clock), new MessageRewriter(), new MessagePropertyReaderFactory(), new RuleCompiler());
         var created = broker.Namespace.CreateQueue(new QueueDescription(queue)
         {
             DefaultMessageTimeToLive = TimeSpan.FromHours(1),

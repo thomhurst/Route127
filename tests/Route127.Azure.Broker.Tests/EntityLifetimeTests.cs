@@ -14,8 +14,8 @@ public class EntityLifetimeTests
     {
         var fixture = CreateEntities();
         var entity = (MessageEntity)fixture.GetEntity(SubscriptionPath);
-        BrokerFixture.Send(entity);
-        BrokerFixture.Send(entity);
+        fixture.SendTo(entity);
+        fixture.SendTo(entity);
         var (locking, _) = BrokerFixture.Receive(entity, credit: 1, ReceiveMode.PeekLock);
 
         BrokerFixture.Require(fixture.Namespace.UpdateSubscription(new SubscriptionDescription("topic", "sub")
@@ -30,7 +30,7 @@ public class EntityLifetimeTests
         var (sink, _) = BrokerFixture.Receive(entity, credit: 3);
         await Assert.That(sink.Numbers()).IsEquivalentTo([2L], CollectionOrdering.Matching);
         BrokerFixture.Require(entity.Settle(locking.Deliveries.Single().LockToken, new Settlement(SettlementKind.Release)));
-        BrokerFixture.Send(entity);
+        fixture.SendTo(entity);
 
         await Assert.That(sink.Numbers()).IsEquivalentTo([2L, 1L, 3L], CollectionOrdering.Matching);
         await Assert.That(locking.ClosedReasons).IsEmpty();
@@ -55,14 +55,16 @@ public class EntityLifetimeTests
         var (idle, _) = BrokerFixture.Receive(entity, credit: 0);
 
         SetStatus(fixture, path, status);
-        var sent = BrokerFixture.Send(entity);
-        var batch = entity.EnqueueBatch([new EnqueueItem(TestMessages.CreateText(), default)], new long[1]);
+        var isQueue = path == "queue";
+        var target = isQueue ? entity : fixture.GetEntity("topic");
+        var sent = BrokerFixture.Send(target);
+        var batch = target.EnqueueBatch([new EnqueueItem(TestMessages.CreateText(), default)], new long[1]);
         var added = entity.AddConsumer(new RecordingDeliverySink(), new ConsumerOptions(ReceiveMode.PeekLock));
         var peeked = entity.Peek(0, sessionId: null, new OutgoingDelivery[1]);
         consumer.UpdateCredit(1, drain: true);
 
         var receiveError = canReceive ? BrokerErrorCode.None : BrokerErrorCode.EntityDisabled;
-        var sendError = canSend ? BrokerErrorCode.None : BrokerErrorCode.EntityDisabled;
+        var sendError = canSend || !isQueue ? BrokerErrorCode.None : BrokerErrorCode.EntityDisabled;
         BrokerErrorCode[] closed = canReceive ? [] : [BrokerErrorCode.EntityDisabled];
         await Assert.That((sent.Code, batch.Code)).IsEqualTo((sendError, sendError));
         await Assert.That((added.Error.Code, peeked.Error.Code)).IsEqualTo((receiveError, receiveError));
@@ -72,7 +74,7 @@ public class EntityLifetimeTests
 
         // Management works in every status, and so does the way back. Whatever was accepted is still there.
         SetStatus(fixture, path, "Active");
-        BrokerFixture.Send(entity);
+        BrokerFixture.Send(target);
         var (after, _) = BrokerFixture.Receive(entity, credit: 10);
         await Assert.That(before.Deliveries.Count + after.Deliveries.Count).IsEqualTo(canSend ? 3 : 1);
         await Assert.That(before.ClosedReasons.Count).IsEqualTo(closed.Length);
@@ -121,23 +123,6 @@ public class EntityLifetimeTests
     }
 
     [Test]
-    [Arguments("Active", BrokerErrorCode.NotSupported)]
-    [Arguments("ReceiveDisabled", BrokerErrorCode.NotSupported)]
-    [Arguments("SendDisabled", BrokerErrorCode.EntityDisabled)]
-    [Arguments("Disabled", BrokerErrorCode.EntityDisabled)]
-    public async Task Topic_refuses_messages_until_publishing_exists(string status, BrokerErrorCode expected)
-    {
-        var fixture = CreateEntities();
-        var topic = fixture.GetEntity("topic");
-        BrokerFixture.Require(fixture.Namespace.UpdateTopic(new TopicDescription("topic") { Status = status }));
-
-        await Assert.That(BrokerFixture.Send(topic).Code).IsEqualTo(expected);
-        await Assert.That(topic.EnqueueBatch([], []).Code).IsEqualTo(expected);
-        await Assert.That(topic.AddConsumer(new RecordingDeliverySink(), default).Error.Code).IsEqualTo(BrokerErrorCode.NotAllowed);
-        await Assert.That(topic.Peek(0, null, new OutgoingDelivery[1]).Error.Code).IsEqualTo(BrokerErrorCode.NotAllowed);
-    }
-
-    [Test]
     public async Task Entity_that_requires_sessions_refuses_a_consumer_without_one()
     {
         var fixture = new BrokerFixture();
@@ -157,8 +142,8 @@ public class EntityLifetimeTests
         var fixture = CreateEntities();
         var deleted = fixture.GetEntity(path);
         var receivable = fixture.GetEntity(path == "topic" ? SubscriptionPath : path);
-        BrokerFixture.Send(receivable);
-        BrokerFixture.Send(receivable);
+        fixture.SendTo(receivable);
+        fixture.SendTo(receivable);
         var (sink, consumer) = BrokerFixture.Receive(receivable, credit: 1, ReceiveMode.PeekLock);
         var (closedSink, closedConsumer) = BrokerFixture.Receive(receivable, credit: 0);
         closedConsumer.Close();
@@ -190,7 +175,7 @@ public class EntityLifetimeTests
     {
         var fixture = CreateEntities();
         var entity = (MessageEntity)fixture.GetEntity(path);
-        var (locked, dead) = LockOneInEach(entity);
+        var (locked, dead) = LockOneInEach(fixture, entity);
         await Assert.That(fixture.Timers.Created.Count(timer => timer.IsSet)).IsEqualTo(2);
 
         Delete(fixture, deleted);
@@ -270,7 +255,7 @@ public class EntityLifetimeTests
         var fixture = CreateEntities();
         var entity = (MessageEntity)fixture.GetEntity(path);
         var subqueue = entity.DeadLetterQueue!;
-        var (locked, dead) = LockOneInEach(entity);
+        var (locked, dead) = LockOneInEach(fixture, entity);
 
         SetStatus(fixture, path, "Disabled");
 
@@ -437,10 +422,11 @@ public class EntityLifetimeTests
     }
 
     /// <summary>Leaves one locked message in an entity and one in its subqueue, each with an open consumer.</summary>
-    private static (RecordingDeliverySink Sink, RecordingDeliverySink DeadLetterSink) LockOneInEach(MessageEntity entity)
+    private static (RecordingDeliverySink Sink, RecordingDeliverySink DeadLetterSink) LockOneInEach(
+        BrokerFixture fixture, MessageEntity entity)
     {
-        BrokerFixture.Send(entity);
-        BrokerFixture.Send(entity);
+        fixture.SendTo(entity);
+        fixture.SendTo(entity);
         var (sink, _) = BrokerFixture.Receive(entity, credit: 2, ReceiveMode.PeekLock);
         BrokerFixture.Require(entity.Settle(sink.Deliveries[0].LockToken, new Settlement(SettlementKind.DeadLetter)));
         var (deadLetterSink, _) = BrokerFixture.Receive(entity.DeadLetterQueue!, credit: 1, ReceiveMode.PeekLock);

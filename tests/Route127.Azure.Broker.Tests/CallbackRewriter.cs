@@ -8,6 +8,9 @@ internal sealed class CallbackRewriter : IMessageRewriter
     /// <summary>When set to a failure, the result of every call.</summary>
     public BrokerError Error { get; set; }
 
+    /// <summary>Returned for every message, unless there is an error. Null returns a copy of the message.</summary>
+    public EncodedMessage? Result { get; set; }
+
     public int Calls { get; private set; }
 
     public BrokerResult<EncodedMessage> Apply(EncodedMessage message, IReadOnlyList<PropertyChange> changes)
@@ -15,6 +18,7 @@ internal sealed class CallbackRewriter : IMessageRewriter
         Calls++;
         OnApply();
 
-        return new BrokerResult<EncodedMessage>(Error, Error.IsSuccess ? new EncodedMessage(message.Bytes, message.Sections) : null);
+        return new BrokerResult<EncodedMessage>(
+            Error, Error.IsSuccess ? Result ?? new EncodedMessage(message.Bytes, message.Sections) : null);
     }
 }

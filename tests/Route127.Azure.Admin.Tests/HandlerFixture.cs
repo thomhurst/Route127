@@ -15,9 +15,10 @@ internal sealed class HandlerFixture
 
     public HandlerFixture(INamespaceManager? namespaces = null, IRuleCompiler? ruleCompiler = null)
     {
+        var readers = new FakeMessagePropertyReaderFactory();
         var broker = new Broker.Broker(
-            new BrokerClocks(Clock, new FakeTimeProvider()), new FakeMessageRewriter(new FakeMessagePropertyReaderFactory()),
-            ruleCompiler);
+            new BrokerClocks(Clock, new FakeTimeProvider()), new FakeMessageRewriter(readers), readers,
+            ruleCompiler ?? FakeRuleCompiler.Returning(FakeRuleEvaluator.MatchAll()));
         Namespaces = namespaces ?? broker.Namespace;
         _handler = new AdminHandler(Namespaces, "example", Clock, () => Id);
     }

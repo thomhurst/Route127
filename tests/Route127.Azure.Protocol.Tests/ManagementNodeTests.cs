@@ -121,7 +121,8 @@ public class ManagementNodeTests
     public async Task Too_many_changed_properties_are_refused_and_the_message_keeps_its_lock()
     {
         var clock = new FakeTimeProvider();
-        var broker = new Broker.Broker(new BrokerClocks(clock, clock), new MessageRewriter());
+        var broker = new Broker.Broker(
+            new BrokerClocks(clock, clock), new MessageRewriter(), new MessagePropertyReaderFactory(), new FakeRuleCompiler());
         broker.Namespace.CreateQueue(new QueueDescription("orders"));
         broker.TryGetEntity("orders", out var queue);
         broker.TryGetEntity(DeadLetterPath, out var deadLetterQueue);

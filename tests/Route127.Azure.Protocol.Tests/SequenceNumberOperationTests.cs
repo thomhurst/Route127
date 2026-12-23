@@ -196,7 +196,8 @@ public class SequenceNumberOperationTests
     public async Task Messages_of_another_session_do_not_count_for_the_size()
     {
         var clocks = new BrokerClocks(new FakeTimeProvider(), new FakeTimeProvider());
-        var broker = new Broker.Broker(clocks, new MessageRewriter(), maxMessageSizeInKilobytes: 1024);
+        var broker = new Broker.Broker(
+            clocks, new MessageRewriter(), new MessagePropertyReaderFactory(), new FakeRuleCompiler(), maxMessageSizeInKilobytes: 1024);
         await Assert.That(broker.Namespace.CreateQueue(new QueueDescription("orders") { RequiresSession = true }).IsSuccess).IsTrue();
         broker.TryGetEntity("orders", out var entity);
         const int BodySize = 1000 * 1024;

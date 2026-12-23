@@ -9,8 +9,8 @@ namespace Route127.Azure.Broker;
 /// because the clock of a test can run timer callbacks when it is read, and those could change the namespace.
 /// </remarks>
 internal sealed class NamespaceManager(
-    EntityRegistry registry, BrokerClocks clocks, IMessageRewriter rewriter, IRuleCompiler? ruleCompiler,
-    long maxMessageSizeInKilobytes) : INamespaceManager
+    EntityRegistry registry, BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers,
+    IRuleCompiler ruleCompiler, long maxMessageSizeInKilobytes) : INamespaceManager
 {
     private const string DefaultRuleName = "$Default";
 
@@ -111,7 +111,7 @@ internal sealed class NamespaceManager(
                 return new BrokerResult<TopicDescription>(error, null);
             }
 
-            registry.Add(new TopicEntity(++_lastId, new EntitySettings(created), now));
+            registry.Add(new TopicEntity(++_lastId, new EntitySettings(created), clocks, rewriter, readers, now));
         }
 
         return new BrokerResult<TopicDescription>(default, created);
@@ -481,21 +481,15 @@ internal sealed class NamespaceManager(
             return new BrokerResult<StoredRule>(error, null);
         }
 
-        IRuleEvaluator? evaluator = null;
-        if (ruleCompiler is not null)
+        var compiled = ruleCompiler.Compile(rule);
+        if (!compiled.IsSuccess)
         {
-            var compiled = ruleCompiler.Compile(rule);
-            if (!compiled.IsSuccess)
-            {
-                return new BrokerResult<StoredRule>(compiled.Error, null);
-            }
-
-            evaluator = compiled.Value;
+            return new BrokerResult<StoredRule>(compiled.Error, null);
         }
 
         var createdAt = new DateTimeOffset(GetNow(), TimeSpan.Zero);
 
-        return new BrokerResult<StoredRule>(default, new StoredRule(rule with { CreatedAt = createdAt }, evaluator));
+        return new BrokerResult<StoredRule>(default, new StoredRule(rule with { CreatedAt = createdAt }, compiled.Value));
     }
 
     /// <summary>

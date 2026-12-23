@@ -1,6 +1,7 @@
 using Route127.Amqp;
 using Route127.Amqp.Tests;
 using Route127.Azure.Broker;
+using Route127.Testing;
 using Route127.Tests.Shared;
 using static Route127.Azure.Protocol.Tests.TestMessage;
 
@@ -71,6 +72,25 @@ public class MessageTimeToLiveTests
     public async Task A_ttl_that_is_too_long_never_expires(long created, long expires)
     {
         await Assert.That(Decode(Header(uint.MaxValue), Times(created, expires)).Options.TimeToLive).IsNull();
+    }
+
+    [Test]
+    public async Task A_rule_action_on_another_property_keeps_a_message_that_never_expires()
+    {
+        var action = FakeRuleEvaluator.MatchAll(
+            new PropertyChange("color", IsSystem: false, IsRemoval: false, PropertyValue.FromString("blue")));
+        var broker = new Broker.Broker(
+            new BrokerClocks(TimeProvider.System, TimeProvider.System), new MessageRewriter(), new MessagePropertyReaderFactory(),
+            new FakeRuleCompiler(_ => new BrokerResult<IRuleEvaluator>(default, action)));
+        broker.Namespace.CreateTopic(new TopicDescription("topic"));
+        broker.Namespace.CreateSubscription(new SubscriptionDescription("topic", "sub"), new RuleDescription("r", new SqlFilter("fake")));
+        broker.TryGetEntity("topic", out var topic);
+        broker.TryGetEntity("topic/Subscriptions/sub", out var subscription);
+        var item = Decode(Header(uint.MaxValue), Times(Created, AmqpTimestamp.MaxValue), Wire.Bytes(Data));
+
+        await Assert.That(topic!.Enqueue(item.Message, item.Options).Error.IsSuccess).IsTrue();
+
+        await Assert.That(subscription!.Peek(0, sessionId: null, new OutgoingDelivery[2]).Value).IsEqualTo(1);
     }
 
     [Test]
