@@ -16,6 +16,8 @@
     <PackageVersion Include="Azure.Messaging.ServiceBus" Version="7.21.0" />
     <!-- 0.15.8, the latest stable version, cannot run benchmarks with Native AOT for .NET 11. -->
     <PackageVersion Include="BenchmarkDotNet" Version="[0.16.0-preview.2]" />
+    <!-- For tests/Route127.Documentation.Checks only. It reads the Markdown files. -->
+    <PackageVersion Include="Markdig" Version="1.8.0" />
     <!-- For tests only, like AMQPNetLite. The version that Azure.Messaging.ServiceBus uses.
          renovate.json ignores its updates. Change it by hand when a new Azure.Messaging.ServiceBus depends on another version. -->
     <PackageVersion Include="Microsoft.Azure.Amqp" Version="2.7.0" />

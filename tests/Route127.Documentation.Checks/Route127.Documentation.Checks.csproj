@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The name does not end in Tests, because the shared tests of those projects need a library to test. -->
+  <PropertyGroup>
+    <!-- Replaces the library frameworks from Directory.Build.props. -->
+    <TargetFrameworks />
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Markdig" />
+    <PackageReference Include="TUnit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="RepositoryDirectory" Value="$(MSBuildThisFileDirectory)../.." />
+  </ItemGroup>
+
+</Project>
