@@ -214,8 +214,17 @@ public class MetricsTests
         await using var client = CreateClient(server);
         await using var sender = client.CreateSender("queue");
 
-        await Assert.That(async () => await sender.SendMessageAsync(new ServiceBusMessage(new byte[size]), cancellationToken))
-            .Throws<ServiceBusException>();
+        // Without an assertion that it throws: the client reports a refused message as sent when the answer arrives before its sending
+        // thread continues. The server has counted the message before it answers, and one that it stored would be in the counters.
+        // https://github.com/Azure/azure-amqp/blob/v2.7.0/Microsoft.Azure.Amqp/Amqp/AmqpLink.cs#L706-L710
+        // https://github.com/thomhurst/Route127/issues/275
+        try
+        {
+            await sender.SendMessageAsync(new ServiceBusMessage(new byte[size]), cancellationToken);
+        }
+        catch (ServiceBusException exception) when (exception.Reason == ServiceBusFailureReason.ServiceBusy)
+        {
+        }
 
         await Assert.That(recorder.Counters).IsEqualTo("route127.messages.rejected{entity=queue,reason=server_busy}=1");
         await Assert.That(recorder.ReadGauges("route127.memory.limit")).IsEqualTo("route127.memory.limit=100");
