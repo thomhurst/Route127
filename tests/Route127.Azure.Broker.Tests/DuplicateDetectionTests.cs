@@ -741,6 +741,86 @@ public class DuplicateDetectionTests
         await Assert.That(fixture.Stored()).IsEmpty();
     }
 
+    /// <summary>
+    /// Sends the same random messages to an entity that looks for duplicates, and those that are not duplicates to one that does
+    /// not. Both must store the same messages and count the same bytes, apart from the ids.
+    /// </summary>
+    [Test]
+    [Arguments(false, 1)]
+    [Arguments(false, 2)]
+    [Arguments(true, 3)]
+    [Arguments(true, 4)]
+    public async Task Random_sends_count_the_same_as_without_duplicate_detection(bool isTopic, int seed)
+    {
+        var random = new Random(seed);
+        var fixture = new Fixture(isTopic);
+        var plain = new BrokerFixture();
+        _ = isTopic ? (object)plain.CreateTopic() : plain.CreateQueue();
+        if (isTopic)
+        {
+            foreach (var (broker, topic) in new[] { (fixture.Broker, "entity"), (plain, "topic") })
+            {
+                BrokerFixture.Require(broker.Namespace.CreateSubscription(new SubscriptionDescription(topic, "other"), null));
+            }
+
+            plain.CreateSubscription("topic");
+        }
+
+        var plainTarget = plain.GetEntity(isTopic ? "topic" : "queue");
+        string[] suffixes = isTopic ? ["/Subscriptions/sub", "/Subscriptions/other"] : [""];
+        var stores = suffixes.Select(suffix => fixture.Broker.GetEntity("entity" + suffix)).ToArray();
+        var plainStores = suffixes.Select(suffix => plain.GetEntity((isTopic ? "topic" : "queue") + suffix)).ToArray();
+        var known = new Dictionary<string, DateTimeOffset>();
+        for (var step = 0; step < 300; step++)
+        {
+            var items = Enumerable.Range(0, random.Next(4) == 0 ? random.Next(2, 20) : 1).Select(_ => new EnqueueItem(
+                new EncodedMessage(new byte[random.Next(200)], default),
+                new SendOptions { MessageId = random.Next(10) == 0 ? null : $"{new string('x', random.Next(3))}{random.Next(40)}" })).ToArray();
+            var now = fixture.Clock.GetUtcNow();
+            var unique = items.Where(item => item.Options.MessageId is not { } id || IsNew(id, now)).ToArray();
+
+            var numbers = new long[items.Length];
+            BrokerFixture.Require(items.Length == 1
+                ? fixture.Target.Enqueue(items[0].Message, items[0].Options).Error
+                : fixture.Target.EnqueueBatch(items, numbers));
+            BrokerFixture.Require(plainTarget.EnqueueBatch(unique, new long[unique.Length]));
+
+            await Assert.That(fixture.Broker.Memory.UsedInBytes - fixture.Detector.SizeInBytes).IsEqualTo(plain.Memory.UsedInBytes);
+            if (random.Next(5) == 0)
+            {
+                // One subscription can be behind the other, so a payload loses its records at different times.
+                var index = random.Next(stores.Length);
+                var credit = (uint)random.Next(1, 30);
+                var received = BrokerFixture.Receive((MessageEntity)stores[index], credit).Sink.Deliveries.Select(delivery => delivery.Message).ToArray();
+                var expected = BrokerFixture.Receive((MessageEntity)plainStores[index], credit).Sink.Deliveries.Select(delivery => delivery.Message).ToArray();
+                await Assert.That(received.SequenceEqual(expected)).IsTrue();
+            }
+
+            fixture.Clock.Advance(TimeSpan.FromSeconds(random.Next(4)));
+        }
+
+        for (var i = 0; i < stores.Length; i++)
+        {
+            BrokerFixture.Receive((MessageEntity)stores[i], credit: 10_000);
+            BrokerFixture.Receive((MessageEntity)plainStores[i], credit: 10_000);
+        }
+
+        await Assert.That(plain.Memory.UsedInBytes).IsEqualTo(0);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(fixture.Detector.SizeInBytes);
+
+        bool IsNew(string id, DateTimeOffset now)
+        {
+            if (known.TryGetValue(id, out var added) && now - added < Window)
+            {
+                return false;
+            }
+
+            known[id] = now;
+
+            return true;
+        }
+    }
+
     private static long ChargeOf(string id) => (id.Length * sizeof(char)) + DedupIndex.EntryOverhead;
 
     private static EnqueueItem CreateItem(string id) => new(TestMessages.CreateText(), new SendOptions { MessageId = id });
