@@ -159,13 +159,13 @@ public sealed class MemoryBudget
             return false;
         }
 
-        // Read before the usage changes, so that no growth after this reservation is missed.
-        var growth = Volatile.Read(ref _growth);
-
         // Later hops need no margin: their ceiling is never below that of the first one.
         var limit = credit is null ? LimitInBytes : _forwardingLimit;
         while (needed <= limit - (used - reserved) || (credit is not null && used - reserved <= GetCeiling(hop)))
         {
+            // Read before the usage changes, so that no growth after this reservation is missed. Read again for each attempt, because the
+            // usage that another thread changed can include growth.
+            var growth = Volatile.Read(ref _growth);
             var found = Interlocked.CompareExchange(ref _used, used + bytes, used);
             if (found == used)
             {
@@ -353,8 +353,13 @@ public sealed class MemoryBudget
 
         lock (_ceilingLock)
         {
-            // Messages can have grown since the forward. That raised the ceilings from a value without the forward.
-            used += _growth - growth;
+            // Messages can have grown since the forward. That raised the ceilings from a value without the forward. The forward can also
+            // have counted their memory already, if it came between Add and LeaveRoomFor. The usage of now has everything only once.
+            var grown = _growth - growth;
+            if (grown > 0)
+            {
+                used = Math.Max(used, Math.Min(used + grown, UsedInBytes));
+            }
 
             // Each one is at least as high as the one before. Waking the others for no change would let them wake each other.
             if (used <= _ceilings[hop])

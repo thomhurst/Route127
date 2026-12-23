@@ -221,7 +221,8 @@ public class MemoryBudgetTests
         await Assert.That(hops).IsEquivalentTo([1, 1, 2, 3, 4]);
     }
 
-    // The forward and the growth each raise the ceiling after they changed the usage, so either can be first. The ceiling must cover both.
+    // The forward and the growth each raise the ceiling after they changed the usage, so either can be first. The ceiling must cover both,
+    // and neither of them twice.
     [Test]
     public async Task Ceiling_covers_a_forward_and_growth_at_the_same_time()
     {
@@ -253,6 +254,7 @@ public class MemoryBudgetTests
 
             await Assert.That(budget.UsedInBytes).IsEqualTo(1900);
             await Assert.That(budget.TryReserve(1, new ForwardingCredit(0, Hop: 2))).IsTrue().Because($"round {round} must leave room");
+            await Assert.That(budget.TryReserve(1, new ForwardingCredit(0, Hop: 2))).IsFalse().Because($"round {round} must not leave more");
         }
     }
 
