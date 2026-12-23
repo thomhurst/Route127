@@ -1,0 +1,8 @@
+# Changes the image in Microsoft's Compose templates, without editing them:
+#   docker compose -f docker-compose-default.yml -f route127.yml up --no-deps emulator
+# --no-deps leaves out SQL Server, which Route127.Azure does not use.
+services:
+  emulator:
+    image: route127-azure:local
+    # The templates always pull, which cannot work for a local image.
+    pull_policy: missing

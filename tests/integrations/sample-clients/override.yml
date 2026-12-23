@@ -1,0 +1,16 @@
+# Changes for the test only. The clients use the network of the project, so this needs no host ports or fixed names, and
+# can run at the same time as the Compose checks.
+services:
+  emulator:
+    container_name: !reset null
+    ports: !reset []
+  dotnet-sample-client-app:
+    container_name: !reset null
+  python-sample-client-app:
+    container_name: !reset null
+  go-sample-client-app:
+    container_name: !reset null
+    # go.mod of the sample needs Go 1.25, and the image in the template has 1.23.
+    image: golang:1.25-bookworm
+  java-sample-client-app:
+    container_name: !reset null

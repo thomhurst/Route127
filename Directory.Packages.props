@@ -7,18 +7,26 @@
   <ItemGroup>
     <!-- For tests only. The server has its own AMQP code. -->
     <PackageVersion Include="AMQPNetLite.Core" Version="2.5.5" />
+    <!-- For tests/integrations only. The version of Aspire.AppHost.Sdk is in the project file, and must be the same. -->
+    <PackageVersion Include="Aspire.Hosting.Azure.ServiceBus" Version="17.0.2" />
+    <PackageVersion Include="Aspire.Hosting.Testing" Version="17.0.2" />
     <PackageVersion Include="Azure.Messaging.ServiceBus" Version="7.21.0" />
     <!-- 0.15.8, the latest stable version, cannot run benchmarks with Native AOT for .NET 11. -->
     <PackageVersion Include="BenchmarkDotNet" Version="[0.16.0-preview.2]" />
     <!-- For tests only, like AMQPNetLite. The version that Azure.Messaging.ServiceBus uses. -->
     <PackageVersion Include="Microsoft.Azure.Amqp" Version="2.7.0" />
+    <!-- For the Aspire check only. Aspire 17.0.2 brings in a version with a known vulnerability. -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
     <!-- The lowest version that supports every target framework, so that an embedding application can use its own. -->
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
     <PackageVersion Include="System.CommandLine" Version="3.0.1" />
     <PackageVersion Include="Testcontainers" Version="4.17.0" />
+    <PackageVersion Include="Testcontainers.ServiceBus" Version="4.17.0" />
     <!-- Released almost daily. The exact pin makes each upgrade deliberate. -->
     <PackageVersion Include="TUnit" Version="[1.95.10]" />
+    <!-- For the Aspire check only, like Microsoft.Bcl.Cryptography. -->
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
 </Project>

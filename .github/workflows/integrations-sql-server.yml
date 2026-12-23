@@ -1,0 +1,56 @@
+name: Integrations with SQL Server
+
+# These tools start Microsoft's SQL Server image and accept its licence, so only a person can start this workflow.
+# https://github.com/thomhurst/Route127/issues/45
+on:
+  workflow_dispatch:
+    inputs:
+      accept-licence:
+        description: I accept the licence of the Microsoft SQL Server image (https://go.microsoft.com/fwlink/?linkid=857698)
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  tool:
+    if: inputs.accept-licence
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [testcontainers-dotnet, testcontainers-java, testcontainers-go, aspire]
+    # The SQL Server image has no arm64 version.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: matrix.tool == 'testcontainers-go'
+        with:
+          go-version-file: tests/integrations/testcontainers-go/go.mod
+          cache: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: matrix.tool == 'testcontainers-java'
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Build the image
+        run: docker build -f docker/Dockerfile -t route127-azure:local .
+
+      - name: Run the check
+        run: tests/integrations/run.sh --accept-sql-server-licence ${{ matrix.tool }}

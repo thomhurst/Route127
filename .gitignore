@@ -87,3 +87,7 @@ __pycache__/
 
 # Results of the benchmark and interop tools
 /results/
+
+# Checks of tools for other languages
+tests/integrations/testcontainers-node/node_modules/
+tests/integrations/testcontainers-java/target/

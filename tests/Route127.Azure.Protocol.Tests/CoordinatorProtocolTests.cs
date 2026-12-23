@@ -203,8 +203,8 @@ public class CoordinatorProtocolTests
         return Wire.Hex((await client.ExpectAsync<RawBody<DispositionCode>>()).Bytes);
     }
 
-    // The fields are role, first, last, settled and state (AMQP 1.0 part 2, section 2.7.6). The engine always writes the last id.
-    private static string DispositionOf(string deliveryId, string state) => $"00 53 15 {List8($"41 {deliveryId} {deliveryId} 41 {state}", 5)}";
+    // The fields are role, first, last, settled, state and batchable (AMQP 1.0 part 2, section 2.7.6). The engine always writes the last id.
+    private static string DispositionOf(string deliveryId, string state) => $"00 53 15 {List8($"41 {deliveryId} {deliveryId} 41 {state} 42", 6)}";
 
     // An error has a condition, a description and an info (AMQP 1.0 part 2, section 2.8.14).
     private static string Rejected(string condition, string description)
