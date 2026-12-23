@@ -110,7 +110,7 @@ The hosted machines do not all have the same processor, and a budget comes from 
 - **Latency rises early.** At 30% of the peak, the raw client has a p99 of 4 to 5 ms. At 60%, the .NET SDK client has a p99 of about 1 second, and at 90% a queue builds up with both clients. The server and the client together use about 3.5 of the 4 CPUs in these runs, so this can be the machine and not the server.
 - **More CPUs give little more throughput on one queue.** Peek-lock and complete reaches 136,000 messages/s on amd64 with 1 CPU for the server, and 173,000 with 4. On arm64 it is 80,000 and 85,000. The shared machine has a part in this too, because the client needs about 2 CPUs. But [with CPUs of its own](#cpus-for-the-server-alone), each message also costs the server over 50% more CPU time with 2 CPUs than with 1. [#325](https://github.com/thomhurst/Route127/issues/325)
 - **The sockets use much of the CPU time.** See [the profiles](#where-the-cpu-time-goes).
-- **The server can run out of memory** when clients keep a full budget busy. It is more likely with a larger budget than [the default](#the-default-memory-budget). A provisional [limit for the number of heaps](#the-number-of-heaps) made it rare: it happened in 1 of 180 runs, with a budget of 60%.
+- **The server can run out of memory** when clients keep a full budget busy. It is more likely with a larger budget than [the default](#the-default-memory-budget). A [limit for the number of heaps](#the-number-of-heaps) made it rare: it happened in 1 of 180 runs, with a budget of 60%. When it happens in a small object, the client loses its connection. [#349](https://github.com/thomhurst/Route127/issues/349)
 - **Expiry costs memory.** A message in a queue with a time-to-live needs about 70 bytes more. [#304](https://github.com/thomhurst/Route127/issues/304)
 
 ## Many clients on one queue
@@ -499,7 +499,7 @@ In the first measurements, idle threads took 17% to 19% of the samples of peek-l
 
 ## Garbage collector
 
-**Decision:** the server uses the Server collector with adaptation and concurrent collection. The limit of [two heaps](#the-number-of-heaps) is still provisional. The image sets `GLIBC_TUNABLES=glibc.malloc.arena_max=1`.
+**Decision:** the server uses the Server collector with adaptation and concurrent collection, and [at most two heaps](#the-number-of-heaps). The image sets `GLIBC_TUNABLES=glibc.malloc.arena_max=1`.
 
 Native AOT fixes the collector when it links, so this cannot be changed when the container starts. The settings were compared in this order: the memory budget, then p99 latency, then throughput.
 
@@ -525,7 +525,7 @@ The image keeps the setting on both architectures, because it costs nothing on a
 
 ## The number of heaps
 
-**Provisional decision:** the collector uses at most two heaps (`System.GC.MaxHeapCount`), and the server tries again when it has no memory for the content of a message, or for the buffer that collects a message of several frames. It is provisional because the speed and the idle memory are still to be measured on GitHub. The failures below are from a laptop, and [runs on GitHub](#the-default-memory-budget) also failed much less with the limit. `DOTNET_GCMaxHeapCount`, a hexadecimal number, sets another limit, and 0 removes it.
+**Decision:** the collector uses at most two heaps (`System.GC.MaxHeapCount`), and the server tries again when it has no memory for the content of a message, or for the buffer that collects a message of several frames. It makes failures rare, and has [no measurable cost](#speed-and-memory-with-two-heaps) with up to 4 CPUs. The failures below are from a laptop, and [runs on GitHub](#the-default-memory-budget) also failed much less with the limit. `DOTNET_GCMaxHeapCount`, a hexadecimal number, sets another limit, and 0 removes it.
 
 Without the limit, the Server collector can use a heap for each CPU. The server then ran out of memory while the messages needed only 60% of the heap limit, because of how .NET 11 handles that limit:
 
@@ -548,7 +548,30 @@ Failed runs of 20 seconds with batches of 1 KB messages and a budget of 60%, on 
 - **Three or four heaps** still failed with 4 CPUs.
 - **Other settings** did not help: a lower `GCHighMemPercent` and a lower `GCGen0MaxBudget` both had failures.
 - `GCHeapCount` also limits the heaps, but turns adaptation off.
-- **Speed:** not known yet. On the laptop, the same setting varied by more than the settings differed, with 4 and with 10 CPUs. Two heaps could be slower with 4 CPUs.
+
+### Speed and memory with two heaps
+
+[A run on GitHub](https://github.com/thomhurst/Route127/actions/runs/51367872047) compared the limits, with 6 rounds of each. All settings took turns on one machine for each row. The server had 4 CPUs, 512 MB and the second attempt for the content of a message. Peek-lock and complete with 8 clients, in messages/s, as the median with the lowest and highest round:
+
+| Machine | No limit | Two heaps | One heap |
+|---|---:|---:|---:|
+| amd64 | 81,415 (79,492 to 82,250) | 81,143 (78,167 to 81,967) | 80,508 (80,080 to 80,934) |
+| arm64 | 154,720 (154,484 to 156,856) | 153,722 (151,477 to 156,321) | 155,201 (153,862 to 156,042) |
+
+Resident memory in MB:
+
+| Machine | Memory | No limit | Two heaps | One heap |
+|---|---|---:|---:|---:|
+| amd64 | Idle | 26.1 (26.0 to 26.1) | 25.9 (25.9 to 26.0) | 25.9 (25.8 to 26.0) |
+| arm64 | Idle | 27.7 (27.7 to 27.7) | 27.6 (27.5 to 27.7) | 27.6 (27.5 to 27.8) |
+| amd64 | Under load, highest | 44.8 (44.5 to 45.1) | 46.3 (44.4 to 46.5) | 44.5 (44.5 to 44.7) |
+| arm64 | Under load, highest | 46.3 (46.1 to 46.5) | 47.1 (45.8 to 49.9) | 46.1 (44.0 to 46.4) |
+
+- **Speed:** no clear difference. The median with two heaps is within 1% of no limit, and so is the CPU time of the server for each message on amd64. On arm64 that is 1% higher.
+- **p99 latency:** the ranges of all three settings overlap, with and without a backlog of 100,000 messages.
+- **Memory:** no difference when idle. Under load, the median with two heaps is 1 to 2 MB higher, but the ranges overlap.
+- **1 CPU:** no difference either, but .NET then uses the Workstation collector, which has one heap in any case.
+- **More than 4 CPUs:** the speed is not known. The server used only 1.4 to 1.7 of its 4 CPUs, so the client was probably the limit. On a busy arm64 laptop with 10 CPUs, the ranges overlapped. The idle memory of the same image there was 25.0 MB with two heaps and 25.3 MB without a limit, the median of 5 starts.
 
 ## The default memory budget
 
