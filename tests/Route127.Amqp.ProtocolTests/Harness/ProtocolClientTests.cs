@@ -1,12 +1,18 @@
 using System.IO.Pipelines;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Amqp.ProtocolTests;
 
 /// <summary>The client must fail with a clear message when the server is broken, instead of waiting for ever.</summary>
 public class ProtocolClientTests
 {
+    // Otherwise the limit of the test ends it first, without the frames that arrived before.
+    [Test]
+    public async Task The_limit_is_shorter_than_that_of_a_test() =>
+        await Assert.That(ProtocolClient.Limit.TotalMilliseconds).IsLessThan(HangLimitAttribute.Milliseconds);
+
     [Test]
     public async Task Fails_when_the_server_never_answers()
     {
@@ -18,7 +24,7 @@ public class ProtocolClientTests
         clock.Advance(ProtocolClient.Limit);
 
         await Assert.That(async () => await waiting).ThrowsExactly<ProtocolException>()
-            .WithMessage("Waited 5 seconds for Open. Received before: no frames.");
+            .WithMessage("Waited 60 seconds for Open. Received before: no frames.");
     }
 
     [Test]
@@ -31,7 +37,7 @@ public class ProtocolClientTests
         clock.Advance(ProtocolClient.Limit);
 
         await Assert.That(async () => await sending).ThrowsExactly<ProtocolException>()
-            .WithMessage("Waited 5 seconds for the server to read what the client sends. Received before: no frames.");
+            .WithMessage("Waited 60 seconds for the server to read what the client sends. Received before: no frames.");
     }
 
     [Test]

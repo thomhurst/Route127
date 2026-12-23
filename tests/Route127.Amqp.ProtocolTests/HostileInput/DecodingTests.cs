@@ -1,3 +1,5 @@
+using Route127.Tests.Shared.Fuzzing;
+
 namespace Route127.Amqp.ProtocolTests.HostileInput;
 
 /// <summary>Values whose encoding is meant to exhaust the stack, the memory or the processor.</summary>
@@ -59,30 +61,31 @@ public class DecodingTests
         await session.EndAsync();
     }
 
-    // Issue #40 asks for 100 ms for one array. The time of one call depends on the machine, so this is 50 calls within the limit
-    // of 5 seconds. Code that visits every element needs more than a minute for them.
+    // Issue #40 asks for 100 ms for one array. The time of one call depends on the machine, so this is 50 calls within 5 seconds
+    // of processor time. Code that visits every element needs more than a minute for them, so the loop ends at the limit.
     [Test]
     public async Task Refuses_a_huge_array_without_visiting_its_elements()
     {
-        var work = Task.Run(() =>
+        var limit = TimeSpan.FromSeconds(5);
+        var refused = 0;
+        var start = ProcessorTime.OfCurrentThread;
+        var used = TimeSpan.Zero;
+        for (var i = 0; i < 50 && used < limit; i++)
         {
-            var refused = 0;
-            for (var i = 0; i < 50; i++)
+            try
             {
-                try
-                {
-                    AmqpReader.Validate(HugeArray);
-                }
-                catch (AmqpDecodeException)
-                {
-                    refused++;
-                }
+                AmqpReader.Validate(HugeArray);
+            }
+            catch (AmqpDecodeException)
+            {
+                refused++;
             }
 
-            return refused;
-        });
+            used = ProcessorTime.OfCurrentThread - start;
+        }
 
-        await Assert.That(await work.WaitAsync(ProtocolClient.Limit)).IsEqualTo(50);
+        await Assert.That(used).IsLessThan(limit);
+        await Assert.That(refused).IsEqualTo(50);
     }
 
     // A message can be larger than a frame, so this is the only way for a client to send 100,000 levels.
