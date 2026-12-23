@@ -60,7 +60,8 @@ public class PackageTests
         await Assert.That(notices).Contains("Copyright (c) .NET Foundation and Contributors");
     }
 
-    private static string Read(string key) => typeof(PackageTests).Assembly
+    /// <summary>Returns a value that the project file adds to the assembly.</summary>
+    internal static string Read(string key) => typeof(PackageTests).Assembly
         .GetCustomAttributes<AssemblyMetadataAttribute>()
         .Single(attribute => attribute.Key == key).Value!;
 }

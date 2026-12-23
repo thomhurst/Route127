@@ -8,6 +8,13 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../Route127.Azure.PackageConsumer/ExampleCode.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- These two are for the examples only. -->
+    <PackageReference Include="Aspire.Hosting.Dotnet" />
+    <PackageReference Include="Azure.Messaging.ServiceBus" />
     <PackageReference Include="Route127.Azure.Aspire.Hosting" GeneratePathProperty="true" />
     <PackageReference Include="Route127.Azure.Testcontainers" GeneratePathProperty="true" />
     <PackageReference Include="TUnit" />
@@ -20,6 +27,8 @@
     <AssemblyMetadata Include="Version" Value="$(Route127PackageVersion)" />
     <AssemblyMetadata Include="Route127.Azure.Aspire.Hosting" Value="$(PkgRoute127_Azure_Aspire_Hosting)" />
     <AssemblyMetadata Include="Route127.Azure.Testcontainers" Value="$(PkgRoute127_Azure_Testcontainers)" />
+    <!-- DocumentationTests compares the code here with the READMEs of the packages. -->
+    <AssemblyMetadata Include="ExamplesDirectory" Value="$(MSBuildThisFileDirectory)Examples" />
   </ItemGroup>
 
 </Project>

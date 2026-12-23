@@ -163,7 +163,7 @@ Changes that only edit documentation (including this file and the agent skills),
 - Read the full diff first. Every changed line must be documentation text or a comment. If anything else changed, use a pull request for the whole change.
 - These do not qualify: comments that tools act on (such as `#pragma` or `// ReSharper disable`), workflow files, configuration and dependencies.
 - Programs in `docs/connecting.md` do not qualify either. They must match the tested code in `tests/interop/connecting`, which only CI on a pull request runs.
-- C# examples in `docs/in-process.md` and `src/Route127.Azure/README.md` do not qualify either. They must match the tested code in `tests/Route127.Azure.PackageConsumer/Examples`, which only CI on a pull request checks.
+- C# examples in `docs/in-process.md` and `src/Route127.Azure/README.md` do not qualify either. They must match the tested code in `tests/Route127.Azure.PackageConsumer/Examples`, which only CI on a pull request checks. The same applies to `src/Route127.Azure.Testcontainers/README.md` and `src/Route127.Azure.Aspire.Hosting/README.md`, with the compiled code in `tests/Route127.Azure.ContainerPackageConsumer/Examples`.
 - Compile the project after editing XML documentation comments, because warnings are errors.
 - Run `Route127.Azure.Server.Tests` and `Route127.Azure.Tests` after editing `docs/configuration.md`, because they compare it with the source and load its example.
 - Build the documentation site after editing `docs/`, because a broken link stops it from being published. In `docs/`, link to files outside that folder with full GitHub URLs.

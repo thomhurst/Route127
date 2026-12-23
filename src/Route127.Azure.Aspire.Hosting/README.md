@@ -37,6 +37,8 @@ builder.AddAzureServiceBus("messaging").RunAsRoute127(container => container
 - **SQL filters:** Aspire has no property for a SQL expression. `WithConfiguration` changes the generated file, so it can add one to a rule with `FilterType = AzureServiceBusFilterType.SqlFilter`:
 
   ```csharp
+  using System.Text.Json.Nodes;
+
   container.WithConfiguration(document =>
       document["UserConfig"]!["Namespaces"]![0]!["Topics"]![0]!["Subscriptions"]![0]!["Rules"]![0]!["Properties"]!["SqlFilter"] =
           new JsonObject { ["SqlExpression"] = "priority > 5" });
