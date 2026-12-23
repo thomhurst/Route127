@@ -158,6 +158,9 @@ internal sealed class SoakTracker
         Change(sequence, destination, number, static (ref Place place) => place.State = State.Returning);
     }
 
+    /// <summary>The server has completed a message whose lock had expired.</summary>
+    public void CompletedTooLate(in SoakDelivery delivery) => Report(delivery, "was completed after its lock had expired");
+
     /// <summary>The server refused to settle the message because its lock is lost. It must then come back.</summary>
     public void LockLost(in SoakDelivery delivery, int number, DateTimeOffset now)
     {

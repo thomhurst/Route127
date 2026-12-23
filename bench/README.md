@@ -97,7 +97,7 @@ With 64 clients and large messages, lower `--in-flight`. Up to twice `clients ×
 | 50% | A queue, half of them in batches | Completed. 1 of 50 is dead-lettered by the receiver, and 1 of 50 abandoned once |
 | 20% | A topic with 3 subscriptions, half of them in batches | Completed at each subscription |
 | 29% | A queue with sessions | Completed. A session gets 100 messages and a state that is removed again, and is never used again |
-| 1% | A queue with a lock of 5 seconds | Left until the lock expires, once or until the server dead-letters them |
+| 1% | A queue with a lock of 5 seconds | Completed too late, which the server must refuse, once or until it dead-letters them |
 
 A quarter of the senders open a new connection for every 100 messages, receive up to 3 messages on it and close it.
 

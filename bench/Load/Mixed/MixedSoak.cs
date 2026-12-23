@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.Threading.Channels;
 using Azure.Messaging.ServiceBus;
 using Route127.Bench.Common;
 
@@ -29,6 +30,7 @@ internal sealed class MixedSoak
     private const int SessionReceivers = 32;
     private const int ChurnReceives = 3;
     private static readonly TimeSpan SessionIdle = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan LateBy = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan ReceiveWait = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan ChurnReceiveWait = TimeSpan.FromSeconds(1);
 
@@ -44,6 +46,7 @@ internal sealed class MixedSoak
     private long _nextBlock;
     private long _connectionsOpened;
     private long _foreign;
+    private int _unanswered;
     private Exception? _error;
 
     public MixedSoak(string connectionString, MixedSoakOptions options, IServerGaugeReader gauges, Func<ProcessReading?> readServer)
@@ -222,7 +225,9 @@ internal sealed class MixedSoak
         {
             yield return Run(() => ReceiveInLoopAsync(client.CreateReceiver(SoakPlan.Queue), SoakStream.Queue, 0, stop));
             yield return Run(() => ReceiveInLoopAsync(client.CreateReceiver(SoakPlan.Queue), SoakStream.Queue, 0, stop));
-            yield return Run(() => ReceiveInLoopAsync(client.CreateReceiver(SoakPlan.LockQueue), SoakStream.Locks, 0, stop));
+            var expiring = Channel.CreateUnbounded<ExpiringDelivery>();
+            yield return Run(() => ReceiveInLoopAsync(client.CreateReceiver(SoakPlan.LockQueue), SoakStream.Locks, 0, stop, expiring.Writer));
+            yield return Run(() => AnswerTooLateAsync(expiring.Reader, stop));
             for (var subscription = 0; subscription < SoakPlan.Subscriptions; subscription++)
             {
                 var destination = subscription;
@@ -244,7 +249,8 @@ internal sealed class MixedSoak
         static Task Run(Func<Task> action) => Task.Run(action, CancellationToken.None);
     }
 
-    private async Task ReceiveInLoopAsync(ServiceBusReceiver receiver, SoakStream stream, int destination, CancellationToken stop)
+    private async Task ReceiveInLoopAsync(
+        ServiceBusReceiver receiver, SoakStream stream, int destination, CancellationToken stop, ChannelWriter<ExpiringDelivery>? expiring = null)
     {
         await using (receiver)
         {
@@ -260,8 +266,42 @@ internal sealed class MixedSoak
                     return;
                 }
 
-                await Task.WhenAll(messages.Select(message => HandleAsync(receiver, message, stream, destination, message.LockedUntil, stop)));
+                await Task.WhenAll(messages.Select(message => HandleAsync(receiver, message, stream, destination, message.LockedUntil, stop, expiring)));
             }
+        }
+    }
+
+    /// <summary>
+    /// Completes each message shortly after its lock has expired, as a slow application does. The server must refuse that. Without
+    /// any answer, it would keep the delivery until the link closes.
+    /// </summary>
+    private async Task AnswerTooLateAsync(ChannelReader<ExpiringDelivery> expiring, CancellationToken stop)
+    {
+        try
+        {
+            // All locks have the same length, so they expire in this order.
+            await foreach (var (receiver, message, delivery) in expiring.ReadAllAsync(stop))
+            {
+                var wait = delivery.LockedUntil + LateBy - TimeProvider.System.GetUtcNow();
+                if (wait > TimeSpan.Zero)
+                {
+                    await Task.Delay(wait, stop);
+                }
+
+                try
+                {
+                    await receiver.CompleteMessageAsync(message, stop);
+                    _tracker.CompletedTooLate(delivery);
+                }
+                catch (ServiceBusException exception) when (exception.Reason == ServiceBusFailureReason.MessageLockLost)
+                {
+                }
+
+                Interlocked.Decrement(ref _unanswered);
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
         }
     }
 
@@ -312,7 +352,8 @@ internal sealed class MixedSoak
     }
 
     private async Task HandleAsync(
-        ServiceBusReceiver receiver, ServiceBusReceivedMessage message, SoakStream stream, int destination, DateTimeOffset lockedUntil, CancellationToken cancellationToken)
+        ServiceBusReceiver receiver, ServiceBusReceivedMessage message, SoakStream stream, int destination, DateTimeOffset lockedUntil,
+        CancellationToken cancellationToken, ChannelWriter<ExpiringDelivery>? expiring = null)
     {
         if (!_body.TryReadSequence(message.Body.ToMemory().Span, out var sequence) || SoakPlan.StreamOf(sequence) != stream)
         {
@@ -338,6 +379,8 @@ internal sealed class MixedSoak
                 case SoakFate.ExpireOnce when message.DeliveryCount == 1:
                 case SoakFate.ExpireAlways:
                     _tracker.LeftToExpire(sequence, destination, number);
+                    Interlocked.Increment(ref _unanswered);
+                    expiring!.TryWrite(new ExpiringDelivery(receiver, message, delivery));
                     if (number == 1)
                     {
                         FinishOne(sequence);
@@ -447,7 +490,7 @@ internal sealed class MixedSoak
     {
         var progress = Stopwatch.GetTimestamp();
         var last = (_tracker.Finished, _tracker.Redelivered);
-        while (_tracker.UnderWay > 0)
+        while (_tracker.UnderWay > 0 || Volatile.Read(ref _unanswered) > 0)
         {
             await Task.Delay(50, cancellationToken);
             var now = (_tracker.Finished, _tracker.Redelivered);
@@ -537,6 +580,8 @@ internal sealed class MixedSoak
             new("counted-memory-after", "bytes", after.CountedBytes, Better.Neither),
         ];
     }
+
+    private sealed record ExpiringDelivery(ServiceBusReceiver Receiver, ServiceBusReceivedMessage Message, SoakDelivery Delivery);
 
     private sealed class Senders(ServiceBusClient client)
     {

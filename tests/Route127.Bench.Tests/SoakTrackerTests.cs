@@ -96,6 +96,15 @@ public class SoakTrackerTests
     }
 
     [Test]
+    public async Task A_message_must_not_be_completed_after_its_lock_has_expired()
+    {
+        _tracker.LeftToExpire(1, 0, Arrive()!.Value);
+        _tracker.CompletedTooLate(DeliveryAt());
+
+        await AssertProblemAsync("was completed after its lock had expired");
+    }
+
+    [Test]
     public async Task An_abandoned_message_comes_back_at_once()
     {
         _tracker.Abandoning(1, 0, Arrive()!.Value);
