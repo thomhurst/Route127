@@ -1,7 +1,7 @@
 // Adapted from Azure/azure-sdk-for-net at 49790d3ee99e4327abe31819607cb6e2b62c3093
 //   sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs
 //   (PeekSingleMessage, PeekMessagesWithACustomIdentifier, RenewMessageLock, CanRenewWithSeparateReceiver,
-//   CanCompleteAfterLinkReconnect, CanAbandonAfterLinkReconnect, CanDeadLetterAfterLinkReconnect)
+//   CanCompleteAfterLinkReconnect, CanAbandonAfterLinkReconnect, CanDeferAfterLinkReconnect, CanDeadLetterAfterLinkReconnect)
 // Copyright (c) Microsoft Corporation. Licensed under the MIT License.
 // Adapted from Azure/azure-sdk-for-python at e8924c9a16d17c7e2691e0d4546b6815a212ad4a
 //   sdk/servicebus/azure-servicebus/tests/test_queues.py
@@ -236,6 +236,24 @@ public sealed class ManagementTests(Route127Session broker)
         var again = (await receiver.ReceiveManyAsync(1, ct))[0];
         await Assert.That(again.ApplicationProperties["test key"]).IsEqualTo("test value");
         await Assert.That(again.DeliveryCount).IsEqualTo(2);
+    }
+
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L234-L251
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task CanDeferAfterLinkReconnect(bool closeConnection, CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
+        await using var client = broker.CreateClient();
+        await using var firstClient = broker.CreateClient();
+        var message = await ReceiveAndCloseAsync(firstClient, scope["queue"], closeConnection, ct);
+        await using var receiver = client.CreateReceiver(scope["queue"]);
+
+        await receiver.DeferMessageAsync(message, new Dictionary<string, object> { ["test key"] = "test value" }, ct);
+
+        var deferred = await receiver.ReceiveDeferredMessageAsync(message.SequenceNumber, ct);
+        await Assert.That(deferred.ApplicationProperties["test key"]).IsEqualTo("test value");
     }
 
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L254-L275

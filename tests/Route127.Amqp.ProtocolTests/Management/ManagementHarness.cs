@@ -52,6 +52,7 @@ internal sealed class ManagementHarness
     internal sealed class ManagementClient(ServerConnection connection)
     {
         private uint _nextDeliveryId;
+        private uint _receivedDeliveryId;
 
         public ProtocolClient Protocol { get; } = connection.Client;
 
@@ -176,7 +177,15 @@ internal sealed class ManagementHarness
             await Protocol.SkipToAsync<Attach>();
             await Protocol.SendAsync(Frames.LinkFlow(ReceiveHandle, credit: 1, incomingWindow: 100_000));
             var transfer = await Protocol.SkipToAsync<Transfer>();
+            _receivedDeliveryId = transfer.DeliveryId!.Value;
             return (new Guid(transfer.Tag!), transfer.Payload);
+        }
+
+        /// <summary>Gives the message of <see cref="ReceiveAsync"/> an encoded outcome, and waits for the answer.</summary>
+        public async Task SettleAsync(byte[] outcome)
+        {
+            await Protocol.SendAsync(Frames.Disposition(_receivedDeliveryId, state: outcome));
+            await Protocol.SkipToAsync<Disposition>();
         }
 
         /// <summary>Closes the connection and waits until the server has released it.</summary>

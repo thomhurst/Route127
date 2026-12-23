@@ -15,6 +15,7 @@ public class ManagementNodeTests
     private const string Peek = "com.microsoft:peek-message";
     private const string Renew = "com.microsoft:renew-lock";
     private const string Settle = "com.microsoft:update-disposition";
+    private const string ReceiveDeferred = "com.microsoft:receive-by-sequence-number";
 
     // Application properties with statusCode as an int and statusDescription "OK".
     private const string Ok200 =
@@ -193,6 +194,7 @@ public class ManagementNodeTests
     [Arguments("completed", 0, 0)]
     [Arguments("abandoned", 1, 0)]
     [Arguments("suspended", 0, 1)]
+    [Arguments("defered", 1, 0)]
     public async Task Message_of_a_closed_connection_can_be_settled(string status, int left, int deadLettered)
     {
         var first = await _harness.ConnectAsync();
@@ -208,6 +210,80 @@ public class ManagementNodeTests
         await Assert.That(CountMessages("orders")).IsEqualTo(left);
         await Assert.That(CountMessages("orders/$DeadLetterQueue")).IsEqualTo(deadLettered);
         await second.CloseAsync();
+    }
+
+    // The outcome is that of Python. .NET leaves out delivery-failed, and Go sends false.
+    [Test]
+    [Arguments("00 53 27 c0 03 02 40 41", "52 01")]
+    [Arguments("00 53 27 c0 03 02 41 41", "50 01")]
+    [Arguments("00 53 27 c0 03 02 42 41", "70 00 00 00 01")]
+    public async Task Deferred_message_is_received_by_number_and_settled(string outcome, string mode)
+    {
+        var client = await _harness.ConnectAsync();
+        await client.EnqueueAsync([1]);
+        var (firstToken, _) = await client.ReceiveAsync();
+        await client.SettleAsync(Hex(outcome));
+        await client.AttachAsync();
+
+        var reply = await client.SendAsync(ReceiveDeferred, NumbersBody(mode, 1));
+
+        // {"messages": [{"message": <binary>, "lock-token": <uuid>}]}, where c0 is a list.
+        var body = Describe(reply).Split(" | ")[2];
+        await Assert.That(Describe(reply)).Contains(Normalize(Ok200));
+        await Assert.That(body).Contains(String("messages") + "C0");
+        var message = ReadMessages(reply).Single();
+        var lockToken = ReadLockToken(reply);
+        await Assert.That(lockToken).IsNotEqualTo(firstToken);
+
+        // The token is the last value, in the order of RFC 4122.
+        await Assert.That(body).EndsWith(String("lock-token") + "98" + Convert.ToHexString(lockToken.ToByteArray(bigEndian: true)));
+        await Assert.That(ReadDeliveryCount(message)).IsEqualTo(1u);
+        await Assert.That(Convert.ToHexString(message)).Contains(Symbol("x-opt-message-state") + "5401");
+
+        // The lock ends 1 minute after the start of the clock.
+        await Assert.That(Convert.ToHexString(message)).Contains(Symbol("x-opt-locked-until") + "8300000190" + "0000EA60");
+        await Assert.That(Describe(await client.SendAsync(Settle, TokenBody(lockToken, "completed")))).Contains(Normalize(Ok200));
+        await Assert.That(CountMessages("orders")).IsEqualTo(0);
+        await client.CloseAsync();
+    }
+
+    [Test]
+    [Arguments("43")]
+    [Arguments("50 00")]
+    [Arguments("52 00")]
+    public async Task Message_that_is_received_and_deleted_has_a_header_and_no_lock(string mode)
+    {
+        var client = await _harness.ConnectAsync();
+        await client.EnqueueAsync([1]);
+        await client.ReceiveAsync();
+        await client.SettleAsync(Hex("00 53 27 c0 03 02 40 41"));
+        await client.AttachAsync();
+
+        var reply = await client.SendAsync(ReceiveDeferred, NumbersBody(mode, 1));
+
+        var message = ReadMessages(reply).Single();
+        await Assert.That(SectionScanner.Scan(message).Header.IsEmpty).IsFalse();
+        await Assert.That(Convert.ToHexString(message)).DoesNotContain(Symbol("x-opt-locked-until"));
+        await Assert.That(Describe(reply)).DoesNotContain(String("lock-token"));
+        await Assert.That(CountMessages("orders")).IsEqualTo(0);
+        await client.CloseAsync();
+    }
+
+    [Test]
+    public async Task Request_with_a_number_that_is_not_deferred_gives_404_and_locks_nothing()
+    {
+        var client = await _harness.ConnectAsync();
+        await client.EnqueueAsync([1], [2]);
+        await client.ReceiveAsync();
+        await client.SettleAsync(Hex("00 53 27 c0 03 02 40 41"));
+        await client.AttachAsync();
+
+        var refused = Describe(await client.SendAsync(ReceiveDeferred, NumbersBody("52 01", 1, 2)));
+
+        await Assert.That(refused).Contains(Normalize("a1 0a 73 74 61 74 75 73 43 6f 64 65 71 00 00 01 94"));
+        await Assert.That(refused).Contains(String("errorCondition") + Symbol("com.microsoft:message-not-found"));
+        await Assert.That(ReadMessages(await client.SendAsync(ReceiveDeferred, NumbersBody("52 01", 1))).Count).IsEqualTo(1);
+        await client.CloseAsync();
     }
 
     [Test]
@@ -256,6 +332,17 @@ public class ManagementNodeTests
         writer.EndMap(map, status is null ? 1 : 2);
     });
 
+    /// <summary>A request for deferred messages, with an array of long as literal bytes.</summary>
+    private static byte[] NumbersBody(string mode, params byte[] numbers) => Encode((ref AmqpWriter writer) =>
+    {
+        var map = writer.BeginMap();
+        writer.WriteString("sequence-numbers"u8);
+        writer.WriteEncoded([0xe0, (byte)(2 + numbers.Length), (byte)numbers.Length, 0x55, .. numbers]);
+        writer.WriteString("receiver-settle-mode"u8);
+        writer.WriteEncoded(Hex(mode));
+        writer.EndMap(map, 2);
+    });
+
     /// <summary>Returns the correlation id, the application properties and the body in hexadecimal.</summary>
     private static string Describe(byte[] reply)
     {
@@ -265,7 +352,10 @@ public class ManagementNodeTests
             + Convert.ToHexString(layout.Body.Slice(reply));
     }
 
-    /// <summary>Returns the messages in a reply to a peek. Reading it fails when a type is not the documented one.</summary>
+    /// <summary>Returns the last uuid in a reply with one locked message.</summary>
+    private static Guid ReadLockToken(byte[] reply) => new(reply.AsSpan(reply.Length - 16), bigEndian: true);
+
+    /// <summary>Returns the messages in a reply to a peek or a receive. Reading it fails when a type is not the documented one.</summary>
     private static List<byte[]> ReadMessages(byte[] reply)
     {
         var body = new AmqpReader(SectionScanner.Scan(reply).Body.Slice(reply));

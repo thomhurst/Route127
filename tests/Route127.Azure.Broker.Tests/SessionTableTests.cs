@@ -1,7 +1,8 @@
 namespace Route127.Azure.Broker.Tests;
 
 /// <summary>
-/// The rules for scheduled and deferred messages, which clients cannot create yet, and the order of messages in large sessions.
+/// The rules for deferred messages and for scheduled ones, which clients cannot create yet, and the order of messages in large
+/// sessions.
 /// </summary>
 public class SessionTableTests
 {
