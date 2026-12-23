@@ -1,0 +1,37 @@
+namespace Route127.Azure.Broker;
+
+/// <summary>
+/// The bytes that storing something costs besides its content, for the <see cref="MemoryBudget"/>. Measured on 64-bit .NET 11:
+/// <c>MemoryChargeTests</c> compares them with the real growth of the heap.
+/// </summary>
+internal static class MemoryOverhead
+{
+    /// <summary>One message in one entity.</summary>
+    /// <remarks>
+    /// Its slot in the store needs about 35 bytes, and its lock another 110 while a receiver holds it. This is between the two,
+    /// because counting each lock would cost every delivery two more interlocked operations. The entry of a scheduled message in
+    /// its <see cref="ScheduleTracker"/> also fits in it.
+    /// </remarks>
+    public const int Record = 80;
+
+    /// <summary>One encoded message: its object and the header of its array.</summary>
+    public const int Message = 112;
+
+    /// <summary>One <see cref="TopicPayload"/> with its encoded message.</summary>
+    public const int Payload = Message + 40;
+
+    /// <summary>What a session knows about one of its messages.</summary>
+    public const int SessionMessage = 176;
+
+    /// <summary>One session with its lock, without its id.</summary>
+    private const int Session = 320;
+
+    /// <summary>Returns the overhead of one session.</summary>
+    public static int GetSession(string id) => Session + (sizeof(char) * id.Length);
+
+    /// <summary>
+    /// Returns the overhead of a new message in an entity that requires sessions. The session is included, because only the
+    /// entity lock tells whether it exists: <see cref="SessionTable.Add"/> then gives its part back.
+    /// </summary>
+    public static int GetSessionMessage(string sessionId) => SessionMessage + GetSession(sessionId);
+}

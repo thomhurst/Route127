@@ -17,7 +17,7 @@ public class DeadLetterTests
         var settings = new EntitySettings(fixture.Entity.Description);
         var clocks = new BrokerClocks(fixture.Clock, fixture.Clock);
 
-        var entity = new MessageEntity(5, path, kind, settings, clocks, fixture.Rewriter, createdTicks: 0);
+        var entity = new MessageEntity(5, path, kind, settings, clocks, fixture.Rewriter, createdTicks: 0, TestSize.Create());
         var subqueue = entity.DeadLetterQueue!;
 
         await Assert.That(subqueue.Path).IsEqualTo(path + "/$DeadLetterQueue");

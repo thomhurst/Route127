@@ -21,7 +21,8 @@ internal sealed class SessionFixture
         };
         Entity = new MessageEntity(
             id: 1, "queue", EntityKind.Queue, new EntitySettings(EntityDefaults.Fill(description, maxMessageSizeInKilobytes: 256)),
-            new BrokerClocks(Timers, ConnectionTimers), rewriter ?? new FakeMessageRewriter(Properties), EntityTimes.GetTicks(Timers));
+            new BrokerClocks(Timers, ConnectionTimers), rewriter ?? new FakeMessageRewriter(Properties),
+            EntityTimes.GetTicks(Timers), TestSize.Create());
     }
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));

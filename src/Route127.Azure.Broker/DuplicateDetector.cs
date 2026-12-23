@@ -10,42 +10,44 @@ namespace Route127.Azure.Broker;
 /// </remarks>
 internal sealed class DuplicateDetector
 {
-    /// <summary>
-    /// The most memory that the ids of one entity can use. Provisional: https://github.com/thomhurst/Route127/issues/24 replaces
-    /// it with the memory budget of the broker.
-    /// </summary>
-    public const long MaximumBytes = 64 * 1024 * 1024;
-
     // How many ids are removed before other threads get a turn.
     private const int RemovalGroupSize = 64;
 
     // Ids expire one by one, at the rate at which they were sent. The timer waits at least this long to take many at once.
     private const long MinimumWaitTicks = TimeSpan.TicksPerSecond;
 
-    private readonly string _path;
+    // A larger set is not kept for the next batch.
+    private const int KeptIds = 4_096;
+
     private readonly TimeProvider _clock;
     private readonly Lock _lock;
-    private readonly long _maximumBytes;
+    private readonly MemoryBudget _memory;
     private readonly LockTimer _timer;
     private DedupIndex _ids;
     private TimeSpan _window;
 
+    // The empty set of the last batch. A batch takes it, so that one that runs at the same time creates its own.
+    private HashSet<string>? _spareIds;
+
     /// <summary>Creates a detector that knows no ids.</summary>
-    /// <param name="path">The path of the entity, for errors.</param>
     /// <param name="window">How long an id is remembered.</param>
     /// <param name="clock">The broker clock.</param>
     /// <param name="entityLock">The lock of the entity.</param>
-    /// <param name="maximumBytes">The most memory that the ids can use.</param>
-    public DuplicateDetector(string path, TimeSpan window, TimeProvider clock, Lock entityLock, long maximumBytes = MaximumBytes)
+    /// <param name="memory">The memory budget of the broker, which the ids are charged to.</param>
+    public DuplicateDetector(TimeSpan window, TimeProvider clock, Lock entityLock, MemoryBudget memory)
     {
-        _path = path;
         _window = window;
         _clock = clock;
         _lock = entityLock;
-        _maximumBytes = maximumBytes;
+        _memory = memory;
         _timer = new LockTimer(clock, RemoveExpired);
-        _ids = new DedupIndex(window, maximumBytes);
+        _ids = new DedupIndex(window, memory);
     }
+
+    /// <summary>
+    /// Runs after a queue has looked for known ids, without a lock. For tests, which cannot send something at this point otherwise.
+    /// </summary>
+    internal Action? AfterFind { get; set; }
 
     /// <summary>The memory charged for the ids. Called without the entity lock.</summary>
     public long SizeInBytes
@@ -56,8 +58,7 @@ internal sealed class DuplicateDetector
     /// <summary>
     /// Remembers the ids of messages that are about to be stored, and finds the duplicates among them. Remembers none of them
     /// when it returns an error. A message without an id is never a duplicate. Called under the entity lock, when nothing else
-    /// can refuse the messages. <see cref="TopicPublisher"/> also compares the messages of a batch with each other, and must
-    /// treat ids in the same way.
+    /// can refuse the messages. <see cref="FindRepetitions"/> must treat ids in the same way.
     /// </summary>
     /// <param name="items">The messages, in order. A later one can be a duplicate of an earlier one.</param>
     /// <param name="isDuplicate">
@@ -78,8 +79,35 @@ internal sealed class DuplicateDetector
     }
 
     /// <summary>
-    /// Finds the messages whose ids are known already, and changes nothing else. For a topic, which does not evaluate rules for
-    /// them. Does not compare the messages with each other. Called under the entity lock.
+    /// Finds the messages of a batch that repeat the id of an earlier one in it. They are duplicates whether or not the id is
+    /// known, so no room is reserved for them. Called without a lock.
+    /// </summary>
+    /// <param name="items">The messages, in order.</param>
+    /// <param name="isDuplicate">One value per message, all false. Receives true for a repetition.</param>
+    public void FindRepetitions(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate)
+    {
+        if (items.Length < 2)
+        {
+            return;
+        }
+
+        var ids = Interlocked.Exchange(ref _spareIds, null) ?? new HashSet<string>(StringComparer.Ordinal);
+        ids.EnsureCapacity(items.Length);
+        for (var i = 0; i < items.Length; i++)
+        {
+            isDuplicate[i] = items[i].Options.MessageId is { Length: > 0 } id && !ids.Add(id);
+        }
+
+        ids.Clear();
+        if (ids.Capacity <= KeptIds)
+        {
+            Volatile.Write(ref _spareIds, ids);
+        }
+    }
+
+    /// <summary>
+    /// Finds the messages whose ids are known already, and changes nothing else. A topic does not evaluate rules for them, and
+    /// they are accepted when there is no room for messages. Does not compare the messages with each other. Called under the entity lock.
     /// </summary>
     /// <param name="items">The messages.</param>
     /// <param name="isDuplicate">
@@ -121,7 +149,8 @@ internal sealed class DuplicateDetector
     /// <summary>Forgets every id and stops the timer, because the entity is deleted. Called under the entity lock.</summary>
     public void Clear()
     {
-        _ids = new DedupIndex(_window, _maximumBytes);
+        _memory.Release(_ids.SizeInBytes);
+        _ids = new DedupIndex(_window, _memory);
         _timer.Request(LockTimer.Never);
     }
 
@@ -148,10 +177,7 @@ internal sealed class DuplicateDetector
                 case DedupResult.NoRoom:
                     // Forgetting an older id instead would let its duplicate through without anyone noticing.
                     _ids.Undo(position);
-                    return new BrokerError(
-                        BrokerErrorCode.ServerBusy,
-                        $"The duplicate detection history of '{_path}' is full. It has room again when message ids leave the "
-                        + "time window, or when the window is made shorter.");
+                    return _memory.Refusal;
             }
         }
 

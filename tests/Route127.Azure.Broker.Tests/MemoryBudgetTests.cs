@@ -1,0 +1,622 @@
+using Route127.Testing;
+
+namespace Route127.Azure.Broker.Tests;
+
+/// <summary>What the memory budget and the size of an entity refuse, and that everything that is counted is released.</summary>
+public class MemoryBudgetTests
+{
+    private const long Limit = 1_000_000;
+
+    /// <summary>What one message of <see cref="Create"/> uses in a queue: 100 of them fill the budget.</summary>
+    private const int MessageCharge = 10_000;
+
+    [Test]
+    public async Task Budget_refuses_from_its_limit_until_usage_is_below_90_percent()
+    {
+        var budget = new MemoryBudget(1000);
+
+        await Assert.That(budget.TryReserve(1000)).IsTrue();
+        await Assert.That(budget.TryReserve(1)).IsFalse();
+        budget.RecordRefusal(budget.Refusal.Code);
+        budget.Release(100);
+        await Assert.That(budget.UsedInBytes).IsEqualTo(900);
+        await Assert.That(budget.TryReserve(1)).IsFalse();
+        await Assert.That(budget.HasRoom()).IsFalse();
+
+        budget.Release(1);
+
+        await Assert.That(budget.HasRoom()).IsTrue();
+        await Assert.That(budget.TryReserve(101)).IsTrue();
+        await Assert.That(budget.UsedInBytes).IsEqualTo(1000);
+        await Assert.That(budget.RefusalCount).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task Failed_reservation_blocks_nothing_until_an_operation_is_refused()
+    {
+        var budget = new MemoryBudget(1000);
+        budget.Add(950);
+
+        await Assert.That(budget.TryReserve(51)).IsFalse();
+        budget.RecordRefusal(BrokerErrorCode.QuotaExceeded);
+        await Assert.That(budget.TryReserve(1)).IsTrue();
+        await Assert.That(budget.RefusalCount).IsEqualTo(0);
+
+        budget.RecordRefusal(BrokerErrorCode.ServerBusy);
+
+        await Assert.That(budget.TryReserve(1)).IsFalse();
+        await Assert.That(budget.RefusalCount).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(1000)]
+    [Arguments(1100)]
+    public async Task Budget_has_no_room_at_its_limit_before_a_reservation_fails(long used)
+    {
+        var budget = new MemoryBudget(1000);
+        budget.Add(used);
+
+        await Assert.That(budget.HasRoom()).IsFalse();
+        budget.Release(used - 900);
+        await Assert.That(budget.HasRoom()).IsFalse();
+        budget.Release(1);
+
+        await Assert.That(budget.HasRoom()).IsTrue();
+        await Assert.That(budget.RefusalCount).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task Reservation_that_is_too_large_does_not_block_smaller_ones()
+    {
+        var budget = new MemoryBudget(1000);
+
+        await Assert.That(budget.TryReserve(1001)).IsFalse();
+        budget.RecordRefusal(BrokerErrorCode.ServerBusy);
+
+        await Assert.That(budget.TryReserve(500)).IsTrue();
+    }
+
+    [Test]
+    [Arguments(0)]
+    [Arguments(-1)]
+    public async Task Budget_must_be_positive(long limit) =>
+        await Assert.That(() => new MemoryBudget(limit)).Throws<ArgumentOutOfRangeException>();
+
+    [Test]
+    public async Task Full_broker_refuses_new_data_and_lets_clients_free_memory()
+    {
+        var fixture = new BrokerFixture(memoryBudgetInBytes: Limit);
+        fixture.CreateQueue();
+        fixture.CreateTopic();
+        fixture.CreateSubscription();
+        var queue = fixture.GetEntity();
+        Fill(queue, 100);
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(Limit);
+
+        await Assert.That(BrokerFixture.Send(queue).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+        await Assert.That(BrokerFixture.Send(fixture.GetEntity("topic")).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+        await Assert.That(queue.EnqueueBatch([new(Create(), default)], new long[1]).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+        await Assert.That(fixture.Memory.RefusalCount).IsEqualTo(3);
+        await Assert.That(fixture.Namespace.CreateQueue(new QueueDescription("new")).Error.Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+        await Assert.That(fixture.Namespace.CreateTopic(new TopicDescription("new")).Error.Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+        await Assert.That(fixture.Namespace.CreateSubscription(new SubscriptionDescription("topic", "new"), null).Error.Code)
+            .IsEqualTo(BrokerErrorCode.ServerBusy);
+        await Assert.That(fixture.Namespace.CreateRule("topic", "sub", new RuleDescription("new", new TrueFilter())).Code)
+            .IsEqualTo(BrokerErrorCode.ServerBusy);
+
+        // What exists is still reported as such.
+        await Assert.That(fixture.Namespace.CreateQueue(new QueueDescription("queue")).Error.Code)
+            .IsEqualTo(BrokerErrorCode.EntityAlreadyExists);
+
+        var (sink, _) = BrokerFixture.Receive(queue, credit: 11, ReceiveMode.PeekLock);
+        await Assert.That(BrokerFixture.Peek(queue).Length).IsEqualTo(100);
+        await Assert.That(queue.RenewLock(sink.Deliveries[0].LockToken).IsSuccess).IsTrue();
+        await Assert.That(Settle(queue, sink.Deliveries[0], SettlementKind.Abandon)).IsEqualTo(BrokerErrorCode.None);
+
+        // A reason makes the message larger, and dead-lettering still works.
+        await Assert.That(queue.Settle(
+            sink.Deliveries[1].LockToken, new Settlement(SettlementKind.DeadLetter) { DeadLetterReason = "reason" }).IsSuccess).IsTrue();
+
+        // The budget has room again below 90%, so not after 9 or 10 of the messages.
+        for (var i = 2; i < 11; i++)
+        {
+            await Assert.That(BrokerFixture.Send(queue).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+            await Assert.That(Settle(queue, sink.Deliveries[i], SettlementKind.Complete)).IsEqualTo(BrokerErrorCode.None);
+        }
+
+        var (last, _) = BrokerFixture.Receive(queue, credit: 2);
+        await Assert.That(last.Deliveries.Count).IsEqualTo(2);
+        await Assert.That(BrokerFixture.Send(queue).IsSuccess).IsTrue();
+        await Assert.That(fixture.Namespace.CreateQueue(new QueueDescription("new")).IsSuccess).IsTrue();
+    }
+
+    [Test]
+    public async Task Entities_can_be_deleted_when_the_budget_is_used()
+    {
+        var fixture = new BrokerFixture(memoryBudgetInBytes: Limit);
+        fixture.CreateQueue();
+        fixture.CreateQueue("other");
+        Fill(fixture.GetEntity(), 100);
+        await Assert.That(BrokerFixture.Send(fixture.GetEntity("other")).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+
+        BrokerFixture.Require(fixture.Namespace.DeleteQueue("queue"));
+
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(0);
+        await Assert.That(BrokerFixture.Send(fixture.GetEntity("other")).IsSuccess).IsTrue();
+    }
+
+    [Test]
+    public async Task Batch_that_does_not_fit_stores_nothing()
+    {
+        var fixture = new BrokerFixture(memoryBudgetInBytes: Limit);
+        fixture.CreateQueue();
+        fixture.CreateTopic();
+        fixture.CreateSubscription();
+        var queue = fixture.GetEntity();
+        Fill(queue, 97);
+        var batch = Enumerable.Repeat(new EnqueueItem(Create(), default), 4).ToArray();
+
+        await Assert.That(queue.EnqueueBatch(batch, new long[4]).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+        await Assert.That(fixture.GetEntity("topic").EnqueueBatch(batch, new long[4]).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+
+        await Assert.That(BrokerFixture.Peek(queue).Length).IsEqualTo(97);
+        await Assert.That(BrokerFixture.Peek(fixture.GetEntity("topic/Subscriptions/sub"))).IsEmpty();
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(97 * MessageCharge);
+    }
+
+    [Test]
+    public async Task Send_that_the_entity_refuses_gives_its_reservation_back()
+    {
+        var fixture = new BrokerFixture();
+        fixture.CreateQueue();
+        var disabled = fixture.GetEntity();
+        BrokerFixture.Require(fixture.Namespace.UpdateQueue(new QueueDescription("queue") { Status = "SendDisabled" }));
+        fixture.CreateQueue("deleted");
+        var deleted = fixture.GetEntity("deleted");
+        BrokerFixture.Require(fixture.Namespace.DeleteQueue("deleted"));
+        EnqueueItem[] batch = [new(Create(), default), new(Create(), default)];
+
+        await Assert.That(BrokerFixture.Send(disabled).Code).IsEqualTo(BrokerErrorCode.EntityDisabled);
+        await Assert.That(disabled.EnqueueBatch(batch, new long[2]).Code).IsEqualTo(BrokerErrorCode.EntityDisabled);
+        await Assert.That(BrokerFixture.Send(deleted).Code).IsEqualTo(BrokerErrorCode.EntityNotFound);
+        await Assert.That(deleted.EnqueueBatch(batch, new long[2]).Code).IsEqualTo(BrokerErrorCode.EntityNotFound);
+
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Message_for_ten_subscriptions_counts_its_payload_once()
+    {
+        var fixture = new TopicFixture();
+        var subscriptions = Enumerable.Range(0, 10).Select(i => fixture.Subscribe($"sub-{i}")).ToArray();
+        var message = Create();
+
+        fixture.Send(message);
+
+        await Assert.That(fixture.Broker.Memory.UsedInBytes)
+            .IsEqualTo(message.Bytes.Length + MemoryOverhead.Payload + (10 * MemoryOverhead.Record));
+
+        foreach (var subscription in subscriptions)
+        {
+            await Assert.That(fixture.Broker.Memory.UsedInBytes).IsGreaterThan(message.Bytes.Length);
+            BrokerFixture.Receive(subscription, credit: 1);
+        }
+
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Copy_that_a_rule_changed_counts_its_own_bytes()
+    {
+        var fixture = new TopicFixture();
+        fixture.Subscribe("unchanged");
+        var changed = fixture.Subscribe("changed", ("rule", TopicFixture.Set("Color", "blue")));
+
+        fixture.Send();
+
+        var bytes = TopicFixture.Peek(changed)[0].Message.Bytes.Length + TestMessages.CreateText().Bytes.Length;
+        await Assert.That(fixture.Broker.Memory.UsedInBytes)
+            .IsEqualTo(bytes + (2 * (MemoryOverhead.Payload + MemoryOverhead.Record)));
+    }
+
+    // The subscription cannot offer the copy, because it has no session. The reason for that replaces a longer one that the
+    // rule set.
+    [Test]
+    public async Task Copy_that_a_shorter_reason_makes_smaller_releases_everything()
+    {
+        var rewriter = new CallbackRewriter();
+        rewriter.OnApply = () => rewriter.Result = new EncodedMessage(new byte[rewriter.Calls == 1 ? 1000 : 100], default);
+        var fixture = new TopicFixture(rewriter);
+        var subscription = fixture.Subscribe(
+            new SubscriptionDescription("topic", "sessions") { RequiresSession = true },
+            ("rule", TopicFixture.Set("DeadLetterReason", "long")));
+
+        fixture.Send();
+
+        await Assert.That(TopicFixture.Peek(subscription.DeadLetterQueue!).Single().Message.Bytes.Length).IsEqualTo(100);
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(100);
+
+        BrokerFixture.Receive(subscription.DeadLetterQueue!, credit: 1);
+
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Reservation_that_frees_memory_is_not_refused_when_the_budget_is_used()
+    {
+        var size = new EntitySize(new MemoryBudget(1000));
+        size.Add(1000, 0);
+        await Assert.That(size.TryReserve(1, 0, long.MaxValue).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+
+        BrokerFixture.Require(size.TryReserve(-50, 20, long.MaxValue));
+
+        await Assert.That(size.Bytes).IsEqualTo(950);
+        await Assert.That(size.Memory.UsedInBytes).IsEqualTo(970);
+    }
+
+    [Test]
+    public async Task Topic_that_does_not_fit_in_the_budget_stores_no_copy()
+    {
+        var message = Create();
+        var fixture = new TopicFixture(
+            memoryBudgetInBytes: message.Bytes.Length + MemoryOverhead.Payload + (2 * MemoryOverhead.Record) - 1);
+        var first = fixture.Subscribe("first");
+        fixture.Subscribe("second");
+
+        await Assert.That(fixture.Topic.Enqueue(message, default).Error.Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+
+        await Assert.That(TopicFixture.Peek(first)).IsEmpty();
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Everything_that_a_queue_held_is_released()
+    {
+        var fixture = new BrokerFixture();
+        fixture.CreateQueue();
+        var queue = fixture.GetEntity();
+        var deadLetters = fixture.GetEntity("queue/$DeadLetterQueue");
+        Fill(queue, 3);
+        BrokerFixture.Require(queue.Enqueue(CreateLargeHeader(), default).Error);
+        await Assert.That(BrokerFixture.Peek(deadLetters).Length).IsEqualTo(1);
+
+        var (sink, _) = BrokerFixture.Receive(queue, credit: 3, ReceiveMode.PeekLock);
+        await Assert.That(Settle(queue, sink.Deliveries[0], SettlementKind.Complete)).IsEqualTo(BrokerErrorCode.None);
+        await Assert.That(queue.Settle(sink.Deliveries[1].LockToken, new Settlement(SettlementKind.Abandon)
+        {
+            PropertiesToModify = [new PropertyChange("Color", IsSystem: false, IsRemoval: false, PropertyValue.FromString("blue"))],
+        }).IsSuccess).IsTrue();
+        await Assert.That(queue.Settle(
+            sink.Deliveries[2].LockToken, new Settlement(SettlementKind.DeadLetter) { DeadLetterReason = "reason" }).IsSuccess).IsTrue();
+
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(GetStoredCharge(queue) + GetStoredCharge(deadLetters));
+
+        BrokerFixture.Receive(queue, credit: 100);
+        BrokerFixture.Receive(deadLetters, credit: 100);
+
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Deferred_message_stays_counted_and_can_be_received_when_the_budget_is_used()
+    {
+        var fixture = new BrokerFixture(memoryBudgetInBytes: Limit);
+        fixture.CreateQueue();
+        var queue = fixture.GetEntity();
+        Fill(queue, 100);
+        var (sink, _) = BrokerFixture.Receive(queue, credit: 1, ReceiveMode.PeekLock);
+
+        await Assert.That(Settle(queue, sink.Deliveries[0], SettlementKind.Defer)).IsEqualTo(BrokerErrorCode.None);
+        await Assert.That(BrokerFixture.Send(queue).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(Limit);
+
+        long[] numbers = [sink.Deliveries[0].SequenceNumber];
+        BrokerFixture.Require(queue.ReceiveBySequenceNumber(numbers, ReceiveMode.ReceiveAndDelete, null, new OutgoingDelivery[1]));
+
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(Limit - MessageCharge);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Everything_that_scheduled_messages_held_is_released(bool requiresSession)
+    {
+        var fixture = new BrokerFixture();
+        BrokerFixture.Require(fixture.Namespace.CreateQueue(new QueueDescription("queue") { RequiresSession = requiresSession }));
+        var queue = fixture.GetEntity();
+        var deadLetters = fixture.GetEntity("queue/$DeadLetterQueue");
+        var options = new SendOptions
+        {
+            SessionId = requiresSession ? "a" : null,
+            ScheduledEnqueueTime = fixture.Clock.GetUtcNow().AddMinutes(1),
+        };
+        var sessionMessage = requiresSession ? MemoryOverhead.SessionMessage : 0;
+        var session = requiresSession ? MemoryOverhead.GetSession("a") : 0;
+        EnqueueItem[] batch = [new(Create(), options), new(Create(), options), new(CreateLargeHeader(), options)];
+        var numbers = new long[3];
+
+        BrokerFixture.Require(queue.EnqueueBatch(batch, numbers));
+
+        // A scheduled message is in its session, also when its header is too large.
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(GetStoredCharge(queue) + (3 * sessionMessage) + session);
+
+        BrokerFixture.Require(queue.CancelScheduled([numbers[0]]));
+
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(GetStoredCharge(queue) + (2 * sessionMessage) + session);
+
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+
+        await Assert.That(BrokerFixture.Peek(queue).Length).IsEqualTo(1);
+        await Assert.That(BrokerFixture.Peek(deadLetters).Length).IsEqualTo(1);
+        await Assert.That(fixture.Memory.UsedInBytes)
+            .IsEqualTo(GetStoredCharge(queue) + GetStoredCharge(deadLetters) + sessionMessage + session);
+
+        BrokerFixture.Require(queue.Enqueue(Create(), options with { ScheduledEnqueueTime = fixture.Clock.GetUtcNow().AddMinutes(1) }).Error);
+        BrokerFixture.Require(fixture.Namespace.DeleteQueue("queue"));
+
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Scheduled_messages_become_active_and_can_be_cancelled_when_the_budget_is_used()
+    {
+        var fixture = new BrokerFixture(memoryBudgetInBytes: Limit);
+        fixture.CreateQueue();
+        var queue = fixture.GetEntity();
+        var now = fixture.Clock.GetUtcNow();
+        BrokerFixture.Require(queue.Enqueue(Create(), new SendOptions { ScheduledEnqueueTime = now.AddMinutes(1) }).Error);
+        var later = queue.Enqueue(Create(), new SendOptions { ScheduledEnqueueTime = now.AddMinutes(2) });
+        BrokerFixture.Require(later.Error);
+        Fill(queue, 98);
+
+        await Assert.That(queue.Enqueue(Create(), new SendOptions { ScheduledEnqueueTime = now.AddMinutes(1) }).Error.Code)
+            .IsEqualTo(BrokerErrorCode.ServerBusy);
+
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+
+        await Assert.That(((MessageEntity)queue).GetRuntimeInfo()!.Value.ScheduledMessageCount).IsEqualTo(1);
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(Limit);
+
+        BrokerFixture.Require(queue.CancelScheduled([later.SequenceNumber]));
+
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(Limit - MessageCharge);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Everything_that_sessions_held_is_released(bool isDeleted)
+    {
+        var fixture = new BrokerFixture();
+        BrokerFixture.Require(fixture.Namespace.CreateQueue(new QueueDescription("queue") { RequiresSession = true }));
+        var queue = fixture.GetEntity();
+        foreach (var id in (string[])["a", "a", "b"])
+        {
+            BrokerFixture.Require(queue.Enqueue(Create(), new SendOptions { SessionId = id }).Error);
+        }
+
+        // Too large a header keeps a message out of its session.
+        BrokerFixture.Require(queue.Enqueue(CreateLargeHeader(), new SendOptions { SessionId = "c" }).Error);
+        var sessions = (3 * MemoryOverhead.SessionMessage) + (2 * MemoryOverhead.GetSession("a"));
+        await Assert.That(fixture.Memory.UsedInBytes)
+            .IsEqualTo(GetStoredCharge(queue) + GetStoredCharge(fixture.GetEntity("queue/$DeadLetterQueue")) + sessions);
+
+        // A session without a message.
+        var empty = await AcceptAsync(queue, "empty");
+        BrokerFixture.Require(queue.Sessions!.SetState("empty", new byte[100], empty));
+        BrokerFixture.Require(queue.Sessions.SetState("empty", new byte[40], empty));
+        var held = await AcceptAsync(queue, "a");
+        var sink = new RecordingDeliverySink();
+        BrokerFixture.Require(queue.AddConsumer(sink, new ConsumerOptions(ReceiveMode.PeekLock, held))).UpdateCredit(2, drain: false);
+        await Assert.That(sink.Deliveries.Count).IsEqualTo(2);
+        await Assert.That(fixture.Memory.UsedInBytes)
+            .IsEqualTo(GetStoredCharge(queue) + GetStoredCharge(fixture.GetEntity("queue/$DeadLetterQueue")) + sessions
+                + MemoryOverhead.GetSession("empty") + 40);
+
+        if (isDeleted)
+        {
+            BrokerFixture.Require(fixture.Namespace.DeleteQueue("queue"));
+            await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(0);
+            return;
+        }
+
+        BrokerFixture.Require(queue.Sessions.SetState("empty", null, empty));
+        empty.Release();
+        BrokerFixture.Require(queue.Settle(sink.Deliveries[0].LockToken, new Settlement(SettlementKind.Complete)));
+        BrokerFixture.Require(queue.Settle(sink.Deliveries[1].LockToken, new Settlement(SettlementKind.DeadLetter)));
+        held.Release();
+        var other = await AcceptAsync(queue, "b");
+        BrokerFixture.Require(queue.AddConsumer(new RecordingDeliverySink(), new ConsumerOptions(ReceiveMode.ReceiveAndDelete, other)))
+            .UpdateCredit(1, drain: false);
+        other.Release();
+        BrokerFixture.Receive(fixture.GetEntity("queue/$DeadLetterQueue"), credit: 100);
+
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Topic_with_sessions_and_dead_letters_releases_everything()
+    {
+        var fixture = new TopicFixture();
+        var sessions = fixture.Subscribe(new SubscriptionDescription("topic", "sessions") { RequiresSession = true });
+        var plain = fixture.Subscribe("plain");
+        fixture.Send(sessionId: "a");
+        fixture.Send(sessionId: "a");
+        fixture.Send();
+        var held = await AcceptAsync(sessions, "a");
+        BrokerFixture.Require(sessions.Sessions!.SetState("a", new byte[100], held));
+
+        // The state counts towards the size of the topic.
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(
+            100 + TopicFixture.Peek(plain).Sum(copy => copy.Message.Bytes.Length) + sessions.DeadLetterQueue!.SizeInBytes);
+
+        BrokerFixture.Require(fixture.Namespace.DeleteSubscription("topic", "sessions"));
+        BrokerFixture.Receive(plain, credit: 100);
+
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Larger_session_state_is_refused_when_the_budget_is_used_and_a_smaller_one_is_not()
+    {
+        var fixture = new BrokerFixture(memoryBudgetInBytes: Limit);
+        fixture.CreateQueue("filler");
+        BrokerFixture.Require(fixture.Namespace.CreateQueue(new QueueDescription("queue") { RequiresSession = true }));
+        var queue = fixture.GetEntity();
+        var held = await AcceptAsync(queue, "a");
+        BrokerFixture.Require(queue.Sessions!.SetState("a", new byte[100], held));
+        while (fixture.GetEntity("filler").Enqueue(Create(), default).Error.IsSuccess)
+        {
+        }
+
+        var refusals = fixture.Memory.RefusalCount;
+        await Assert.That(queue.Sessions.SetState("a", new byte[101], held).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+        await Assert.That(fixture.Memory.RefusalCount).IsEqualTo(refusals + 1);
+        await Assert.That(queue.Sessions.GetState("a", held).State!.Value.Length).IsEqualTo(100);
+        await Assert.That(queue.Sessions.SetState("a", new byte[100], held).IsSuccess).IsTrue();
+        await Assert.That(queue.Sessions.SetState("a", new byte[99], held).IsSuccess).IsTrue();
+
+        // A receiver can always get a session.
+        await Assert.That((await queue.Sessions.AcceptAsync("b", TimeSpan.Zero, CancellationToken.None)).IsSuccess).IsTrue();
+    }
+
+    [Test]
+    public async Task Parallel_senders_never_exceed_the_budget()
+    {
+        const int Senders = 8;
+        var fixture = new BrokerFixture(memoryBudgetInBytes: Limit);
+        for (var i = 0; i < Senders; i++)
+        {
+            fixture.CreateQueue($"queue-{i}");
+        }
+
+        var highest = 0L;
+        var accepted = 0;
+        using var start = new Barrier(Senders);
+        await Task.WhenAll(Enumerable.Range(0, Senders).Select(i => Task.Factory.StartNew(
+            () =>
+            {
+                var queue = fixture.GetEntity($"queue-{i}");
+                var message = Create();
+                start.SignalAndWait();
+                for (var sent = 0; sent < 1000; sent++)
+                {
+                    if (queue.Enqueue(message, default).Error.IsSuccess)
+                    {
+                        Interlocked.Increment(ref accepted);
+                    }
+
+                    InterlockedMax(ref highest, fixture.Memory.UsedInBytes);
+                }
+            },
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)));
+
+        await Assert.That(highest).IsEqualTo(Limit);
+        await Assert.That(accepted).IsEqualTo(100);
+        await Assert.That(fixture.Memory.RefusalCount).IsEqualTo((Senders * 1000) - 100);
+    }
+
+    [Test]
+    public async Task Full_queue_refuses_messages_and_another_one_accepts_them()
+    {
+        var fixture = new BrokerFixture();
+        fixture.CreateQueue();
+        fixture.CreateQueue("other");
+        var queue = fixture.GetEntity();
+        var large = TopicFixture.CreateLarge(megabytes: 256);
+        for (var i = 0; i < 4; i++)
+        {
+            BrokerFixture.Require(queue.Enqueue(large, default).Error);
+        }
+
+        await Assert.That(BrokerFixture.Send(queue).Code).IsEqualTo(BrokerErrorCode.QuotaExceeded);
+        await Assert.That(queue.EnqueueBatch([new(Create(), default)], new long[1]).Code).IsEqualTo(BrokerErrorCode.QuotaExceeded);
+        await Assert.That(BrokerFixture.Send(fixture.GetEntity("other")).IsSuccess).IsTrue();
+
+        // A dead-lettered message still counts, and dead-lettering works in a full queue.
+        var (sink, _) = BrokerFixture.Receive(queue, credit: 1, ReceiveMode.PeekLock);
+        await Assert.That(Settle(queue, sink.Deliveries[0], SettlementKind.DeadLetter)).IsEqualTo(BrokerErrorCode.None);
+        await Assert.That(BrokerFixture.Send(queue).Code).IsEqualTo(BrokerErrorCode.QuotaExceeded);
+
+        BrokerFixture.Receive(fixture.GetEntity("queue/$DeadLetterQueue"), credit: 1);
+
+        await Assert.That(BrokerFixture.Send(queue).IsSuccess).IsTrue();
+    }
+
+    [Test]
+    public async Task Queue_has_room_again_when_its_limit_is_raised()
+    {
+        var fixture = new BrokerFixture();
+        fixture.CreateQueue();
+        var queue = fixture.GetEntity();
+        BrokerFixture.Require(queue.Enqueue(TopicFixture.CreateLarge(megabytes: 1024), default).Error);
+        await Assert.That(BrokerFixture.Send(queue).Code).IsEqualTo(BrokerErrorCode.QuotaExceeded);
+
+        BrokerFixture.Require(fixture.Namespace.UpdateQueue(new QueueDescription("queue") { MaxSizeInMegabytes = 2048 }));
+
+        await Assert.That(BrokerFixture.Send(queue).IsSuccess).IsTrue();
+    }
+
+    [Test]
+    public async Task Brokers_have_separate_budgets()
+    {
+        var full = new BrokerFixture(memoryBudgetInBytes: Limit);
+        full.CreateQueue();
+        Fill(full.GetEntity(), 100);
+        var other = new BrokerFixture(memoryBudgetInBytes: Limit);
+        other.CreateQueue();
+
+        await Assert.That(BrokerFixture.Send(full.GetEntity()).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+
+        await Assert.That(other.Memory.UsedInBytes).IsEqualTo(0);
+        await Assert.That(BrokerFixture.Send(other.GetEntity()).IsSuccess).IsTrue();
+    }
+
+    private static EncodedMessage Create() => new(new byte[MessageCharge - StoredMessage.OwnedOverhead], default);
+
+    /// <summary>Creates a message whose header says that it is too large.</summary>
+    private static EncodedMessage CreateLargeHeader() => new(
+        new byte[DeadLettering.MaxHeaderSize + 1],
+        new MessageSections { Properties = new SectionRange(0, DeadLettering.MaxHeaderSize + 1) });
+
+    private static void Fill(IMessageEntity entity, int count)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            BrokerFixture.Require(entity.Enqueue(Create(), default).Error);
+        }
+    }
+
+    /// <summary>What the messages of a queue should use, without sessions.</summary>
+    private static long GetStoredCharge(IMessageEntity entity)
+    {
+        var messages = new OutgoingDelivery[100];
+        var count = BrokerFixture.Require(entity.Peek(0, sessionId: null, messages));
+
+        return messages[..count].Sum(message => (long)message.Message.Bytes.Length + StoredMessage.OwnedOverhead);
+    }
+
+    private static BrokerErrorCode Settle(IMessageEntity entity, in OutgoingDelivery delivery, SettlementKind kind) =>
+        entity.Settle(delivery.LockToken, new Settlement(kind)).Code;
+
+    private static async Task<ISessionLock> AcceptAsync(IMessageEntity entity, string sessionId) =>
+        BrokerFixture.Require(await entity.Sessions!.AcceptAsync(sessionId, TimeSpan.Zero, CancellationToken.None));
+
+    private static void InterlockedMax(ref long target, long value)
+    {
+        var current = Interlocked.Read(ref target);
+        while (value > current)
+        {
+            var found = Interlocked.CompareExchange(ref target, value, current);
+            if (found == current)
+            {
+                return;
+            }
+
+            current = found;
+        }
+    }
+}

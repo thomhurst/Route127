@@ -10,7 +10,7 @@ public class StoreCountTests
     public async Task Counts_equal_a_full_scan_after_random_operations(int seed)
     {
         var random = new Random(seed);
-        var store = new MessageStore();
+        var store = new MessageStore(TestSize.Create());
         var numbers = new List<long>();
         for (var step = 1; step <= 20_000; step++)
         {

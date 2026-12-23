@@ -6,12 +6,13 @@ namespace Route127.Azure.Broker.Tests;
 /// <summary>An empty broker on a clock that the test controls, with short forms of the calls that most tests make.</summary>
 internal sealed class BrokerFixture
 {
-    public BrokerFixture(IRuleCompiler? ruleCompiler = null, IMessageRewriter? rewriter = null)
+    public BrokerFixture(
+        IRuleCompiler? ruleCompiler = null, IMessageRewriter? rewriter = null, long memoryBudgetInBytes = long.MaxValue)
     {
         Timers = new RecordingTimers(Clock);
         Broker = new Broker(
             new BrokerClocks(Timers, new FakeTimeProvider()), rewriter ?? new FakeMessageRewriter(Properties), Properties,
-            ruleCompiler ?? CreateRuleCompiler());
+            ruleCompiler ?? CreateRuleCompiler(), memoryBudgetInBytes: memoryBudgetInBytes);
     }
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
@@ -24,6 +25,8 @@ internal sealed class BrokerFixture
     public Broker Broker { get; }
 
     public INamespaceManager Namespace => Broker.Namespace;
+
+    public MemoryBudget Memory => Broker.Memory;
 
     public QueueDescription CreateQueue(string name = "queue") => Require(Namespace.CreateQueue(new QueueDescription(name)));
 

@@ -220,36 +220,135 @@ public class DuplicateDetectionTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task Full_history_refuses_new_ids_until_old_ones_expire(bool isTopic)
+    public async Task Used_budget_refuses_new_ids_until_old_ones_expire(bool isTopic)
     {
-        var fixture = new Fixture(isTopic);
+        var fixture = new Fixture(isTopic, memoryBudgetInBytes: 100_000);
         BrokerFixture.Receive(fixture.Store, credit: uint.MaxValue);
-        var padding = new string('x', 120);
-        var capacity = (int)(DuplicateDetector.MaximumBytes / ChargeOf($"{padding}{0:D8}"));
         var message = TestMessages.CreateText();
-        for (var i = 0; i < capacity - 1; i++)
+        var count = 0;
+        while (fixture.Target.Enqueue(message, new SendOptions { MessageId = $"{count:D8}" }).Error.IsSuccess)
         {
-            BrokerFixture.Require(fixture.Target.Enqueue(message, new SendOptions { MessageId = $"{padding}{i:D8}" }).Error);
+            count++;
         }
 
-        // One id fits, so all of a batch with two is refused.
-        var charged = fixture.Detector.SizeInBytes;
-        EnqueueItem[] batch = [CreateItem($"{padding}batch--1"), CreateItem($"{padding}batch--2")];
-        await Assert.That(fixture.Target.EnqueueBatch(batch, new long[2]).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+        // The messages are gone, so only the ids use the budget.
+        var charged = count * ChargeOf($"{0:D8}");
         await Assert.That(fixture.Detector.SizeInBytes).IsEqualTo(charged);
-        fixture.Send($"{padding}batch--1");
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(charged);
+        await Assert.That(charged).IsGreaterThan(99_000);
+
+        EnqueueItem[] batch = [CreateItem($"{0:D8}"), CreateItem("new")];
+        await Assert.That(fixture.Target.EnqueueBatch(batch, new long[2]).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
         await Assert.That(fixture.Target.Enqueue(message, batch[1].Options).Error.Code).IsEqualTo(BrokerErrorCode.ServerBusy);
 
-        // A known id is still a duplicate, and a message without an id needs no room.
-        var last = fixture.Store.SizeInBytes;
-        fixture.Send($"{padding}{0:D8}");
-        fixture.Send(id: null);
-        await Assert.That(fixture.Store.SizeInBytes).IsEqualTo(last);
-        await Assert.That(fixture.Detector.SizeInBytes).IsLessThanOrEqualTo(DuplicateDetector.MaximumBytes);
+        // A known id is still a duplicate, alone and in a batch.
+        fixture.Send($"{0:D8}");
+        BrokerFixture.Require(fixture.Target.EnqueueBatch([batch[0], CreateItem($"{1:D8}")], new long[2]));
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(charged);
 
         fixture.Clock.Advance(Window);
-        fixture.Send(batch[1].Options.MessageId);
-        await Assert.That(fixture.Detector.SizeInBytes).IsEqualTo(ChargeOf(batch[1].Options.MessageId!));
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
+        fixture.Send("new");
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(ChargeOf("new"));
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Batch_fits_when_only_its_duplicates_need_more_room(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic, memoryBudgetInBytes: 100_000);
+        fixture.Send("a", new EncodedMessage(new byte[60_000], default));
+        var used = fixture.Broker.Memory.UsedInBytes;
+        EnqueueItem[] batch =
+        [
+            new(new EncodedMessage(new byte[60_000], default), new SendOptions { MessageId = "a" }),
+            new(new EncodedMessage(new byte[1_000], default), new SendOptions { MessageId = "b" }),
+        ];
+
+        BrokerFixture.Require(fixture.Target.EnqueueBatch(batch, new long[2]));
+
+        await Assert.That(fixture.Stored().Length).IsEqualTo(2);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsBetween(used + 1_000, used + 2_000);
+    }
+
+    // The messages of the batch fit together, but would leave no room for the id of the second one.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Known_id_in_a_batch_needs_no_memory(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic, memoryBudgetInBytes: 1_000);
+        fixture.Send("a", new EncodedMessage(new byte[1], default));
+        var message = new EncodedMessage(new byte[100], default);
+        EnqueueItem[] batch =
+        [
+            new(message, new SendOptions { MessageId = "a" }),
+            new(message, new SendOptions { MessageId = "b" }),
+        ];
+
+        BrokerFixture.Require(fixture.Target.EnqueueBatch(batch, new long[2]));
+
+        await Assert.That(fixture.Stored().Length).IsEqualTo(2);
+        await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Repeated_id_in_a_batch_needs_no_memory(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic, memoryBudgetInBytes: 100_000);
+        var item = new EnqueueItem(new EncodedMessage(new byte[60_000], default), new SendOptions { MessageId = "a" });
+
+        BrokerFixture.Require(fixture.Target.EnqueueBatch([item, item], new long[2]));
+
+        await Assert.That(fixture.Stored().Length).IsEqualTo(1);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsBetween(60_000, 61_000);
+
+        // A refusal would block every sender until usage is below 90%.
+        await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(0);
+    }
+
+    // Between 90% and 100% of the budget, a refusal would block every sender. The sizes are of a duplicate that fits, of one that
+    // leaves no room for its id, and of one that does not fit itself.
+    [Test]
+    [Arguments(false, 300)]
+    [Arguments(false, 608)]
+    [Arguments(false, 2_000)]
+    [Arguments(true, 300)]
+    [Arguments(true, 608)]
+    [Arguments(true, 2_000)]
+    public async Task Accepted_duplicate_does_not_block_other_sends(bool isTopic, int size)
+    {
+        var fixture = new Fixture(isTopic, memoryBudgetInBytes: 10_000);
+        fixture.Send("a", new EncodedMessage(new byte[8_778], default));
+        var used = fixture.Broker.Memory.UsedInBytes;
+        await Assert.That(used).IsBetween(9_000, 9_300);
+
+        fixture.Send("a", new EncodedMessage(new byte[size], default));
+
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(used);
+        await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(0);
+        fixture.Send("b", new EncodedMessage(new byte[100], default));
+        await Assert.That(fixture.Stored().Length).IsEqualTo(2);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Duplicate_and_deletion_give_everything_back(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic);
+        fixture.Send("a");
+        var used = fixture.Broker.Memory.UsedInBytes;
+
+        fixture.Send("a");
+        BrokerFixture.Require(fixture.Target.EnqueueBatch([CreateItem("a"), CreateItem("a")], new long[2]));
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(used);
+
+        BrokerFixture.Require(isTopic ? fixture.Broker.Namespace.DeleteTopic("entity") : fixture.Broker.Namespace.DeleteQueue("entity"));
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
     }
 
     [Test]
@@ -406,6 +505,32 @@ public class DuplicateDetectionTests
         BrokerFixture.Receive(first, credit: 3);
         BrokerFixture.Receive(second, credit: 3);
         await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(fixture.Topic.Duplicates!.SizeInBytes);
+    }
+
+    [Test]
+    public async Task Message_that_becomes_a_duplicate_during_a_publish_gives_the_memory_of_its_sessions_back()
+    {
+        var fixture = new TopicFixture(change: topic => topic with { RequiresDuplicateDetection = true });
+        var item = new EnqueueItem(TestMessages.CreateText(), new SendOptions { MessageId = "a", SessionId = "session" });
+        var isNested = false;
+        var evaluator = FakeRuleEvaluator.MatchWhen(_ =>
+        {
+            if (!isNested)
+            {
+                isNested = true;
+                BrokerFixture.Require(fixture.Topic.Enqueue(item.Message, item.Options).Error);
+            }
+
+            return true;
+        });
+        fixture.Subscribe(new SubscriptionDescription("topic", "sessions") { RequiresSession = true }, ("r", evaluator));
+
+        BrokerFixture.Require(fixture.Topic.Enqueue(item.Message, item.Options).Error);
+        await Assert.That(isNested).IsTrue();
+        BrokerFixture.Require(fixture.Namespace.DeleteSubscription("topic", "sessions"));
+
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(fixture.Topic.Duplicates!.SizeInBytes);
     }
 
     // The original arrives on another connection while the rules are evaluated for its repetition, and takes the last space.
@@ -449,6 +574,99 @@ public class DuplicateDetectionTests
         await Assert.That(TopicFixture.Peek(subscription).Length).IsEqualTo(2);
         BrokerFixture.Receive(subscription, credit: 2);
         await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
+
+        // Nothing is left of the first tries either.
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(fixture.Topic.Duplicates!.SizeInBytes);
+    }
+
+    // The copies of the batch fit, but leave no room for the id of the message that is not a duplicate.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Message_that_becomes_a_duplicate_during_a_publish_leaves_room_for_the_other_ids(bool isDuplicateLast)
+    {
+        var fixture = new TopicFixture(
+            change: topic => topic with { RequiresDuplicateDetection = true }, memoryBudgetInBytes: 1_200);
+        var original = new EncodedMessage(new byte[1], default);
+        var message = new EncodedMessage(new byte[150], default);
+        var a = new EnqueueItem(message, new SendOptions { MessageId = "a" });
+        var b = new EnqueueItem(message, new SendOptions { MessageId = "b" });
+        var evaluations = 0;
+        var subscription = fixture.Subscribe("sub", ("r", FakeRuleEvaluator.MatchWhen(_ =>
+        {
+            if (++evaluations == 1)
+            {
+                BrokerFixture.Require(fixture.Topic.Enqueue(original, a.Options).Error);
+            }
+
+            return true;
+        })));
+
+        BrokerFixture.Require(fixture.Topic.EnqueueBatch(isDuplicateLast ? [b, a] : [a, b], new long[2]));
+
+        // One for the original, two for the first try and one for the second, which no longer has the duplicate.
+        await Assert.That(evaluations).IsEqualTo(4);
+        await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(0);
+        await Assert.That(TopicFixture.Peek(subscription).Select(delivery => delivery.Message))
+            .IsEquivalentTo([original, message], CollectionOrdering.Matching);
+        await Assert.That(fixture.Topic.Duplicates!.SizeInBytes).IsEqualTo(ChargeOf("a") + ChargeOf("b"));
+
+        // Nothing is left of the first try.
+        BrokerFixture.Receive(subscription, credit: 2);
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(fixture.Topic.Duplicates!.SizeInBytes);
+    }
+
+    // The first budget has room for the batch but then not for the id of b, and the second has no room for the batch.
+    [Test]
+    [Arguments(1_100, false)]
+    [Arguments(1_100, true)]
+    [Arguments(900, false)]
+    [Arguments(900, true)]
+    public async Task Message_that_becomes_a_duplicate_after_the_lookup_of_a_queue_leaves_room_for_the_others(int budget, bool isDuplicateLast)
+    {
+        var fixture = new Fixture(isTopic: false, memoryBudgetInBytes: budget);
+        var queue = (MessageEntity)fixture.Target;
+        var original = new EncodedMessage(new byte[1], default);
+        var message = new EncodedMessage(new byte[150], default);
+        var a = new EnqueueItem(message, new SendOptions { MessageId = "a" });
+        var b = new EnqueueItem(message, new SendOptions { MessageId = "b" });
+        var lookups = 0;
+        queue.Duplicates!.AfterFind = () =>
+        {
+            if (++lookups == 1)
+            {
+                fixture.Send("a", original);
+            }
+        };
+
+        BrokerFixture.Require(queue.EnqueueBatch(isDuplicateLast ? [b, a] : [a, b], new long[2]));
+
+        await Assert.That(lookups).IsEqualTo(2);
+        await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(0);
+        await Assert.That(queue.Duplicates.SizeInBytes).IsEqualTo(ChargeOf("a") + ChargeOf("b"));
+        await Assert.That(fixture.Stored().Length).IsEqualTo(2);
+
+        // Nothing is left of the first try.
+        BrokerFixture.Receive(queue, credit: 2);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(queue.Duplicates.SizeInBytes);
+    }
+
+    [Test]
+    public async Task Batch_of_a_queue_that_still_does_not_fit_is_refused_once_and_leaves_nothing_behind()
+    {
+        var fixture = new Fixture(isTopic: false, memoryBudgetInBytes: 1_100);
+        var queue = (MessageEntity)fixture.Target;
+        fixture.Send("a", new EncodedMessage(new byte[1], default));
+        var used = fixture.Broker.Memory.UsedInBytes;
+        var large = new EncodedMessage(new byte[600], default);
+        EnqueueItem[] batch = [new(large, new SendOptions { MessageId = "b" }), new(large, new SendOptions { MessageId = "c" })];
+
+        await Assert.That(queue.EnqueueBatch(batch, new long[2]).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+
+        await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(1);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(used);
+        await Assert.That(queue.Duplicates!.SizeInBytes).IsEqualTo(ChargeOf("a"));
     }
 
     [Test]
@@ -529,8 +747,9 @@ public class DuplicateDetectionTests
     {
         private readonly bool _isTopic;
 
-        public Fixture(bool isTopic)
+        public Fixture(bool isTopic, long memoryBudgetInBytes = long.MaxValue)
         {
+            Broker = new BrokerFixture(memoryBudgetInBytes: memoryBudgetInBytes);
             _isTopic = isTopic;
             if (isTopic)
             {
@@ -549,7 +768,7 @@ public class DuplicateDetectionTests
             Detector = (Target as TopicEntity)?.Duplicates ?? Store.Duplicates!;
         }
 
-        public BrokerFixture Broker { get; } = new();
+        public BrokerFixture Broker { get; }
 
         public Microsoft.Extensions.Time.Testing.FakeTimeProvider Clock => Broker.Clock;
 

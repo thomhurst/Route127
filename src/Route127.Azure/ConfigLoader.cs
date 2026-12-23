@@ -18,6 +18,12 @@ internal static partial class ConfigLoader
     // The only name that Microsoft documents for its emulator.
     private const string DefaultNamespaceName = "sbemulatorns";
 
+    /// <summary>
+    /// The part of the available memory that is the default budget. The rest is for garbage, buffers and native memory.
+    /// Provisional, until https://github.com/thomhurst/Route127/issues/25 has measured the broker.
+    /// </summary>
+    private const int DefaultBudgetPercentage = 60;
+
     /// <summary>Reads the configuration in the options and creates its entities.</summary>
     /// <exception cref="ConfigFileException">The configuration cannot be used.</exception>
     public static async Task<ConfiguredBroker> LoadAsync(
@@ -31,16 +37,19 @@ internal static partial class ConfigLoader
 
         var ruleCompiler = new RuleCompiler();
         var clocks = new BrokerClocks(TimeProvider.System, options.ConnectionTime);
-        var broker = new Broker.Broker(clocks, new MessageRewriter(), new MessagePropertyReaderFactory(), ruleCompiler);
+        var logger = loggerFactory.CreateLogger(typeof(ConfigLoader));
+        var broker = new Broker.Broker(
+            clocks, new MessageRewriter(), new MessagePropertyReaderFactory(), ruleCompiler,
+            memoryBudgetInBytes: options.MemoryBudgetInBytes ?? GetDefaultBudget());
         var json = options.ConfigPath is { } path
             ? await ReadFileAsync(path, cancellationToken).ConfigureAwait(false)
             : options.ConfigJson;
         if (json is null)
         {
+            LogMemoryBudget(logger, broker.Memory, options);
             return new ConfiguredBroker(broker, clocks, DefaultNamespaceName);
         }
 
-        var logger = loggerFactory.CreateLogger(typeof(ConfigLoader));
         var result = ConfigFileReader.Read(json);
         if (result.File is { } content)
         {
@@ -66,9 +75,18 @@ internal static partial class ConfigLoader
         }
 
         LogLoaded(logger, file.NamespaceName, file.Queues.Count, file.Topics.Count, file.Subscriptions.Count);
+        LogMemoryBudget(logger, broker.Memory, options);
 
         return new ConfiguredBroker(broker, clocks, file.NamespaceName);
     }
+
+    // In a container with a memory limit, .NET reports its heap limit here, which is 75% of that by default.
+    private static long GetDefaultBudget() => GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 100 * DefaultBudgetPercentage;
+
+    // Only after the configuration is known to be valid, so that an invalid one gives nothing but its errors.
+    private static void LogMemoryBudget(ILogger logger, MemoryBudget memory, EmulatorServerOptions options) => LogMemoryBudget(
+        logger, memory.LimitInBytes / (1024 * 1024),
+        options.MemoryBudgetInBytes is null ? $"{DefaultBudgetPercentage}% of the available memory" : "the settings");
 
     private static async Task<string> ReadFileAsync(string path, CancellationToken cancellationToken)
     {
@@ -135,6 +153,9 @@ internal static partial class ConfigLoader
 
     private static ConfigFileProblem ToProblem(string path, BrokerError error) =>
         new(path, (error.Detail ?? error.Code.ToString()).ReplaceLineEndings(" "));
+
+    [LoggerMessage(EventId = 9, Level = LogLevel.Information, Message = "Messages can use {BudgetMegabytes} MB of memory, from {BudgetSource}.")]
+    private static partial void LogMemoryBudget(ILogger logger, long budgetMegabytes, string budgetSource);
 
     [LoggerMessage(EventId = 5, Level = LogLevel.Warning, Message = "Config.json: {Path}: {Problem}")]
     private static partial void LogWarning(ILogger logger, string path, string problem);

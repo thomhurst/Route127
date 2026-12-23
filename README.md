@@ -107,6 +107,14 @@ services:
 
 `ACCEPT_EULA`, `SQL_SERVER`, `MSSQL_SA_PASSWORD` and `SQL_WAIT_INTERVAL` are accepted and ignored. Route127 has no EULA and never connects to SQL Server, so you can also remove these variables and the SQL Server service. Until an image is published, remove `pull_policy: always` if your file has it, because Docker cannot pull a local image.
 
+#### Memory
+
+All data is in memory. When messages and other data of clients have used the memory budget, the server refuses new messages with `com.microsoft:server-busy`, which the SDKs report as busy and try again. It never drops a message that it has accepted. Sending works again when clients have received or deleted enough to be below 90% of the budget.
+
+The budget is 60% of the memory that .NET gives the server, which is 75% of the memory limit of the container. For `docker run -m 512m` that is 230 MB. `ROUTE127_MEMORY_BUDGET_MB` sets another value, and the log shows it at start-up.
+
+A queue or topic that has reached its own `MaxSizeInMegabytes` refuses messages with `amqp:resource-limit-exceeded` instead, which the SDKs do not try again.
+
 #### Log
 
 The container writes one line for each event to standard output. `ROUTE127_LOG_LEVEL` sets the lowest level: `Trace`, `Debug`, `Information` (the default), `Warning`, `Error` or `None`. Upper and lower case are the same. The events of ASP.NET Core below `Warning` appear only with `Debug` and `Trace`. The line `Emulator Service is Successfully Up!` appears at every level.

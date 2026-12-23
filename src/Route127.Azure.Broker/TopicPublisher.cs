@@ -10,7 +10,7 @@ namespace Route127.Azure.Broker;
 /// It looks for duplicates twice: first to spend no work and no space on them, and again when the topic accepts the messages,
 /// because the same id can arrive on another connection in between. Only then are the ids remembered, since a send that fails
 /// must not turn its own repetition into a duplicate.
-/// A send that finds no space looks once more, because the original can have filled the topic. Like any other send, it is still
+/// A send that finds no space looks once more, because the original can have filled the topic or the memory budget. Like any other send, it is still
 /// refused when the space belongs to a send that is not accepted yet.
 /// </remarks>
 internal sealed class TopicPublisher(
@@ -49,21 +49,18 @@ internal sealed class TopicPublisher(
         {
             if (topic.Duplicates is not null)
             {
-                FindRepetitions(items, isDuplicate, lists);
+                topic.Duplicates.FindRepetitions(items, isDuplicate);
                 topic.FindDuplicates(items, isDuplicate, now);
             }
 
-            error = CollectUnique(items, isDuplicate, lists, ref reservation);
-            if (error.IsSuccess)
-            {
-                error = Store(items, isDuplicate, sequenceNumbers, lists, ref reservation);
-            }
+            error = StoreUnique(items, isDuplicate, sequenceNumbers, lists, ref reservation);
         }
         finally
         {
             reservation.Release();
         }
 
+        topic.Size.Memory.RecordRefusal(error.Code);
         lists.Clear();
         if (lists.Capacity <= KeptEntries)
         {
@@ -100,40 +97,30 @@ internal sealed class TopicPublisher(
     }
 
     /// <summary>
-    /// Finds the messages of a batch that repeat the id of an earlier one in it. They are duplicates whether or not the topic
-    /// knows the id, so this needs no lock. It must compare ids as <see cref="DuplicateDetector.Add"/> does.
+    /// Decides which copies each subscription gets, and stores them. When they or the ids do not fit, it looks for messages that
+    /// became duplicates meanwhile, and tries again without them. Each try has fewer messages, so it ends.
     /// </summary>
-    private static void FindRepetitions(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Lists lists)
-    {
-        if (items.Length < 2)
-        {
-            return;
-        }
-
-        var ids = lists.StartIds(items.Length);
-        for (var i = 0; i < items.Length; i++)
-        {
-            isDuplicate[i] = items[i].Options.MessageId is { Length: > 0 } id && !ids.Add(id);
-        }
-    }
-
-    /// <summary>
-    /// Decides which copies each subscription gets. When they do not fit, it looks for messages that became duplicates meanwhile,
-    /// and tries again without them. Each try has fewer messages, so it ends.
-    /// </summary>
-    private BrokerError CollectUnique(
-        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Lists lists, ref TopicReservation reservation)
+    private BrokerError StoreUnique(
+        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Span<long> sequenceNumbers, Lists lists, ref TopicReservation reservation)
     {
         while (true)
         {
+            var duplicates = isDuplicate.Count(true);
             var error = Collect(items, isDuplicate, lists, ref reservation);
-            if (error.Code != BrokerErrorCode.QuotaExceeded || topic.Duplicates is null)
+            if (error.IsSuccess)
+            {
+                error = Store(items, isDuplicate, sequenceNumbers, lists, ref reservation);
+            }
+
+            if (error.Code is not (BrokerErrorCode.QuotaExceeded or BrokerErrorCode.ServerBusy) || topic.Duplicates is null)
             {
                 return error;
             }
 
+            // A refused store can have found some of the duplicates already, so all of them are counted.
             reservation.Release();
-            if (topic.FindDuplicates(items, isDuplicate, clock.GetUtcNow().UtcTicks) == 0)
+            topic.FindDuplicates(items, isDuplicate, clock.GetUtcNow().UtcTicks);
+            if (isDuplicate.Count(true) == duplicates)
             {
                 return error;
             }
@@ -176,7 +163,7 @@ internal sealed class TopicPublisher(
                 lists.Decided.Clear();
                 if (!SubscriptionCopies.Add(ref messages[i], rules, deadLetterOnError, rewriter, ref reservation, lists.Decided))
                 {
-                    return QuotaExceeded();
+                    return Refuse(reservation.Error);
                 }
 
                 foreach (var copy in lists.Decided)
@@ -189,9 +176,10 @@ internal sealed class TopicPublisher(
 
                     if (!TryPrepare(copy, i, entity.Sessions is not null, ref messages[i], ref reservation, out var prepared))
                     {
-                        return QuotaExceeded();
+                        return Refuse(reservation.Error);
                     }
 
+                    reservation.AddRecord(prepared.GetOverhead(entity.Sessions is not null));
                     lists.Copies.Add(prepared);
                 }
             }
@@ -202,7 +190,7 @@ internal sealed class TopicPublisher(
             }
         }
 
-        return default;
+        return reservation.TryAddRecords() ? default : Refuse(reservation.Error);
     }
 
     /// <summary>
@@ -270,7 +258,7 @@ internal sealed class TopicPublisher(
         }
 
         var reserved = ReferenceEquals(decided, published.Message) ? 0 : decided.Bytes.Length;
-        if (message.Bytes.Length != reserved && !reservation.TryAdd(message.Bytes.Length - reserved))
+        if (!reservation.TryAdd(message.Bytes.Length - reserved, MemoryOverhead.Payload))
         {
             return null;
         }
@@ -284,9 +272,11 @@ internal sealed class TopicPublisher(
         return payload;
     }
 
-    // A message without copies reserves nothing, so a full topic accepts it.
-    private BrokerError QuotaExceeded() =>
-        new(BrokerErrorCode.QuotaExceeded, $"The topic '{topic.Path}' has reached its maximum size.");
+    // A message without copies reserves nothing, so a full topic accepts it, and so does a broker without memory when the topic
+    // does not remember its id.
+    private BrokerError Refuse(BrokerError error) => error.Code == BrokerErrorCode.QuotaExceeded
+        ? new BrokerError(error.Code, $"The topic '{topic.Path}' has reached its maximum size.")
+        : error;
 
     /// <summary>Accepts the messages and appends their copies, or stores nothing when it returns an error.</summary>
     private BrokerError Store(
@@ -321,8 +311,8 @@ internal sealed class TopicPublisher(
         return default;
     }
 
-    /// <summary>Removes the copies of messages that became duplicates while the rules were evaluated. Releasing them returns their size.</summary>
-    private static void DropDuplicates(ReadOnlySpan<bool> isDuplicate, Lists lists)
+    /// <summary>Removes the copies of messages that became duplicates while the rules were evaluated, and returns what they reserved.</summary>
+    private void DropDuplicates(ReadOnlySpan<bool> isDuplicate, Lists lists)
     {
         var copies = CollectionsMarshal.AsSpan(lists.Copies);
         foreach (ref var target in CollectionsMarshal.AsSpan(lists.Targets))
@@ -332,7 +322,7 @@ internal sealed class TopicPublisher(
             {
                 if (isDuplicate[copies[i].Index])
                 {
-                    copies[i].Payload.Release();
+                    copies[i].Drop(target.Entity.Sessions is not null, topic.Size);
                 }
                 else
                 {
@@ -361,11 +351,8 @@ internal sealed class TopicPublisher(
         // One value per message. Can have values of an earlier send.
         private bool[] _duplicates = new bool[1];
 
-        // The ids of a batch to a topic that detects duplicates, and null until there is one.
-        private HashSet<string>? _ids;
-
         public int Capacity => Math.Max(
-            Math.Max(_messages.Length, Math.Max(_duplicates.Length, _ids?.Capacity ?? 0)), Math.Max(Copies.Capacity, Math.Max(Decided.Capacity, Targets.Capacity)));
+            Math.Max(_messages.Length, _duplicates.Length), Math.Max(Copies.Capacity, Math.Max(Decided.Capacity, Targets.Capacity)));
 
         public Span<PublishedMessage> StartMessages(int count)
         {
@@ -393,14 +380,6 @@ internal sealed class TopicPublisher(
             return duplicates;
         }
 
-        public HashSet<string> StartIds(int count)
-        {
-            _ids ??= new HashSet<string>(StringComparer.Ordinal);
-            _ids.EnsureCapacity(count);
-
-            return _ids;
-        }
-
         /// <summary>Lets go of all copies, to collect them again.</summary>
         public void ClearCopies()
         {
@@ -415,7 +394,6 @@ internal sealed class TopicPublisher(
             ClearCopies();
             _messages.AsSpan(0, _messageCount).Clear();
             _messageCount = 0;
-            _ids?.Clear();
         }
     }
 }

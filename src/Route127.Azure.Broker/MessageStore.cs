@@ -3,12 +3,13 @@ namespace Route127.Azure.Broker;
 /// <summary>
 /// The messages of one entity in sequence number order. Not thread-safe: every member is called under the entity lock.
 /// </summary>
+/// <param name="size">Counts the messages. Whoever adds one has reserved its size, and the store releases it.</param>
 /// <remarks>
 /// Only segments that hold a message are kept, in ascending order. Numbers are never reused, so a fixed table from number to
 /// segment would grow for as long as one old message stays. Instead, a segment is found by its distance from the first one,
 /// which is exact unless a segment between them is gone. Then a binary search over the segments, not the messages, finds it.
 /// </remarks>
-internal sealed class MessageStore
+internal sealed class MessageStore(EntitySize size)
 {
     private readonly SegmentList _segments = new();
 
@@ -82,28 +83,46 @@ internal sealed class MessageStore
 
         // The only place where one record lets go of its message. ReleaseAll does it for all.
         SizeInBytes -= stored.Message.Bytes.Length;
-        stored.Release();
-        Count--;
-        CountLeft(state);
+        stored.Release(size);
+        RemoveSlot(segment, slot, state);
+    }
 
-        segment.Remove(slot, state, ref _spareBlock);
-        if (segment.Count == 0)
-        {
-            _segments.RemoveAt(FindSegment(segment.FirstNumber));
-            _spareSegment ??= segment;
-        }
+    /// <summary>
+    /// Moves a message to the end under the next sequence number, and returns that number. It stays counted, so this needs no
+    /// reservation.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">There is no message with this number.</exception>
+    public long MoveToEnd(long sequenceNumber, long enqueuedTicks, StoredState state)
+    {
+        var segment = GetSegment(sequenceNumber);
+        var slot = SlotOf(sequenceNumber);
+        var previousState = GetState(segment, slot);
+        var record = segment[slot];
+        SizeInBytes -= record.Message.Bytes.Length;
+        RemoveSlot(segment, slot, previousState);
+        record.EnqueuedTicks = enqueuedTicks;
+
+        return Add(record, state);
     }
 
     /// <summary>Lets go of all messages. The store must not be used afterwards.</summary>
-    public void ReleaseAll()
+    /// <param name="isShared">Whether these are messages of a topic, which other subscriptions can share.</param>
+    public void ReleaseAll(bool isShared)
     {
+        if (!isShared)
+        {
+            // Without a look at each message.
+            size.Release(SizeInBytes, Count * StoredMessage.OwnedOverhead);
+            return;
+        }
+
         for (var i = 0; i < _segments.Count; i++)
         {
             var segment = _segments[i];
             for (var slot = segment.FindOccupied(0); slot >= 0;
                 slot = slot + 1 < MessageSegment.SlotCount ? segment.FindOccupied(slot + 1) : -1)
             {
-                segment[slot].Release();
+                segment[slot].Release(size);
             }
         }
     }
@@ -115,8 +134,8 @@ internal sealed class MessageStore
         ref var stored = ref this[sequenceNumber];
         SizeInBytes += message.Bytes.Length - stored.Message.Bytes.Length;
         var previous = stored;
-        stored = previous.CopyWith(message);
-        previous.Release();
+        stored = previous.CopyWith(message, size);
+        previous.Release(size);
     }
 
     /// <summary>Changes the state of a message. A message that becomes ready again is back at its original position.</summary>
@@ -199,6 +218,19 @@ internal sealed class MessageStore
         }
 
         return false;
+    }
+
+    /// <summary>Removes a record whose message was released or is kept by the caller.</summary>
+    private void RemoveSlot(MessageSegment segment, int slot, StoredState state)
+    {
+        Count--;
+        CountLeft(state);
+        segment.Remove(slot, state, ref _spareBlock);
+        if (segment.Count == 0)
+        {
+            _segments.RemoveAt(FindSegment(segment.FirstNumber));
+            _spareSegment ??= segment;
+        }
     }
 
     private static int SlotOf(long sequenceNumber) => (int)((sequenceNumber - 1) % MessageSegment.SlotCount);

@@ -27,9 +27,9 @@ internal sealed class MessageEntity : IMessageEntity
     // wire is the order of the queue. See "Threads and locks" in docs/architecture.md for the order of locks.
     private readonly Lock _lock = new();
 
-    // Nothing limits what it holds yet. The size limit of the entity and the memory budget of the broker are
-    // https://github.com/thomhurst/Route127/issues/24.
-    private MessageStore _store = new();
+    // Shared with the subqueue and, for a subscription, with its topic.
+    private readonly EntitySize _size;
+    private MessageStore _store;
     private readonly WaitingConsumers _waiting = new();
 
     // Every consumer that is not closed, also those without credit, so that they can be closed with the entity.
@@ -67,21 +67,22 @@ internal sealed class MessageEntity : IMessageEntity
     /// <param name="clocks">The clocks of the broker.</param>
     /// <param name="rewriter">Changes the properties of messages.</param>
     /// <param name="createdTicks">The time of creation, from <see cref="EntityTimes.GetTicks"/>. Passed in, because the caller holds a lock.</param>
+    /// <param name="size">Counts what the entity holds. A subscription shares that of its topic.</param>
     /// <param name="topic">For a subscription: its topic.</param>
     public MessageEntity(
         long id, string path, EntityKind kind, EntitySettings settings, BrokerClocks clocks, IMessageRewriter rewriter, long createdTicks,
-        TopicEntity? topic = null)
-        : this(id, path, kind, settings, clocks, rewriter, createdTicks, parent: null)
+        EntitySize size, TopicEntity? topic = null)
+        : this(id, path, kind, settings, clocks, rewriter, createdTicks, size, parent: null)
     {
         _topic = topic;
         if (settings.RequiresSession)
         {
-            _sessions = new SessionManager(this, _locks, clocks.Connection);
+            _sessions = new SessionManager(this, _locks, clocks.Connection, size);
         }
 
         if (settings.DuplicateDetectionWindow is { } window)
         {
-            Duplicates = new DuplicateDetector(path, window, _clock, _lock);
+            Duplicates = new DuplicateDetector(window, _clock, _lock, size.Memory);
         }
 
         if (kind is not (EntityKind.Queue or EntityKind.Subscription))
@@ -91,13 +92,15 @@ internal sealed class MessageEntity : IMessageEntity
         }
 
         DeadLetterQueue = new MessageEntity(
-            id + 1, path + "/$DeadLetterQueue", EntityKind.DeadLetterQueue, settings, clocks, rewriter, createdTicks, parent: this);
+            id + 1, path + "/$DeadLetterQueue", EntityKind.DeadLetterQueue, settings, clocks, rewriter, createdTicks, size, parent: this);
     }
 
     private MessageEntity(
         long id, string path, EntityKind kind, EntitySettings settings, BrokerClocks clocks, IMessageRewriter rewriter, long createdTicks,
-        MessageEntity? parent)
+        EntitySize size, MessageEntity? parent)
     {
+        _size = size;
+        _store = new MessageStore(size);
         Id = id;
         Path = path;
         Kind = kind;
@@ -147,6 +150,9 @@ internal sealed class MessageEntity : IMessageEntity
     /// <summary>The size limit of one message, which is also that of the state of a session.</summary>
     internal long MaxMessageSizeInBytes => _topic?.MaxMessageSizeInBytes ?? Settings.MaxMessageSizeInBytes;
 
+    /// <summary>The size limit of the whole entity, or of the topic of a subscription.</summary>
+    internal long MaxSizeInBytes => _topic?.MaxSizeInBytes ?? Settings.MaxSizeInBytes;
+
     /// <summary>Whether a subscription gets the messages of its topic. A disabled one does. Takes no lock.</summary>
     internal bool IsCollecting => _settings.CanSend;
 
@@ -193,37 +199,47 @@ internal sealed class MessageEntity : IMessageEntity
     public SendResult Enqueue(EncodedMessage message, in SendOptions options, IBrokerTransaction? transaction = null)
     {
         ArgumentNullException.ThrowIfNull(message);
+        if (Duplicates is not null)
+        {
+            long sequenceNumber = 0;
+            var result = EnqueueBatch([new EnqueueItem(message, options)], new Span<long>(ref sequenceNumber), transaction);
+
+            return new SendResult(result, sequenceNumber);
+        }
+
         var now = GetNow();
         var error = CheckSend(options, transaction);
         var isDeadLetteredAtOnce = IsDeadLetteredAtOnce(message, options, now);
-        var isDuplicate = false;
-        long number;
+        var overhead = GetOverhead(options, isDeadLetteredAtOnce);
+        var isReserved = TryReserve(message.Bytes.Length, overhead, ref error);
+        long number = 0;
         lock (_lock)
         {
             // The state of the entity comes first: a deleted one does not exist, whatever the message asks for.
             var stateError = CheckCanSend();
-            if (!stateError.IsSuccess || !error.IsSuccess)
+            error = stateError.IsSuccess ? error : stateError;
+            if (error.IsSuccess)
             {
-                return new SendResult(stateError.IsSuccess ? error : stateError, 0);
+                number = AddSent(message, options, isDeadLetteredAtOnce, now);
+                DispatchSent(now);
+            }
+        }
+
+        if (!error.IsSuccess)
+        {
+            if (isReserved)
+            {
+                _size.Release(message.Bytes.Length, overhead);
             }
 
-            if (Duplicates is not null)
-            {
-                error = Duplicates.Add([new EnqueueItem(message, options)], new Span<bool>(ref isDuplicate), now);
-                if (!error.IsSuccess)
-                {
-                    return new SendResult(error, 0);
-                }
-            }
+            _size.Memory.RecordRefusal(error.Code);
 
-            number = isDuplicate ? _store.SkipNumber() : AddSent(message, options, isDeadLetteredAtOnce, now);
-            DispatchSent(now);
+            return new SendResult(error, 0);
         }
 
         _locks.UpdateTimer();
-        Duplicates?.UpdateTimer();
         _schedule?.UpdateTimer();
-        if (isDeadLetteredAtOnce && !isDuplicate)
+        if (isDeadLetteredAtOnce)
         {
             DeadLetterLargeHeader(number, message);
         }
@@ -251,32 +267,33 @@ internal sealed class MessageEntity : IMessageEntity
 
         // Empty when the entity does not look for duplicates.
         var isDuplicate = Duplicates is null ? [] : items.Length <= StackedFlags ? stackalloc bool[items.Length] : new bool[items.Length];
-        lock (_lock)
+        Duplicates?.FindRepetitions(items, isDuplicate);
+        if (error.IsSuccess)
         {
-            var stateError = CheckCanSend();
-            if (!stateError.IsSuccess || !error.IsSuccess)
+            if (items.Length > 1)
             {
-                return stateError.IsSuccess ? error : stateError;
+                // Room for a known duplicate could be missing for the ids of the other messages. One message has no others, so it is
+                // only looked up when it finds no room.
+                FindDuplicates(items, isDuplicate, now);
             }
 
-            if (Duplicates is not null)
+            error = StoreUnique(items, isDuplicate, sequenceNumbers, now);
+        }
+        else
+        {
+            // A deleted entity does not exist, whatever the messages ask for.
+            lock (_lock)
             {
-                error = Duplicates.Add(items, isDuplicate, now);
-                if (!error.IsSuccess)
-                {
-                    return error;
-                }
+                var stateError = CheckCanSend();
+                error = stateError.IsSuccess ? error : stateError;
             }
+        }
 
-            for (var i = 0; i < items.Length; i++)
-            {
-                ref readonly var item = ref items[i];
-                sequenceNumbers[i] = !isDuplicate.IsEmpty && isDuplicate[i]
-                    ? _store.SkipNumber()
-                    : AddSent(item.Message, item.Options, IsDeadLetteredAtOnce(item.Message, item.Options, now), now);
-            }
+        if (!error.IsSuccess)
+        {
+            _size.Memory.RecordRefusal(error.Code);
 
-            DispatchSent(now);
+            return error;
         }
 
         _locks.UpdateTimer();
@@ -291,6 +308,72 @@ internal sealed class MessageEntity : IMessageEntity
         }
 
         return default;
+    }
+
+    /// <summary>
+    /// Stores the messages of a batch that are not duplicates. When they or their ids do not fit, it looks for messages that became
+    /// duplicates meanwhile, and tries again without them. Each try has fewer messages, so it ends.
+    /// </summary>
+    private BrokerError StoreUnique(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Span<long> sequenceNumbers, long now)
+    {
+        while (true)
+        {
+            var duplicates = isDuplicate.Count(true);
+            var error = Store(items, isDuplicate, sequenceNumbers, now);
+            if (error.Code is not (BrokerErrorCode.QuotaExceeded or BrokerErrorCode.ServerBusy) || Duplicates is null)
+            {
+                return error;
+            }
+
+            // A refused store can have found some of the duplicates already, so all of them are counted.
+            FindDuplicates(items, isDuplicate, now);
+            if (isDuplicate.Count(true) == duplicates)
+            {
+                return error;
+            }
+        }
+    }
+
+    /// <summary>Reserves room for the messages that are not duplicates and stores them, or changes nothing when it returns an error.</summary>
+    private BrokerError Store(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Span<long> sequenceNumbers, long now)
+    {
+        var error = default(BrokerError);
+        var (bytes, overhead) = GetCharge(items, isDuplicate, now);
+        var isReserved = TryReserve(bytes, overhead, ref error);
+        lock (_lock)
+        {
+            var stateError = CheckCanSend();
+            error = stateError.IsSuccess ? error : stateError;
+            if (error.IsSuccess && Duplicates is not null)
+            {
+                error = Duplicates.Add(items, isDuplicate, now);
+            }
+
+            if (error.IsSuccess)
+            {
+                for (var i = 0; i < items.Length; i++)
+                {
+                    ref readonly var item = ref items[i];
+                    sequenceNumbers[i] = !isDuplicate.IsEmpty && isDuplicate[i]
+                        ? _store.SkipNumber()
+                        : AddSent(item.Message, item.Options, IsDeadLetteredAtOnce(item.Message, item.Options, now), now);
+                }
+
+                DispatchSent(now);
+            }
+        }
+
+        // Give back what was not stored.
+        if (isReserved && (!error.IsSuccess || Duplicates is not null))
+        {
+            var (storedBytes, storedOverhead) = error.IsSuccess ? GetCharge(items, isDuplicate, now) : default;
+            if ((bytes, overhead) != (storedBytes, storedOverhead))
+            {
+                _size.Release(bytes - storedBytes, overhead - storedOverhead);
+            }
+        }
+
+        return error;
     }
 
     public BrokerResult<IConsumer> AddConsumer(IDeliverySink sink, in ConsumerOptions options)
@@ -609,7 +692,7 @@ internal sealed class MessageEntity : IMessageEntity
         {
             foreach (ref readonly var copy in copies)
             {
-                copy.Payload.Release();
+                copy.Drop(_sessions is not null, _size);
             }
 
             return;
@@ -860,6 +943,63 @@ internal sealed class MessageEntity : IMessageEntity
     private static bool IsDeadLetteredAtOnce(EncodedMessage message, in SendOptions options, long now) =>
         DeadLettering.IsHeaderTooLarge(message) && !IsInFuture(options.ScheduledEnqueueTime, now);
 
+    /// <summary>
+    /// Returns the overhead of a message that is sent. One that is dead-lettered at once stays out of its session, as in
+    /// <see cref="AddSent"/>.
+    /// </summary>
+    private int GetOverhead(in SendOptions options, bool isDeadLetteredAtOnce) =>
+        StoredMessage.OwnedOverhead
+        + (_sessions is not null && !isDeadLetteredAtOnce && options.SessionId is { } id ? MemoryOverhead.GetSessionMessage(id) : 0);
+
+    /// <summary>
+    /// Reserves room for messages, unless there is an error already. Called without a lock, so whoever then finds that they cannot
+    /// be stored gives it back.
+    /// </summary>
+    private bool TryReserve(long bytes, long overhead, ref BrokerError error)
+    {
+        if (!error.IsSuccess)
+        {
+            return false;
+        }
+
+        error = _size.TryReserve(bytes, overhead, MaxSizeInBytes);
+
+        return error.IsSuccess;
+    }
+
+    /// <summary>Returns what storing the messages takes. A duplicate takes nothing.</summary>
+    private (long Bytes, long Overhead) GetCharge(ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<bool> isDuplicate, long now)
+    {
+        var bytes = 0L;
+        var overhead = 0L;
+        for (var i = 0; i < items.Length; i++)
+        {
+            if (isDuplicate.IsEmpty || !isDuplicate[i])
+            {
+                bytes += items[i].Message.Bytes.Length;
+                overhead += GetOverhead(items[i].Options, IsDeadLetteredAtOnce(items[i].Message, items[i].Options, now));
+            }
+        }
+
+        return (bytes, overhead);
+    }
+
+    /// <summary>Marks the messages whose ids are known, when the entity looks for duplicates. Called without a lock.</summary>
+    private void FindDuplicates(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now)
+    {
+        if (Duplicates is null)
+        {
+            return;
+        }
+
+        lock (_lock)
+        {
+            Duplicates.Find(items, isDuplicate, now);
+        }
+
+        Duplicates.AfterFind?.Invoke();
+    }
+
     private static BrokerError CheckNoSession(bool isNamed) =>
         isNamed ? new BrokerError(BrokerErrorCode.NotAllowed, "The entity does not require sessions.") : default;
 
@@ -916,7 +1056,7 @@ internal sealed class MessageEntity : IMessageEntity
 
             // A link or a settlement can hold this object for a long time, so let go of the messages.
             removed = _store;
-            _store = new MessageStore();
+            _store = new MessageStore(_size);
             _locks.Clear();
             Duplicates?.Clear();
             _schedule?.Clear();
@@ -925,11 +1065,8 @@ internal sealed class MessageEntity : IMessageEntity
             closed = RemoveConsumers(reason);
         }
 
-        // Nobody else can reach the old store. Only the size of a topic depends on it.
-        if ((_parent ?? this).Kind == EntityKind.Subscription)
-        {
-            removed.ReleaseAll();
-        }
+        // Nobody else can reach the old store.
+        removed.ReleaseAll(isShared: (_parent ?? this).Kind == EntityKind.Subscription);
 
         return closed;
     }
@@ -1086,7 +1223,7 @@ internal sealed class MessageEntity : IMessageEntity
 
                 if (_isDeleted)
                 {
-                    copy.Payload.Release();
+                    copy.Drop(requiresSession: false, _size);
                     continue;
                 }
 
@@ -1192,8 +1329,7 @@ internal sealed class MessageEntity : IMessageEntity
     {
         isHeaderTooLarge = DeadLettering.IsHeaderTooLarge(message);
         var enqueuedTicks = EntityTimes.ToMilliseconds(scheduledTicks + TimeSpan.TicksPerMillisecond - 1);
-        _store.Remove(number);
-        var activated = _store.Add(message, enqueuedTicks, isHeaderTooLarge ? StoredState.Locked : StoredState.Ready);
+        var activated = _store.MoveToEnd(number, enqueuedTicks, isHeaderTooLarge ? StoredState.Locked : StoredState.Ready);
         if (isHeaderTooLarge)
         {
             _sessions?.Remove(number);
@@ -1224,7 +1360,7 @@ internal sealed class MessageEntity : IMessageEntity
     private void MoveToDeadLetterQueue(long number, EncodedMessage message, long now)
     {
         var target = DeadLetterQueue!;
-        var moved = _store[number].CopyWith(message);
+        var moved = _store[number].CopyWith(message, _size);
         moved.IsDeferred = false;
         if (moved.EnqueuedSequenceNumber == 0)
         {

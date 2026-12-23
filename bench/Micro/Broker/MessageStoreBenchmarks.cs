@@ -9,14 +9,17 @@ public class MessageStoreBenchmarks
     private const int Backlog = 10_000;
 
     private readonly EncodedMessage _message = new(SampleMessage.Encode(), default);
-    private readonly MessageStore _store = new();
+    private readonly EntitySize _size = new(new MemoryBudget(long.MaxValue));
+    private readonly MessageStore _store;
+
+    public MessageStoreBenchmarks() => _store = new MessageStore(_size);
 
     [GlobalSetup]
     public void AddBacklog()
     {
         for (var i = 0; i < Backlog; i++)
         {
-            _store.Add(_message, enqueuedTicks: 1, StoredState.Ready);
+            Add();
         }
     }
 
@@ -24,7 +27,7 @@ public class MessageStoreBenchmarks
     [Benchmark]
     public long AddLockAndRemove()
     {
-        _store.Add(_message, enqueuedTicks: 1, StoredState.Ready);
+        Add();
         if (!_store.TryFindReady(out var number))
         {
             throw new InvalidOperationException("The store is empty.");
@@ -33,5 +36,11 @@ public class MessageStoreBenchmarks
         _store.SetState(number, StoredState.Locked);
         _store.Remove(number);
         return number;
+    }
+
+    private void Add()
+    {
+        _size.TryReserve(_message.Bytes.Length, StoredMessage.OwnedOverhead, limit: long.MaxValue);
+        _store.Add(_message, enqueuedTicks: 1, StoredState.Ready);
     }
 }

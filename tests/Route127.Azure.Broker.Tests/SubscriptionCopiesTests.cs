@@ -12,7 +12,7 @@ public class SubscriptionCopiesTests
     private readonly FakeMessagePropertyReaderFactory _properties = new();
     private readonly FakeMessageRewriter _rewriter;
     private readonly EncodedMessage _message;
-    private TopicReservation _reservation = new(new TopicSize(), long.MaxValue);
+    private TopicReservation _reservation = new(TestSize.Create(), long.MaxValue);
 
     public SubscriptionCopiesTests()
     {

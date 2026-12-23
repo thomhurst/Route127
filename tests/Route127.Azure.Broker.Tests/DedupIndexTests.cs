@@ -5,7 +5,6 @@ namespace Route127.Azure.Broker.Tests;
 public class DedupIndexTests
 {
     private const long Start = 1_000_000_000;
-    private const long Unlimited = long.MaxValue;
 
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(20);
 
@@ -15,7 +14,7 @@ public class DedupIndexTests
     [Arguments(1, false)]
     public async Task Id_is_a_duplicate_until_the_window_ends(long ticksAfterEnd, bool isDuplicate)
     {
-        var index = new DedupIndex(Window, Unlimited);
+        var index = new DedupIndex(Window, new MemoryBudget(long.MaxValue));
 
         await Assert.That(index.Add("a", Start)).IsEqualTo(DedupResult.Added);
         await Assert.That(index.Add("a", Start + Window.Ticks + ticksAfterEnd))
@@ -25,7 +24,7 @@ public class DedupIndexTests
     [Test]
     public async Task Lookup_finds_an_id_until_its_window_ends_and_changes_nothing()
     {
-        var index = new DedupIndex(Window, Unlimited);
+        var index = new DedupIndex(Window, new MemoryBudget(long.MaxValue));
         index.Add("a", Start);
         var size = index.SizeInBytes;
 
@@ -45,7 +44,7 @@ public class DedupIndexTests
     [Test]
     public async Task Duplicate_does_not_restart_the_window()
     {
-        var index = new DedupIndex(Window, Unlimited);
+        var index = new DedupIndex(Window, new MemoryBudget(long.MaxValue));
         index.Add("a", Start);
 
         await Assert.That(index.Add("a", Start + Window.Ticks - 1)).IsEqualTo(DedupResult.Duplicate);
@@ -55,7 +54,7 @@ public class DedupIndexTests
     [Test]
     public async Task Ids_that_differ_only_in_case_are_different()
     {
-        var index = new DedupIndex(Window, Unlimited);
+        var index = new DedupIndex(Window, new MemoryBudget(long.MaxValue));
 
         await Assert.That(index.Add("order", Start)).IsEqualTo(DedupResult.Added);
         await Assert.That(index.Add("ORDER", Start)).IsEqualTo(DedupResult.Added);
@@ -68,7 +67,7 @@ public class DedupIndexTests
     [Arguments("c")]
     public async Task Id_added_again_survives_the_removal_of_its_old_entry(string again)
     {
-        var index = new DedupIndex(Window, Unlimited);
+        var index = new DedupIndex(Window, new MemoryBudget(long.MaxValue));
         index.Add("a", Start);
         index.Add("b", Start + 1);
         index.Add("c", Start + 2);
@@ -88,7 +87,7 @@ public class DedupIndexTests
     [Test]
     public async Task Undone_id_is_free_again()
     {
-        var index = new DedupIndex(Window, Unlimited);
+        var index = new DedupIndex(Window, new MemoryBudget(long.MaxValue));
         index.Add("before", Start);
         var size = index.SizeInBytes;
 
@@ -104,7 +103,7 @@ public class DedupIndexTests
     [Test]
     public async Task Undone_batch_keeps_the_entry_that_one_of_its_messages_duplicated()
     {
-        var index = new DedupIndex(Window, Unlimited);
+        var index = new DedupIndex(Window, new MemoryBudget(long.MaxValue));
         index.Add("before", Start);
         var size = index.SizeInBytes;
 
@@ -126,7 +125,7 @@ public class DedupIndexTests
     [Test]
     public async Task Undo_of_an_id_that_replaced_an_expired_one_frees_it()
     {
-        var index = new DedupIndex(Window, Unlimited);
+        var index = new DedupIndex(Window, new MemoryBudget(long.MaxValue));
         index.Add("a", Start);
         index.Add("b", Start);
         var now = Start + Window.Ticks;
@@ -144,7 +143,7 @@ public class DedupIndexTests
     [Test]
     public async Task Shorter_window_frees_older_ids_at_once()
     {
-        var index = new DedupIndex(TimeSpan.FromMinutes(10), Unlimited);
+        var index = new DedupIndex(TimeSpan.FromMinutes(10), new MemoryBudget(long.MaxValue));
         index.Add("old", Start);
         index.Add("recent", Start + TimeSpan.TicksPerMinute);
         var now = Start + TimeSpan.TicksPerMinute + 1;
@@ -162,7 +161,7 @@ public class DedupIndexTests
     [Arguments(false)]
     public async Task Longer_window_keeps_live_ids_longer_and_brings_none_back(bool removeFirst)
     {
-        var index = new DedupIndex(Window, Unlimited);
+        var index = new DedupIndex(Window, new MemoryBudget(long.MaxValue));
         index.Add("expired", Start);
         index.Add("live", Start + 1);
         var now = Start + Window.Ticks;
@@ -181,7 +180,7 @@ public class DedupIndexTests
     [Test]
     public async Task Lengthening_after_shortening_brings_no_id_back()
     {
-        var index = new DedupIndex(TimeSpan.FromMinutes(10), Unlimited);
+        var index = new DedupIndex(TimeSpan.FromMinutes(10), new MemoryBudget(long.MaxValue));
         index.Add("a", Start);
         var now = Start + TimeSpan.TicksPerMinute;
 
@@ -196,7 +195,7 @@ public class DedupIndexTests
     [Test]
     public async Task Full_history_refuses_new_ids_until_entries_expire()
     {
-        var index = new DedupIndex(Window, 3 * (DedupIndex.EntryOverhead + sizeof(char)));
+        var index = new DedupIndex(Window, CreateBudget(3 * (DedupIndex.EntryOverhead + sizeof(char))));
         index.Add("a", Start);
         index.Add("b", Start + 1);
         index.Add("c", Start + 2);
@@ -216,7 +215,7 @@ public class DedupIndexTests
     [Test]
     public async Task Expired_id_is_added_again_when_the_history_is_full()
     {
-        var index = new DedupIndex(Window, 2 * (DedupIndex.EntryOverhead + sizeof(char)));
+        var index = new DedupIndex(Window, CreateBudget(2 * (DedupIndex.EntryOverhead + sizeof(char))));
         index.Add("a", Start);
         index.Add("b", Start);
 
@@ -227,7 +226,7 @@ public class DedupIndexTests
     [Test]
     public async Task One_call_removes_at_most_the_given_number_of_entries()
     {
-        var index = new DedupIndex(Window, Unlimited);
+        var index = new DedupIndex(Window, new MemoryBudget(long.MaxValue));
         AddMany(index, 100, Start);
         index.SetWindow(Window / 2, Start + Window.Ticks);
 
@@ -241,7 +240,7 @@ public class DedupIndexTests
     [Test]
     public async Task Clock_that_is_set_back_does_not_shorten_a_window()
     {
-        var index = new DedupIndex(Window, Unlimited);
+        var index = new DedupIndex(Window, new MemoryBudget(long.MaxValue));
         index.Add("a", Start);
         index.Add("b", Start - 100);
 
@@ -255,7 +254,7 @@ public class DedupIndexTests
     [Arguments(false)]
     public async Task Id_added_after_the_clock_is_set_back_behind_a_window_change_is_remembered(bool removeFirst)
     {
-        var index = new DedupIndex(Window, Unlimited);
+        var index = new DedupIndex(Window, new MemoryBudget(long.MaxValue));
         index.Add("old", Start);
         var changed = Start + Window.Ticks;
         index.SetWindow(Window, changed);
@@ -275,7 +274,7 @@ public class DedupIndexTests
     [Test]
     public async Task Id_added_again_after_the_clock_is_set_back_is_remembered()
     {
-        var index = new DedupIndex(Window, Unlimited);
+        var index = new DedupIndex(Window, new MemoryBudget(long.MaxValue));
         index.Add("a", Start);
         var position = index.NextPosition;
         index.Add("a", Start + Window.Ticks);
@@ -290,7 +289,7 @@ public class DedupIndexTests
     [Test]
     public async Task Stored_id_does_not_grow_a_full_buffer()
     {
-        var index = new DedupIndex(Window, Unlimited);
+        var index = new DedupIndex(Window, new MemoryBudget(long.MaxValue));
         var capacity = index.Capacity;
         AddMany(index, capacity, Start);
         var id = 0.ToString("D36", CultureInfo.InvariantCulture);
@@ -309,19 +308,19 @@ public class DedupIndexTests
     [Arguments(65_537)]
     public async Task Memory_is_within_the_charge_and_released_after_the_entries_expire(int count)
     {
-        var index = new DedupIndex(Window, Unlimited);
+        var index = new DedupIndex(Window, new MemoryBudget(long.MaxValue));
         var idle = (index.Capacity, index.LookupCapacity);
-        var before = GetLiveBytes();
+        var before = Heap.GetLiveBytes();
 
         AddMany(index, count, Start);
-        var used = GetLiveBytes() - before;
+        var used = Heap.GetLiveBytes() - before;
         var charged = index.SizeInBytes;
 
         while (index.RemoveExpired(Start + Window.Ticks, 64) > 0)
         {
         }
 
-        var left = GetLiveBytes() - before;
+        var left = Heap.GetLiveBytes() - before;
         TestContext.Current!.Output.WriteLine(
             $"{count} ids: {used / (double)count:F1} bytes each, charged {charged / (double)count:F1}, {left} bytes left");
 
@@ -342,7 +341,8 @@ public class DedupIndexTests
         var random = new Random(seed);
         const int MaximumEntries = 40;
         const int Charge = DedupIndex.EntryOverhead + (2 * sizeof(char));
-        var index = new DedupIndex(TimeSpan.FromTicks(50), MaximumEntries * Charge);
+        var budget = CreateBudget(MaximumEntries * Charge);
+        var index = new DedupIndex(TimeSpan.FromTicks(50), budget);
 
         // Holds only live entries, and forgets them at the moment they expire.
         var model = new List<(string Id, long Added)>();
@@ -388,6 +388,7 @@ public class DedupIndexTests
             }
 
             await Assert.That(index.SizeInBytes).IsEqualTo((long)index.Count * Charge);
+            await Assert.That(budget.UsedInBytes).IsEqualTo(index.SizeInBytes);
             await Assert.That(index.Count).IsBetween(model.Count, MaximumEntries);
             if (index.Count == model.Count)
             {
@@ -418,15 +419,8 @@ public class DedupIndexTests
         }
     }
 
-    /// <remarks>
-    /// Not <see cref="GC.GetTotalMemory"/>: on .NET 10.0.16 it gives 200 bytes for a string for which 104 were allocated.
-    /// </remarks>
-    private static long GetLiveBytes()
-    {
-        GC.Collect();
-        var info = GC.GetGCMemoryInfo(GCKind.FullBlocking);
-        return info.HeapSizeBytes - info.FragmentedBytes;
-    }
+    /// <summary>Creates a budget that has room again as soon as an entry is gone, so that the exact limit can be tested.</summary>
+    private static MemoryBudget CreateBudget(long limitInBytes) => new(limitInBytes, resumePercentage: 100);
 
     private static void AddMany(DedupIndex index, int count, long nowTicks)
     {
