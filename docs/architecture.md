@@ -207,15 +207,33 @@ The engine counts partly received messages through its own contract, `IMemoryBud
 
 - **What counts.** Each frame of a message that is not complete, and 640 bytes for the message. The array that collects them can be up to twice as large as its content. A message of one frame is never kept, so it costs nothing here.
 - **No room.** The engine drops the message at once, and refuses it when its last frame arrives. It keeps reading, because only the connection's own frames can complete a message and make room.
-- **Limits.** `ConnectionMemory` allows 8 MB for each connection. A refusal because of that limit is not recorded in `MemoryBudget`, where it could stop other clients.
+- **Limits.** `ConnectionMemory` allows an eighth of the budget for each connection, but at least 2 MB, so that the largest message fits, and at most 8 MB. In a budget of 64 MB or more it is 8 MB. A refusal because of that limit is not recorded in `MemoryBudget`, where it could stop other clients.
 - **Requests.** `LinkAttachResult.IgnoresMemoryBudget` is set for `$management` and `$cbs`: their messages count, but only the limit of the connection refuses them.
 - **Completion.** The bytes go back just before the endpoint gets the message. Otherwise the broker would need room for it twice.
 
-Three more things grow with what a client does. All count with `Add`, which never refuses, because a client frees memory by receiving, settling and sending requests. Their limits are per connection.
+Three more things grow with what a client does. All count with `Add`, which never refuses, because a client frees memory by receiving, settling and sending requests. Their limits are per connection, and [depend on the budget](#limits-of-one-connection).
 
-- **Unsettled deliveries.** `UnsettledTotal` counts them for all sessions of a connection, one instance for each direction, under the outbox lock. It tells the budget only about blocks of 64, because all connections share that counter. At 262,144 a connection behaves as one AMQP session does at its own limit.
-- **Waiting responses.** `WaitingResponses` counts what the `ResponseLink`s of a connection hold, for all nodes together. From 64 MiB on, further requests are refused as at the limit of one link. A response that can be sent at once is only counted in the outbox.
+- **Unsettled deliveries.** `UnsettledTotal` counts them for all sessions of a connection, one instance for each direction, under the outbox lock. It tells the budget only about blocks of 64, because all connections share that counter. At its limit, a connection behaves as one AMQP session does at 65,536.
+- **Waiting responses.** `WaitingResponses` counts what the `ResponseLink`s of a connection hold, for all nodes together. From the limit of the connection on, further requests are refused as at the limit of one link. A response that can be sent at once is only counted in the outbox.
 - **Deliveries in the outbox that nobody else counts.** The broker lets go of a message when it hands it to a receive-and-delete client, and nothing keeps a response after it was sent. `ConnectionOutbox` therefore counts settled deliveries, and unsettled ones with `LinkTransfer.CountsWhileQueued`, which `ResponseLink` sets. The message of any other unsettled delivery is still in the broker, which counts it. A delivery counts until its last frame is taken for writing. The outbox counts the whole array of the message, because the payload is a slice of it. It tells the budget only about blocks of 8 KB, so small deliveries to a client that keeps reading cost no call. The count ends slightly before the memory is free, because the writer keeps the arrays until it has written the frames that it took. The marks of the outbox are the limit: 256 KB to write, and one delivery of any size.
+
+### Limits of one connection
+
+What counts with `Add` is never refused, so only the limit of the connection stops it. With fixed limits, one client that did not read or settle could fill the budget of a small container, and the sends of all others were refused. Each limit is therefore a part of the budget:
+
+| What | Limit | Lowest | Highest | With 77 MiB | With 153 MiB |
+|---|---|---:|---:|---:|---:|
+| Waiting responses of a connection | A quarter | None | 64 MiB | 19 MiB | 38 MiB |
+| Waiting responses of one link | An eighth | None | 32 MiB | 10 MiB | 19 MiB |
+| Unsettled deliveries, in each direction | A sixteenth, with 100 bytes for each | 1,024 | 262,144 | 50,462 | 100,270 |
+| Partly received messages | An eighth | 2 MiB | 8 MiB | 8 MiB | 8 MiB |
+
+- **The parts.** Together they are half of the budget. The response that reaches a limit is still kept, and can have 16 MiB. With 77 MiB, one connection can therefore hold at most about 53 MiB. In a budget below about 32 MiB, a client that uses all of this can still fill it.
+- **Usual clients.** With 153 MiB, which is 40% of what .NET gets in a container of 512 MB, one session can still have 65,536 unsettled deliveries. A request is always accepted when no response waits, so the largest response fits in any budget.
+- **The lowest values.** A client that passes the limit for its own unsettled messages loses its link, so it is above the credit of one link, which is 1,000. A message that does not fit into the limit for partly received messages could never arrive, and the largest has 1 MB.
+- **Checked by** `ConnectionMemoryTests`. One client reaches a limit, and another one then sends a quarter of the budget. With the fixed limits, its sends were refused as `server-busy` in every test. The first client then held 65 MiB of responses, 6 MiB of unsettled deliveries or 8 MiB of partly received messages. Now it holds 20, 1 and 2 MiB, or 3 MiB of responses with a budget of 8 MiB.
+
+### What an empty connection keeps
 
 What a connection keeps when its queues and tables are empty again is not counted, but it has a limit. Otherwise a client could fill one link or session after the other, and each would keep its largest size. With 5,000 sessions and 10,000 links, the most that a connection can have, it is about 17 MB:
 
@@ -228,6 +246,8 @@ What a connection keeps when its queues and tables are empty again is not counte
 
 - **Shrinking.** A table that is above its size gives memory back when less than a quarter of it is used. Half of the new table is free, so this does not repeat for each message.
 - **Steady use.** A client with a usual load keeps its tables, so that its messages need no new memory. `LinkAllocationTests` and `IdleSessionMemoryTests` check that.
+
+### Memory after a load peak
 
 `MemoryTrimmer` gives memory back after a load peak, because the garbage collector keeps it otherwise. It is off unless `EmulatorServerOptions.TrimMemory` is set, and the container sets it.
 

@@ -14,6 +14,7 @@ public class EngineMemoryTests
     [Test]
     public async Task Uses_the_budget_of_the_broker()
     {
+        await Assert.That(_memory.LimitInBytes).IsEqualTo(1000);
         await Assert.That(_memory.TryReserve(900)).IsTrue();
         await Assert.That(_memory.TryReserve(101)).IsFalse();
         _memory.Add(200);

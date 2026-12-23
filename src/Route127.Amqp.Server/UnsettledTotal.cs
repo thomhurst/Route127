@@ -9,8 +9,17 @@ namespace Route127.Amqp.Server;
 /// </remarks>
 internal sealed class UnsettledTotal(IMemoryBudget budget)
 {
-    /// <summary>The most deliveries of a connection in one direction: four full sessions. Provisional.</summary>
-    public const int Max = 4 * SessionWindow.MaxUnsettledDeliveries;
+    /// <summary>The highest value of <see cref="Max"/>: four full sessions.</summary>
+    public const int HighestMax = 4 * SessionWindow.MaxUnsettledDeliveries;
+
+    /// <summary>
+    /// The lowest value of <see cref="Max"/>. A link of the client that has too many is detached, so this is more than the credit
+    /// that one link gets.
+    /// </summary>
+    public const int LowestMax = 1024;
+
+    /// <summary>The part of the budget that the deliveries of one connection can use in each direction: one in this number.</summary>
+    public const int BudgetShare = 16;
 
     /// <summary>
     /// The bytes that count for one delivery: an entry of a <see cref="Links.DeliveryTracker"/> has 68, and its table is on
@@ -28,6 +37,12 @@ internal sealed class UnsettledTotal(IMemoryBudget budget)
     public const int BlockSize = 64;
 
     private readonly BlockCharge _charge = new(budget, BlockSize * DeliveryCost);
+
+    /// <summary>
+    /// The most deliveries of the connection in this direction. It depends on the budget, because these deliveries count there but
+    /// are never refused. In a small budget, one client that settles nothing would otherwise stop the messages of all others.
+    /// </summary>
+    public int Max { get; } = (int)Math.Clamp(budget.LimitInBytes / BudgetShare / DeliveryCost, LowestMax, HighestMax);
 
     public int Count { get; private set; }
 

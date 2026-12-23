@@ -4,6 +4,7 @@ using Route127.Amqp;
 using Route127.Amqp.Server;
 using Route127.Amqp.Tests;
 using Route127.Azure.Broker;
+using Route127.Azure.Protocol.Management;
 using Route127.Azure.Protocol.RequestResponse;
 using Route127.Testing;
 using static Route127.Azure.Protocol.Tests.TestMessage;
@@ -587,6 +588,36 @@ public class RequestResponseNodeTests
         first.Receiver.Endpoint.OnDetached();
         thirdReceiver.Endpoint.OnDetached();
         await Assert.That(_memory.UsedInBytes).IsEqualTo(0);
+    }
+
+    // 153 MB is 40% of what .NET gives the server in a container of 512 MB.
+    [Test]
+    [Arguments(1L)]
+    [Arguments(8L * 1024 * 1024)]
+    [Arguments(153L * 1024 * 1024)]
+    public async Task Bytes_of_waiting_responses_are_limited_by_the_memory_budget(long budget)
+    {
+        var memory = new MemoryBudget(budget);
+        var node = new RequestResponseNode(
+            _handler, new RequestResponseOptions("statusCode", "statusDescription", 1000), new WaitingResponses(memory), TimeProvider.System, _logger);
+        var client = new TestClient(context => node.Attach(context, context.Address!));
+
+        // The largest reply of a management operation fits when nothing waits, also when it is larger than the limit.
+        _handler.Answer = _ => new(LargeResponse(ReceiveBySequenceNumberOperation.MaxReplySize));
+        client.OpenReceiver(_session, address: Path, credit: 0);
+        var sender = client.OpenSender(_session, address: Path);
+        sender.Send(Request("53 01"));
+        await Assert.That(sender.Outcomes).IsEquivalentTo(["Accepted"]);
+
+        // Later requests are refused at an eighth of the budget for the link.
+        while (sender.Outcomes[^1] == "Accepted")
+        {
+            sender.Send(Request("53 02"));
+        }
+
+        await Assert.That(sender.Outcomes[^1]).IsEqualTo("Rejected com.microsoft:server-busy");
+        await Assert.That(memory.UsedInBytes).IsGreaterThanOrEqualTo(memory.LimitInBytes / 8);
+        await Assert.That(memory.UsedInBytes).IsLessThan((memory.LimitInBytes / 8) + (17 * 1024 * 1024));
     }
 
     [Test]
