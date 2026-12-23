@@ -126,7 +126,7 @@ The run first measures the peak of this mix for 30 seconds, and then sends at ha
 | `--rate` | | Messages per second. The peak is then not measured |
 | `--memory-change` | 5 | How many percent memory can change, up or down |
 
-`memorySamples` in the result file has the memory and the counts every 10 seconds. `unseen-deliveries` counts messages that a client had in its buffer when it closed. They come back when their lock expires, and are not a failure. When an operation fails, the run ends early, and the result still has the samples until then.
+`memorySamples` in the result file has the memory and the counts every 10 seconds. `unseen-deliveries` counts messages that a client had in its buffer when it closed. They come back when their lock expires, and are not a failure. `late-deliveries` counts those that the client returned after all, after their lock had expired and a later delivery had arrived. The SDK does that when its process was paused. A delivery that arrives more than 10 minutes after its message was settled is a failure. When an operation fails, the run ends early, and the result still has the samples until then.
 
 CI runs a short version for each pull request, and the tests of the tool run one in their own process. [Start the full run](#soak-run) by hand.
 

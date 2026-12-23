@@ -34,6 +34,9 @@ internal sealed record MixedSoakOptions
     /// </summary>
     public TimeSpan DrainLimit { get; init; } = TimeSpan.FromSeconds(90);
 
+    /// <summary>The lock duration of the queue with sessions. It must match the configuration of the server.</summary>
+    public TimeSpan SessionLock { get; init; } = SoakPlan.Lock;
+
     /// <summary>How long the receivers keep listening after the last message. Longer than the short lock.</summary>
     public TimeSpan QuietPeriod { get; init; } = SoakPlan.LockQueueLock + TimeSpan.FromSeconds(1);
 
