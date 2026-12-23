@@ -60,6 +60,12 @@ public static class Topologies
         Topics = [new("topic") { Subscriptions = [new("sub") { LockDuration = TimeSpan.FromSeconds(5) }] }],
     };
 
+    /// <summary>One topic with a subscription that has the default rule, for a test that changes the rules.</summary>
+    public static Topology RuleTopic { get; } = new()
+    {
+        Topics = [new("topic") { Subscriptions = [new("sub")] }],
+    };
+
     /// <summary>One topic with a subscription for each kind of result that rules can have.</summary>
     public static Topology TopicWithRules { get; } = new()
     {

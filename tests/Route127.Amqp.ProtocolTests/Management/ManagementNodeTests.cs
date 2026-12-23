@@ -6,7 +6,7 @@ using static Route127.Amqp.ProtocolTests.Management.ManagementHarness;
 namespace Route127.Amqp.ProtocolTests.Management;
 
 /// <summary>
-/// Raw frames to <c>orders/$management</c>, through the engine, the protocol layer and the real broker. The expected replies are
+/// Raw frames to <c>orders/$management</c>, or that of a subscription, through the engine, the protocol layer and the real broker. The expected replies are
 /// literal bytes, because the SDKs of Java and Go fail on another type.
 /// </summary>
 /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-amqp-request-response</remarks>
@@ -16,6 +16,9 @@ public class ManagementNodeTests
     private const string Renew = "com.microsoft:renew-lock";
     private const string Settle = "com.microsoft:update-disposition";
     private const string ReceiveDeferred = "com.microsoft:receive-by-sequence-number";
+    private const string AddRule = "com.microsoft:add-rule";
+    private const string RemoveRule = "com.microsoft:remove-rule";
+    private const string ListRules = "com.microsoft:enumerate-rules";
 
     // Application properties with statusCode as an int and statusDescription "OK".
     private const string Ok200 =
@@ -286,6 +289,67 @@ public class ManagementNodeTests
         await client.CloseAsync();
     }
 
+    // The .NET SDK cannot ask for a page size, so the page test of JavaScript is here. Each rule has the time at which it was added.
+    // https://github.com/Azure/azure-sdk-for-js/blob/e280a953df3c08ff06a810cb9d1320421d6604ee/sdk/servicebus/service-bus/test/public/ruleManager.spec.ts#L186-L233
+    // https://github.com/Azure/azure-sdk-for-net/tree/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/Framing
+    [Test]
+    public async Task Rules_are_added_listed_one_on_each_page_and_removed()
+    {
+        // A true filter and an empty action.
+        const string Default =
+            "00 53 77 c1 56 02 a1 05 72 75 6c 65 73 c0 4c 01 c1 49 02 a1 10 72 75 6c 65 2d 64 65 73 63 72 69 70 74 69 6f "
+            + "6e 00 80 00 00 01 37 00 00 00 04 c0 2a 04 00 80 00 00 00 13 70 00 00 07 45 00 80 00 00 01 37 00 00 00 05 45 "
+            + "a1 08 24 44 65 66 61 75 6c 74 83 00 00 01 90 00 00 00 00";
+
+        // The label "red", the property k = 1, and an action.
+        const string Correlation =
+            "00 53 77 c1 82 02 a1 05 72 75 6c 65 73 c0 78 01 c1 75 02 a1 10 72 75 6c 65 2d 64 65 73 63 72 69 70 74 69 6f "
+            + "6e 00 80 00 00 01 37 00 00 00 04 c0 56 04 00 80 00 00 00 13 70 00 00 09 c0 15 09 40 40 40 40 a1 03 72 65 64 "
+            + "40 40 40 c1 06 02 a1 01 6b 54 01 00 80 00 00 01 37 00 00 00 06 c0 0e 02 a1 09 53 45 54 20 61 20 3d 20 31 54 "
+            + "14 a1 0f 63 6f 72 72 65 6c 61 74 69 6f 6e 52 75 6c 65 83 00 00 01 90 00 00 00 00";
+
+        // A SQL filter and an empty action.
+        const string Sql =
+            "00 53 77 c1 65 02 a1 05 72 75 6c 65 73 c0 5b 01 c1 58 02 a1 10 72 75 6c 65 2d 64 65 73 63 72 69 70 74 69 6f "
+            + "6e 00 80 00 00 01 37 00 00 00 04 c0 39 04 00 80 00 00 00 13 70 00 00 06 c0 0f 02 a1 0a 70 72 69 63 65 20 3e "
+            + "20 31 30 54 14 00 80 00 00 01 37 00 00 00 05 45 a1 07 73 71 6c 52 75 6c 65 83 00 00 01 90 00 00 00 00";
+
+        var client = await _harness.ConnectAsync();
+        await client.AttachAsync("events/Subscriptions/audit/$management");
+        var added = await client.SendAsync(AddRule, RuleBody("sqlRule", "sql-filter", "price > 10", action: null));
+        await Assert.That(Describe(added)).IsEqualTo(Reply(Ok200, EmptyMap));
+        added = await client.SendAsync(AddRule, RuleBody("correlationRule", "correlation-filter", "red", "SET a = 1"));
+        await Assert.That(Describe(added)).IsEqualTo(Reply(Ok200, EmptyMap));
+
+        await Assert.That(Describe(await client.SendAsync(ListRules, PageBody(skip: 0, top: 1)))).IsEqualTo(Reply(Ok200, Default));
+        await Assert.That(Describe(await client.SendAsync(ListRules, PageBody(skip: 1, top: 1)))).IsEqualTo(Reply(Ok200, Correlation));
+        await Assert.That(Describe(await client.SendAsync(ListRules, PageBody(skip: 2, top: 1)))).IsEqualTo(Reply(Ok200, Sql));
+        await Assert.That(Describe(await client.SendAsync(ListRules, PageBody(skip: 3, top: 1)))).IsEqualTo(Reply(Ok204, EmptyMap));
+
+        foreach (var name in (string[])["$Default", "sqlRule", "correlationRule"])
+        {
+            await Assert.That(Describe(await client.SendAsync(RemoveRule, NameBody(name)))).IsEqualTo(Reply(Ok200, EmptyMap));
+        }
+
+        await Assert.That(Describe(await client.SendAsync(ListRules, PageBody(skip: 0, top: 1)))).IsEqualTo(Reply(Ok204, EmptyMap));
+        await client.CloseAsync();
+    }
+
+    [Test]
+    public async Task Rule_operation_on_a_queue_is_refused_and_the_link_stays_usable()
+    {
+        var client = await _harness.ConnectAsync();
+        await client.AttachAsync();
+
+        var refused = Describe(await client.SendAsync(ListRules, PageBody(skip: 0, top: 1)));
+        var peeked = await client.SendAsync(Peek, PeekBody(1, 1));
+
+        await Assert.That(refused).Contains(Normalize("a1 0a 73 74 61 74 75 73 43 6f 64 65 71 00 00 01 90"));
+        await Assert.That(refused).Contains(String("errorCondition") + Symbol("amqp:not-allowed"));
+        await Assert.That(Describe(peeked)).IsEqualTo(Reply(Ok204, EmptyMap));
+        await client.CloseAsync();
+    }
+
     [Test]
     public async Task Link_to_a_missing_entity_is_refused()
     {
@@ -314,6 +378,69 @@ public class ManagementNodeTests
         writer.WriteInt64(from);
         writer.WriteString("message-count"u8);
         writer.WriteInt32(count);
+        writer.EndMap(map, 2);
+    });
+
+    private static byte[] PageBody(int skip, int top) => Encode((ref AmqpWriter writer) =>
+    {
+        var map = writer.BeginMap();
+        writer.WriteString("top"u8);
+        writer.WriteInt32(top);
+        writer.WriteString("skip"u8);
+        writer.WriteInt32(skip);
+        writer.EndMap(map, 2);
+    });
+
+    private static byte[] NameBody(string name) => Encode((ref AmqpWriter writer) =>
+    {
+        var map = writer.BeginMap();
+        writer.WriteString("rule-name"u8);
+        writer.WriteString(name);
+        writer.EndMap(map, 1);
+    });
+
+    /// <summary>
+    /// A body as .NET sends it, which repeats the name. A correlation filter gets the condition as its label, and the property
+    /// <c>k</c> with the value 1.
+    /// </summary>
+    private static byte[] RuleBody(string name, string filterKey, string condition, string? action) => Encode((ref AmqpWriter writer) =>
+    {
+        var isSql = filterKey == "sql-filter";
+        var map = writer.BeginMap();
+        writer.WriteString("rule-name"u8);
+        writer.WriteString(name);
+        writer.WriteString("rule-description"u8);
+        var description = writer.BeginMap();
+        writer.WriteString(filterKey);
+        var filter = writer.BeginMap();
+        writer.WriteString(isSql ? "expression" : "label");
+        writer.WriteString(condition);
+        if (!isSql)
+        {
+            writer.WriteString("properties"u8);
+            var properties = writer.BeginMap();
+            writer.WriteString("k"u8);
+            writer.WriteInt32(1);
+            writer.EndMap(properties, 1);
+        }
+
+        writer.EndMap(filter, isSql ? 1 : 2);
+        writer.WriteString("sql-rule-action"u8);
+        if (action is null)
+        {
+            writer.WriteNull();
+        }
+        else
+        {
+            var actionMap = writer.BeginMap();
+            writer.WriteString("expression"u8);
+            writer.WriteString(action);
+            writer.EndMap(actionMap, 1);
+        }
+
+        writer.WriteString("rule-name"u8);
+        writer.WriteString(name);
+        writer.EndMap(description, 3);
         writer.EndMap(map, 2);
     });
 
@@ -351,6 +478,10 @@ public class ManagementNodeTests
         return $"{Convert.ToHexString(properties.CorrelationId)} | {Convert.ToHexString(layout.ApplicationProperties.Slice(reply))} | "
             + Convert.ToHexString(layout.Body.Slice(reply));
     }
+
+    /// <summary>The result of <see cref="Describe"/> for a reply to a request with the default message id.</summary>
+    private static string Reply(string applicationProperties, string body) =>
+        $"{Normalize("a1 02 69 64")} | {Normalize(applicationProperties)} | {Normalize(body)}";
 
     /// <summary>Returns the last uuid in a reply with one locked message.</summary>
     private static Guid ReadLockToken(byte[] reply) => new(reply.AsSpan(reply.Length - 16), bigEndian: true);
