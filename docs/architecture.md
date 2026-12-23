@@ -14,6 +14,8 @@ How the parts of Route127.Azure work together, and the rules that every part mus
 | `Route127.Azure.Protocol` | Connects the engine to the broker | AMQP, the engine and the broker |
 | `Route127.Azure` | Puts the parts together. The library that can be embedded | All of the above |
 | `Route127.Azure.Server` | The executable in the container | `Route127.Azure` |
+| `Route127.Azure.Testcontainers` | A Testcontainers module that starts the image | None of them |
+| `Route127.Azure.Aspire.Hosting` | An Aspire integration that starts the image | None of them |
 
 The contracts are in `Route127.Amqp.Server` and `Route127.Azure.Broker`, with one file for each group. `tests/Route127.Testing` has a fake for each contract. To change a contract, open a small pull request of its own that names the issues it affects.
 

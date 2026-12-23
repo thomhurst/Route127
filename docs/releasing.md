@@ -4,7 +4,7 @@ For maintainers. Publishing a release on GitHub publishes, with the version from
 
 - the Docker image `ghcr.io/thomhurst/route127-azure`, which is built, tested and signed there.
 - a copy of that image with the same digest, `docker.io/tomhurst/route127-azure`. The Docker Hub account is `tomhurst`, without the second `h`.
-- the NuGet package `Route127.Azure`.
+- the NuGet packages `Route127.Azure`, `Route127.Azure.Testcontainers` and `Route127.Azure.Aspire.Hosting`. The last two start the image with their own version.
 
 [`release-draft.yml`](https://github.com/thomhurst/Route127/blob/main/.github/workflows/release-draft.yml) keeps a draft release, and [`release.yml`](https://github.com/thomhurst/Route127/blob/main/.github/workflows/release.yml) does the rest.
 

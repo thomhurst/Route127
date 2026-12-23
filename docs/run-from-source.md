@@ -85,6 +85,13 @@ On x64 the image needs a CPU that supports x86-64-v2, which .NET 11 requires.
 
 ### Testcontainers, Aspire and Docker Compose
 
+Two .NET packages start only this container, and no SQL Server. They are not on nuget.org yet, so pack them from the source, as [below](#in-a-net-process), and pass them the image that you built:
+
+- [`Route127.Azure.Testcontainers`](https://github.com/thomhurst/Route127/blob/main/src/Route127.Azure.Testcontainers/README.md): `new Route127ServiceBusBuilder("route127-azure:local")`
+- [`Route127.Azure.Aspire.Hosting`](https://github.com/thomhurst/Route127/blob/main/src/Route127.Azure.Aspire.Hosting/README.md): `builder.AddAzureServiceBus("messaging").RunAsRoute127(container => container.WithImageRegistry(null).WithImage("route127-azure", "local"))`
+
+For other tools and languages, or to change nothing but the image name of an existing setup:
+
 [`tests/integrations`](https://github.com/thomhurst/Route127/tree/main/tests/integrations) has tested examples for Docker Compose, Aspire, and Testcontainers for .NET, Java, Go, Node.js and Python. Use the ones without SQL Server where you can: Route127.Azure never connects to it.
 
 ## In a .NET process

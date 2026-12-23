@@ -10,10 +10,11 @@ This file holds the project's requirements and working rules. Read it before sta
 
 Route127.Azure behaves as if it were a real Azure Service Bus. An application using an official Azure Service Bus SDK should work against it with no code changes, only a different connection string.
 
-It is consumed in two ways:
+It is consumed in these ways:
 
 - **Docker container:** the main product, usable from any language.
 - **NuGet package:** runs inside a .NET application's own process, mainly for tests. It uses the same broker and protocol code.
+- **Packages that start the container:** `Route127.Azure.Testcontainers` and `Route127.Azure.Aspire.Hosting`, for .NET tests and Aspire AppHosts. They start no SQL Server.
 
 ## Requirements
 
@@ -57,8 +58,8 @@ The budgets, and the goals that are not met yet, are in [docs/performance.md](do
 | Area | Decision |
 |---|---|
 | Runtime | Libraries target .NET 10 and .NET 11. The container executable is .NET 11 with Native AOT |
-| Distribution | Docker image and NuGet package. The image is on `ghcr.io/thomhurst/route127-azure`, with a copy on `docker.io/tomhurst/route127-azure`. [docs/releasing.md](docs/releasing.md) explains how to release it |
-| Projects | `Route127.Azure` is the library that can be embedded. `Route127.Azure.Server` is the thin executable in the container |
+| Distribution | Docker image and NuGet packages, with the same version. The image is on `ghcr.io/thomhurst/route127-azure`, with a copy on `docker.io/tomhurst/route127-azure`. [docs/releasing.md](docs/releasing.md) explains how to release it |
+| Projects | `Route127.Azure` is the library that can be embedded. `Route127.Azure.Server` is the thin executable in the container. `Route127.Azure.Testcontainers` and `Route127.Azure.Aspire.Hosting` start the image. The server never refers to them, and `.dockerignore` keeps them out of its build |
 | AMQP 1.0 | Our own purpose-built codec and connection, session and link engine, on `System.IO.Pipelines` |
 | Test framework | TUnit |
 | Authentication | Accept any SAS key by default |
@@ -77,7 +78,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Run one test project | `dotnet test --project tests/Route127.Amqp.Tests -c Release` |
 | Publish the server with Native AOT | `dotnet publish src/Route127.Azure.Server -c Release -r linux-x64` |
 | Publish a test project with Native AOT | `dotnet publish tests/Route127.Amqp.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true -p:TrimmerSingleWarn=false` |
-| Pack the NuGet package, and test it in a separate project | `tests/Route127.Azure.PackageConsumer/test.sh` |
+| Pack the NuGet packages, and test them in separate projects | `tests/Route127.Azure.PackageConsumer/test.sh` |
 | Build the Docker image | `docker build -f docker/Dockerfile -t route127-azure:local .` |
 | Test the Docker image | `docker/test.sh` |
 | Test the release tooling | `docker/test-publish.sh`, and `python3 -B -m unittest discover -s scripts/workflows -p 'Release*Tests.py'` |
@@ -105,7 +106,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 - Native AOT cannot cross-compile between operating systems. Replace `linux-x64` with the identifier of your own system, for example `osx-arm64`.
 - Warnings are errors, including trimming and AOT warnings.
 - The `aot` job in `build-test.yml` also publishes and runs test projects with Native AOT. After changing one of those, publish it locally too, because a normal build does not report every trimming warning. TUnit's `IsEquivalentTo` is one cause.
-- The build fails when the public API of `Route127.Azure` changes without its `PublicAPI.Unshipped.txt`. Update that file with the change.
+- The build fails when the public API of a package changes without its `PublicAPI.Unshipped.txt`. Update that file with the change.
 - Package versions live only in `Directory.Packages.props`.
 - Renovate proposes dependency updates, with the rules in `renovate.json`. When you hold a version on purpose, add a rule there, and say in a comment beside the version when to change it by hand.
 - After changing a package version by hand, run `dotnet restore tests/integrations/testcontainers-dotnet --force-evaluate` and commit the changed `packages.lock.json`. CI restores that project in locked mode, and fails with `NU1004` when the file is out of date. Renovate updates the file itself.

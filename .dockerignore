@@ -11,3 +11,7 @@
 !THIRD-PARTY-NOTICES.md
 **/bin
 **/obj
+# The packages that start the image are not part of it.
+src/ContainerPackages
+src/Route127.Azure.Aspire.Hosting
+src/Route127.Azure.Testcontainers

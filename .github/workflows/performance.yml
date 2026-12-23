@@ -48,6 +48,7 @@ jobs:
           server=(
             src docker 'Directory.*.props' global.json nuget.config .dockerignore .github/workflows/performance.yml
             ':(exclude)src/*.md' ':(exclude)src/*/PublicAPI.*.txt' ':(exclude)docker/test.sh'
+            ':(exclude)src/ContainerPackages' ':(exclude)src/Route127.Azure.Aspire.Hosting' ':(exclude)src/Route127.Azure.Testcontainers'
           )
           compare=true
           if [ "$SKIP" = true ]; then

@@ -135,3 +135,11 @@ jobs:
       - name: Compile the Aspire check
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
         run: tests/integrations/run.sh aspire
+
+      - name: The package Route127.Azure.Testcontainers
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: tests/integrations/run.sh route127-testcontainers
+
+      - name: The package Route127.Azure.Aspire.Hosting
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: tests/integrations/run.sh route127-aspire

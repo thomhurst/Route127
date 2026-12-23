@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <Import Project="../ContainerPackages/ContainerPackage.props" />
+
+  <PropertyGroup>
+    <!-- The only framework of Aspire.Hosting. It also works in an AppHost for a later one. -->
+    <TargetFrameworks></TargetFrameworks>
+    <TargetFramework>net10.0</TargetFramework>
+    <Description>Runs the Azure Service Bus resource of an Aspire AppHost on Route127.Azure, an in-memory emulator. It starts one small container, and no SQL Server.</Description>
+    <PackageTags>aspire;hosting;azure;servicebus;emulator;docker</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The assembly has code adapted from Aspire, whose licence requires its notice in every copy. -->
+    <None Include="../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" Visible="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting.Azure.ServiceBus" />
+    <!-- Not used here, and not in the package. These replace vulnerable versions that Aspire brings in. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" PrivateAssets="all" />
+    <PackageReference Include="YamlDotNet" PrivateAssets="all" />
+  </ItemGroup>
+
+</Project>

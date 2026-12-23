@@ -1,0 +1,9 @@
+#nullable enable
+Aspire.Hosting.ApplicationModel.Route127ServiceBusEmulatorResource
+Aspire.Hosting.ApplicationModel.Route127ServiceBusEmulatorResource.Route127ServiceBusEmulatorResource(Aspire.Hosting.Azure.AzureServiceBusResource! serviceBus) -> void
+Aspire.Hosting.Route127ServiceBusExtensions
+override Aspire.Hosting.ApplicationModel.Route127ServiceBusEmulatorResource.Annotations.get -> Aspire.Hosting.ApplicationModel.ResourceAnnotationCollection!
+static Aspire.Hosting.Route127ServiceBusExtensions.GetAdministrationConnectionString(this Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.Azure.AzureServiceBusResource!>! builder) -> Aspire.Hosting.ApplicationModel.ReferenceExpression!
+static Aspire.Hosting.Route127ServiceBusExtensions.RunAsRoute127(this Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.Azure.AzureServiceBusResource!>! builder, System.Action<Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.ApplicationModel.Route127ServiceBusEmulatorResource!>!>? configureContainer = null) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.Azure.AzureServiceBusResource!>!
+static Aspire.Hosting.Route127ServiceBusExtensions.WithConfiguration(this Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.ApplicationModel.Route127ServiceBusEmulatorResource!>! builder, System.Action<System.Text.Json.Nodes.JsonNode!>! configure) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.ApplicationModel.Route127ServiceBusEmulatorResource!>!
+static Aspire.Hosting.Route127ServiceBusExtensions.WithConfigurationFile(this Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.ApplicationModel.Route127ServiceBusEmulatorResource!>! builder, string! path) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.ApplicationModel.Route127ServiceBusEmulatorResource!>!

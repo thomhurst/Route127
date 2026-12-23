@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <Import Project="../ContainerPackages/ContainerPackage.props" />
+
+  <PropertyGroup>
+    <!-- Works on every framework that Testcontainers supports. -->
+    <TargetFrameworks></TargetFrameworks>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Description>A Testcontainers module for Route127.Azure, an in-memory emulator of Azure Service Bus. It starts one small container, and no SQL Server.</Description>
+    <PackageTags>azure;servicebus;emulator;testing;testcontainers;docker</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Testcontainers" />
+  </ItemGroup>
+
+</Project>

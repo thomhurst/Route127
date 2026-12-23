@@ -65,7 +65,8 @@ class PerformanceWorkflowTests(unittest.TestCase):
     def test_does_not_compare_other_changes(self):
         for name in ["docs/performance.md", "README.md", "tests/A/A.cs", "tests/Directory.Build.props", "tests/src/A.cs",
                      "bench/Load/Program.cs", "docker/test.sh", "src/Route127.Azure/README.md",
-                     "src/Route127.Azure/PublicAPI.Unshipped.txt"]:
+                     "src/Route127.Azure/PublicAPI.Unshipped.txt", "src/ContainerPackages/ServerImage.cs",
+                     "src/Route127.Azure.Aspire.Hosting/A.cs", "src/Route127.Azure.Testcontainers/A.cs"]:
             with self.subTest(name=name):
                 self.assertEqual(self.decide(name), (0, "compare=false"))
 

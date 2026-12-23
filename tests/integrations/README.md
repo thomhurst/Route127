@@ -12,6 +12,8 @@ Checks that tools which start Microsoft's emulator also work with Route127.Azure
 | `testcontainers-node` | Testcontainers for Node.js 12.2.3 | [`generic-container.test.js`](testcontainers-node/generic-container.test.js), and [`service-bus-module.test.js`](testcontainers-node/service-bus-module.test.js) with a container that does nothing | |
 | `testcontainers-python` | Testcontainers for Python 4.15.0, which has no Service Bus module | [`test_generic_container.py`](testcontainers-python/test_generic_container.py) | |
 | `aspire` | Aspire 17.0.2 | | [`AppHost/Program.cs`](aspire/AppHost/Program.cs) |
+| `route127-testcontainers` | Our package `Route127.Azure.Testcontainers` | [`PackageTests.cs`](route127-testcontainers/PackageTests.cs) | |
+| `route127-aspire` | Our package `Route127.Azure.Aspire.Hosting` | [`AppHost/Program.cs`](route127-aspire/AppHost/Program.cs) | |
 
 Route127.Azure never connects to SQL Server. The recipes that start it are for people who want to change nothing but the image name.
 

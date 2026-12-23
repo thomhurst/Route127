@@ -1,0 +1,31 @@
+<Project>
+
+  <!-- For the packages that start the Docker image. The server never references them, and .dockerignore keeps them out of its build. -->
+  <PropertyGroup>
+    <!-- They run in test and AppHost processes. -->
+    <IsAotCompatible>false</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IsPackable>true</IsPackable>
+    <Authors>Tom Longhurst</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/thomhurst/Route127</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/thomhurst/Route127</RepositoryUrl>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <!-- Next to the assembly, so that stack traces have line numbers without a symbol server. -->
+    <AllowedOutputExtensionsInPackageBuildOutputFolder>$(AllowedOutputExtensionsInPackageBuildOutputFolder);.pdb</AllowedOutputExtensionsInPackageBuildOutputFolder>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+    <Compile Include="$(MSBuildThisFileDirectory)ServerImage.cs" LinkBase="Shared" />
+  </ItemGroup>
+
+  <!-- The public API is listed in PublicAPI.Unshipped.txt. A release moves the lines to PublicAPI.Shipped.txt. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+  </ItemGroup>
+
+</Project>
