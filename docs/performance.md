@@ -52,10 +52,26 @@ These come from the first targets of the project, which were estimates. They sta
 | Goal | amd64 | arm64 | Notes |
 |---|---|---|---|
 | 200,000 messages/s or more, peek-lock and complete, raw client | **Not met:** 173,000 | **Not met:** 85,000 | With 64 clients on 64 queues it is 195,000 and 122,000. The client uses more CPU time than the server on the same 4 CPUs. [#306](https://github.com/thomhurst/Route127/issues/306) is to find out what the server reaches without that limit |
-| 100,000 messages/s or more, sent in batches by the .NET SDK | **Not met:** 98,000 | **Not met:** 36,000 | Two of the five amd64 machines reached it. The server uses about 1 CPU, and about half of that is work on the sockets. [#305](https://github.com/thomhurst/Route127/issues/305) |
+| 100,000 messages/s or more, sent in batches by the .NET SDK | **Not met:** 98,000 | **Not met:** 36,000 | It depends on the machine, and [a server that used less CPU time was not clearly faster](#batches-of-the-net-sdk) |
 | p50 latency of 0.3 ms or less at a low rate | Met: 0.19 ms | **Not met:** 0.36 ms | Raw client. With the .NET SDK it is 0.20 and 0.48 ms. The server is almost idle at this rate, so it is not a lack of CPU time. [#306](https://github.com/thomhurst/Route127/issues/306) |
 
 The other first targets are met on both architectures: an image of 20 MB, a start in 50 ms, `docker run` in 250 ms, 35 MB when idle, 170 MB with 100,000 messages, 60 MB 30 seconds after they are settled, a p99 of 2 ms at a low rate, and allocations of the payload plus 200 bytes. The budgets above replace them.
+
+### Batches of the .NET SDK
+
+The goal of 100,000 messages/s is met on some machines and not on others. These are the medians of 8 rounds with 8 clients and messages of 1 KB, for `main` in three workflow runs:
+
+| Machine | Thousand messages/s | CPUs, server and client | Run |
+|---|---:|---:|---|
+| arm64, part 0xd84 | 106.7 | 1.0 and 2.1 | [b7ec25c](https://github.com/thomhurst/Route127/actions/runs/51339149214) |
+| arm64, part 0xd49 | 33.1 and 36.9 | 1.0 and 2.1 | [d9ed6ff](https://github.com/thomhurst/Route127/actions/runs/51341069681), and [again](https://github.com/thomhurst/Route127/actions/runs/51341120941) |
+| amd64, AMD EPYC 7763 | 41.7, 41.9 and 39.9 | 1.2 and 2.2 | All three |
+
+- **Less CPU time in the server did not help.** The first run compared b7ec25c with 5287d6c, an older version, in turns on the same machine. The server used 17% less CPU time for each message on arm64 and 6% less on amd64. Throughput showed no clear difference: +2.3% (-1.3% to +5.7%) on arm64 and -3.9% (-6.9% to +0.9%) on amd64.
+- **The server did not get slower on arm64** in that run, which had a machine with part 0xd84. An earlier hint of batches that were 5% to 10% slower came from part 0xd49, with different machines and load tools. The two versions were not compared on that part.
+- **Larger receive buffers did not help** either. See [the rejected settings](#rejected-settings).
+
+The server uses about 1 of the 4 CPUs, and the client twice as much. What limits the client was not measured.
 
 ### What protects the budgets
 
@@ -76,7 +92,6 @@ Measure the budgets again before each release, and after a change that moves one
 - **Latency rises early.** At 30% of the peak, the raw client has a p99 of 4 to 5 ms. At 60%, the .NET SDK client has a p99 of about 1 second, and at 90% a queue builds up with both clients. The server and the client together use about 3.5 of the 4 CPUs in these runs, so this can be the machine and not the server.
 - **More CPUs give little more throughput on one queue.** Peek-lock and complete reaches 136,000 messages/s on amd64 with 1 CPU for the server, and 173,000 with 4. On arm64 it is 80,000 and 85,000. The shared machine has a part in this too, because the client needs about 2 CPUs. [#306](https://github.com/thomhurst/Route127/issues/306)
 - **The sockets use much of the CPU time.** See [the profiles](#where-the-cpu-time-goes).
-- **Batches can have become slower on arm64.** On the same processor model, batches of small messages were 5% to 10% slower than in [the first measurements](https://github.com/thomhurst/Route127/actions/runs/51236088086). The machines and the load tool were different, so this is not certain. [#305](https://github.com/thomhurst/Route127/issues/305)
 - **Expiry costs memory.** A message in a queue with a time-to-live needs about 70 bytes more. [#304](https://github.com/thomhurst/Route127/issues/304)
 
 ## Many clients on one queue
@@ -142,6 +157,7 @@ With 1 CPU, throughput changed by -1% to -2%. On arm64, peek-lock and complete w
 | The same, with `DOTNET_SYSTEM_NET_SOCKETS_INLINE_COMPLETIONS=1` | The event loop of the sockets runs our code | With 1 CPU, throughput is **24%** to **40%** lower |
 | `WaitForDataBeforeAllocatingBuffer=false` | No empty receive before each real one | No clear difference in throughput or latency, and each idle connection would keep a buffer |
 | One wake-up of the writer for each received buffer | Fewer and larger writes, without a timer | No clear difference in throughput. It saved **3%** of the CPU time in one of the 8 throughput results, which does not justify the extra state |
+| Socket buffers of 16 KB or 64 KB, instead of 4 KB | Kestrel receives at most one buffer at a time, so a batch needs fewer system calls. In a local trace, 16 KB halved the receive calls | No clear difference for batches on either architecture, with [16 KB](https://github.com/thomhurst/Route127/actions/runs/51341069681) or [64 KB](https://github.com/thomhurst/Route127/actions/runs/51341120941). With 16 KB, single sends with 8 clients are 4% to 5% faster on arm64, but peek-lock and complete with 64 clients is 1% to 2% slower on amd64. It also needs a memory pool of our own. 64 KB was measured only with the .NET SDK |
 
 The options of the sockets are those of [`SocketTransportOptions`](https://github.com/dotnet/aspnetcore/blob/v11.0.1/src/Servers/Kestrel/Transport.Sockets/src/SocketTransportOptions.cs).
 
