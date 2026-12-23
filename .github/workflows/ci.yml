@@ -114,6 +114,23 @@ jobs:
           path: artifacts/fuzz-failures
           if-no-files-found: ignore
 
+  allocations:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      # Allocated bytes do not depend on the load of the runner, so unlike times they can fail the build.
+      - name: Compare the allocations of the micro benchmarks with their budgets
+        run: dotnet run --project bench/Micro -c Release -- allocations
+
   image:
     if: github.event.pull_request.draft == false
     # Native AOT does not cross-compile between architectures here, so each one builds on its own runner.
@@ -190,7 +207,7 @@ jobs:
     # The name is an expression on purpose. A skipped job with a fixed name reports a skipped check, which satisfies
     # a required check. With an expression, the skipped run of a draft reports the expression text instead.
     name: ${{ github.event.pull_request.draft && 'CI (draft)' || 'CI Passed' }}
-    needs: [build-test, aot, image, conformance]
+    needs: [build-test, aot, allocations, image, conformance]
     if: always() && github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
