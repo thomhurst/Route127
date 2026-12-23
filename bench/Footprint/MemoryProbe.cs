@@ -9,10 +9,13 @@ internal enum MemoryPhase
     Idle,
     Connections,
     Messages,
+    Pause,
 }
 
 /// <summary>One memory reading. The values are null when the server lacks a feature that the reading needs.</summary>
-internal sealed record MemoryRow(string Name, long? RssBytes, long? CgroupBytes, string? Note);
+/// <param name="LongestRequestMilliseconds">The longest request before the reading, when the phase makes requests.</param>
+internal sealed record MemoryRow(
+    string Name, long? RssBytes, long? CgroupBytes, string? Note, double? LongestRequestMilliseconds = null);
 
 [JsonSerializable(typeof(List<MemoryRow>))]
 [JsonSerializable(typeof(FootprintOptions))]
@@ -45,16 +48,24 @@ internal static class MemoryProbe
             return [await ReadAsync(IdleRow, options.Settle, cancellationToken)];
         }
 
-        string[] amqpRows = phase == MemoryPhase.Connections ? ["memory-connections"] : ["memory-messages", "memory-drained"];
+        string[] amqpRows = phase switch
+        {
+            MemoryPhase.Connections => ["memory-connections"],
+            MemoryPhase.Messages => ["memory-messages", "memory-drained"],
+            _ => [PauseProbe.BeforeRow, PauseProbe.AfterRow],
+        };
         if (await AmqpCheck.FindMissingFeatureAsync(Host, AmqpPort, options.Queue, cancellationToken) is { } note)
         {
             return [.. amqpRows.Select(row => new MemoryRow(row, null, null, note))];
         }
 
         // From here on the server has the feature, so an error is a defect and ends the run.
-        return phase == MemoryPhase.Connections
-            ? [await MeasureConnectionsAsync(options, cancellationToken)]
-            : await MeasureMessagesAsync(options, cancellationToken);
+        return phase switch
+        {
+            MemoryPhase.Connections => [await MeasureConnectionsAsync(options, cancellationToken)],
+            MemoryPhase.Messages => await MeasureMessagesAsync(options, cancellationToken),
+            _ => await MeasurePauseAsync(options, cancellationToken),
+        };
     }
 
     private static async Task<MemoryRow> ReadAsync(string name, TimeSpan settle, CancellationToken cancellationToken)
@@ -85,6 +96,25 @@ internal static class MemoryProbe
     private static async Task<List<MemoryRow>> MeasureMessagesAsync(FootprintOptions options, CancellationToken cancellationToken)
     {
         await using var client = CreateClient(options);
+        await SendAsync(client, options, cancellationToken);
+        var held = await ReadAsync("memory-messages", options.Settle, cancellationToken);
+        await ReceiveAsync(client, options.Queue, options.Messages, cancellationToken);
+        return [held, await ReadAsync("memory-drained", options.DrainSettle, cancellationToken)];
+    }
+
+    private static async Task<List<MemoryRow>> MeasurePauseAsync(FootprintOptions options, CancellationToken cancellationToken)
+    {
+        await using var client = CreateClient(options);
+        await SendAsync(client, options, cancellationToken);
+        await ReceiveAsync(client, options.Queue, options.Messages - options.KeptMessages, cancellationToken);
+        var before = await ReadAsync(PauseProbe.BeforeRow, TimeSpan.Zero, cancellationToken);
+        var longest = await PauseProbe.FindLongestRequestAsync(Host, options.DrainSettle, cancellationToken);
+        var after = await ReadAsync(PauseProbe.AfterRow, TimeSpan.Zero, cancellationToken);
+        return [before, after with { LongestRequestMilliseconds = longest.TotalMilliseconds }];
+    }
+
+    private static async Task SendAsync(ServiceBusClient client, FootprintOptions options, CancellationToken cancellationToken)
+    {
         await using var sender = client.CreateSender(options.Queue);
         var body = new byte[options.MessageBytes];
         Random.Shared.NextBytes(body);
@@ -92,22 +122,22 @@ internal static class MemoryProbe
             Enumerable.Range(0, options.Messages),
             new ParallelOptions { MaxDegreeOfParallelism = 64, CancellationToken = cancellationToken },
             async (_, token) => await sender.SendMessageAsync(new ServiceBusMessage(body), token));
-        var held = await ReadAsync("memory-messages", options.Settle, cancellationToken);
+    }
 
-        await using var receiver = client.CreateReceiver(options.Queue);
+    private static async Task ReceiveAsync(ServiceBusClient client, string queue, int count, CancellationToken cancellationToken)
+    {
+        await using var receiver = client.CreateReceiver(queue);
         var settled = 0;
-        while (settled < options.Messages)
+        while (settled < count)
         {
-            var messages = await receiver.ReceiveMessagesAsync(100, TimeSpan.FromSeconds(10), cancellationToken);
+            var messages = await receiver.ReceiveMessagesAsync(Math.Min(100, count - settled), TimeSpan.FromSeconds(10), cancellationToken);
             if (messages.Count == 0)
             {
-                throw new InvalidOperationException($"The server returned only {settled} of {options.Messages} messages.");
+                throw new InvalidOperationException($"The server returned only {settled} of {count} messages.");
             }
 
             await Task.WhenAll(messages.Select(message => receiver.CompleteMessageAsync(message, cancellationToken)));
             settled += messages.Count;
         }
-
-        return [held, await ReadAsync("memory-drained", options.DrainSettle, cancellationToken)];
     }
 }

@@ -76,6 +76,22 @@ public class ContainerTests
     }
 
     [Test]
+    public async Task Pause_measures_memory_and_requests_of_a_server_that_logs_no_collection()
+    {
+        var result = await RunToolAsync(
+            "Footprint", "pause", "--image", Image, "--messages", "500", "--keep", "100", "--drain-settle", "0");
+
+        await Assert.That(result.Metrics.Select(metric => metric.Name)).IsEquivalentTo(
+        [
+            "pause", "longest-request", "memory-before-rss", "memory-before-cgroup", "memory-after-rss", "memory-after-cgroup",
+        ]);
+        await Assert.That(result.Metrics[0].Value).IsNull();
+        await Assert.That(result.Metrics.Skip(1).Where(metric => metric.Value is null or <= 0)).IsEmpty();
+        await Assert.That(result.Parameters["keptMessages"]).IsEqualTo("100");
+        await AssertCompleteAsync(result.Environment);
+    }
+
+    [Test]
     public async Task An_empty_label_counts_as_a_missing_one()
     {
         var image = $"route127-bench-labels:{Guid.NewGuid():N}";

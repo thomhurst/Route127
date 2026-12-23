@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Testing;
 using Route127.Tests.Shared;
@@ -138,6 +139,26 @@ public class MemoryTrimmerTests
     }
 
     [Test]
+    public async Task Each_collection_is_logged_once_with_its_duration()
+    {
+        var logger = new RecordingLogger();
+        var test = new Fixture(new MemoryBudget(long.MaxValue) { Logger = logger }) { Pause = TimeSpan.FromMilliseconds(12.34) };
+        await test.DrainAsync();
+        await Assert.That(logger.Entries).IsEmpty();
+
+        test.Clock.Advance(MemoryTrimmer.IdleTime);
+        test.Clock.Advance(TimeSpan.FromHours(1));
+
+        await Assert.That(logger.GetTexts(LogLevel.Information).Single())
+            .StartsWith("Gave memory back after a load peak, which stopped the server for 12.3 ms.");
+        await Assert.That(logger.Entries.Count).IsEqualTo(1);
+
+        await test.DrainAsync();
+        test.Clock.Advance(MemoryTrimmer.IdleTime);
+        await Assert.That(logger.GetTexts(LogLevel.Information).Length).IsEqualTo(2);
+    }
+
+    [Test]
     public async Task Disposed_trimmer_does_not_collect()
     {
         var test = new Fixture();
@@ -156,7 +177,7 @@ public class MemoryTrimmerTests
     [Test]
     public async Task Timer_can_be_started_after_the_trimmer_was_disposed()
     {
-        var trimmer = new MemoryTrimmer(new MemoryBudget(long.MaxValue), TimeProvider.System, () => { });
+        var trimmer = new MemoryTrimmer(new MemoryBudget(long.MaxValue), TimeProvider.System, () => TimeSpan.Zero);
         trimmer.Dispose();
 
         await Assert.That(((IThreadPoolWorkItem)trimmer).Execute).ThrowsNothing();
@@ -290,7 +311,11 @@ public class MemoryTrimmerTests
         {
             Budget = budget ?? new MemoryBudget(long.MaxValue);
             _timers = new RecordingTimers(Clock);
-            Trimmer = new MemoryTrimmer(Budget, _timers, () => Collections++);
+            Trimmer = new MemoryTrimmer(Budget, _timers, () =>
+            {
+                Collections++;
+                return Pause;
+            });
         }
 
         public FakeTimeProvider Clock { get; } = new();
@@ -300,6 +325,9 @@ public class MemoryTrimmerTests
         public MemoryTrimmer Trimmer { get; }
 
         public int Collections { get; private set; }
+
+        /// <summary>How long each collection says that it took.</summary>
+        public TimeSpan Pause { get; init; }
 
         public RecordingTimers.RecordedTimer Timer => _timers.Created.Single();
 

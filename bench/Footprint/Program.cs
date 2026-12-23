@@ -12,6 +12,7 @@ internal static class Program
         var root = new RootCommand("Measures the size, start time and memory use of the Route127 server image.")
         {
             CreateMeasureCommand(),
+            CreatePauseCommand(),
             CreateCheckCommand(),
             CreateProbeCommand(),
         };
@@ -65,6 +66,53 @@ internal static class Program
                     Settle = TimeSpan.FromSeconds(arguments.GetValue(settle)),
                     DrainSettle = TimeSpan.FromSeconds(arguments.GetValue(drainSettle)),
                     Tls = arguments.GetValue(tls),
+                },
+                Console.Error.WriteLine,
+                cancellationToken);
+            result.Write(arguments.GetValue(output)!);
+            Console.Write(ResultTable.Format(result));
+            return 0;
+        });
+        return command;
+    }
+
+    private static Command CreatePauseCommand()
+    {
+        var defaults = new FootprintOptions();
+        var image = new Option<string>("--image") { Description = "The server image, which must exist locally.", Required = true };
+        var output = new Option<string>("--output") { Description = "Where to write the JSON result.", Required = true };
+        var messages = CreateCount("--messages", "How many messages the load peak has.", defaults.Messages);
+        var kept = new Option<int>("--keep") { Description = "How many of them stay in the queue. The server gives memory back only when less than 25% of the peak is left." };
+        var messageBytes = CreateCount("--size", "The body size of each message, in bytes.", defaults.MessageBytes);
+        var queue = new Option<string>("--entity") { Description = "The queue to use.", DefaultValueFactory = _ => defaults.Queue };
+        var drainSettle = CreateSeconds("--drain-settle", "Seconds to watch the server after the last message is settled.", defaults.DrainSettle);
+        var server = new ServerContainerOptions();
+
+        var command = new Command("pause", "Measures how long the server stands still when it gives memory back after a load peak.")
+        {
+            image, output, messages, kept, messageBytes, queue, drainSettle,
+        };
+        server.AddTo(command);
+        command.Validators.Add(result =>
+        {
+            // GetValue would give 0 for an option that is not on the command line, because its default is not known here yet.
+            var peak = result.GetResult(messages)?.GetValueOrDefault<int>() ?? defaults.Messages;
+            if (result.GetValue(kept) is var number && (number < 0 || number >= peak))
+            {
+                result.AddError("--keep must not be negative, and must be less than --messages.");
+            }
+        });
+        command.SetAction(async (arguments, cancellationToken) =>
+        {
+            var result = await PauseRun.MeasureAsync(
+                await server.ReadAsync(arguments, arguments.GetValue(image)!, cancellationToken),
+                new FootprintOptions
+                {
+                    Messages = arguments.GetValue(messages),
+                    KeptMessages = arguments.GetValue(kept),
+                    MessageBytes = arguments.GetValue(messageBytes),
+                    Queue = arguments.GetValue(queue)!,
+                    DrainSettle = TimeSpan.FromSeconds(arguments.GetValue(drainSettle)),
                 },
                 Console.Error.WriteLine,
                 cancellationToken);
