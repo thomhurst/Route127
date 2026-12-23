@@ -221,6 +221,13 @@ jobs:
             measure --server-env GLIBC_TUNABLES= --idle-runs 1 --output results/footprint-without-tunables.json
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # Too short to say anything about memory. It shows that the tool can still read the metrics of the image, and that the
+      # server loses no message and keeps no connection. The full run is in bench.yml.
+      - name: Short soak run
+        run: |
+          dotnet run --project bench/Load -c Release -- mixed-soak --image route127-azure:local --server-config bench/Soak.json \
+            --duration 20 --rate 1000 --memory-change 100 --output results/mixed-soak.json
+
       - name: Compare the sizes and the idle memory with the stored values
         run: |
           set -o pipefail

@@ -57,6 +57,7 @@ public class MetricsTests
             .Order(StringComparer.Ordinal);
 
         await Assert.That(string.Join('\n', instruments)).IsEqualTo("""
+            route127.amqp_sessions.active gauge {session}
             route127.connections.active gauge {connection}
             route127.entity.messages gauge {message}
             route127.links.active gauge {link}
@@ -97,6 +98,8 @@ public class MetricsTests
                 route127.entity.messages{entity=queue,state=scheduled}=1
                 """.ReplaceLineEndings("\n"));
             await Assert.That(recorder.ReadGauges("route127.connections")).IsEqualTo("route127.connections.active=1");
+
+            await Assert.That(server.Amqp.SessionCount).IsGreaterThan(1);
 
             // The link for scheduling also has a pair of links to $management, and each connection one to $cbs.
             await Assert.That(server.Amqp.GetLinkCount(LinkDirection.Incoming)).IsGreaterThan(1);
@@ -146,6 +149,7 @@ public class MetricsTests
         await Eventually.IsTrueAsync(() => server.Amqp.ConnectionCount == 0);
         await Assert.That(recorder.ReadGauges("route127.entity.messages")).IsEqualTo(NoMessages.ReplaceLineEndings("\n"));
         await Assert.That(recorder.ReadGauges("route127.links")).IsEqualTo("route127.links.active{role=receiver}=0\nroute127.links.active{role=sender}=0");
+        await Assert.That(recorder.ReadGauges("route127.amqp_sessions")).IsEqualTo("route127.amqp_sessions.active=0");
         await Assert.That(recorder.ReadGauges("route127.memory.used")).IsEqualTo("route127.memory.used=0");
         await Assert.That(recorder.Counters).IsEqualTo("""
             route127.messages.delivered{entity=sessions}=1

@@ -37,6 +37,9 @@ internal sealed class AmqpConnectionHandler
     /// <summary>The number of connections that have not ended.</summary>
     public int ConnectionCount => Volatile.Read(ref _connections);
 
+    /// <summary>The number of open AMQP sessions.</summary>
+    public int SessionCount => _engine.SessionCount;
+
     /// <summary>Returns the number of open links in one direction.</summary>
     public int GetLinkCount(LinkDirection direction) => _engine.GetLinkCount(direction);
 

@@ -96,6 +96,26 @@ public class LinkObserverTests
     }
 
     [Test]
+    public async Task Counts_open_sessions()
+    {
+        var server = await new LinkServer().BeginAsync();
+        var host = server.Connection.Host;
+        await server.SendAsync(Frames.Begin(1), Frames.Begin(2));
+        await server.Received.ReadAsync(AmqpDescriptor.Begin);
+        await server.Received.ReadAsync(AmqpDescriptor.Begin);
+        await Assert.That(host.SessionCount).IsEqualTo(3);
+
+        await server.SendAsync(Frames.End());
+        await server.Received.ReadAsync(AmqpDescriptor.End);
+        await Assert.That(host.SessionCount).IsEqualTo(2);
+
+        // Without an end or a close.
+        server.Connection.Disconnect();
+        await server.Connection.WaitForCompletionAsync();
+        await Assert.That(host.SessionCount).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task Does_not_count_a_refused_link()
     {
         var server = await new LinkServer

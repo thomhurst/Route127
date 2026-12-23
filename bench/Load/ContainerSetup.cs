@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Route127.Bench.Common;
+using Route127.Bench.Load.Mixed;
 
 namespace Route127.Bench.Load;
 
@@ -16,7 +17,21 @@ internal static class ContainerSetup
 
     private const int AmqpPort = 5672;
 
-    public static async Task<BenchResult> RunAsync(ServerContainer server, LoadOptions options, CancellationToken cancellationToken)
+    /// <summary>The server is the first process of its container, and the client shares its process ids.</summary>
+    private const int ServerProcess = 1;
+
+    public static Task<BenchResult> RunAsync(ServerContainer server, LoadOptions options, CancellationToken cancellationToken) =>
+        RunAsync(server, "client", JsonSerializer.Serialize(options, LoadJson.Default.LoadOptions), [], _ => [], cancellationToken);
+
+    /// <summary>Runs the mixed soak, with <c>/tmp</c> of the server shared, because its diagnostic socket is there.</summary>
+    public static Task<BenchResult> RunMixedSoakAsync(ServerContainer server, MixedSoakOptions options, CancellationToken cancellationToken) =>
+        RunAsync(
+            server, "mixed-client", JsonSerializer.Serialize(options, MixedSoakJson.Default.MixedSoakOptions), ["--volume", "/tmp"],
+            // The volume has no name, so Docker removes it with the server.
+            name => ["--volumes-from", name], cancellationToken);
+
+    private static async Task<BenchResult> RunAsync(
+        ServerContainer server, string command, string options, string[] serverArguments, Func<string, string[]> clientArguments, CancellationToken cancellationToken)
     {
         var name = Docker.NewName("server");
         var client = Docker.NewName("client");
@@ -26,22 +41,29 @@ internal static class ContainerSetup
         try
         {
             await Docker.RunAsync(["network", "create", "--label", Docker.Label, network], cancellationToken);
-            await Docker.RunAsync(server.RunArguments(name, "--network", network, "--network-alias", ServerHost), cancellationToken);
+            await Docker.RunAsync(server.RunArguments(name, ["--network", network, "--network-alias", ServerHost, .. serverArguments]), cancellationToken);
             var facts = (await EnvironmentFacts.ReadHostAsync(cancellationToken)).Or(server.ToFacts());
 
             // The shared process namespace lets the client read the memory and CPU time of the server.
             var output = await Docker.RunAsync(
                 [
                     "run", "--rm", "--name", client, "--label", Docker.Label, "--network", network, "--pid", $"container:{name}", "--cgroupns", "host",
-                    .. Docker.MountTool(), Docker.ToolImage,
-                    "dotnet", "/tool/Route127.Bench.Load.dll", "client",
+                    .. clientArguments(name), .. Docker.MountTool(), Docker.ToolImage,
+                    "dotnet", "/tool/Route127.Bench.Load.dll", command,
                     "--host", ServerHost,
                     "--server-mode", server.Image.ServerMode,
-                    "--options", JsonSerializer.Serialize(options, LoadJson.Default.LoadOptions),
+                    "--options", options,
                     "--facts", JsonSerializer.Serialize(facts, BenchJson.Default.EnvironmentFacts),
                 ],
                 cancellationToken);
-            return JsonSerializer.Deserialize(output, BenchJson.Default.BenchResult)!;
+            var result = JsonSerializer.Deserialize(output, BenchJson.Default.BenchResult)!;
+            if (result.Failure is not null)
+            {
+                // The container is removed below, and the reason can be in its log.
+                await Console.Error.WriteLineAsync(await ServerContainer.DescribeFailureAsync(name));
+            }
+
+            return result;
         }
         catch (DockerException exception) when (exception.ExitCode == UnsupportedExitCode)
         {
@@ -66,18 +88,39 @@ internal static class ContainerSetup
         EnvironmentFacts facts,
         CancellationToken cancellationToken)
     {
-        HealthProbe.WaitUntilReady(host, HealthProbe.DefaultPort, TimeSpan.FromSeconds(30), cancellationToken);
-        if (!await AmqpHeader.IsAnsweredAsync(host, AmqpPort, cancellationToken))
-        {
-            throw new UnsupportedTargetException($"The server does not support the preset {options.Preset}: nothing speaks AMQP on port {AmqpPort}.");
-        }
-
+        await WaitUntilReadyAsync(host, $"the preset {options.Preset}", cancellationToken);
         return await LoadResult.RunAsync(
-            ClientTypes.Create(options.Client, $"Endpoint=sb://{host};SharedAccessKeyName=bench;SharedAccessKey=bench;UseDevelopmentEmulator=true"),
+            ClientTypes.Create(options.Client, ConnectionStringOf(host)),
             options,
             serverMode,
             facts,
-            () => ProcFs.Read(1),
+            () => ProcFs.Read(ServerProcess),
             cancellationToken);
+    }
+
+    /// <summary>Runs in the client container.</summary>
+    public static async Task<BenchResult> RunMixedSoakClientAsync(
+        string host,
+        string serverMode,
+        MixedSoakOptions options,
+        EnvironmentFacts facts,
+        CancellationToken cancellationToken)
+    {
+        await WaitUntilReadyAsync(host, "the mixed soak run", cancellationToken);
+        await using var gauges = await EventPipeGaugeReader.StartAsync(ServerProcess, cancellationToken);
+        return await LoadResult.RunMixedSoakAsync(
+            new MixedSoak(ConnectionStringOf(host), options, gauges, () => ProcFs.Read(ServerProcess)), options, serverMode, facts, cancellationToken);
+    }
+
+    private static string ConnectionStringOf(string host) =>
+        $"Endpoint=sb://{host};SharedAccessKeyName=bench;SharedAccessKey=bench;UseDevelopmentEmulator=true";
+
+    private static async Task WaitUntilReadyAsync(string host, string load, CancellationToken cancellationToken)
+    {
+        HealthProbe.WaitUntilReady(host, HealthProbe.DefaultPort, TimeSpan.FromSeconds(30), cancellationToken);
+        if (!await AmqpHeader.IsAnsweredAsync(host, AmqpPort, cancellationToken))
+        {
+            throw new UnsupportedTargetException($"The server does not support {load}: nothing speaks AMQP on port {AmqpPort}.");
+        }
     }
 }
