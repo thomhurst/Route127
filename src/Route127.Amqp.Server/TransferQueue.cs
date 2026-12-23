@@ -83,6 +83,9 @@ internal abstract class TransferQueue(SessionWindow session, uint handle)
 
         public bool Settled { get; init; }
 
+        /// <inheritdoc cref="LinkTransfer.MessageCount"/>
+        public int MessageCount { get; init; }
+
         /// <summary>When set, the item is this frame and not a delivery.</summary>
         public TrailingFrame? Trailing { get; init; }
 

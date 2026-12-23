@@ -48,8 +48,8 @@ public sealed class Broker : IBroker
     public ITransactionManager Transactions { get; } = new UnsupportedTransactions();
 
     /// <summary>
-    /// Counts the messages of every queue and subscription, for metrics. Takes no namespace or entity lock, so the counts of one
-    /// entity can be a little apart while messages move.
+    /// Counts the messages of every queue, topic and subscription, for metrics. Takes no namespace or entity lock, so the counts
+    /// of one entity can be a little apart while messages move.
     /// </summary>
     public IEnumerable<EntityMessageCounts> GetMessageCounts()
     {
@@ -61,6 +61,7 @@ public sealed class Broker : IBroker
             }
             else if (entity is TopicEntity topic)
             {
+                yield return topic.GetMessageCounts();
                 foreach (var subscription in topic.Subscriptions)
                 {
                     yield return subscription.Entity.GetMessageCounts();

@@ -33,6 +33,24 @@ public class LinkObserverTests
     }
 
     [Test]
+    public async Task Counts_the_messages_that_a_transfer_says_it_has()
+    {
+        var observer = new Observer();
+        var server = await new LinkServer { Observer = observer }.BeginAsync();
+        var feed = await server.OpenReceiverAsync(0);
+        await server.SendAsync(Frames.Credit(0, 100));
+        await Eventually.IsTrueAsync(() => feed.Flows.Count == 1);
+
+        await Assert.That(feed.Link.TrySend(new LinkTransfer { DeliveryTag = "a"u8, MessageCount = 0 })).IsTrue();
+        await server.Received.ReadAsync(AmqpDescriptor.Transfer);
+        await Assert.That(observer.DeliveredCalls).IsEqualTo(0);
+
+        await Assert.That(feed.Link.TrySend(new LinkTransfer { DeliveryTag = "b"u8, MessageCount = 3 })).IsTrue();
+        await server.Received.ReadAsync(AmqpDescriptor.Transfer);
+        await Assert.That(observer.Delivered).IsEqualTo(3);
+    }
+
+    [Test]
     public async Task Does_not_count_deliveries_when_the_observer_does_not_want_them()
     {
         var observer = new Observer { CountsDeliveries = false };

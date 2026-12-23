@@ -1,6 +1,6 @@
 namespace Route127.Azure.Broker;
 
-/// <summary>The number of messages of one queue or subscription by state.</summary>
+/// <summary>The number of messages of one queue, topic or subscription by state.</summary>
 /// <param name="Path">The path of the entity.</param>
 /// <param name="Active">The messages that are ready or locked.</param>
 /// <param name="Scheduled">The messages that wait for their scheduled time.</param>

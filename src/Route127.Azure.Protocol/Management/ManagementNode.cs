@@ -23,6 +23,7 @@ internal sealed class ManagementNode : ILinkNode
 
     private readonly IBroker _broker;
     private readonly TimeProvider _connectionClock;
+    private readonly MessageMetrics? _metrics;
     private readonly RequestResponseNode _requests;
 
     /// <summary>Creates the node for the entities of one broker.</summary>
@@ -38,6 +39,7 @@ internal sealed class ManagementNode : ILinkNode
     {
         _broker = broker;
         _connectionClock = connectionClock;
+        _metrics = metrics;
         var operations = ManagementOperations.CreateAll(broker.Namespace, sessionLinks);
         var handler = new ManagementRequestHandler(broker, connectionClock, logger, operations, metrics);
         _requests = new RequestResponseNode(
@@ -63,7 +65,7 @@ internal sealed class ManagementNode : ILinkNode
     {
         if (_broker.TryGetEntity(entityPath, out var entity))
         {
-            return _requests.Attach(context, entity.Path);
+            return _requests.Attach(context, entity.Path, _metrics?.Find(entity.Path));
         }
 
         var error = ErrorMapper.Map(

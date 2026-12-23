@@ -173,6 +173,7 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
                     ? (ref writer) => ManagementErrorProperties.WriteCondition(ref writer, condition) + WriteTrackingId(ref writer, trackingId)
                     : trackingId is null ? null : (ref writer) => WriteTrackingId(ref writer, trackingId),
                 WriteBody = result.WriteBody ?? WriteEmptyMap,
+                DeliveredMessages = result.DeliveredMessages,
             };
         }
 

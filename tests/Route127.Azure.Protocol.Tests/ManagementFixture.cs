@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
@@ -38,7 +39,8 @@ internal sealed class ManagementFixture
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
         var handler = new ManagementRequestHandler(
-            broker, clock, Logger, [.. ManagementOperations.CreateAll(broker.Namespace, SessionLinks), .. furtherOperations]);
+            broker, clock, Logger, [.. ManagementOperations.CreateAll(broker.Namespace, SessionLinks), .. furtherOperations],
+            new MessageMetrics(Meter));
         var node = new RequestResponseNode(handler, new RequestResponseOptions("statusCode", "statusDescription", 1 << 20), new WaitingResponses(new MemoryBudget(long.MaxValue)), clock, Logger);
         Client = new TestClient(context => node.Attach(context, path)) { HostName = "bus.example" };
         var session = new object();
@@ -52,6 +54,9 @@ internal sealed class ManagementFixture
 
     public RecordingLogger Logger { get; } = new();
 
+    /// <summary>Has the counters of the requests.</summary>
+    public Meter Meter { get; } = new("test");
+
     /// <summary>The session links that requests can name. A test adds them.</summary>
     public FakeSessionLinks SessionLinks { get; } = new();
 
@@ -60,6 +65,9 @@ internal sealed class ManagementFixture
     public TestSender Sender { get; }
 
     public TestResponse[] Responses => _receiver.Responses;
+
+    /// <summary>How many deliveries the last reply counts as.</summary>
+    public int LastMessageCount => _receiver.Link.Transfers[^1].MessageCount;
 
     /// <summary>The bytes of the last reply.</summary>
     public byte[] LastReply => [.. _receiver.Link.Transfers[^1].Prefix, .. _receiver.Link.Transfers[^1].Payload.Span];

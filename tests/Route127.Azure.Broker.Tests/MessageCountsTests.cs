@@ -78,6 +78,45 @@ public class MessageCountsTests
         await Assert.That(fixture.Entity.GetMessageCounts()).IsEqualTo(new EntityMessageCounts("queue", 0, 0, 0, isDeadLettered ? Count : 0));
     }
 
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Reports_a_deferred_message_that_expires_when_a_client_asks_for_it(bool isDeadLettered)
+    {
+        var observer = new ExpiryObserver();
+        var fixture = new EntityFixture(expiryObserver: observer);
+        observer.Entity = fixture.Entity;
+        fixture.Update(queue => queue with { DeadLetteringOnMessageExpiration = isDeadLettered });
+        fixture.Entity.Enqueue(TestMessages.CreateText(), new SendOptions { TimeToLive = TimeSpan.FromMinutes(1) });
+        var deferred = fixture.Lock().Single();
+        fixture.Settle(deferred, SettlementKind.Defer);
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+        await Assert.That(observer.Count).IsEqualTo(0);
+
+        var result = fixture.Entity.ReceiveBySequenceNumber(
+            [deferred.SequenceNumber], ReceiveMode.PeekLock, sessionId: null, new OutgoingDelivery[1]);
+
+        await Assert.That(result.IsSuccess).IsFalse();
+        await Assert.That(observer.Count).IsEqualTo(1);
+        await Assert.That(observer.IsLocked).IsFalse();
+    }
+
+    [Test]
+    public async Task Counts_the_scheduled_messages_that_a_topic_holds()
+    {
+        var fixture = new TopicFixture();
+        fixture.Subscribe("sub");
+        BrokerFixture.Require(fixture.Topic.Enqueue(
+            TestMessages.CreateText(), new SendOptions { ScheduledEnqueueTime = fixture.Broker.Clock.GetUtcNow().AddHours(1) }).Error);
+        await Assert.That(fixture.Broker.Broker.GetMessageCounts()).IsEquivalentTo(
+            [new EntityMessageCounts("topic", 0, 1, 0, 0), new EntityMessageCounts("topic/Subscriptions/sub", 0, 0, 0, 0)]);
+
+        fixture.Broker.Clock.Advance(TimeSpan.FromHours(1));
+
+        await Assert.That(fixture.Broker.Broker.GetMessageCounts()).IsEquivalentTo(
+            [new EntityMessageCounts("topic", 0, 0, 0, 0), new EntityMessageCounts("topic/Subscriptions/sub", 1, 0, 0, 0)]);
+    }
+
     private sealed class ExpiryObserver : IExpiryObserver
     {
         public MessageEntity? Entity { get; set; }

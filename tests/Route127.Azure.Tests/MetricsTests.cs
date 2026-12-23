@@ -32,6 +32,10 @@ public class MetricsTests
         route127.entity.messages{entity=sessions,state=deadletter}=0
         route127.entity.messages{entity=sessions,state=deferred}=0
         route127.entity.messages{entity=sessions,state=scheduled}=0
+        route127.entity.messages{entity=topic,state=active}=0
+        route127.entity.messages{entity=topic,state=deadletter}=0
+        route127.entity.messages{entity=topic,state=deferred}=0
+        route127.entity.messages{entity=topic,state=scheduled}=0
         route127.entity.messages{entity=topic/Subscriptions/sub,state=active}=0
         route127.entity.messages{entity=topic/Subscriptions/sub,state=deadletter}=0
         route127.entity.messages{entity=topic/Subscriptions/sub,state=deferred}=0

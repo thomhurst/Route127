@@ -150,7 +150,13 @@ internal sealed class EntityMetrics(MessageMetrics metrics, string name) : ILink
     }
 
     /// <summary>Counts messages whose time-to-live ended.</summary>
-    public void OnExpired(int count) => metrics.Expired.Add(count, _entity);
+    public void OnExpired(int count)
+    {
+        if (metrics.Expired.Enabled)
+        {
+            metrics.Expired.Add(count, _entity);
+        }
+    }
 
     /// <summary>Counts messages that a client settled in one way.</summary>
     public void OnSettled(SettlementKind kind, int count)
@@ -165,6 +171,8 @@ internal sealed class EntityMetrics(MessageMetrics metrics, string name) : ILink
     {
         BrokerErrorCode.ServerBusy => "server_busy",
         BrokerErrorCode.QuotaExceeded => "entity_full",
+        BrokerErrorCode.MessageSizeExceeded => "message_too_large",
+        BrokerErrorCode.NotSupported => "not_supported",
         _ => "other",
     };
 

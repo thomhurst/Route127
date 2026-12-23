@@ -56,6 +56,7 @@ public class MessageMetricsTests
         entity.OnRejected(BrokerErrorCode.EntityDisabled, 4);
         entity.OnRefused(MessageRefusal.Memory);
         entity.OnRefused(MessageRefusal.TooLarge);
+        entity.OnRejected(BrokerErrorCode.NotSupported, 8);
         metrics.OnExpired("queue", 3);
         foreach (var kind in Enum.GetValues<SettlementKind>())
         {
@@ -65,7 +66,9 @@ public class MessageMetricsTests
         await Assert.That(recorder.Counters).IsEqualTo("""
             route127.messages.expired{entity=queue}=3
             route127.messages.rejected{entity=queue,reason=entity_full}=2
-            route127.messages.rejected{entity=queue,reason=other}=5
+            route127.messages.rejected{entity=queue,reason=message_too_large}=1
+            route127.messages.rejected{entity=queue,reason=not_supported}=8
+            route127.messages.rejected{entity=queue,reason=other}=4
             route127.messages.rejected{entity=queue,reason=server_busy}=2
             route127.messages.settled{entity=queue,outcome=abandon}=1
             route127.messages.settled{entity=queue,outcome=complete}=1

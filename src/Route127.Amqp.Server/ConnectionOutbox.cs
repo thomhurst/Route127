@@ -624,6 +624,7 @@ internal sealed class ConnectionOutbox
             Payload = transfer.Payload,
             MessageFormat = transfer.MessageFormat,
             Settled = transfer.Settled,
+            MessageCount = transfer.MessageCount,
         };
     }
 
@@ -734,9 +735,9 @@ internal sealed class ConnectionOutbox
             {
                 ref var pick = ref _picks![i];
                 WriteTransfer(output, pick);
-                if (pick.IsFirst && pick.Queue.Observer is { CountsDeliveries: true })
+                if (pick.IsFirst && pick.Item.MessageCount > 0 && pick.Queue.Observer is { CountsDeliveries: true })
                 {
-                    CountDelivery(pick.Queue);
+                    CountDeliveries(pick.Queue, pick.Item.MessageCount);
                 }
 
                 written += pick.Count + MaxTransferOverhead;
@@ -754,12 +755,14 @@ internal sealed class ConnectionOutbox
         return written > 0;
     }
 
-    private void CountDelivery(TransferQueue queue)
+    private void CountDeliveries(TransferQueue queue, int count)
     {
-        if (queue.UnreportedDeliveries++ == 0)
+        if (queue.UnreportedDeliveries == 0)
         {
             (_unreported ??= []).Add(queue);
         }
+
+        queue.UnreportedDeliveries += count;
     }
 
     /// <summary>Tells the observers what the next flush sends. Called without the lock.</summary>

@@ -37,5 +37,6 @@ Route127 is not a production message broker. All state is in memory and is lost 
 ## Where to go next
 
 - [Run from source](run-from-source.md) to build the server and its Docker image.
+- [Metrics](metrics.md) to see what a running server is doing.
 - [Compatibility](compatibility.md) for behaviour that could not be confirmed against Azure Service Bus.
 - [Architecture](architecture.md) for how the parts work together, if you want to contribute.

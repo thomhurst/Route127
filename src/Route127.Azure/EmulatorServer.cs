@@ -93,12 +93,12 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
     internal static async Task<EmulatorServer> StartListenersAsync(EmulatorServerOptions options, CancellationToken cancellationToken = default)
     {
         var loggerFactory = options.LoggerFactory ?? NullLoggerFactory.Instance;
-        // First, so that no client can connect before all entities exist.
         var metrics = new ServerMetrics();
         ConfiguredBroker? configured = null;
         ServerCertificate? certificate = null;
         try
         {
+            // First, so that no client can connect before all entities exist.
             configured = await ConfigLoader.LoadAsync(options, loggerFactory, metrics.Messages, cancellationToken).ConfigureAwait(false);
             if (options.Tls is { } tls)
             {

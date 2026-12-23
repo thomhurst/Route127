@@ -44,6 +44,17 @@ public class ScheduleMessageOperationTests
     }
 
     [Test]
+    public async Task Metrics_count_the_messages_that_a_disabled_entity_refuses()
+    {
+        _fixture.Entity.Error = new BrokerError(BrokerErrorCode.EntityDisabled);
+        using var recorder = new MeterRecorder(_fixture.Meter);
+
+        Send(Entry(Scheduled), Entry(Scheduled));
+
+        await Assert.That(recorder.Counters).IsEqualTo("route127.messages.rejected{entity=orders,reason=other}=2");
+    }
+
+    [Test]
     public async Task Keys_of_an_entry_count_only_for_values_that_the_message_lacks()
     {
         (string, string)[] keys =

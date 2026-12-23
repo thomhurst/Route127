@@ -46,7 +46,7 @@ internal sealed class ServerMetrics : IDisposable
             },
             "{link}", "Open AMQP links by the role of the client.");
         Meter.CreateObservableGauge(
-            "route127.entity.messages", () => MeasureEntities(broker), "{message}", "Messages in queues and subscriptions.");
+            "route127.entity.messages", () => MeasureEntities(broker), "{message}", "Messages in queues, topics and subscriptions.");
         Meter.CreateObservableGauge(
             "route127.memory.used", () => broker.Memory.UsedInBytes, "By", "Memory that is held for clients.");
         Meter.CreateObservableGauge(

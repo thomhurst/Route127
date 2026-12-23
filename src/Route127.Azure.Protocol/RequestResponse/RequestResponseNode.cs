@@ -49,14 +49,15 @@ internal sealed partial class RequestResponseNode(
     /// <summary>Accepts a link in either direction.</summary>
     /// <param name="context">The request of the client.</param>
     /// <param name="entityPath">Names the node. Compared without regard to case.</param>
-    public LinkAttachResult Attach(AttachContext context, string entityPath)
+    /// <param name="observer">Counts the messages that responses deliver, or null.</param>
+    public LinkAttachResult Attach(AttachContext context, string entityPath, ILinkObserver? observer = null)
     {
         var group = Join(new LinkGroupKey(context.SessionKey, entityPath));
         if (context.Direction == LinkDirection.Outgoing)
         {
             var responseLink = new ResponseLink(this, group, context, waitingResponses.Get(context.Connection));
             group.Add(responseLink);
-            return new LinkAttachResult { Outgoing = responseLink };
+            return new LinkAttachResult { Outgoing = responseLink, Observer = observer };
         }
 
         context.Link.GrantCredit(RequestCredit);
@@ -121,7 +122,7 @@ internal sealed partial class RequestResponseNode(
             return;
         }
 
-        ReadOnlyMemory<byte> message;
+        EncodedResponse message;
         try
         {
             if (!delivery.Settled)
@@ -233,16 +234,16 @@ internal sealed partial class RequestResponseNode(
     }
 
     /// <summary>Encodes a response, or status 500 when the handler's writers fail.</summary>
-    private ReadOnlyMemory<byte> CreateMessage(
+    private EncodedResponse CreateMessage(
         RequestLink link, in NodeResponse response, ReadOnlySpan<byte> messageId, AmqpOptionalBytes replyTo)
     {
         try
         {
-            return Encode(in response, messageId, replyTo);
+            return new EncodedResponse(Encode(in response, messageId, replyTo), response.DeliveredMessages);
         }
         catch (Exception exception)
         {
-            return Encode(Fail(link, exception), messageId, replyTo);
+            return new EncodedResponse(Encode(Fail(link, exception), messageId, replyTo), DeliveredMessages: 0);
         }
     }
 
