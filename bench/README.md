@@ -303,6 +303,7 @@ It runs three throughput presets and one latency preset with the raw client, in 
 |---|---|
 | `main`, the default | The four above, with 8 clients |
 | `limits` | The raw client with 1 CPU for the server, and the latency at 500 messages/s |
+| `own-cpus` | The raw client with 2 CPUs for the server and 2 others for the client |
 | `contention` | 64 raw clients on one queue, and on 64 queues |
 | `sdk` | The .NET SDK with batches, processors, sessions, and a topic with 10 subscriptions |
 | `tls` | The candidate over TLS and the base over TCP: the scenarios of `main`, messages of 64 KB, and the .NET SDK |
@@ -367,7 +368,7 @@ Native AOT has no allocation profile. Publish the server with `-p:PublishAot=fal
 
 ## What limits peek-lock and complete
 
-`limits.sh` finds out whether the server or the client is the limit, and where the latency at a low rate comes from. It needs `jq`, an image, the number of the round and a directory. A round takes about 5 minutes:
+`limits.sh` finds out whether the server or the client is the limit, and where the latency at a low rate comes from. It needs `jq`, an image, the number of the round and a directory. A round takes about 6 minutes:
 
 ```shell
 dotnet build bench/Load -c Release
@@ -379,6 +380,7 @@ bench/limits.sh summary results
 |---|---|
 | `shared-*` | The usual setup: the client and the server share all CPUs. `-8` has 8 clients on one queue, and `-64` has 64 clients with a queue each |
 | `server-cpus-1-*` to `server-cpus-3-*` | The server has that many CPUs of its own, and the client has the others. When `tool-cpu` is near the number of its CPUs, the client is still the limit |
+| `counts-1`, `counts-2` | What the server does for each message with 1 and 2 CPUs of its own and 8 clients: system calls, thread switches, and the CPU time of parts of the kernel. The profiler adds to the CPU time |
 | `in-process-*` | [Without sockets](#in-this-process), on the normal runtime |
 | `low-rate` | The latency at 500 messages/s with 1 client |
 | `low-rate-traced`, `low-rate-parts` | The same while the kernel records its scheduler, and the parts of that latency |

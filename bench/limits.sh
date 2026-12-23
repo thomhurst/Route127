@@ -3,7 +3,7 @@
 # Usage: bench/limits.sh measure <image> <round> <output directory>
 #        bench/limits.sh wake-ups <round> <output directory>
 #        bench/limits.sh summary <output directory>
-# A round takes about 5 minutes. DURATION sets the seconds of each throughput run. Needs jq, and a machine that does nothing else.
+# A round takes about 6 minutes. DURATION sets the seconds of each throughput run. Needs jq, and a machine that does nothing else.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -46,6 +46,58 @@ throughput() {
   both throughput in-process --in-process
 }
 
+# Sets the ids of the containers of a run. Other runs of the tool can use this machine, so the client is the container that
+# shares the processes of our server.
+find_containers() {
+  local id i
+  server='' client=''
+  for ((i = 0; i < 120; i++)); do
+    server=$(docker ps --quiet --no-trunc --filter "ancestor=$image" --filter label=route127-bench | sed -n 1p)
+    for id in $(docker ps --quiet --filter label=route127-bench); do
+      if [ -n "$server" ] && [ "$(docker inspect --format '{{.HostConfig.PidMode}}' "$id")" = "container:$server" ]; then client=$id; fi
+    done
+    if [ -n "$client" ]; then return; fi
+    sleep 0.5
+  done
+}
+
+# Counts what the server does for each message, with CPUs of its own. A run of its own, because counting takes CPU time.
+counted() {
+  local count=$1 cpus server client pid running name=counts-$1
+  read -ra cpus <<< "$(docker run --rm route127-perf:local lscpu --parse=CPU,CORE | grep -v '^#' | sort -t, -k2n -k1n | cut -d, -f1 | tr '\n' ' ')"
+  if ((count >= ${#cpus[@]})); then return; fi
+  (failed=0; WARM_UP=3 DURATION=14 run throughput "$name" --image "$image" --client raw --server-config bench/Config.json --clients 8 \
+    --server-cpus "$count" --server-cpuset "$(IFS=,; echo "${cpus[*]:0:count}")" --client-cpuset "$(IFS=,; echo "${cpus[*]:count}")"; exit "$failed") &
+  running=$!
+  find_containers
+  if [ -z "$client" ]; then echo "The client did not start." >&2; wait "$running" || true; failed=1; return; fi
+  pid=$(docker inspect --format '{{.State.Pid}}' "$server")
+  docker run --rm --privileged --pid=host -v "$output:/output" route127-perf:local bash -c '
+    set -euo pipefail
+    mountpoint -q /sys/kernel/tracing || mount -t tracefs tracefs /sys/kernel/tracing
+    sleep 5
+    calls=$(printf "syscalls:sys_enter_%s," sendmsg sendto recvmsg recvfrom futex epoll_pwait epoll_wait)
+    # A processor without one of these calls does not have its event.
+    events=task-clock,context-switches,cpu-migrations
+    for event in ${calls//,/ }; do if [ -d "/sys/kernel/tracing/events/${event/://}" ]; then events+=,$event; fi; done
+    perf stat -x, -e "$events" -p "$1" -o /output/$2.counts -- sleep 4
+    perf record -e cpu-clock -F 999 -g -p "$1" -o /tmp/perf.data -- sleep 4
+    perf report -i /tmp/perf.data --stdio --children -g none --percent-limit 0.05 --sort symbol > /output/$2.symbols
+    perf report -i /tmp/perf.data --stdio --no-children -g none --sort dso > /output/$2.modules' _ "$pid" "$name" \
+    2> "$output/$name.log" > /dev/null || { cat "$output/$name.log" >&2; failed=1; }
+  wait "$running" || { failed=1; return; }
+  # Both counts and time become values for each message, in the result of the run, so that the summary has them.
+  jq --rawfile counts "$output/$name.counts" --rawfile symbols "$output/$name.symbols" '
+    (.metrics[] | select(.name == "throughput").value) as $rate
+    | [$counts | split("\n")[] | split(",") | select(length > 3 and (.[0] | test("^[0-9.]+$"))) | {key: (.[2] | sub(".*sys_enter_"; "")), value: (.[0] | tonumber)}] as $events
+    | ($events | from_entries["task-clock"] / 4 / $rate * 1000) as $time
+    | .metrics += [$events[] | select(.key != "task-clock") | {name: "\(.key)-per-message", unit: "events", value: (.value / 4 / $rate), better: "neither", note: null}]
+    | .metrics += [{name: "counted-cpu-time-per-message", unit: "us", value: $time, better: "neither", note: null}]
+    | .metrics += [$symbols | split("\n")[] | capture("^ +(?<share>[0-9.]+)% +[0-9.]+% +\\[k\\] (?<name>try_to_wake_up|__schedule|tcp_sendmsg|tcp_recvmsg|do_futex|do_epoll_wait|do_epoll_pwait|net_rx_action)( |$)")
+        | {name: "\(.name)-time-per-message", unit: "us", value: ((.share | tonumber) / 100 * $time), better: "neither", note: null}]' \
+    "$output/$name.json" > "$output/$name.tmp" && mv "$output/$name.tmp" "$output/$name.json" || failed=1
+}
+
 # The long warm-up is the time to start the trace, so that it has the whole measurement. DURATION does not change these runs.
 low_rate() {
   WARM_UP=10 DURATION=10 run latency "$1" --image "$image" --client raw --server-config bench/Config.json --clients 1 --rate 500
@@ -54,19 +106,11 @@ low_rate() {
 # Records what the scheduler does during a run, and follows each message through it. Writes <name>-traced and <name>-parts.
 # With "stacks", the trace also has the code of each wake-up, which needs a server with symbols.
 traced() {
-  local name=$1 stacks=${2:-} server='' client='' id i running binary
+  local name=$1 stacks=${2:-} server client running binary
   # A background job has its own copy of the variables, so its exit status says whether the run failed.
   (failed=0; low_rate "$name-traced"; exit "$failed") &
   running=$!
-  # Other runs of the tool can use this machine, so the client is the container that shares the processes of our server.
-  for ((i = 0; i < 120; i++)); do
-    server=$(docker ps --quiet --no-trunc --filter "ancestor=$image" --filter label=route127-bench | sed -n 1p)
-    for id in $(docker ps --quiet --filter label=route127-bench); do
-      if [ -n "$server" ] && [ "$(docker inspect --format '{{.HostConfig.PidMode}}' "$id")" = "container:$server" ]; then client=$id; fi
-    done
-    if [ -n "$client" ]; then break; fi
-    sleep 0.5
-  done
+  find_containers
   if [ -z "$client" ]; then echo "The client did not start." >&2; wait "$running" || true; failed=1; return; fi
   # Mounted at the path that the server has in its own container, so that perf finds the symbols.
   binary=$(mktemp -d)
@@ -126,6 +170,8 @@ case "${1:-}" in
     bench/many-queues.sh 64 > "$config"
     bench/perf-image.sh
     throughput
+    counted 1
+    counted 2
     low_rate low-rate
     traced low-rate
     exit "$failed"

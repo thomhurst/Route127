@@ -2,7 +2,7 @@
 # Compares the speed of two server images, and fails when the candidate is clearly slower. See bench/README.md.
 # Usage: bench/compare.sh <base image> <candidate image> <output directory>
 # ROUNDS and DURATION set the rounds and the seconds of each measurement. LIMIT is the percentage that may be lost.
-# GROUP chooses the scenarios: main (the default), limits, contention or sdk. The groups tls, tls-limits and tls-connections
+# GROUP chooses the scenarios: main (the default), limits, own-cpus, contention or sdk. The groups tls, tls-limits and tls-connections
 # measure the candidate over TLS, so give the same image twice. They have no limit, because TLS costs something.
 set -euo pipefail
 
@@ -40,6 +40,14 @@ case "${GROUP:-main}" in
       "throughput send-single --client raw --clients 8 --server-cpus 1"
       "throughput peek-lock-complete --client raw --clients 8 --server-cpus 1"
       "latency peek-lock-complete --client raw --clients 1 --rate 500"
+    )
+    ;;
+  # Neither side can take CPU time from the other. A group of its own, for the same reason as tls-limits. Needs 4 CPUs.
+  own-cpus)
+    scenarios=(
+      "throughput send-single --client raw --clients 8 --server-cpus 2 --server-cpuset 0,1 --client-cpuset 2,3"
+      "throughput peek-lock-complete --client raw --clients 8 --server-cpus 2 --server-cpuset 0,1 --client-cpuset 2,3"
+      "throughput peek-lock-complete --client raw --clients 64 --server-cpus 2 --server-cpuset 0,1 --client-cpuset 2,3"
     )
     ;;
   contention)
@@ -91,7 +99,7 @@ case "${GROUP:-main}" in
     )
     ;;
   *)
-    echo "GROUP must be main, limits, contention, sdk, tls, tls-limits or tls-connections." >&2
+    echo "GROUP must be main, limits, own-cpus, contention, sdk, tls, tls-limits or tls-connections." >&2
     exit 2
     ;;
 esac
