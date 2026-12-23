@@ -375,6 +375,63 @@ public class DuplicateDetectionTests
         await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
     }
 
+    // The original arrives on another connection while the rules are evaluated for its repetition, and takes the last space.
+    [Test]
+    public async Task Message_that_becomes_a_duplicate_during_a_publish_needs_no_space()
+    {
+        var fixture = new TopicFixture(change: topic => topic with { RequiresDuplicateDetection = true });
+        var half = TopicFixture.CreateLarge(512);
+        var a = new EnqueueItem(half, new SendOptions { MessageId = "a" });
+        var b = new EnqueueItem(half, new SendOptions { MessageId = "b" });
+        var c = new EnqueueItem(half, new SendOptions { MessageId = "c" });
+        var nested = new Queue<EnqueueItem>();
+        var subscription = fixture.Subscribe("sub", ("r", FakeRuleEvaluator.MatchWhen(_ =>
+        {
+            if (nested.TryDequeue(out var item))
+            {
+                BrokerFixture.Require(fixture.Topic.Enqueue(item.Message, item.Options).Error);
+            }
+
+            return true;
+        })));
+
+        // Only one of the two still needs space, and exactly that much is left.
+        nested.Enqueue(a);
+        BrokerFixture.Require(fixture.Topic.EnqueueBatch([a, b], new long[2]));
+        await Assert.That(TopicFixture.Peek(subscription).Length).IsEqualTo(2);
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(2 * (long)half.Bytes.Length);
+
+        // The other message of this batch does not fit, so the batch is refused and its id is not remembered.
+        BrokerFixture.Receive(subscription, credit: 1);
+        var d = new EnqueueItem(half, new SendOptions { MessageId = "d" });
+        nested.Enqueue(c);
+        await Assert.That(fixture.Topic.EnqueueBatch([c, d], new long[2]).Code).IsEqualTo(BrokerErrorCode.QuotaExceeded);
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(2 * (long)half.Bytes.Length);
+        await Assert.That(fixture.Topic.Duplicates!.SizeInBytes).IsEqualTo(3 * ChargeOf("a"));
+
+        // A single message that became a duplicate succeeds although the topic is full.
+        BrokerFixture.Receive(subscription, credit: 1);
+        nested.Enqueue(d);
+        BrokerFixture.Require(fixture.Topic.Enqueue(d.Message, d.Options).Error);
+        await Assert.That(TopicFixture.Peek(subscription).Length).IsEqualTo(2);
+        BrokerFixture.Receive(subscription, credit: 2);
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Send_that_does_not_fit_leaves_no_timer_behind()
+    {
+        var fixture = new TopicFixture(change: topic => topic with { RequiresDuplicateDetection = true });
+        fixture.Subscribe("sub");
+        var tooLarge = TopicFixture.CreateLarge(1025);
+
+        await Assert.That(fixture.Topic.Enqueue(tooLarge, new SendOptions { MessageId = "a" }).Error.Code)
+            .IsEqualTo(BrokerErrorCode.QuotaExceeded);
+
+        await Assert.That(fixture.Topic.Duplicates!.SizeInBytes).IsEqualTo(0);
+        await Assert.That(fixture.Broker.Timers.Created.Any(timer => timer.IsSet)).IsFalse();
+    }
+
     private static long ChargeOf(string id) => (id.Length * sizeof(char)) + DedupIndex.EntryOverhead;
 
     private static EnqueueItem CreateItem(string id) => new(TestMessages.CreateText(), new SendOptions { MessageId = id });

@@ -10,6 +10,8 @@ namespace Route127.Azure.Broker;
 /// It looks for duplicates twice: first to spend no work and no space on them, and again when the topic accepts the messages,
 /// because the same id can arrive on another connection in between. Only then are the ids remembered, since a send that fails
 /// must not turn its own repetition into a duplicate.
+/// A send that finds no space looks once more, because the original can have filled the topic. Like any other send, it is still
+/// refused when the space belongs to a send that is not accepted yet.
 /// </remarks>
 internal sealed class TopicPublisher(
     TopicEntity topic, TimeProvider clock, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers)
@@ -48,7 +50,7 @@ internal sealed class TopicPublisher(
             error = topic.FindDuplicates(items, isDuplicate, now);
             if (error.IsSuccess)
             {
-                error = Collect(items, isDuplicate, lists, ref reservation);
+                error = CollectUnique(items, isDuplicate, lists, ref reservation);
             }
 
             if (error.IsSuccess)
@@ -87,6 +89,33 @@ internal sealed class TopicPublisher(
         }
 
         return default;
+    }
+
+    /// <summary>
+    /// Decides which copies each subscription gets. When they do not fit, it looks for messages that became duplicates meanwhile,
+    /// and tries again without them. Each try has fewer messages, so it ends.
+    /// </summary>
+    private BrokerError CollectUnique(
+        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Lists lists, ref TopicReservation reservation)
+    {
+        while (true)
+        {
+            var error = Collect(items, isDuplicate, lists, ref reservation);
+            if (error.Code != BrokerErrorCode.QuotaExceeded || topic.Duplicates is null)
+            {
+                return error;
+            }
+
+            reservation.Release();
+            var known = isDuplicate.Count(true);
+            var search = topic.FindDuplicates(items, isDuplicate, clock.GetUtcNow().UtcTicks);
+            if (!search.IsSuccess || isDuplicate.Count(true) == known)
+            {
+                return error;
+            }
+
+            lists.ClearCopies();
+        }
     }
 
     /// <summary>Decides which copies each subscription gets. Stores nothing.</summary>
@@ -268,7 +297,7 @@ internal sealed class TopicPublisher(
         return default;
     }
 
-    /// <summary>Removes the copies of messages that became duplicates while the rules were evaluated, and returns their size.</summary>
+    /// <summary>Removes the copies of messages that became duplicates while the rules were evaluated. Releasing them returns their size.</summary>
     private static void DropDuplicates(ReadOnlySpan<bool> isDuplicate, Lists lists)
     {
         var copies = CollectionsMarshal.AsSpan(lists.Copies);
@@ -332,12 +361,18 @@ internal sealed class TopicPublisher(
             return _duplicates.AsSpan(0, count);
         }
 
-        /// <summary>Lets go of all messages and entities.</summary>
-        public void Clear()
+        /// <summary>Lets go of all copies, to collect them again.</summary>
+        public void ClearCopies()
         {
             Decided.Clear();
             Copies.Clear();
             Targets.Clear();
+        }
+
+        /// <summary>Lets go of all messages and entities.</summary>
+        public void Clear()
+        {
+            ClearCopies();
             _messages.AsSpan(0, _messageCount).Clear();
             _messageCount = 0;
             _duplicates.AsSpan().Clear();
