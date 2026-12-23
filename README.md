@@ -178,4 +178,8 @@ Behaviour that could not be confirmed against Azure Service Bus is recorded in [
 
 [MIT](LICENSE)
 
-Route127 is an independent project. It is not affiliated with or endorsed by Microsoft.
+Route127.Azure is an independent project. It is not made, endorsed or supported by Microsoft. Azure and Azure Service Bus are trademarks of Microsoft.
+
+It was built from public sources: the source code of the SDKs, documentation and the AMQP 1.0 specification. It contains no code from Microsoft's emulator. The Docker image has that emulator's default `Config.json`, which has the MIT licence. [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) lists the material from other projects.
+
+It is for development and testing, not for production.

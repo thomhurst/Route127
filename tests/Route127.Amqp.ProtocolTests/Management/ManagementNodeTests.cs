@@ -1,3 +1,7 @@
+// Adapted from Azure/azure-sdk-for-js at e280a953df3c08ff06a810cb9d1320421d6604ee
+//   sdk/servicebus/service-bus/test/public/ruleManager.spec.ts (list rules by page specifying page size)
+// Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+
 using System.Buffers;
 using System.Text;
 using Route127.Azure.Broker;

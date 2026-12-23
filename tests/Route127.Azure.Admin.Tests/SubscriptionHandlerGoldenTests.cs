@@ -1,3 +1,21 @@
+// Adapted from Azure/azure-sdk-for-net at 49790d3ee99e4327abe31819607cb6e2b62c3093
+//   sdk/servicebus/Azure.Messaging.ServiceBus/tests/Administration/ServiceBusManagementClientLiveTests.cs
+//   (BasicSubscriptionCrudOperations, BasicRuleCrudOperations, ThrowsIfEntityAlreadyExists, ThrowsIfEntityDoesNotExist)
+// Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+//
+// Adapted from Azure/azure-sdk-for-java at 42eb155efac0f9c8d36eedc7357862382b5fb71d
+//   sdk/servicebus/azure-messaging-servicebus/src/test/java/com/azure/messaging/servicebus/administration/
+//   ServiceBusAdministrationAsyncClientIntegrationTest.java (updateSubscriptionWithRule, deleteSubscriptionDoesNotExist,
+//   deleteRuleDoesNotExist)
+// Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+//
+// Adapted from Azure/azure-sdk-for-python at e8924c9a16d17c7e2691e0d4546b6815a212ad4a
+//   sdk/servicebus/azure-servicebus/tests/mgmt_tests/test_mgmt_subscriptions.py (test_mgmt_sub_create_w_fwd_to,
+//   test_mgmt_subscription_update_invalid)
+//   sdk/servicebus/azure-servicebus/tests/mgmt_tests/test_mgmt_rules.py (test_mgmt_rule_create_duplicate,
+//   test_mgmt_rule_update_invalid)
+// Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+
 using System.Globalization;
 using static Route127.Azure.Admin.Tests.HandlerGoldenTests;
 

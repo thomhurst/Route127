@@ -81,6 +81,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Build the Docker image | `docker build -f docker/Dockerfile -t route127-azure:local .` |
 | Test the Docker image | `docker/test.sh` |
 | Test the release tooling | `docker/test-publish.sh`, and `python3 -B -m unittest discover -s scripts/workflows -p 'Release*Tests.py'` |
+| Check that `THIRD-PARTY-NOTICES.md` lists every adapted file | `python3 -B scripts/workflows/ThirdPartyNotices.py` |
 | Check the allocations of the micro benchmarks | `dotnet run --project bench/Micro -c Release -- allocations` |
 | Measure the Docker image | `dotnet run --project bench/Footprint -c Release -- measure --image route127-azure:local --output results/footprint.json` |
 | Check the sizes and the idle memory of that result | `dotnet run --project bench/Footprint -c Release -- check --result results/footprint.json` |

@@ -1,3 +1,7 @@
+// Adapted from Azure/azure-sdk-for-net at 49790d3ee99e4327abe31819607cb6e2b62c3093
+//   sdk/servicebus/Azure.Messaging.ServiceBus/tests/Transactions/TransactionLiveTests.cs (CrossEntityTransactionReceivesFirst)
+// Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+
 using System.Text;
 using Route127.Amqp;
 using Route127.Amqp.ProtocolTests;

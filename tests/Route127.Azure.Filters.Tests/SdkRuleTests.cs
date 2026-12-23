@@ -3,7 +3,9 @@
 //     (SqlRuleFilterOnTheMessageProperties, SqlRuleFilterOnTheUserProperties, SqlRuleFilterUsingANDOperator,
 //     SqlRuleFilterUsingOROperator, CorrelationRuleFilterWithSqlRuleAction)
 //   sdk/servicebus/Azure.Messaging.ServiceBus/tests/Administration/ServiceBusManagementClientLiveTests.cs (SqlFilterParams)
-// and from Azure/azure-sdk-for-js at e280a953df3c08ff06a810cb9d1320421d6604ee
+// Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+//
+// Adapted from Azure/azure-sdk-for-js at e280a953df3c08ff06a810cb9d1320421d6604ee
 //   sdk/servicebus/service-bus/test/public/ruleManager.spec.ts (list rules)
 // Copyright (c) Microsoft Corporation. Licensed under the MIT License.
 
