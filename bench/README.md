@@ -187,7 +187,7 @@ dotnet run --project bench/Footprint -c Release -- measure --image route127-azur
 
 `-rss` is `VmRSS` of the process. `-cgroup` is `memory.current` of its cgroup. A value that needs a feature the server lacks is `null`, and its note names the reason. Any other error ends the run.
 
-`--tls` turns TLS on in the server, with a certificate that it creates, and uses it for the connections.
+`--tls` turns TLS on in the server, with a certificate that it creates, and uses it for the connections. The server then accepts [fewer connections with less memory](../docs/performance.md#the-limit-for-tls-connections): 1,331 with the default of 512 MB. A run with more fails, so raise `--server-memory` for it.
 
 Start time is measured to `/health`. The parameter `ready` in the result says which was used.
 
@@ -256,7 +256,7 @@ It runs three throughput presets and one latency preset with the raw client, in 
 | `sdk` | The .NET SDK with batches, processors, sessions, and a topic with 10 subscriptions |
 | `tls` | The candidate over TLS and the base over TCP: the scenarios of `main`, messages of 64 KB, and the .NET SDK |
 | `tls-limits` | The same for the raw client with 1 CPU for the server, and the latency at 500 messages/s |
-| `tls-connections` | The memory with 1,000 and 5,000 idle connections, for the candidate over TLS and the base over TCP |
+| `tls-connections` | The memory with 1,000 and 5,000 idle connections, for the candidate over TLS and the base over TCP. The server has 2 GB for 5,000, because it accepts fewer TLS connections with less |
 
 Give the three `tls` groups the same image twice. They only report the results, because TLS always costs something.
 

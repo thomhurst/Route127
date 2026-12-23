@@ -243,6 +243,8 @@ Resident memory in MB, from the same run, with 5 rounds and one link for each co
 | 5,000 | amd64 | 121.2 (121.0 to 121.4) | 408.7 (407.9 to 409.8) |
 | | arm64 | 124.9 (124.9 to 126.3) | 462.9 (461.6 to 463.0) |
 
+That run was before the limit below, with 512 MB for the server. `bench/compare.sh` now gives it 2 GB for 5,000 connections.
+
 An idle connection needs about 18 to 20 KB over TCP. Over TLS it needs about 75 KB on amd64 and 86 KB on arm64.
 
 Most of the difference is memory of OpenSSL. A small C program with OpenSSL 3.5.5 on arm64 counted 64 KB for each idle server connection with TLS 1.3, and 31 KB with `SSL_MODE_RELEASE_BUFFERS`, which gives the two record buffers back. .NET does not set that mode and has no option for it, so the server cannot release them.
