@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Time.Testing;
+using Route127.Testing;
 using Route127.Tests.Shared;
 
 namespace Route127.Azure.Broker.Tests;
@@ -176,6 +177,8 @@ public class MemoryTrimmerTests
     [Test]
     [Arguments("send")]
     [Arguments("send to a topic without subscriptions")]
+    [Arguments("send via a queue")]
+    [Arguments("send via a topic")]
     [Arguments("deliver")]
     [Arguments("receive deferred")]
     public async Task Sending_and_delivering_messages_are_traffic(string action)
@@ -189,6 +192,14 @@ public class MemoryTrimmerTests
         {
             case "send":
                 act = () => BrokerFixture.Require(BrokerFixture.Send(queue));
+                break;
+            case "send via a queue":
+                act = () => BrokerFixture.Require(
+                    ((MessageEntity)queue).AddTransfer("queue", TestMessages.CreateText("body"), default));
+                break;
+            case "send via a topic":
+                act = () => BrokerFixture.Require(
+                    ((TopicEntity)broker.GetEntity("topic")).AddTransfer("queue", TestMessages.CreateText("body"), default));
                 break;
             case "deliver":
                 BrokerFixture.Require(BrokerFixture.Send(queue));

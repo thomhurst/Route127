@@ -845,6 +845,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
             {
                 _transfers ??= new TransferList(_forwarding, _lock, GetTransferDeadLetterQueue);
                 _transfers.Add(destination, message, options);
+                _size.Memory.RecordTraffic();
             }
 
             return error;

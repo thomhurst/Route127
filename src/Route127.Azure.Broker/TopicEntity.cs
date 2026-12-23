@@ -321,6 +321,7 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
             {
                 _transfers ??= new TransferList(_forwarding, _lock, GetTransferDeadLetterQueue);
                 _transfers.Add(destination, message, options);
+                Size.Memory.RecordTraffic();
             }
 
             return error;
