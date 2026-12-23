@@ -8,7 +8,7 @@ namespace Route127.Azure.Protocol;
 /// <summary>Turns the outcome that a client gives a delivery into a settlement.</summary>
 internal static class DispositionMapper
 {
-    /// <summary>Reads an outcome. The caller has checked that it does not belong to a transaction.</summary>
+    /// <summary>Reads an outcome. Ignores the transaction that it belongs to.</summary>
     /// <param name="outcome">The outcome.</param>
     /// <param name="settlement">How to settle the message.</param>
     /// <param name="error">Why the outcome is refused, or the default value.</param>

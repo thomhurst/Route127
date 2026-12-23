@@ -29,26 +29,51 @@ internal sealed class EntityLinkFixture
 
     public TestClient Client { get; }
 
-    public TestSender OpenSender(string address = "orders") => Client.OpenSender(new object(), address: address);
+    public TestSender OpenSender(string address = "orders", object? session = null) =>
+        Client.OpenSender(session ?? new object(), address: address);
 
-    public TestReceiver OpenReceiver(string address = "orders", SenderSettleMode mode = SenderSettleMode.Mixed, uint credit = 100) =>
-        Client.OpenReceiver(new object(), address: address, mode: mode, credit: credit);
+    /// <summary>Opens a link to the transaction coordinator.</summary>
+    public void OpenCoordinator(object session)
+    {
+        var result = Resolver.AttachAsync(
+            new AttachContext
+            {
+                Connection = Client.Connection,
+                SessionKey = session,
+                Link = new FakeAmqpLink(),
+                Name = "coordinator",
+                Direction = LinkDirection.Incoming,
+                IsCoordinator = true,
+            },
+            CancellationToken.None).Result;
+        if (result.Incoming is null)
+        {
+            throw new InvalidOperationException(result.Refusal?.Condition);
+        }
+    }
+
+    /// <summary>Starts a transaction of <see cref="Client"/>.</summary>
+    public IBrokerTransaction Begin() => Broker.Transactions.Begin(Client.Connection).Value!;
+
+    public TestReceiver OpenReceiver(string address = "orders", SenderSettleMode mode = SenderSettleMode.Mixed, uint credit = 100, object? session = null) =>
+        Client.OpenReceiver(session ?? new object(), address: address, mode: mode, credit: credit);
 
     /// <summary>Opens a link that the resolver should refuse, and returns the error.</summary>
     public AmqpErrorInfo? GetRefusal(
-        LinkDirection direction, string? address, bool isCoordinator = false, string? filter = null, string? hostName = null) =>
+        LinkDirection direction, string? address, string? filter = null, string? hostName = null, object? session = null,
+        (string Key, string Value)? property = null) =>
         Resolver.AttachAsync(
             new AttachContext
             {
                 Connection = Client.Connection,
-                SessionKey = new object(),
+                SessionKey = session ?? new object(),
                 HostName = hostName,
                 Link = new FakeAmqpLink(),
                 Name = "link",
                 Direction = direction,
                 Address = address,
-                IsCoordinator = isCoordinator,
                 EncodedFilter = filter is null ? default : Map((filter, "40")),
+                EncodedProperties = property is null ? default : Map(property.Value),
             },
             CancellationToken.None).Result.Refusal;
 

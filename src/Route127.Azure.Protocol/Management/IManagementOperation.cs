@@ -11,6 +11,11 @@ internal interface IManagementOperation
     /// <summary>The value of <c>operation</c> in a request, for example <c>com.microsoft:renew-lock</c>. Constant.</summary>
     string Name { get; }
 
+    /// <summary>
+    /// Whether the operation takes part in the transaction of its request. Any other operation runs at once. Constant.
+    /// </summary>
+    bool IsTransactional => false;
+
     /// <summary>Runs the operation.</summary>
     /// <remarks>
     /// Called by the read loop of the connection, so it must not block. The bytes of the request are valid only until the
@@ -30,6 +35,9 @@ internal readonly ref struct ManagementRequest
 
     /// <summary>The entity that the request is for.</summary>
     public required IMessageEntity Entity { get; init; }
+
+    /// <summary>The transaction, or null. Set only for an operation with <see cref="IManagementOperation.IsTransactional"/>.</summary>
+    public IBrokerTransaction? Transaction { get; init; }
 
     /// <summary>Counts the messages of the entity, or null.</summary>
     public EntityMetrics? Metrics { get; init; }

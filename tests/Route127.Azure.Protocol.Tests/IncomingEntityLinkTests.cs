@@ -82,14 +82,14 @@ public class IncomingEntityLinkTests
     }
 
     [Test]
-    public async Task Other_formats_and_transactions_are_refused()
+    public async Task Other_formats_and_unknown_transactions_are_refused()
     {
         var sender = _fixture.OpenSender();
 
         sender.Send(Message, format: BatchFormat + 1);
         sender.Send(Message, transactionId: "01");
 
-        await Assert.That(sender.Outcomes).IsEquivalentTo(["Rejected amqp:not-implemented", "Rejected amqp:not-implemented"]);
+        await Assert.That(sender.Outcomes).IsEquivalentTo(["Rejected amqp:not-implemented", "Rejected amqp:transaction:unknown-id"]);
         await Assert.That(_fixture.Queue.Enqueued).IsEmpty();
     }
 

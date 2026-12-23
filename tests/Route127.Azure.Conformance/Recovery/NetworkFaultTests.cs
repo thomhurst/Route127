@@ -1,4 +1,9 @@
+// Adapted from Azure/azure-sdk-for-net at 49790d3ee99e4327abe31819607cb6e2b62c3093
+//   sdk/servicebus/Azure.Messaging.ServiceBus/tests/Transactions/TransactionLiveTests.cs (CrossEntityTransactionConnectionDropped)
+// Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+
 using System.Collections.Concurrent;
+using System.Transactions;
 using Azure.Messaging.ServiceBus;
 using Route127.Azure.Conformance.Harness;
 using Route127.Azure.Conformance.Messaging;
@@ -13,6 +18,11 @@ namespace Route127.Azure.Conformance.Recovery;
 [ClassDataSource<Route127Session>(Shared = SharedType.PerTestSession)]
 public sealed class NetworkFaultTests(Route127Session broker)
 {
+    private static readonly Topology ShortLockQueues = new()
+    {
+        Queues = [new("a") { LockDuration = TimeSpan.FromSeconds(10) }, new("b")],
+    };
+
     // The client cannot know whether a send that failed was stored, so it sends again with the same message id.
     // https://learn.microsoft.com/en-us/azure/service-bus-messaging/duplicate-detection
     [Test]
@@ -147,6 +157,65 @@ public sealed class NetworkFaultTests(Route127Session broker)
             catch (ServiceBusException exception) when (exception.Reason == ServiceBusFailureReason.MessageLockLost)
             {
                 // The lock ended while the client connected again. The message comes back.
+            }
+        }
+    }
+
+    // The original allows the service 200 seconds to roll back. Here only the lock of the message has to end. The original also breaks
+    // the connection inside of the SDK, which then throws InvalidOperationException. After a reset, the exception depends on when the
+    // client notices it.
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/AmqpConnectionScope.cs#L944-L970
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Transactions/TransactionLiveTests.cs#L1035-L1071
+    [Test]
+    public async Task CrossEntityTransactionConnectionDropped(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(ShortLockQueues, ct);
+        await using var direct = broker.CreateClient();
+        var options = RecoveryExtensions.FastRetries;
+        options.EnableCrossEntityTransactions = true;
+        await using var proxied = broker.CreateProxiedClient(options);
+        await direct.CreateSender(scope["a"]).SendMessageAsync(new ServiceBusMessage { MessageId = "1" }, ct);
+        var receiverA = proxied.Client.CreateReceiver(scope["a"]);
+        var senderB = proxied.Client.CreateSender(scope["b"]);
+        var received = await receiverA.ReceiveMessageAsync(cancellationToken: ct);
+
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await receiverA.CompleteMessageAsync(received, ct);
+            proxied.Proxy.Reset();
+            await TryAsync(async () =>
+            {
+                await senderB.SendMessageAsync(new ServiceBusMessage { MessageId = "lost" }, ct);
+                return true;
+            });
+        }
+
+        // If the client opened the link to B first, the receiver is refused once, and the client starts again.
+        received = await Eventually.AssertAsync(
+            token => TryAsync(() => receiverA.ReceiveMessageAsync(TimeSpan.FromSeconds(5), token)),
+            message => message is not null, TimeSpan.FromMinutes(3), ct);
+        await Assert.That(received!.MessageId).IsEqualTo("1");
+        using (var transaction = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await receiverA.CompleteMessageAsync(received, ct);
+            await senderB.SendMessageAsync(new ServiceBusMessage { MessageId = "2" }, ct);
+            transaction.Complete();
+        }
+
+        await Assert.That((await direct.CreateReceiver(scope["b"]).ReceiveMessageAsync(cancellationToken: ct)).MessageId).IsEqualTo("2");
+        await Assert.That(await direct.CreateReceiver(scope["b"]).PeekMessagesAsync(10, 0, ct)).HasSingleItem();
+        await Assert.That(await direct.CreateReceiver(scope["a"]).PeekMessageAsync(cancellationToken: ct)).IsNull();
+        await proxied.AssertServerHoldsNoConnectionAsync(ct);
+
+        static async Task<T?> TryAsync<T>(Func<Task<T>> operation)
+        {
+            try
+            {
+                return await operation();
+            }
+            catch (Exception exception) when (exception is ServiceBusException or InvalidOperationException)
+            {
+                return default;
             }
         }
     }

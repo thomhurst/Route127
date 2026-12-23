@@ -82,12 +82,6 @@ public class EntityLinkResolverTests
     }
 
     [Test]
-    public async Task What_is_not_supported_yet_is_refused_as_not_implemented()
-    {
-        await Assert.That(_fixture.GetRefusal(LinkDirection.Incoming, null, isCoordinator: true)?.Condition).IsEqualTo("amqp:not-implemented");
-    }
-
-    [Test]
     public async Task Another_filter_is_refused_and_not_ignored()
     {
         var refusal = _fixture.GetRefusal(LinkDirection.Outgoing, "orders", filter: "apache.org:selector-filter:string");

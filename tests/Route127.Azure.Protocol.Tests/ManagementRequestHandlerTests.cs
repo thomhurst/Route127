@@ -143,12 +143,65 @@ public class ManagementRequestHandlerTests
     }
 
     [Test]
-    public async Task Request_in_a_transaction_is_not_implemented()
+    public async Task Operation_that_can_be_part_of_a_transaction_gets_it()
+    {
+        _echo.IsTransactional = true;
+        var transaction = _fixture.Broker.Transactions.Begin(_fixture.Client.Connection).Value!;
+
+        var response = _fixture.SendRaw([("operation", Text(Echo))], Map(), transactionId: Wire.Hex(transaction.Id.Span));
+        await Assert.That(response.Properties).IsEqualTo(Ok);
+        await Assert.That(_echo.Transaction).IsSameReferenceAs(transaction);
+
+        await Assert.That(_fixture.Send(Echo).Properties).IsEqualTo(Ok);
+        await Assert.That(_echo.Transaction).IsNull();
+    }
+
+    [Test]
+    public async Task Unknown_transaction_is_refused()
+    {
+        _echo.IsTransactional = true;
+
+        var response = _fixture.SendRaw([("operation", Text(Echo))], Map(), transactionId: "01");
+
+        await AssertFailure(response, 400, "amqp:transaction:unknown-id", "The transaction does not exist.");
+        await Assert.That(_echo.Requests).IsEmpty();
+    }
+
+    // .NET adds the id to every request that it makes in a transaction scope.
+    [Test]
+    public async Task Other_operations_ignore_the_transaction()
     {
         var response = _fixture.SendRaw([("operation", Text(Echo))], Map(), transactionId: "01");
 
-        await AssertFailure(response, 501, "amqp:not-implemented", "in a transaction");
-        await Assert.That(_echo.Requests).IsEmpty();
+        await Assert.That(response.Properties).IsEqualTo(Ok);
+        await Assert.That(_echo.Transaction).IsNull();
+    }
+
+    [Test]
+    [Arguments("orders", true)]
+    [Arguments("other", false)]
+    public async Task Transaction_across_entities_accepts_requests_only_to_the_entity_that_it_uses(string first, bool isAccepted)
+    {
+        _echo.IsTransactional = true;
+        var transaction = _fixture.Broker.Transactions.Begin(_fixture.Client.Connection).Value!;
+        _fixture.TransferGroups.OnCoordinatorLink(_fixture.Session);
+        _fixture.TransferGroups.OnEntityLink(_fixture.Session, new FakeMessageEntity(first));
+
+        var response = _fixture.SendRaw([("operation", Text(Echo))], Map(), transactionId: Wire.Hex(transaction.Id.Span));
+
+        if (isAccepted)
+        {
+            await Assert.That(response.Properties).IsEqualTo(Ok);
+        }
+        else
+        {
+            await AssertFailure(response, 400, "amqp:not-allowed", "The transaction uses 'other'");
+        }
+
+        await Assert.That(_echo.Requests.Count).IsEqualTo(isAccepted ? 1 : 0);
+
+        // Without a transaction, nothing changes.
+        await Assert.That(_fixture.Send(Echo).Properties).IsEqualTo(Ok);
     }
 
     [Test]
@@ -223,12 +276,17 @@ public class ManagementRequestHandlerTests
 
         public string Name => Echo;
 
+        public bool IsTransactional { get; set; }
+
+        public IBrokerTransaction? Transaction { get; private set; }
+
         public ValueTask<ManagementResult> ExecuteAsync(scoped in ManagementRequest request, CancellationToken ct)
         {
             request.Body.TryReadText("a"u8, out var value, out _);
             var link = System.Text.Encoding.UTF8.GetString(request.AssociatedLinkName);
             Requests.Add($"{request.Entity.Path} {link} {request.Timeout?.TotalMilliseconds} {value}");
             Connection = request.Connection;
+            Transaction = request.Transaction;
             HasAssociatedLinkName = request.HasAssociatedLinkName;
             return Answer?.Invoke() ?? default;
         }

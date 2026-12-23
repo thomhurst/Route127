@@ -14,6 +14,16 @@ internal sealed partial class MessageEntity : ITransactionTarget
         }
     }
 
+    public string TransactionPath
+    {
+        get
+        {
+            var owner = _parent ?? this;
+
+            return owner.Topic?.Path ?? owner.Path;
+        }
+    }
+
     Lock ITransactionTarget.SyncRoot => _lock;
 
     EntitySize ITransactionTarget.Size => _size;
@@ -22,11 +32,17 @@ internal sealed partial class MessageEntity : ITransactionTarget
 
     public SendResult EnqueueTransfer(string destinationPath, EncodedMessage message, in SendOptions options, IBrokerTransaction transaction)
     {
-        ArgumentNullException.ThrowIfNull(destinationPath);
         ArgumentNullException.ThrowIfNull(message);
+
+        return new SendResult(EnqueueTransferBatch(destinationPath, [new EnqueueItem(message, options)], transaction), 0);
+    }
+
+    public BrokerError EnqueueTransferBatch(string destinationPath, ReadOnlySpan<EnqueueItem> items, IBrokerTransaction transaction)
+    {
+        ArgumentNullException.ThrowIfNull(destinationPath);
         ArgumentNullException.ThrowIfNull(transaction);
 
-        return new SendResult(PendingTransfer.Send(this, _forwarding, destinationPath, message, options, transaction, GetNow()), 0);
+        return PendingTransfer.Send(this, _forwarding, destinationPath, items, transaction, GetNow());
     }
 
     BrokerError ITransactionTarget.CheckOptions(in SendOptions options) => CheckSend(options);

@@ -5,6 +5,7 @@ using Route127.Amqp.Server;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Errors;
 using Route127.Azure.Protocol.Sessions;
+using Route127.Azure.Protocol.Transactions;
 using Route127.Logging;
 
 namespace Route127.Azure.Protocol;
@@ -15,7 +16,8 @@ namespace Route127.Azure.Protocol;
 /// own, such as <c>$management</c>, is another <see cref="ILinkNode"/> before it.
 /// </remarks>
 internal sealed class EntityLinkResolver(
-    IBroker broker, SessionLinks sessionLinks, TimeProvider connectionClock, ILogger logger, MessageMetrics? metrics = null)
+    IBroker broker, SessionLinks sessionLinks, TransferGroups transferGroups, TimeProvider connectionClock, ILogger logger,
+    MessageMetrics? metrics = null)
     : ILinkNode
 {
     /// <summary>How many messages a client can send before it has to wait for more credit. Our own choice.</summary>
@@ -23,7 +25,10 @@ internal sealed class EntityLinkResolver(
 
     // For all links together, because a client can open a new link after each lost message. 10 is our own choice.
     private readonly LogLimit _lostWarnings = new(events: 10);
-    private readonly SessionReceiverResolver _sessionReceivers = new(sessionLinks, connectionClock, logger, metrics);
+    private readonly SessionReceiverResolver _sessionReceivers = new(sessionLinks, broker.Transactions, connectionClock, logger, metrics);
+
+    // Older clients name the destination of a sender with it, and use the address for the entity on the way.
+    private static ReadOnlySpan<byte> TransferDestinationProperty => "com.microsoft:transfer-destination-address"u8;
 
     private static ReadOnlySpan<byte> MaxBatchSizeProperty => "com.microsoft:max-message-batch-size"u8;
 
@@ -42,10 +47,61 @@ internal sealed class EntityLinkResolver(
             return new(Refuse(context, new BrokerError(BrokerErrorCode.EntityNotFound), path));
         }
 
-        return context.Direction == LinkDirection.Incoming ? new(AttachSender(context, entity)) : AttachReceiver(context, entity, ct);
+        if (HasTransferDestination(context.EncodedProperties.Span))
+        {
+            return new(Refuse(
+                context,
+                new BrokerError(
+                    BrokerErrorCode.NotSupported, "The link property 'com.microsoft:transfer-destination-address' is not supported."),
+                entity.Path));
+        }
+
+        var group = transferGroups.Find(context.SessionKey);
+        if (context.Direction == LinkDirection.Outgoing && group is not null && group.IsOther(entity))
+        {
+            // .NET then opens a new session, in which this entity can be the first one.
+            // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Transactions/TransactionLiveTests.cs#L684
+            return new(Refuse(
+                context,
+                new BrokerError(
+                    BrokerErrorCode.NotAllowed,
+                    $"The AMQP session uses transactions across entities via '{group.ViaPath}', so it cannot receive from another queue or topic."),
+                entity.Path));
+        }
+
+        var attach = context.Direction == LinkDirection.Incoming
+            ? new(AttachSender(context, entity, group))
+            : AttachReceiver(context, entity, ct);
+        if (attach.IsCompletedSuccessfully)
+        {
+            var result = attach.Result;
+            if (result.Refusal is not null)
+            {
+                return new(result);
+            }
+
+            attach = new(result);
+        }
+
+        // A receiver that waits for a session counts from now on, because later links depend on the order.
+        transferGroups.OnEntityLink(context.SessionKey, entity);
+        return attach;
     }
 
-    private LinkAttachResult AttachSender(AttachContext context, IMessageEntity entity)
+    private static bool HasTransferDestination(ReadOnlySpan<byte> properties)
+    {
+        try
+        {
+            return AmqpMapReader.TryFind(properties, TransferDestinationProperty, out var value) && new AmqpReader(value).PeekType() != AmqpType.Null;
+        }
+        catch (AmqpDecodeException)
+        {
+            // As for a link that has no properties.
+            return false;
+        }
+    }
+
+    private LinkAttachResult AttachSender(AttachContext context, IMessageEntity entity, TransferGroup? group)
     {
         var limit = entity.GetSendLimit();
         if (!limit.IsSuccess)
@@ -57,7 +113,7 @@ internal sealed class EntityLinkResolver(
         var counters = metrics?.Find(entity.Path);
         return new LinkAttachResult
         {
-            Incoming = new IncomingEntityLink(entity, context, connectionClock, _lostWarnings, logger, counters),
+            Incoming = new IncomingEntityLink(broker, entity, group, context, connectionClock, _lostWarnings, logger, counters),
             Observer = counters,
             MaxMessageSize = (ulong)limit.Value,
             EncodedProperties = EncodeSenderProperties(limit.Value),
@@ -103,7 +159,7 @@ internal sealed class EntityLinkResolver(
         }
 
         var counters = metrics?.Find(entity.Path);
-        var link = new OutgoingEntityLink(entity, context, mode, connectionClock, logger, metrics: counters);
+        var link = new OutgoingEntityLink(entity, broker.Transactions, context, mode, connectionClock, logger, metrics: counters);
         var error = link.Open();
 
         return error.IsSuccess ? new LinkAttachResult { Outgoing = link, Observer = counters } : Refuse(context, error, entity.Path);

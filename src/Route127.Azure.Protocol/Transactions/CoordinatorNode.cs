@@ -7,7 +7,8 @@ namespace Route127.Azure.Protocol.Transactions;
 
 /// <summary>The transaction coordinator, to which clients open a link to start and end transactions.</summary>
 /// <remarks>AMQP 1.0 part 4, https://docs.oasis-open.org/amqp/core/v1.0/os/amqp-core-transactions-v1.0-os.html</remarks>
-internal sealed class CoordinatorNode(ITransactionManager transactions, TimeProvider connectionClock, ILogger logger) : ILinkNode
+internal sealed class CoordinatorNode(
+    ITransactionManager transactions, TransferGroups transferGroups, TimeProvider connectionClock, ILogger logger) : ILinkNode
 {
     /// <summary>The number of commands that a client may send ahead on one link. Our own choice.</summary>
     internal const uint CommandCredit = 100;
@@ -27,6 +28,7 @@ internal sealed class CoordinatorNode(ITransactionManager transactions, TimeProv
             return false;
         }
 
+        transferGroups.OnCoordinatorLink(context.SessionKey);
         context.Link.GrantCredit(CommandCredit);
         result = new(new LinkAttachResult
         {

@@ -4,6 +4,7 @@ using Route127.Amqp;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Errors;
 using Route127.Azure.Protocol.RequestResponse;
+using Route127.Azure.Protocol.Transactions;
 using Route127.Logging;
 
 namespace Route127.Azure.Protocol.Management;
@@ -25,6 +26,7 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
     private const long MaxTimeoutMilliseconds = uint.MaxValue - 1;
 
     private readonly IBroker _broker;
+    private readonly TransferGroups _transferGroups;
     private readonly TimeProvider _connectionClock;
     private readonly ILogger _logger;
     private readonly MessageMetrics? _metrics;
@@ -32,15 +34,17 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
 
     /// <summary>Creates a handler for the entities of one broker.</summary>
     /// <param name="broker">The broker.</param>
+    /// <param name="transferGroups">Finds the AMQP sessions with transactions across entities.</param>
     /// <param name="connectionClock">The clock for the times in error texts, and for the duration of requests. Never the broker clock.</param>
     /// <param name="logger">Gets every request, with its result.</param>
     /// <param name="operations">The operations, normally those of <see cref="ManagementOperations"/>.</param>
     /// <param name="metrics">Counts the messages of requests, or null.</param>
     public ManagementRequestHandler(
-        IBroker broker, TimeProvider connectionClock, ILogger logger, ReadOnlySpan<IManagementOperation> operations,
-        MessageMetrics? metrics = null)
+        IBroker broker, TransferGroups transferGroups, TimeProvider connectionClock, ILogger logger,
+        ReadOnlySpan<IManagementOperation> operations, MessageMetrics? metrics = null)
     {
         _broker = broker;
+        _transferGroups = transferGroups;
         _connectionClock = connectionClock;
         _logger = logger;
         _metrics = metrics;
@@ -97,12 +101,6 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
         }
 
         context = context with { OperationName = operation.Name };
-        if (!request.TransactionId.IsEmpty)
-        {
-            // https://github.com/thomhurst/Route127/issues/35
-            return new(Reply(NotSupported($"The operation '{operation.Name}' in a transaction is not supported yet."), context));
-        }
-
         // Looked up for each request, because the entity can be deleted, and created again, while the link is open.
         if (!_broker.TryGetEntity(request.EntityPath, out var entity))
         {
@@ -127,10 +125,23 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
             return new(Reply(InvalidArgument("The body of the request is not a map."), context));
         }
 
+        // .NET adds the transaction to every request in the scope of one, so the other operations ignore it.
+        // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/ManagementUtilities.cs#L18-L44
+        IBrokerTransaction? transaction = null;
+        if (!request.TransactionId.IsEmpty && operation.IsTransactional)
+        {
+            var error = FindTransaction(in request, entity, out transaction);
+            if (!error.IsSuccess)
+            {
+                return new(Reply(error, context));
+            }
+        }
+
         var managementRequest = new ManagementRequest
         {
             Connection = request.Connection,
             Entity = entity,
+            Transaction = transaction,
             Metrics = _metrics?.Find(entity.Path),
             Body = new ManagementBody(request.Body),
             MaxReplySize = request.MaxReplySize,
@@ -151,6 +162,19 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
         }
 
         return result.IsCompletedSuccessfully ? new(Reply(result.Result, context)) : ReplyLaterAsync(result, context, ct);
+    }
+
+    private BrokerError FindTransaction(scoped in NodeRequest request, IMessageEntity entity, out IBrokerTransaction? transaction)
+    {
+        (var error, transaction) = _broker.Transactions.Find(request.Connection, request.TransactionId);
+
+        // Only messages on a link can go via another entity. Without this check, the request would decide which entity the
+        // transaction can use, when it is the first operation.
+        return error.IsSuccess && _transferGroups.Find(request.SessionKey) is { } group && group.IsOther(entity)
+            ? new BrokerError(
+                BrokerErrorCode.NotAllowed,
+                $"The transaction uses '{group.ViaPath}', so a request in it cannot be for another queue or topic.")
+            : error;
     }
 
     private async ValueTask<NodeResponse> ReplyLaterAsync(ValueTask<ManagementResult> pending, ReplyContext context, CancellationToken ct)

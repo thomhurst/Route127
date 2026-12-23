@@ -85,6 +85,9 @@ internal sealed class SetSessionStateOperation(ISessionLinkFinder sessionLinks) 
     public string Name => "com.microsoft:set-session-state";
 
     /// <inheritdoc/>
+    public bool IsTransactional => true;
+
+    /// <inheritdoc/>
     public ValueTask<ManagementResult> ExecuteAsync(scoped in ManagementRequest request, CancellationToken ct) => new(Set(in request));
 
     private ManagementResult Set(scoped in ManagementRequest request)
@@ -97,7 +100,7 @@ internal sealed class SetSessionStateOperation(ISessionLinkFinder sessionLinks) 
 
         if (isNull)
         {
-            return target.Sessions.SetState(target.SessionId, null, target.Holder);
+            return target.Sessions.SetState(target.SessionId, null, target.Holder, request.Transaction);
         }
 
         // The broker takes memory, and the request has only a span. It copies the bytes before it returns, so the array goes back.
@@ -105,7 +108,7 @@ internal sealed class SetSessionStateOperation(ISessionLinkFinder sessionLinks) 
         try
         {
             state.CopyTo(buffer);
-            return target.Sessions.SetState(target.SessionId, buffer.AsMemory(0, state.Length), target.Holder);
+            return target.Sessions.SetState(target.SessionId, buffer.AsMemory(0, state.Length), target.Holder, request.Transaction);
         }
         finally
         {

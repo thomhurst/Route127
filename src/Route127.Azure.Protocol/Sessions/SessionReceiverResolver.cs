@@ -8,7 +8,7 @@ namespace Route127.Azure.Protocol.Sessions;
 
 /// <summary>Locks a session for a link that asks for one, and connects the link to it.</summary>
 internal sealed class SessionReceiverResolver(
-    SessionLinks links, TimeProvider connectionClock, ILogger logger, MessageMetrics? metrics = null)
+    SessionLinks links, ITransactionManager transactions, TimeProvider connectionClock, ILogger logger, MessageMetrics? metrics = null)
 {
     /// <summary>How long a client waits for the next available session when it does not say so.</summary>
     /// <remarks>https://github.com/Azure/azure-sdk-for-python/blob/e8924c9a16d17c7e2691e0d4546b6815a212ad4a/sdk/servicebus/azure-servicebus/tests/test_sessions.py#L1549</remarks>
@@ -64,7 +64,7 @@ internal sealed class SessionReceiverResolver(
         // If the client has gone by now, the engine still gets the endpoint and detaches it, which releases the session.
         var session = links.Add(context, entity, accepted.Value);
         var counters = metrics?.Find(entity.Path);
-        var link = new OutgoingEntityLink(entity, context, mode, connectionClock, logger, session, counters);
+        var link = new OutgoingEntityLink(entity, transactions, context, mode, connectionClock, logger, session, counters);
         var error = link.Open();
         if (!error.IsSuccess)
         {

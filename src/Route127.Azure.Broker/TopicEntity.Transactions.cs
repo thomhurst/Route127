@@ -6,15 +6,23 @@ internal sealed partial class TopicEntity : ITransactionTarget
     /// <inheritdoc/>
     public object TransactionGroup => this;
 
+    public string TransactionPath => Path;
+
     Lock ITransactionTarget.SyncRoot => _lock;
 
     public SendResult EnqueueTransfer(string destinationPath, EncodedMessage message, in SendOptions options, IBrokerTransaction transaction)
     {
-        ArgumentNullException.ThrowIfNull(destinationPath);
         ArgumentNullException.ThrowIfNull(message);
+
+        return new SendResult(EnqueueTransferBatch(destinationPath, [new EnqueueItem(message, options)], transaction), 0);
+    }
+
+    public BrokerError EnqueueTransferBatch(string destinationPath, ReadOnlySpan<EnqueueItem> items, IBrokerTransaction transaction)
+    {
+        ArgumentNullException.ThrowIfNull(destinationPath);
         ArgumentNullException.ThrowIfNull(transaction);
 
-        return new SendResult(PendingTransfer.Send(this, _forwarding, destinationPath, message, options, transaction, GetNow()), 0);
+        return PendingTransfer.Send(this, _forwarding, destinationPath, items, transaction, GetNow());
     }
 
     BrokerError ITransactionTarget.CheckOptions(in SendOptions options) => TopicPublisher.CheckOptions(options);
