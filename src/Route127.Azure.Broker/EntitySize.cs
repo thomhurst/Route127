@@ -94,8 +94,10 @@ internal sealed class EntitySize(MemoryBudget memory)
 
 /// <summary>The part of an <see cref="EntitySize"/> that one send to a topic reserves before it stores anything.</summary>
 /// <remarks>
-/// Reserving each payload that a rule or a reason makes at once limits the memory of a send that many rules change, also when several
-/// run at the same time. The rest needs no new memory before it is stored, so one step at the end reserves it. The price is that a send can be refused because of the space of another one that is refused later.
+/// A payload that is made for a copy, with the changes of a rule or a dead-letter reason, is reserved as soon as it exists. That
+/// limits the memory of a send that many rules change, also when several run at the same time. The rest needs no new memory before
+/// it is stored, so one step at the end reserves it. The price of reserving first is that a send can be refused because of the
+/// space of another one that is refused later.
 /// Scheduled messages that become active were accepted before, so nothing is refused for them. See <see cref="ForAccepted"/>.
 /// </remarks>
 internal struct TopicReservation(EntitySize size, long limit, ForwardingCredit? credit = null)
@@ -150,8 +152,8 @@ internal struct TopicReservation(EntitySize size, long limit, ForwardingCredit? 
     }
 
     /// <summary>
-    /// Remembers what a record or a payload takes, for <see cref="TryAddPending"/>. Not for a payload that a rule or a reason made,
-    /// because its memory is in use already.
+    /// Remembers what a record or a payload takes, for <see cref="TryAddPending"/>. Not for a payload that was
+    /// made for a copy, because its memory is in use already.
     /// </summary>
     public void AddPending(long bytes, long overhead)
     {
