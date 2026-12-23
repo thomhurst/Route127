@@ -7,7 +7,8 @@ internal static class Heap
     /// </remarks>
     public static long GetLiveBytes()
     {
-        GC.Collect();
+        // Compacting, because two readings of the same heap can otherwise differ by more than 1 MB.
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
         var info = GC.GetGCMemoryInfo(GCKind.FullBlocking);
         return info.HeapSizeBytes - info.FragmentedBytes;
     }

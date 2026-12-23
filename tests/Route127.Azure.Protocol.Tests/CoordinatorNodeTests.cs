@@ -287,6 +287,22 @@ public class CoordinatorNodeTests
         await Assert.That(sender.Outcomes[^1]).IsEqualTo("Rejected amqp:resource-limit-exceeded");
     }
 
+    [Test]
+    public async Task Declare_that_the_broker_refuses_is_rejected()
+    {
+        var sender = Open();
+        _transactions.BeginError = new BrokerError(BrokerErrorCode.QuotaExceeded, "Too many.");
+
+        sender.Send(Wire.Bytes(Declare));
+
+        await Assert.That(sender.Outcomes[^1]).IsEqualTo("Rejected amqp:resource-limit-exceeded");
+        await Assert.That(sender.Link.IsDetached).IsFalse();
+
+        _transactions.BeginError = default;
+        sender.Send(Wire.Bytes(Declare));
+        await Assert.That(sender.Outcomes[^1]).IsEqualTo("Declared");
+    }
+
     private static AttachContext Context(IAmqpLink link, ConnectionInfo connection, bool isCoordinator = true) => new()
     {
         Connection = connection,

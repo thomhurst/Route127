@@ -7,7 +7,9 @@ namespace Route127.Azure.Broker;
 /// </remarks>
 public interface ITransactionManager
 {
-    /// <summary>Starts a transaction.</summary>
+    /// <summary>
+    /// Starts a transaction. The error is <see cref="BrokerErrorCode.QuotaExceeded"/> when the owner has too many active ones.
+    /// </summary>
     /// <remarks>
     /// Called on any thread, normally the read loop of a connection. Do not call it at the same time as <see cref="RollbackAll"/> for
     /// the same owner, or later: nothing would then roll back the transaction when its owner has ended.
@@ -16,7 +18,7 @@ public interface ITransactionManager
     /// The object that the transaction belongs to, compared by reference. The protocol layer passes the object that describes
     /// the connection.
     /// </param>
-    IBrokerTransaction Begin(object owner);
+    BrokerResult<IBrokerTransaction> Begin(object owner);
 
     /// <summary>
     /// Finds an active transaction. The error is <see cref="BrokerErrorCode.TransactionTimeout"/> when it took too long, and

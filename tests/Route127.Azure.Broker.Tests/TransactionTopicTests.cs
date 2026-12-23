@@ -41,7 +41,7 @@ public class TransactionTopicTests
         var removed = topic.Subscribe("removed");
         var changed = topic.Subscribe("changed", ("none", FakeRuleEvaluator.MatchNone()));
         var transactions = topic.Broker.Broker.Transactions;
-        var transaction = transactions.Begin(topic);
+        var transaction = BrokerFixture.Require(transactions.Begin(topic));
         BrokerFixture.Require(topic.Topic.Enqueue(TestMessages.CreateText("1"), default, transaction).Error);
         var added = topic.Subscribe("added");
         BrokerFixture.Require(topic.Namespace.DeleteSubscription("topic", "removed"));
@@ -64,7 +64,7 @@ public class TransactionTopicTests
         var throwing = topic.Subscribe("throwing", ("defect", new FakeRuleEvaluator(_ => throw new InvalidOperationException("defect"))));
         var sessions = topic.Subscribe(new SubscriptionDescription("topic", "sessions") { RequiresSession = true });
         var transactions = topic.Broker.Broker.Transactions;
-        var transaction = transactions.Begin(topic);
+        var transaction = BrokerFixture.Require(transactions.Begin(topic));
         BrokerFixture.Require(topic.Topic.Enqueue(TestMessages.CreateText("1"), default, transaction).Error);
 
         BrokerFixture.Require(transactions.Discharge(transaction, fail: false));

@@ -13,6 +13,13 @@ internal sealed class TransactionManager : ITransactionManager
     /// <summary>The most ids that are remembered for one owner. The oldest is then forgotten. Our own choice.</summary>
     internal const int MaxRememberedIds = 1_000;
 
+    /// <summary>
+    /// The most active transactions of one owner. Our own choice. A transaction without operations has no time limit, so nothing else
+    /// ends it while its owner lives. This is a number and not a part of the <see cref="MemoryBudget"/>, because a client must be able to
+    /// complete messages in a transaction when the budget is used.
+    /// </summary>
+    internal const int MaxActive = 5_000;
+
     private readonly System.Collections.Concurrent.ConcurrentDictionary<object, Transactions> _owners =
         new(concurrencyLevel: 1, capacity: 1, ReferenceEqualityComparer.Instance);
 
@@ -54,18 +61,26 @@ internal sealed class TransactionManager : ITransactionManager
         }
     }
 
-    public IBrokerTransaction Begin(object owner)
+    public BrokerResult<IBrokerTransaction> Begin(object owner)
     {
         ArgumentNullException.ThrowIfNull(owner);
         var transaction = new BrokerTransaction(this, owner);
-        _owners.GetOrAdd(owner, static _ => new Transactions()).Add(transaction);
+        if (!_owners.GetOrAdd(owner, static _ => new Transactions()).TryAdd(transaction))
+        {
+            return new BrokerResult<IBrokerTransaction>(
+                new BrokerError(
+                    BrokerErrorCode.QuotaExceeded,
+                    $"The maximum number of '{MaxActive}' active transactions per connection has been reached."),
+                null);
+        }
+
         if (Volatile.Read(ref _isClosed))
         {
             // Close may have looked at the owners before this one was there, and no timer would end the transaction.
             RollbackAll(owner);
         }
 
-        return transaction;
+        return new BrokerResult<IBrokerTransaction>(default, transaction);
     }
 
     public BrokerResult<IBrokerTransaction> Find(object owner, ReadOnlySpan<byte> id)
@@ -281,11 +296,19 @@ internal sealed class TransactionManager : ITransactionManager
             get { lock (_lock) { return _active.Count; } }
         }
 
-        public void Add(BrokerTransaction transaction)
+        /// <summary>Adds a transaction, or returns false when the owner has as many as it can have.</summary>
+        public bool TryAdd(BrokerTransaction transaction)
         {
             lock (_lock)
             {
+                if (_active.Count >= MaxActive)
+                {
+                    return false;
+                }
+
                 _active.Add(transaction.Key, transaction);
+
+                return true;
             }
         }
 

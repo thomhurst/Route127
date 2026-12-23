@@ -67,7 +67,7 @@ public class UsageExamples
         var toSecond = await resolver.AttachAsync(CreateContext(secondLink, "second", LinkDirection.Incoming), CancellationToken.None);
 
         // The owner is the connection, so links of any AMQP session on it can take part.
-        var transaction = broker.Transactions.Begin(Connection);
+        var transaction = broker.Transactions.Begin(Connection).Value!;
         toFirst.Incoming!.OnMessage(new IncomingDelivery { DeliveryId = 1, TransactionId = transaction.Id.Span, Payload = "a"u8 });
         toSecond.Incoming!.OnMessage(new IncomingDelivery { DeliveryId = 2, TransactionId = transaction.Id.Span, Payload = "b"u8 });
         var commit = broker.Transactions.Discharge(transaction, fail: false);

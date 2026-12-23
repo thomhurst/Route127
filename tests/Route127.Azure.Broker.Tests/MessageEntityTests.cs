@@ -241,7 +241,7 @@ public class MessageEntityTests
         var entity = (MessageEntity)fixture.GetEntity();
         BrokerFixture.Require(BrokerFixture.Send(entity));
         var message = TestMessages.CreateText();
-        var transaction = new FakeTransactionManager().Begin(new object());
+        var transaction = new FakeTransactionManager().Begin(new object()).Value!;
         BrokerErrorCode[] codes =
         [
             entity.Enqueue(message, default, transaction).Error.Code,

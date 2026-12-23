@@ -131,7 +131,7 @@ public class BrokerFakeTests
     {
         var entity = new FakeMessageEntity("queue") { Error = Busy };
         var message = TestMessages.CreateText();
-        var transaction = new FakeTransactionManager().Begin(new object());
+        var transaction = new FakeTransactionManager().Begin(new object()).Value!;
 
         BrokerError[] errors =
         [
@@ -300,7 +300,7 @@ public class BrokerFakeTests
     {
         var transactions = new FakeTransactionManager();
         var owner = new object();
-        var transaction = transactions.Begin(owner);
+        var transaction = transactions.Begin(owner).Value!;
 
         var found = transactions.Find(owner, transaction.Id.Span);
         var foundByOther = transactions.Find(new object(), transaction.Id.Span);
@@ -319,8 +319,8 @@ public class BrokerFakeTests
     {
         var transactions = new FakeTransactionManager();
         var owner = new object();
-        var mine = transactions.Begin(owner);
-        var other = transactions.Begin(new object());
+        var mine = transactions.Begin(owner).Value!;
+        var other = transactions.Begin(new object()).Value!;
 
         transactions.RollbackAll(owner);
 
@@ -332,7 +332,7 @@ public class BrokerFakeTests
     public async Task Failed_commit_is_recorded_as_a_rollback()
     {
         var transactions = new FakeTransactionManager { CommitError = Busy };
-        var transaction = transactions.Begin(new object());
+        var transaction = transactions.Begin(new object()).Value!;
 
         await Assert.That(transactions.Discharge(transaction, fail: false)).IsEqualTo(Busy);
         await Assert.That(transactions.Discharges.Single().Fail).IsTrue();

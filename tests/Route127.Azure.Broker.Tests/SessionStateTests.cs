@@ -80,7 +80,7 @@ public class SessionStateTests
         var fixture = new SessionFixture();
         var held = fixture.Accept();
 
-        var result = fixture.Sessions.SetState("session", new byte[1], held, new FakeTransactionManager().Begin(new object()));
+        var result = fixture.Sessions.SetState("session", new byte[1], held, new FakeTransactionManager().Begin(new object()).Value!);
 
         await Assert.That(result.Code).IsEqualTo(BrokerErrorCode.TransactionUnknown);
         await Assert.That(fixture.Sessions.GetState("session", held).State).IsNull();

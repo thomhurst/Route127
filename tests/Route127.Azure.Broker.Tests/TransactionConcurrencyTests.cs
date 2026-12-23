@@ -163,7 +163,7 @@ public class TransactionConcurrencyTests
         for (var round = 0; round < Rounds; round++)
         {
             var owner = new object();
-            var transaction = fixture.Transactions.Begin(owner);
+            var transaction = fixture.Begin(owner);
             using var start = new Barrier(2);
             await Task.WhenAll(
                 Task.Run(() =>

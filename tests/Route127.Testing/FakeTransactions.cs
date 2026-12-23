@@ -13,6 +13,9 @@ public sealed class FakeTransactionManager : ITransactionManager
     private readonly List<FakeBrokerTransaction> _timedOut = [];
     private readonly List<RecordedDischarge> _discharges = [];
 
+    /// <summary>When set to a failure, <see cref="Begin"/> returns it and starts nothing.</summary>
+    public BrokerError BeginError { get; set; }
+
     /// <summary>When set to a failure, a commit returns it and is recorded as a rollback.</summary>
     public BrokerError CommitError { get; set; }
 
@@ -27,15 +30,20 @@ public sealed class FakeTransactionManager : ITransactionManager
         get { lock (_lock) { return [.. _discharges]; } }
     }
 
-    public IBrokerTransaction Begin(object owner)
+    public BrokerResult<IBrokerTransaction> Begin(object owner)
     {
+        if (!BeginError.IsSuccess)
+        {
+            return new BrokerResult<IBrokerTransaction>(BeginError, null);
+        }
+
         var transaction = new FakeBrokerTransaction(owner);
         lock (_lock)
         {
             _active.Add(transaction);
         }
 
-        return transaction;
+        return new BrokerResult<IBrokerTransaction>(default, transaction);
     }
 
     /// <summary>Rolls back an active transaction as if it had taken too long.</summary>

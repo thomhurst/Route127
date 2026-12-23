@@ -77,7 +77,7 @@ public class TransactionTimeoutTests
         var clock = new SilentClock();
         var queue = EntityFixture.CreateQueue(clock, BrokerFixture.CreateRewriter());
         var transactions = new TransactionManager(clock);
-        var transaction = transactions.Begin(this);
+        var transaction = BrokerFixture.Require(transactions.Begin(this));
         BrokerFixture.Require(queue.Enqueue(TestMessages.CreateText(), default, transaction).Error);
         clock.Now += TransactionTimeLimit;
 
@@ -174,7 +174,7 @@ public class TransactionTimeoutTests
             var clock = new RacingClock();
             var queue = EntityFixture.CreateQueue(clock, BrokerFixture.CreateRewriter());
             var transactions = new TransactionManager(clock);
-            var transaction = transactions.Begin(this);
+            var transaction = BrokerFixture.Require(transactions.Begin(this));
             BrokerFixture.Require(queue.Enqueue(TestMessages.CreateText(), default, transaction).Error);
             using var start = new Barrier(2);
 

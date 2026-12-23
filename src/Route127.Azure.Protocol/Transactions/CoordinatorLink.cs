@@ -150,7 +150,14 @@ internal sealed partial class CoordinatorLink(
             }
         }
 
-        id = transactions.Begin(connection).Id;
+        // The connection has a limit as well, for all of its links together.
+        var (reason, transaction) = transactions.Begin(connection);
+        if (transaction is null)
+        {
+            return reason;
+        }
+
+        id = transaction.Id;
         _declared.Add(id);
         return default;
     }

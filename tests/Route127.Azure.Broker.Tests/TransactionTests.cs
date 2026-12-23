@@ -205,7 +205,7 @@ public class TransactionTests
         var queue = fixture.CreateQueue();
         var locked = fixture.SendAndLock(queue);
         var mine = fixture.Begin();
-        var other = fixture.Transactions.Begin(new object());
+        var other = fixture.Begin(new object());
         fixture.Send("queue", mine, "mine");
         TransactionFixture.Settle(queue, locked, mine);
         fixture.Send("queue", other, "other");
@@ -632,6 +632,47 @@ public class TransactionTests
         await Assert.That(fixture.Transactions.Counts).IsEqualTo((0, 0));
         await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
         await Assert.That(fixture.Broker.Timers.Created.Any(timer => timer.IsSet)).IsFalse();
+    }
+
+    [Test]
+    public async Task Owner_has_a_limit_of_active_transactions()
+    {
+        // They have no operations, so no time-out ends them.
+        var fixture = new TransactionFixture();
+        var first = fixture.Begin();
+        for (var i = 1; i < TransactionManager.MaxActive; i++)
+        {
+            fixture.Begin();
+        }
+
+        var refused = fixture.Transactions.Begin(fixture.Owner);
+
+        await Assert.That(refused.Error.Code).IsEqualTo(BrokerErrorCode.QuotaExceeded);
+        await Assert.That(fixture.Transactions.Counts).IsEqualTo((TransactionManager.MaxActive, 0));
+        await Assert.That(fixture.Transactions.Begin(new object()).IsSuccess).IsTrue();
+
+        fixture.End(first, commits: false);
+        await Assert.That(fixture.Transactions.Begin(fixture.Owner).IsSuccess).IsTrue();
+        await Assert.That(fixture.Transactions.Begin(fixture.Owner).IsSuccess).IsFalse();
+
+        fixture.Transactions.RollbackAll(fixture.Owner);
+        await Assert.That(fixture.Transactions.Begin(fixture.Owner).IsSuccess).IsTrue();
+    }
+
+    [Test]
+    public async Task Message_can_be_completed_in_a_transaction_when_the_memory_budget_is_used()
+    {
+        var fixture = new TransactionFixture(memoryBudgetInBytes: 10_000);
+        var queue = fixture.CreateQueue();
+        var locked = fixture.SendAndLock(queue);
+        while (queue.Enqueue(TestMessages.CreateText(), default).Error.IsSuccess)
+        {
+        }
+
+        var transaction = fixture.Begin();
+
+        await Assert.That(TransactionFixture.Settle(queue, locked, transaction)).IsEqualTo(BrokerErrorCode.None);
+        await Assert.That(fixture.Commit(transaction)).IsEqualTo(BrokerErrorCode.None);
     }
 
     [Test]

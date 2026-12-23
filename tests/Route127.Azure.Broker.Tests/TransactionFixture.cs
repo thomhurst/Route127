@@ -24,7 +24,9 @@ internal sealed class TransactionFixture(
         return Entities.CreateQueue(change?.Invoke(description) ?? description);
     }
 
-    public IBrokerTransaction Begin() => Transactions.Begin(Owner);
+    public IBrokerTransaction Begin() => Begin(Owner);
+
+    public IBrokerTransaction Begin(object owner) => BrokerFixture.Require(Transactions.Begin(owner));
 
     public BrokerErrorCode Commit(IBrokerTransaction transaction) => Transactions.Discharge(transaction, fail: false).Code;
 

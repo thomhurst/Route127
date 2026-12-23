@@ -458,7 +458,7 @@ public class EntityLifetimeTests
     private static BrokerErrorCode[] CallAll(IMessageEntity entity)
     {
         var message = TestMessages.CreateText();
-        var transaction = new TransactionManager(TimeProvider.System).Begin(entity);
+        var transaction = BrokerFixture.Require(new TransactionManager(TimeProvider.System).Begin(entity));
         var destination = new OutgoingDelivery[1];
 
         return
