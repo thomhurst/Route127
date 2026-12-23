@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using System.Text.Json.Nodes;
 using Route127.Azure;
@@ -19,7 +20,8 @@ public class MixedSoakTests
         Rate = 500,
         WarmUp = TimeSpan.Zero,
         Clients = 2,
-        SampleInterval = TimeSpan.FromSeconds(0.5),
+        // Several for each quarter, also when the machine is busy.
+        SampleInterval = TimeSpan.FromSeconds(0.2),
         SettleLimit = TimeSpan.FromSeconds(10),
     };
 
@@ -48,7 +50,7 @@ public class MixedSoakTests
     [Timeout(120_000)]
     public async Task A_run_without_a_rate_measures_the_peak_first(CancellationToken cancellationToken)
     {
-        var options = Short with { Rate = null, Load = 0.1, WarmUp = TimeSpan.FromSeconds(1), PeakDuration = TimeSpan.FromSeconds(1), Duration = TimeSpan.FromSeconds(3) };
+        var options = Short with { Rate = null, Load = 0.1, WarmUp = TimeSpan.FromSeconds(1), PeakDuration = TimeSpan.FromSeconds(1) };
 
         var outcome = await RunAsync(options, () => SteadyMemory, cancellationToken);
 
@@ -73,7 +75,7 @@ public class MixedSoakTests
     {
         // The reader adds a connection to every reading after the first, as a leak would.
         var outcome = await RunAsync(
-            Short with { Duration = TimeSpan.FromSeconds(3), SettleLimit = TimeSpan.FromSeconds(1) }, () => SteadyMemory, cancellationToken,
+            Short with { SettleLimit = TimeSpan.FromSeconds(1) }, () => SteadyMemory, cancellationToken,
             (index, gauges) => index == 0 ? gauges : gauges with { Connections = gauges.Connections + 1 });
 
         await Assert.That(outcome.Failure!).StartsWith("the server did not return to its state before the run").And.Contains("now has 1 connections, 0 AMQP sessions");
@@ -95,6 +97,36 @@ public class MixedSoakTests
         var outcome = await new MixedSoak(ConnectionStringOf(server), options, gauges, () => SteadyMemory).RunAsync(cancellationToken);
 
         await Assert.That(outcome.Failure!).Contains("accepted messages were lost");
+    }
+
+    [Test]
+    [Timeout(120_000)]
+    public async Task The_state_of_a_session_is_removed_after_its_lock_was_lost(CancellationToken cancellationToken)
+    {
+        // The shortest lock, so that the test does not wait long.
+        var config = JsonNode.Parse(await File.ReadAllTextAsync(ConfigPath, cancellationToken))!;
+        var queue = config["UserConfig"]!["Namespaces"]![0]!["Queues"]!.AsArray().Single(item => (string)item!["Name"]! == SoakPlan.SessionQueue)!;
+        queue["Properties"]!["LockDuration"] = "PT5S";
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = config.ToJsonString() }, cancellationToken);
+        await using var gauges = new MeterGaugeReader(server.Metrics.Meter, (_, value) => value);
+        // One block. More messages would bring another receiver to the session, which would remove the state.
+        var options = Short with { Rate = 10, QuietPeriod = TimeSpan.FromSeconds(8) };
+        var lost = new ConcurrentDictionary<string, bool>();
+
+        // The first receiver of each session is too slow.
+        var outcome = await new MixedSoak(ConnectionStringOf(server), options, gauges, () => SteadyMemory, async receiver =>
+        {
+            if (lost.TryAdd(receiver.SessionId, true))
+            {
+                while (!receiver.IsClosed)
+                {
+                    await Task.Delay(50, cancellationToken);
+                }
+            }
+        }).RunAsync(cancellationToken);
+
+        await Assert.That(lost).IsNotEmpty();
+        await Assert.That(outcome.Failure).IsNull();
     }
 
     [Test]

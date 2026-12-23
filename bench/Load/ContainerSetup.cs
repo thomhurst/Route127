@@ -56,7 +56,14 @@ internal static class ContainerSetup
                     "--facts", JsonSerializer.Serialize(facts, BenchJson.Default.EnvironmentFacts),
                 ],
                 cancellationToken);
-            return JsonSerializer.Deserialize(output, BenchJson.Default.BenchResult)!;
+            var result = JsonSerializer.Deserialize(output, BenchJson.Default.BenchResult)!;
+            if (result.Failure is not null)
+            {
+                // The container is removed below, and the reason can be in its log.
+                await Console.Error.WriteLineAsync(await ServerContainer.DescribeFailureAsync(name));
+            }
+
+            return result;
         }
         catch (DockerException exception) when (exception.ExitCode == UnsupportedExitCode)
         {

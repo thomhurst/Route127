@@ -95,7 +95,8 @@ public class LoadRunTests
             new InMemoryTarget { Drop = number => number == 100 },
             CreateOptions("receive-and-delete") with { Messages = 1_000, DrainLimit = TimeSpan.FromMilliseconds(200) });
 
-        await Assert.That(outcome.Failure!).StartsWith("1 of ").And.EndsWith(" accepted messages were lost");
+        // On a busy machine, all messages can arrive before the measurement starts. The run then reports that as well.
+        await Assert.That(outcome.Failure!).Matches("(^|, )1 of [0-9]+ accepted messages were lost$");
     }
 
     [Test]

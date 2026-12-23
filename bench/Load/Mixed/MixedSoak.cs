@@ -38,6 +38,7 @@ internal sealed class MixedSoak
     private readonly MixedSoakOptions _options;
     private readonly IServerGaugeReader _gauges;
     private readonly Func<ProcessReading?> _readServer;
+    private readonly Func<ServiceBusSessionReceiver, Task>? _beforeLeavingSession;
     private readonly SoakTracker _tracker = new();
     private readonly SoakPacer _pacer = new(TimeProvider.System);
     private readonly MessageBody _body;
@@ -49,8 +50,19 @@ internal sealed class MixedSoak
     private int _unanswered;
     private Exception? _error;
 
-    public MixedSoak(string connectionString, MixedSoakOptions options, IServerGaugeReader gauges, Func<ProcessReading?> readServer)
+    // Only the measurement adds to it.
+    private readonly List<MemorySample> _samples = [];
+
+    /// <param name="connectionString">The server.</param>
+    /// <param name="options">The options.</param>
+    /// <param name="gauges">Reads the gauges of the server.</param>
+    /// <param name="readServer">Reads the memory and the CPU time of the server.</param>
+    /// <param name="beforeLeavingSession">Runs before the state of a session is removed, so that a test can be too slow.</param>
+    public MixedSoak(
+        string connectionString, MixedSoakOptions options, IServerGaugeReader gauges, Func<ProcessReading?> readServer,
+        Func<ServiceBusSessionReceiver, Task>? beforeLeavingSession = null)
     {
+        _beforeLeavingSession = beforeLeavingSession;
         _connectionString = connectionString;
         _options = options;
         _gauges = gauges;
@@ -90,7 +102,8 @@ internal sealed class MixedSoak
             }
             catch (OperationCanceledException) when (_error is not null && !cancellationToken.IsCancellationRequested)
             {
-                return new LoadOutcome($"An operation failed: {_error.GetType().Name}: {_error.Message}", [], null);
+                // The memory until now can show why.
+                return new LoadOutcome($"An operation failed: {Describe(_error)}", [], _samples.Count == 0 ? null : _samples);
             }
             finally
             {
@@ -130,6 +143,13 @@ internal sealed class MixedSoak
         }
     }
 
+    /// <summary>With the inner exceptions, because the SDK reports every closed link of a session as a lost lock.</summary>
+    private static string Describe(Exception exception)
+    {
+        var text = $"{exception.GetType().Name}: {exception.Message}";
+        return exception.InnerException is { } inner ? $"{text} Caused by {Describe(inner)}" : text;
+    }
+
     // Sending
 
     private IEnumerable<Task> StartSenders(ServiceBusClient[] clients, CancellationToken stop, CancellationToken cancellationToken)
@@ -158,6 +178,7 @@ internal sealed class MixedSoak
                 return;
             }
 
+            // The receivers give the place back. An error here ends the whole run, so nobody waits for it then.
             await send(Interlocked.Increment(ref _nextBlock) - 1);
         }
     }
@@ -308,12 +329,17 @@ internal sealed class MixedSoak
     /// <summary>Takes one session after another, and leaves each when no message comes for a moment.</summary>
     private async Task ReceiveSessionsAsync(ServiceBusClient client, CancellationToken stop)
     {
+        // The session whose lock was lost. It can be empty, and then only somebody who asks for it by name can remove its state.
+        string? lost = null;
         while (!stop.IsCancellationRequested)
         {
             ServiceBusSessionReceiver receiver;
             try
             {
-                receiver = await client.AcceptNextSessionAsync(SoakPlan.SessionQueue, cancellationToken: stop);
+                receiver = lost is null
+                    ? await client.AcceptNextSessionAsync(SoakPlan.SessionQueue, cancellationToken: stop)
+                    : await client.AcceptSessionAsync(SoakPlan.SessionQueue, lost, cancellationToken: stop);
+                lost = null;
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested)
             {
@@ -322,6 +348,20 @@ internal sealed class MixedSoak
             catch (ServiceBusException exception) when (exception.Reason == ServiceBusFailureReason.ServiceTimeout)
             {
                 // No session has messages.
+                continue;
+            }
+            catch (ServiceBusException exception) when (exception.Reason == ServiceBusFailureReason.SessionCannotBeLocked)
+            {
+                // Another receiver has the lost session. It can lose it too.
+                try
+                {
+                    await Task.Delay(SessionIdle, stop);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
                 continue;
             }
 
@@ -336,6 +376,11 @@ internal sealed class MixedSoak
                             HandleAsync(receiver, message, SoakStream.Sessions, 0, receiver.SessionLockedUntil, stop)));
                     }
 
+                    if (_beforeLeavingSession is not null)
+                    {
+                        await _beforeLeavingSession(receiver);
+                    }
+
                     // A server keeps the state of a session until somebody removes it.
                     await receiver.SetSessionStateAsync(null, stop);
                 }
@@ -343,9 +388,15 @@ internal sealed class MixedSoak
                 {
                     return;
                 }
-                catch (ServiceBusException exception) when (exception.Reason == ServiceBusFailureReason.SessionLockLost && TimeProvider.System.GetUtcNow() >= receiver.SessionLockedUntil)
+                catch (Exception exception) when (IsLockLost(exception, receiver) && TimeProvider.System.GetUtcNow() >= receiver.SessionLockedUntil)
                 {
-                    // The client was too slow. The next receiver of the session gets the rest and removes the state.
+                    // The client was too slow.
+                    lost = receiver.SessionId;
+                }
+                catch (Exception exception) when (IsLockLost(exception, receiver))
+                {
+                    throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
+                        $"The lock of {receiver.SessionId} was lost {(receiver.SessionLockedUntil - TimeProvider.System.GetUtcNow()).TotalSeconds:0.000} seconds before its end."), exception);
                 }
             }
         }
@@ -358,7 +409,7 @@ internal sealed class MixedSoak
         if (!_body.TryReadSequence(message.Body.ToMemory().Span, out var sequence) || SoakPlan.StreamOf(sequence) != stream)
         {
             Interlocked.Increment(ref _foreign);
-            await receiver.CompleteMessageAsync(message, cancellationToken);
+            await RemoveAsync(receiver, message, cancellationToken);
             return;
         }
 
@@ -368,7 +419,7 @@ internal sealed class MixedSoak
         if (_tracker.Arrived(delivery, SoakPlan.MaxDeliveriesOf(stream)) is not { } number)
         {
             // Reported. Without this it would come back again and again.
-            await receiver.CompleteMessageAsync(message, cancellationToken);
+            await RemoveAsync(receiver, message, cancellationToken);
             return;
         }
 
@@ -401,7 +452,7 @@ internal sealed class MixedSoak
                     break;
             }
         }
-        catch (ServiceBusException exception) when (exception.Reason is ServiceBusFailureReason.MessageLockLost or ServiceBusFailureReason.SessionLockLost)
+        catch (Exception exception) when (IsLockLost(exception, receiver))
         {
             _tracker.LockLost(delivery, number, TimeProvider.System.GetUtcNow());
             return;
@@ -411,6 +462,23 @@ internal sealed class MixedSoak
         if (stream != SoakStream.Locks || number == 1)
         {
             FinishOne(sequence);
+        }
+    }
+
+    /// <summary>The SDK closes the receiver of a session when its lock is lost, and then refuses every call.</summary>
+    private static bool IsLockLost(Exception exception, ServiceBusReceiver receiver) => exception is
+        ServiceBusException { Reason: ServiceBusFailureReason.MessageLockLost or ServiceBusFailureReason.SessionLockLost }
+        || (exception is ObjectDisposedException && receiver is ServiceBusSessionReceiver);
+
+    /// <summary>Completes a message that was reported as a problem. A lost lock must not hide that report.</summary>
+    private static async Task RemoveAsync(ServiceBusReceiver receiver, ServiceBusReceivedMessage message, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await receiver.CompleteMessageAsync(message, cancellationToken);
+        }
+        catch (Exception exception) when (IsLockLost(exception, receiver))
+        {
         }
     }
 
@@ -451,7 +519,6 @@ internal sealed class MixedSoak
         var finished = _tracker.Finished;
         var toolCpu = Environment.CpuUsage.TotalTime;
         var serverCpu = _readServer()?.CpuTime;
-        var samples = new List<MemorySample>();
         var most = new ServerGauges(0, 0, 0, 0, 0);
         using var tool = Process.GetCurrentProcess();
         while (true)
@@ -463,7 +530,7 @@ internal sealed class MixedSoak
             tool.Refresh();
             var server = _readServer();
             var elapsed = Stopwatch.GetElapsedTime(start);
-            samples.Add(new MemorySample(
+            _samples.Add(new MemorySample(
                 elapsed.TotalSeconds, _tracker.Finished - finished, tool.WorkingSet64, server?.RssBytes, server?.CgroupBytes,
                 gauges.Connections, gauges.Links, gauges.Messages, gauges.CountedBytes));
             if (elapsed >= _options.Duration)
@@ -471,7 +538,7 @@ internal sealed class MixedSoak
                 break;
             }
 
-            var next = _options.SampleInterval * samples.Count;
+            var next = _options.SampleInterval * _samples.Count;
             var wait = (next < _options.Duration ? next : _options.Duration) - Stopwatch.GetElapsedTime(start);
             if (wait > TimeSpan.Zero)
             {
@@ -482,7 +549,7 @@ internal sealed class MixedSoak
         var seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
         return new Measurement(
             peak, rate.Value, (_tracker.Finished - finished) / seconds, _tracker.Finished - finished,
-            (Environment.CpuUsage.TotalTime - toolCpu).TotalSeconds / seconds, (_readServer()?.CpuTime - serverCpu)?.TotalSeconds / seconds, samples, most);
+            (Environment.CpuUsage.TotalTime - toolCpu).TotalSeconds / seconds, (_readServer()?.CpuTime - serverCpu)?.TotalSeconds / seconds, _samples, most);
     }
 
     /// <summary>Returns false when messages are missing.</summary>
