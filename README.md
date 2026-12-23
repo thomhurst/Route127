@@ -164,7 +164,7 @@ services:
 
 All data is in memory. When messages and other data of clients have used the memory budget, the server refuses new messages with `com.microsoft:server-busy`, which the SDKs report as busy and try again. It never drops a message that it has accepted. Sending works again when clients have received or deleted enough to be below 90% of the budget.
 
-The budget is 60% of the memory that .NET gives the server, which is 75% of the memory limit of the container. For `docker run -m 512m` that is 230 MB. `ROUTE127_MEMORY_BUDGET_MB` sets another value, and the log shows it at start-up.
+The budget is 40% of the memory that .NET gives the server, which is 75% of the memory limit of the container. For `docker run -m 512m` that is 153 MB, enough for about 120,000 messages of 1 KB. The server needs the rest while clients send and receive, so a larger budget makes it [more likely to run out of memory](docs/performance.md#the-default-memory-budget). `ROUTE127_MEMORY_BUDGET_MB` sets another value, and the log shows it at start-up.
 
 After a load peak, when most messages are gone and none was sent or delivered for 10 to 20 seconds, the container gives the memory that it no longer needs back to the system.
 

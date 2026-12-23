@@ -37,7 +37,7 @@ public sealed class Route127Options
 
     /// <summary>
     /// The memory in bytes that messages and other data of clients may use. At the limit, the server refuses to store more. Null, the
-    /// default, means 60% of the memory that is available to the process.
+    /// default, means 40% of the memory that is available to the process.
     /// </summary>
     public long? MemoryBudgetInBytes { get; set; }
 

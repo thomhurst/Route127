@@ -67,7 +67,7 @@ internal sealed class EmulatorServerOptions
 
     /// <summary>
     /// The memory that messages and other data of clients may use. At the limit, the server refuses to store more until clients
-    /// have received enough. Null means 60% of the memory that is available to the heap of the process.
+    /// have received enough. Null means 40% of the memory that is available to the heap of the process.
     /// </summary>
     public long? MemoryBudgetInBytes { get; init; }
 

@@ -188,7 +188,6 @@ public class BrokerBoundaryTests
         await Assert.That(SendToken(path)).StartsWith("status-code=71 00 00 00 ca;");
     }
 
-    // The transfer subqueue does not exist until https://github.com/thomhurst/Route127/issues/33, for a token and for a link.
     [Test]
     [Arguments("orders/$DeadLetterQueue")]
     [Arguments("orders/$Transfer/$DeadLetterQueue")]

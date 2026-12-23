@@ -11,9 +11,7 @@ using static Route127.Azure.Conformance.Administration.AdministrationExtensions;
 namespace Route127.Azure.Conformance.Administration;
 
 /// <summary>Counts and timestamps through <see cref="ServiceBusAdministrationClient"/>.</summary>
-/// <remarks>
-/// These tests list all the queues or topics. Counts of transfers need https://github.com/thomhurst/Route127/issues/33.
-/// </remarks>
+/// <remarks>These tests list all the queues or topics. <c>ForwardingTests</c> has the counts of transfers.</remarks>
 [NotInParallel(Route127Session.Exclusive)]
 [ClassDataSource<Route127Session>(Shared = SharedType.Keyed, Key = Route127Session.Exclusive)]
 public sealed class RuntimePropertiesTests(Route127Session broker)
