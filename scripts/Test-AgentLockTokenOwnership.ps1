@@ -16,8 +16,9 @@ $ownershipLock = "pr-agentlocks-ownership-$suffix"
 $issueLock = "issue-$issueNumber"
 $prWorktreeLock = "pr-agentlocks-worktree-$suffix"
 $crossVersionLock = "pr-agentlocks-cross-version-$suffix"
+$recordedFormatLock = "pr-agentlocks-recorded-format-$suffix"
 $missingIdentityLock = "pr-agentlocks-missing-owner-$suffix"
-$allLocks = @($ownershipLock, $issueLock, $prWorktreeLock, $crossVersionLock, $missingIdentityLock)
+$allLocks = @($ownershipLock, $issueLock, $prWorktreeLock, $crossVersionLock, $recordedFormatLock, $missingIdentityLock)
 
 $ownerA = 'agent-lock-test-owner-a'
 $ownerB = 'agent-lock-test-owner-b'
@@ -170,6 +171,25 @@ try {
     Assert-Result (Invoke-AgentLocks $prWorktree @('status', '-LockName', $crossVersionLock) -EnvironmentOwnerId $crossVersionOwner) 0 'HELD-BY-ME' 'cross-version status from stale worktree'
     Assert-Result (Invoke-AgentLocks $prWorktree @('release', '-LockName', $crossVersionLock) -EnvironmentOwnerId $crossVersionOwner) 0 '' 'cross-version release from stale worktree'
     Assert-Result (Invoke-AgentLocks $repo @('status', '-LockName', $crossVersionLock) -EnvironmentOwnerId $crossVersionOwner) 0 'FREE' 'cross-version status after release'
+
+    # Start-IssuePrLoop.ps1 can update the shared checkout while units hold locks, so this
+    # version must release a lock that an earlier one acquired. The token path, key names
+    # and metadata are written out here as version 4 stores them. If this fails, keep
+    # reading the old format instead of editing the test.
+    $recordedToken = [Guid]::NewGuid().ToString('N')
+    $recordedOwnerHash = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData(
+            [System.Text.Encoding]::UTF8.GetBytes($crossVersionOwner))).ToLowerInvariant()
+    $recordedState = Join-Path ([System.IO.Path]::GetTempPath()) "route127-agent-locks/$recordedOwnerHash"
+    New-Item -ItemType Directory -Force $recordedState | Out-Null
+    Set-Content -LiteralPath (Join-Path $recordedState "$recordedFormatLock.token") -Value $recordedToken -NoNewline
+    $recordedMeta = @{ lockVersion = 4; lockBackend = 'redis'; lockName = $recordedFormatLock; token = $recordedToken; worktree = '' } | ConvertTo-Json -Compress
+    foreach ($entry in @("route127:agent-lock:$recordedFormatLock", $recordedToken), @("route127:agent-lock-meta:$recordedFormatLock", $recordedMeta)) {
+        & docker exec $redisContainer redis-cli SET $entry[0] $entry[1] EX 600 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "failed to record $($entry[0])" }
+    }
+    Assert-Result (Invoke-AgentLocks $repo @('status', '-LockName', $recordedFormatLock) -EnvironmentOwnerId $crossVersionOwner) 0 'HELD-BY-ME' 'recorded-format status'
+    Assert-Result (Invoke-AgentLocks $repo @('release', '-LockName', $recordedFormatLock) -EnvironmentOwnerId $crossVersionOwner) 0 '' 'recorded-format release'
+    Assert-Result (Invoke-AgentLocks $repo @('status', '-LockName', $recordedFormatLock) -EnvironmentOwnerId $crossVersionOwner) 0 'FREE' 'recorded-format status after release'
 
     # Owner A's token cache must remain private after Redis expiry and owner B reacquisition.
     Assert-ExitZero (Invoke-AgentLocks $repo @('acquire', '-LockName', $ownershipLock) -EnvironmentOwnerId $ownerA) 'owner A acquire'
