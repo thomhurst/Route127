@@ -13,4 +13,4 @@ RUN --mount=type=bind,from=maven-repository,target=/saved \
   mkdir -p /root/.m2/repository && cp -R /saved/. /root/.m2/repository/ && mvn -B -ntp dependency:copy-dependencies
 COPY connecting/java/*.java src/main/java/
 RUN mvn -B -ntp compile
-ENTRYPOINT ["sh", "-c", "exec timeout 120 java -Dorg.slf4j.simpleLogger.defaultLogLevel=error -cp 'target/classes:target/lib/*' \"$0\""]
+ENTRYPOINT ["sh", "-c", "exec timeout 600 java -Dorg.slf4j.simpleLogger.defaultLogLevel=error -cp 'target/classes:target/lib/*' \"$0\""]

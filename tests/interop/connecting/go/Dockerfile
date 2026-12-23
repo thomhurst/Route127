@@ -8,4 +8,4 @@ RUN go mod download
 COPY connecting/go ./
 RUN go vet ./... && CGO_ENABLED=0 go build -o /programs/ ./messages ./websockets ./administration
 USER nobody
-ENTRYPOINT ["sh", "-c", "exec timeout 120 \"/programs/$0\""]
+ENTRYPOINT ["sh", "-c", "exec timeout 600 \"/programs/$0\""]

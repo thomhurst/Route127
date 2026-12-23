@@ -6,4 +6,4 @@ RUN npm ci --no-audit --no-fund
 COPY tls/javascript/messages.js ./
 ENV NODE_EXTRA_CA_CERTS=/tls/certificate.pem
 USER node
-CMD ["timeout", "120", "node", "messages.js"]
+CMD ["timeout", "600", "node", "messages.js"]

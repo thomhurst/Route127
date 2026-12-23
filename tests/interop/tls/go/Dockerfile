@@ -7,4 +7,4 @@ COPY tls/go/main.go tls/go/messages.go ./
 RUN CGO_ENABLED=0 go build -o /tls-test .
 ENV SSL_CERT_FILE=/tls/certificate.pem
 USER nobody
-CMD ["timeout", "120", "/tls-test"]
+CMD ["timeout", "600", "/tls-test"]

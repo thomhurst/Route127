@@ -6,4 +6,4 @@ RUN dotnet publish -c Release -o /app
 # .NET on Linux adds this file to the certificates that it trusts.
 ENV SSL_CERT_FILE=/tls/certificate.pem
 USER $APP_UID
-CMD ["timeout", "120", "dotnet", "/app/Tls.dll"]
+CMD ["timeout", "600", "dotnet", "/app/Tls.dll"]

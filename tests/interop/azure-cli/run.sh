@@ -4,6 +4,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)
+source "$root/../wait.sh"
 usage="usage: run.sh [--image IMAGE] [--results DIRECTORY]"
 image=route127-azure:local
 results=results/azure-cli
@@ -49,10 +50,7 @@ in_cli=(--network "$name" --cap-drop ALL --user "$(id -u):$(id -g)" -e HOME=/tmp
 docker run -d --name "$name-sign-in" --network-alias sign-in "${in_cli[@]}" \
   -e PYTHONPATH=/usr/lib64/az/lib/python3.12/site-packages "$cli" python3.12 /tests/sign_in.py sign-in /work >/dev/null
 
-for ((i = 0; i < 600; i++)); do
-  [[ ! -f $work/sign-in.pem || $(docker inspect -f '{{.State.Health.Status}}' "$name-server") != healthy ]] || break
-  sleep 0.1
-done
-((i < 600)) || fail "the containers did not start"
+wait_healthy "$name-server" || fail "the server did not start"
+wait_until "$name-sign-in" "it has written sign-in.pem" test -f "$work/sign-in.pem" || fail "the sign-in did not start"
 
 docker run --rm "${in_cli[@]}" "$cli" bash /tests/commands.sh | tee "$results/results.md" || fail "see the logs in $results"

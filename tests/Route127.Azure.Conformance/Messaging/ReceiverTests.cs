@@ -112,42 +112,41 @@ public sealed class ReceiverTests(Route127Session broker)
     }
 
     // A client drains its link when it closes. A message that arrives during that must not wait for its lock to expire.
+    // The original sends all the time, so a message can also arrive just before the close. The client can lose that one: it has
+    // no credit left to drain, and closes the link before it has released the message, which fails then. The message stays locked,
+    // and its next delivery is the second. So this test sends only after the close has begun. CloseAsync has asked for the drain
+    // when it returns its task, because the link is open. The sender has its own connection, so the message can overtake the drain.
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/AmqpReceiver.cs#L1679-L1702
+    // https://github.com/Azure/azure-amqp/blob/v2.7.0/Microsoft.Azure.Amqp/Amqp/ReceivingAmqpLink.cs#L567-L635
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L77-L122
     [Test]
+    [Timeout(HangingTest.Limit)]
     public async Task ReceiverDrainsOnClosing(CancellationToken ct)
     {
-        await using var scope = await broker.CreateAsync(Topologies.ShortLockQueue, ct);
-        await using var client = broker.CreateClient();
-        using var end = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        end.CancelAfter(TimeSpan.FromSeconds(30));
-        var received = 0;
+        await using var client = broker.CreateClient(HangingTest.CreatePatientOptions());
+        await using var sendingClient = broker.CreateClient();
 
-        await Task.WhenAll([SendAsync(), .. Enumerable.Range(0, 100).Select(_ => ReceiveAsync())]);
+        await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => CloseManyAsync()));
 
-        await Assert.That(received).IsGreaterThan(0);
-
-        async Task ReceiveAsync()
+        async Task CloseManyAsync()
         {
-            while (!end.IsCancellationRequested)
+            await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
+            await using var sender = sendingClient.CreateSender(scope["queue"]);
+            for (var i = 0; i < 100; i++)
             {
-                await using var receiver = client.CreateReceiver(scope["queue"]);
-                var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(2), ct);
-                if (message is not null)
-                {
-                    await Assert.That(message.DeliveryCount).IsEqualTo(1);
-                    await receiver.CompleteMessageAsync(message, ct);
-                    Interlocked.Increment(ref received);
-                }
-            }
-        }
+                // The queue is empty, so this leaves an open link with a credit that the server can use.
+                await using var closing = client.CreateReceiver(scope["queue"]);
+                await Assert.That(await closing.ReceiveMessageAsync(TimeSpan.FromMilliseconds(10), ct)).IsNull();
 
-        async Task SendAsync()
-        {
-            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
-            while (!end.IsCancellationRequested && await timer.WaitForNextTickAsync(ct))
-            {
-                await using var sender = client.CreateSender(scope["queue"]);
+                var close = closing.CloseAsync(ct);
                 await sender.SendMessageAsync(new ServiceBusMessage(), ct);
+                await close;
+
+                await using var receiver = client.CreateReceiver(scope["queue"]);
+                var message = await receiver.ReceiveMessageAsync(cancellationToken: ct);
+                await Assert.That(message).IsNotNull();
+                await Assert.That(message!.DeliveryCount).IsEqualTo(1);
+                await receiver.CompleteMessageAsync(message, ct);
             }
         }
     }

@@ -4,6 +4,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+source ../wait.sh
 image=${1:-route127-azure:local}
 name=route127-java-smoke-$$
 # The first release that supports the emulator, and a recent one. Dockerfile downloads both.
@@ -41,11 +42,11 @@ run_version() {
     -e ROUTE127_TLS_SELF_SIGNED=true -e "ROUTE127_TLS_SELF_SIGNED_HOSTS=$server" "$image" >/dev/null
   docker cp smoke/Config.json "$server:/ServiceBus_Emulator/ConfigFiles/Config.json" >/dev/null
   docker start "$server" >/dev/null
-
-  for ((i = 0; i < 300; i++)); do
-    [[ $(docker inspect -f '{{.State.Health.Status}}' "$server") != healthy ]] || break
-    sleep 0.1
-  done
+  if ! wait_healthy "$server"; then
+    echo "FAILED: the server for SDK $version did not start. Its log:" >&2
+    docker logs "$server" >&2
+    return 1
+  fi
 
   local settings='SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;'
   if ! docker run --rm --network "$name" "$name" "$version" \
