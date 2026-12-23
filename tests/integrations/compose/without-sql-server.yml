@@ -1,13 +1,15 @@
 # Route127.Azure without SQL Server. This is the recommended Compose file.
+# docs:start
 services:
   emulator:
     image: route127-azure:local
     volumes:
       # Leave this out to get the default entities: queue.1, and topic.1 with subscription.1 to subscription.4.
-      - "${CONFIG_PATH:-../Config.json}:/ServiceBus_Emulator/ConfigFiles/Config.json:ro"
+      - "${CONFIG_PATH:-./Config.json}:/ServiceBus_Emulator/ConfigFiles/Config.json:ro"
     ports:
       - "5672:5672"
       - "5300:5300"
+# docs:end
 
 # The image has a health check, so other services can wait for it:
 #   depends_on:

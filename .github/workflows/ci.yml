@@ -207,6 +207,12 @@ jobs:
       - name: Build the image
         run: docker build -f docker/Dockerfile -t route127-azure:local .
 
+      # Here because this job has the image. It runs for every pull request, so also for one that only changes a page.
+      - name: Check the examples of the documentation, and run the quick start
+        run: |
+          python3 -B tests/documentation/examples_tests.py
+          python3 -B tests/documentation/examples.py run route127-azure:local
+
       - name: Run the conformance tests
         run: dotnet run --project tests/Route127.Azure.Conformance -c Release
 
