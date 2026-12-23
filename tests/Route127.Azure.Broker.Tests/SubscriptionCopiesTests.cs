@@ -184,9 +184,10 @@ public class SubscriptionCopiesTests
     {
         var rewriter = new CallbackRewriter { Error = new BrokerError(BrokerErrorCode.InvalidArgument, "too many properties") };
         var copies = new List<SubscriptionCopy>();
+        var published = Publish();
 
         SubscriptionCopies.Add(
-            _message, _properties.Create(_message), [Rule("a", Set("Color", "blue"))], deadLetterOnError: true, rewriter, copies);
+            ref published, [Rule("a", Set("Color", "blue"))], deadLetterOnError: true, rewriter, ref _reservation, copies);
 
         await AssertDeadLettered(copies.Single(), "Rule 'a': too many properties");
     }
@@ -196,8 +197,8 @@ public class SubscriptionCopiesTests
     {
         var rewriter = new CallbackRewriter { OnApply = () => throw new ArgumentException("too many properties") };
         var copies = new List<SubscriptionCopy>();
-
         var published = Publish();
+
         SubscriptionCopies.Add(
             ref published, [Rule("a", Set("Color", "blue"))], deadLetterOnError: false, rewriter, ref _reservation, copies);
 

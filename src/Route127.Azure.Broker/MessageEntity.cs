@@ -156,7 +156,7 @@ internal sealed class MessageEntity : IMessageEntity
     {
         lock (_lock)
         {
-            // Only the topic of a subscription adds messages to it, through Enqueue.
+            // Only the topic of a subscription adds messages to it, through AddCopies.
             var error = Kind == EntityKind.Subscription && !_isDeleted
                 ? new BrokerError(BrokerErrorCode.NotAllowed, "Messages cannot be sent to a subscription.")
                 : CheckCanSend();

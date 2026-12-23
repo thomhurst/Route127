@@ -44,7 +44,7 @@ public class TopicPublishBenchmarks
         byte[] body = [0x00, 0x53, 0x75, 0xb0, 0x00, 0x00, 0x04, 0x00, .. new byte[1_024]];
         _message = rewriter.Apply(
             new EncodedMessage(body, new MessageSections { Body = new SectionRange(0, body.Length) }),
-            [new PropertyChange("color", IsSystem: false, IsRemoval: false, PropertyValue.FromString("red"))]);
+            [new PropertyChange("color", IsSystem: false, IsRemoval: false, PropertyValue.FromString("red"))]).Value!;
     }
 
     [Benchmark]
