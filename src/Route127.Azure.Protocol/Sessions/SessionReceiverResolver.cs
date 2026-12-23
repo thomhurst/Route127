@@ -118,6 +118,8 @@ internal sealed class SessionReceiverResolver(
     /// <remarks>
     /// The value is a long with the ticks of .NET, not a timestamp.
     /// https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/AmqpReceiver.cs#L287-L341
+    /// It is cut to a whole millisecond, because a renewal reports the end as a timestamp. Otherwise a renewal at once could
+    /// move the reported end back.
     /// </remarks>
     private static ReadOnlyMemory<byte> EncodeProperties(DateTimeOffset lockedUntil)
     {
@@ -125,7 +127,7 @@ internal sealed class SessionReceiverResolver(
         var writer = new AmqpWriter(buffer);
         var map = writer.BeginMap();
         writer.WriteSymbol(LockedUntilProperty);
-        writer.WriteInt64(lockedUntil.UtcTicks);
+        writer.WriteInt64(AmqpTimestamp.ToDateTime(AmqpTimestamp.FromDateTime(lockedUntil.UtcDateTime)).Ticks);
         writer.EndMap(map, 1);
 
         return buffer.AsMemory(0, (int)writer.BytesWritten);
