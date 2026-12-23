@@ -85,7 +85,9 @@ public class SessionAndLinkTests
         () => ("close with an open link", [Frames.Close()], ["Close"]),
         () => ("end with an open link", [Frames.End(), Frames.Close()], ["End", "Close"]),
         () => ("end twice", [Frames.End(), Frames.End()], ["End", "Close amqp:connection:framing-error"]),
-        () => ("detach after end", [Frames.End(), Frames.Detach(0)], ["End", "Close amqp:connection:framing-error"]),
+        // The .NET SDK can do this, and Microsoft's AMQP library ignores it:
+        // https://github.com/Azure/azure-amqp/blob/a09e9eb5b166245a9fe11e64cb5f3f0d8657d835/src/AmqpConnection.cs#L589-L601
+        () => ("detach after end", [Frames.End(), Frames.Detach(0), Frames.Close()], ["End", "Close"]),
         () => ("detach twice", [Frames.Detach(0), Frames.Detach(0), Frames.Close()], ["Detach", "Close"]),
         () => ("transfer after detach", [Frames.Detach(0), Frames.Transfer(0, 0, "t", []), Frames.Close()],
             ["Detach", "End amqp:session:unattached-handle", "Close"]),

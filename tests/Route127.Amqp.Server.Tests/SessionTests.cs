@@ -50,6 +50,35 @@ public class SessionTests
         await connection.ExpectCloseAsync("amqp:connection:framing-error");
     }
 
+    // Microsoft's AMQP library ignores it too:
+    // https://github.com/Azure/azure-amqp/blob/a09e9eb5b166245a9fe11e64cb5f3f0d8657d835/src/AmqpConnection.cs#L589-L601
+    [Test]
+    public async Task Ignores_a_detach_after_the_session_has_ended()
+    {
+        var connection = await TestConnection.BeginAsync();
+        await connection.SendAsync(Frames.Begin(1));
+        await connection.Received.ReadAsync(AmqpDescriptor.Begin);
+
+        await connection.SendAsync(Frames.End(), Frames.Detach(0));
+        await connection.Received.ReadAsync(AmqpDescriptor.End);
+
+        // The other session still works, and so does the channel.
+        await connection.SendAsync(Frames.Flow(echo: true, channel: 1), Frames.Begin());
+        await Assert.That((await connection.Received.ReadAsync(AmqpDescriptor.Flow)).Channel).IsEqualTo((ushort)1);
+        await connection.Received.ReadAsync(AmqpDescriptor.Begin);
+    }
+
+    [Test]
+    public async Task Closes_the_connection_for_any_other_frame_on_a_channel_without_a_session()
+    {
+        var connection = await TestConnection.BeginAsync();
+
+        await connection.SendAsync(Frames.End(), Frames.Attach(0));
+        await connection.Received.ReadAsync(AmqpDescriptor.End);
+
+        await connection.ExpectCloseAsync("amqp:connection:framing-error");
+    }
+
     // Go opens a session for every token that it sends.
     [Test]
     public async Task Can_open_and_close_100_000_sessions()
