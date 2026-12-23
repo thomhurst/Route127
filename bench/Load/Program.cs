@@ -300,9 +300,12 @@ internal static class Program
             }
 
             var parts = LatencyParts.Read(File.ReadLines(arguments.GetValue(trace)!), arguments.GetValue(serverProcess), arguments.GetValue(clientProcess));
+            parts.RequireMeasurement(NumberOf("rate") * NumberOf("durationSeconds"));
             var result = traced with { Scenario = traced.Scenario.Replace("latency/", "latency-parts/", StringComparison.Ordinal), Metrics = parts.ToMetrics(), MemorySamples = null };
             result.Write(arguments.GetValue(output)!);
             Console.Write(ResultTable.Format(result));
+
+            double NumberOf(string parameter) => double.Parse(traced.Parameters[parameter], CultureInfo.InvariantCulture);
         });
         return command;
     }

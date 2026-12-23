@@ -50,6 +50,9 @@ internal sealed class LatencyParts
     /// <summary>Two starts that are closer belong to the same message.</summary>
     private const double SameMessageSeconds = 0.000_5;
 
+    /// <summary>With more dropped messages than this, the others may not be typical.</summary>
+    private const double MaxDroppedPercent = 20;
+
     private readonly Dictionary<int, TracedThread> _threads = [];
     private readonly List<double> _starts = [];
     private readonly List<(TracedThread Thread, double Time)> _answers = [];
@@ -67,6 +70,8 @@ internal sealed class LatencyParts
 
     /// <summary>Messages whose path could not be followed, for example because an interrupt woke a thread.</summary>
     public int Dropped { get; private set; }
+
+    private double DroppedPercent => 100.0 * Dropped / (_messages.Count + Dropped);
 
     /// <param name="lines">The output of <c>perf script -F pid,tid,cpu,time,event,trace</c>, in the order of time.</param>
     /// <exception cref="InvalidDataException">The trace does not have what the analysis needs.</exception>
@@ -118,6 +123,22 @@ internal sealed class LatencyParts
         return parts._messages.Count == 0 ? throw new InvalidDataException("The trace has no message that could be followed.") : parts;
     }
 
+    /// <summary>Refuses a trace that does not describe the measurement, because its parts would look right.</summary>
+    /// <param name="measured">The messages of the measurement. The trace also has some of the warm-up, so it has more.</param>
+    /// <exception cref="InvalidDataException">The trace is too short, or too few of its messages could be followed.</exception>
+    public void RequireMeasurement(double measured)
+    {
+        if (_messages.Count + Dropped < measured)
+        {
+            throw new InvalidDataException($"The trace has {_messages.Count + Dropped} messages and the measurement {measured}, so the trace does not cover it. Start the trace earlier.");
+        }
+
+        if (DroppedPercent > MaxDroppedPercent)
+        {
+            throw new InvalidDataException($"The path of {Dropped} of {_messages.Count + Dropped} messages could not be followed, so the parts may not describe the usual message. Trace again with less other work on the machine.");
+        }
+    }
+
     /// <summary>
     /// The mean of each part, over the half of the messages whose latency is nearest to the median. The medians of the parts
     /// would not add up, and a few very slow messages would decide a mean of all.
@@ -140,7 +161,7 @@ internal sealed class LatencyParts
         metrics.Add(new Metric("server-threads-woken", "threads", middle.Average(message => message.ServerWakeUps), Better.Lower, "For each message, one after the other."));
         metrics.Add(new Metric("messages", "messages", _messages.Count, Better.Neither));
         metrics.Add(new Metric("messages-dropped", "messages", Dropped, Better.Neither, "Their path could not be followed."));
-        metrics.Add(new Metric("messages-dropped-share", "%", 100.0 * Dropped / (_messages.Count + Dropped), Better.Neither, "When it is high, the parts describe only some of the messages."));
+        metrics.Add(new Metric("messages-dropped-share", "%", DroppedPercent, Better.Neither, "When it is high, the parts describe only some of the messages."));
         return metrics;
     }
 

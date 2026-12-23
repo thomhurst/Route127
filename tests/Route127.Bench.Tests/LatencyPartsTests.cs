@@ -189,6 +189,41 @@ public class LatencyPartsTests
     }
 
     [Test]
+    public async Task A_trace_that_is_shorter_than_the_measurement_is_refused()
+    {
+        // The last message has no end, so the trace has 3.
+        var parts = LatencyParts.Read(TraceOf(messages: 4), Server, Client);
+
+        parts.RequireMeasurement(3);
+        await Assert.That(() => parts.RequireMeasurement(4)).Throws<InvalidDataException>().WithMessageContaining("does not cover it");
+    }
+
+    [Test]
+    [Arguments(2, false)]
+    [Arguments(3, true)]
+    public async Task A_trace_with_many_dropped_messages_is_refused(int dropped, bool refused)
+    {
+        // Without the wake-up of the worker by the server, the path of a message cannot be followed.
+        var lines = TraceOf(messages: 11).ToList();
+        for (var count = 0; count < dropped; count++)
+        {
+            lines.RemoveAt(lines.FindIndex(line => line.StartsWith($"{Server}/{Server} ", StringComparison.Ordinal) && line.Contains("sched_waking", StringComparison.Ordinal)));
+        }
+
+        var parts = LatencyParts.Read(lines, Server, Client);
+
+        await Assert.That(parts.Dropped).IsEqualTo(dropped);
+        if (refused)
+        {
+            await Assert.That(() => parts.RequireMeasurement(10)).Throws<InvalidDataException>().WithMessageContaining("could not be followed");
+        }
+        else
+        {
+            parts.RequireMeasurement(10);
+        }
+    }
+
+    [Test]
     public async Task A_client_that_does_not_wait_busily_is_refused()
     {
         // The starter sleeps for nearly the whole trace.

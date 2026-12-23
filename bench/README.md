@@ -344,7 +344,7 @@ The command `latency-parts` of the load tool finds the parts. It starts where th
 | `*-wake-ups` | A thread was woken and does not run yet |
 | `other` | Another process, or a thread that lost its CPU |
 
-`*-threads-woken` counts the threads that had to wake one after the other. The parts are means over the half of the messages nearest to the median, so that they add up. The time between the planned start of a send and the first wake-up is not in them, and the time in which the client handles the last answer is. A thread that waits busily for an answer counts as `*-code`, because the scheduler does not see what it does. `messages-dropped-share` is the share of messages whose path could not be followed. The command fails when the kernel lost events of the trace, because the parts could then be wrong.
+`*-threads-woken` counts the threads that had to wake one after the other. The parts are means over the half of the messages nearest to the median, so that they add up. The time between the planned start of a send and the first wake-up is not in them, and the time in which the client handles the last answer is. A thread that waits busily for an answer counts as `*-code`, because the scheduler does not see what it does. `messages-dropped-share` is the share of messages whose path could not be followed. The command fails when the kernel lost events of the trace, when the trace has fewer messages than the measurement, or when more than 20% of its messages were dropped, because the parts could then be wrong.
 
 The script starts privileged containers that see all processes of the machine. Run it on a machine that does nothing else.
 
