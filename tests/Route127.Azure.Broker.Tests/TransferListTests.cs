@@ -104,6 +104,31 @@ public class TransferListTests
     }
 
     [Test]
+    public async Task Scheduled_transfer_to_a_topic_keeps_its_hop_count_when_its_time_comes()
+    {
+        var fixture = CreateEntities();
+        fixture.CreateQueue("e");
+        fixture.CreateQueue("d", "e");
+        fixture.CreateQueue("c", "d");
+        fixture.CreateQueue("b", "c");
+        fixture.Subscribe("a", "sub", "b");
+        var options = new SendOptions { ScheduledEnqueueTime = fixture.Broker.Clock.GetUtcNow().AddHours(1) };
+
+        BrokerFixture.Require(fixture.Get("queue").AddTransfer("a", fixture.CreateMessage("1"), options));
+        fixture.Forward();
+        await Assert.That(fixture.GetInfo("a").ScheduledMessageCount).IsEqualTo(1);
+        fixture.Broker.Clock.Advance(TimeSpan.FromHours(1));
+        fixture.Forward();
+
+        // The transfer was the first of four hops. The message got its second number in the topic when it became active.
+        var message = ForwardingFixture.Peek(fixture.Get("d").DeadLetterQueue!).Single();
+        await Assert.That(ForwardingFixture.GetBody(message)).IsEqualTo("1");
+        await Assert.That(message.EnqueuedSequenceNumber).IsEqualTo(2);
+        await Assert.That(ForwardingFixture.Peek(fixture.Get("e"))).IsEmpty();
+        await Assert.That(fixture.GetInfo("a").SizeInBytes).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task Scheduled_message_is_scheduled_at_the_destination()
     {
         var fixture = CreateEntities();

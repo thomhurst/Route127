@@ -124,6 +124,23 @@ public class ForwardingTests
     }
 
     [Test]
+    public async Task Scheduled_message_of_a_topic_is_forwarded_at_its_time()
+    {
+        var fixture = new ForwardingFixture();
+        var target = fixture.CreateQueue("target");
+        fixture.Subscribe("topic", "sub", "target");
+        fixture.Send("topic", scheduled: fixture.Broker.Clock.GetUtcNow().AddHours(1));
+        fixture.Forward();
+        await Assert.That(ForwardingFixture.Peek(target)).IsEmpty();
+
+        fixture.Broker.Clock.Advance(TimeSpan.FromHours(1));
+        fixture.Forward();
+
+        await Assert.That(ForwardingFixture.PeekBodies(target)).IsEquivalentTo(["body"]);
+        await Assert.That(fixture.GetInfo("topic").SizeInBytes).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task Scheduled_message_is_forwarded_at_its_time()
     {
         var fixture = new ForwardingFixture();
