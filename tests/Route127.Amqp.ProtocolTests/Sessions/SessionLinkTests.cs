@@ -30,6 +30,17 @@ public class SessionLinkTests
     private const string OtherSession = "a1 05 6f 74 68 65 72";
     private const string Null = "40";
 
+    // Filters with their keys: com.microsoft:session-filter, apache.org:selector-filter:string with the value "FALSE", and
+    // com.microsoft:non-exclusive-session-filter with a session and no lock token.
+    private const string SessionFilter = FilterKey + " " + Session;
+    private const string SelectorFilter =
+        "a3 21 61 70 61 63 68 65 2e 6f 72 67 3a 73 65 6c 65 63 74 6f 72 2d 66 69 6c 74 65 72 3a 73 74 72 69 6e 67 " +
+        "00 80 00 00 46 8c 00 00 00 04 a1 05 46 41 4c 53 45";
+    private const string NonExclusiveFilter =
+        "a3 2a 63 6f 6d 2e 6d 69 63 72 6f 73 6f 66 74 3a 6e 6f 6e 2d 65 78 63 6c 75 " +
+        "73 69 76 65 2d 73 65 73 73 69 6f 6e 2d 66 69 6c 74 65 72 " +
+        "00 80 00 00 00 13 70 00 00 0e c0 07 02 " + Session + " " + Null;
+
     private const string GetState = "com.microsoft:get-session-state";
     private const string SetState = "com.microsoft:set-session-state";
     private const string Renew = "com.microsoft:renew-session-lock";
@@ -115,6 +126,30 @@ public class SessionLinkTests
         await client.Protocol.SendAsync(AttachFrame(First, filter));
 
         await ExpectRefusalAsync(client, "com.microsoft:argument-error");
+        await client.CloseAsync();
+    }
+
+    // A comment in the .NET SDK says that the service does not ignore an unknown filter, but refuses the attach. It is about the
+    // non-exclusive filter, sent alone. Nothing confirms the other cases.
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/AmqpConnectionScope.cs#L709-L711
+    [Test]
+    [Arguments("orders", SelectorFilter, null)]
+    [Arguments("sessions", SelectorFilter, null)]
+    [Arguments("sessions", NonExclusiveFilter, null)]
+    [Arguments("sessions", SessionFilter, SelectorFilter)]
+    [Arguments("sessions", SelectorFilter, SessionFilter)]
+    public async Task Unknown_filter_is_refused_alone_and_beside_a_session_filter(string address, string first, string? second)
+    {
+        var client = await _harness.ConnectAsync();
+        var filters = second is null ? Container("c1", 2, first) : Container("c1", 4, first, second);
+
+        await client.Protocol.SendAsync(AttachFrameWithFilters(First, filters, address));
+
+        var text = await ExpectRefusalAsync(client, "amqp:not-allowed");
+        await Assert.That(text).StartsWith($"The link 'session-{First}' contains invalid filter type.");
+
+        // The refusal neither locks the session nor ends the connection.
+        await Assert.That((await AttachAsync(client, Second, Session)).Filter).IsEqualTo(Map(FilterKey, Session));
         await client.CloseAsync();
     }
 
@@ -471,9 +506,13 @@ public class SessionLinkTests
         return await client.Protocol.SkipToAsync<SessionAttach>();
     }
 
-    /// <summary>An attach whose source and properties are literal bytes.</summary>
     private static byte[] AttachFrame(
         uint handle, string? filter, string address = "sessions", string? timeout = null, string? name = null, ushort channel = 0) =>
+        AttachFrameWithFilters(handle, filter is null ? null : Map(FilterKey, filter), address, timeout, name, channel);
+
+    /// <summary>An attach whose source and properties are literal bytes. The filters are a whole map.</summary>
+    private static byte[] AttachFrameWithFilters(
+        uint handle, string? filters, string address, string? timeout = null, string? name = null, ushort channel = 0) =>
         Frames.Encode(new AmqpAttach
         {
             Name = Encoding.UTF8.GetBytes(name ?? $"session-{handle}"),
@@ -481,9 +520,9 @@ public class SessionLinkTests
             IsReceiver = true,
             SenderSettleMode = AmqpSenderSettleMode.Unsettled,
             ReceiverSettleMode = AmqpReceiverSettleMode.Second,
-            Source = Hex(filter is null
+            Source = Hex(filters is null
                 ? "00 53 28" + Container("c0", 1, Text(address))
-                : "00 53 28" + Container("c0", 8, Text(address), "40 40 40 40 40 40", Map(FilterKey, filter))),
+                : "00 53 28" + Container("c0", 8, Text(address), "40 40 40 40 40 40", filters)),
             Target = Frames.Target("client"),
             Properties = timeout is null ? default : Hex(Map(TimeoutKey, timeout)),
         }, channel);
