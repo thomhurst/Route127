@@ -170,9 +170,13 @@ public class MemoryChargeTests
     private static async Task AssertChargeAsync(BrokerFixture fixture, Action store, Action? end = null)
     {
         var used = fixture.Memory.UsedInBytes;
-        var before = Heap.GetLiveBytes();
-        store();
-        var growth = Heap.GetLiveBytes() - before;
+        long growth;
+        using (Heap.HoldFinalizers())
+        {
+            var before = Heap.GetLiveBytes();
+            store();
+            growth = Heap.GetLiveBytes() - before;
+        }
 
         var charged = fixture.Memory.UsedInBytes - used;
         TestContext.Current!.Output.WriteLine(

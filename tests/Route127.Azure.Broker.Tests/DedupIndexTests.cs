@@ -310,17 +310,22 @@ public class DedupIndexTests
     {
         var index = new DedupIndex(Window, new MemoryBudget(long.MaxValue));
         var idle = (index.Capacity, index.LookupCapacity);
-        var before = Heap.GetLiveBytes();
-
-        AddMany(index, count, Start);
-        var used = Heap.GetLiveBytes() - before;
-        var charged = index.SizeInBytes;
-
-        while (index.RemoveExpired(Start + Window.Ticks, 64) > 0)
+        long used, charged, left;
+        using (Heap.HoldFinalizers())
         {
+            var before = Heap.GetLiveBytes();
+
+            AddMany(index, count, Start);
+            used = Heap.GetLiveBytes() - before;
+            charged = index.SizeInBytes;
+
+            while (index.RemoveExpired(Start + Window.Ticks, 64) > 0)
+            {
+            }
+
+            left = Heap.GetLiveBytes() - before;
         }
 
-        var left = Heap.GetLiveBytes() - before;
         TestContext.Current!.Output.WriteLine(
             $"{count} ids: {used / (double)count:F1} bytes each, charged {charged / (double)count:F1}, {left} bytes left");
 
