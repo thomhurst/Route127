@@ -6,6 +6,8 @@
 
 using System.Diagnostics;
 using Azure.Messaging.ServiceBus;
+using Route127.Amqp.ProtocolTests;
+using Route127.Amqp.ProtocolTests.Smoke;
 using Route127.Azure.Conformance.Harness;
 
 namespace Route127.Azure.Conformance.Messaging;
@@ -56,7 +58,9 @@ public sealed class SenderTests(Route127Session broker)
         await sender.SendMessageAsync(new ServiceBusMessage(), ct);
     }
 
-    // The original ends after the exception. This also checks that the sender still works.
+    // The original expects an InvalidOperationException. But the SDK can report a refused message as sent, so raw frames check the
+    // answer of the server: https://github.com/Azure/azure-amqp/blob/v2.7.0/Microsoft.Azure.Amqp/Amqp/AmqpLink.cs#L706-L710
+    // This also checks that the sender still works, and that no refused message was stored.
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Sender/SenderLiveTests.cs#L385-L396
     [Test]
     public async Task SendNonSessionMessageToSessionfulEntityShouldThrow(CancellationToken ct)
@@ -65,11 +69,30 @@ public sealed class SenderTests(Route127Session broker)
         await using var client = broker.CreateClient();
         var sender = client.CreateSender(scope["queue"]);
 
-        var exception = await Assert.That(async () => await sender.SendMessageAsync(new ServiceBusMessage(), ct))
-            .Throws<InvalidOperationException>();
+        using var transport = await TcpTransport.ConnectAsync(broker.AmqpEndPoint, ct);
+        var raw = transport.CreateClient();
+        await raw.BeginAsync();
+        await raw.AttachSenderAsync(attach: Frames.AttachSender(0, address: scope["queue"]));
 
-        await Assert.That(exception!.Message).Contains("TrackingId:");
+        await raw.SendAsync(Frames.Transfer(0, 0, "t", Frames.Message("raw")));
+
+        // The SDK turns this condition into an InvalidOperationException:
+        // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/AmqpExceptionHelper.cs
+        var refusal = (await raw.ExpectAsync<Disposition>()).Error;
+        await Assert.That(refusal?.Condition).IsEqualTo("amqp:not-allowed");
+        await Assert.That(refusal!.Description!).Contains("TrackingId:");
+        try
+        {
+            await sender.SendMessageAsync(new ServiceBusMessage(), ct);
+        }
+        catch (InvalidOperationException exception)
+        {
+            await Assert.That(exception.Message).Contains("TrackingId:");
+        }
+
         await sender.SendMessageAsync(new ServiceBusMessage { SessionId = "session" }, ct);
+        var runtime = (await broker.CreateAdministrationClient().GetQueueRuntimePropertiesAsync(scope["queue"], ct)).Value;
+        await Assert.That(runtime.TotalMessageCount).IsEqualTo(1);
     }
 
     // The original cancels one send of 300 messages. This repeats the send, in case the first one is fast enough.

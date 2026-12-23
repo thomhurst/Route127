@@ -41,7 +41,7 @@ Azure's SDKs need some behaviour that the AMQP specification forbids. These test
 ## Write a test
 
 - Get frames from `Frames`. When the encoding itself is under test, write literal bytes with `Frames.Raw`, because a defect in the codec could otherwise hide itself.
-- Every wait of `ProtocolClient` ends after 5 seconds, and the failure lists the frames that arrived before. Do not add a delay. Advance `ProtocolServer.Clock` for idle timeouts.
+- Every wait of `ProtocolClient` ends after 5 seconds, or 60 seconds for a client from `TcpTransport.CreateClient`, and the failure lists the frames that arrived before. Do not add a delay. Advance `ProtocolServer.Clock` for idle timeouts.
 - A test that measures memory has `[NotInParallel]`, because other tests allocate too.
 - Behaviour that no source confirms has `[Category("Unconfirmed")]` and a row in [docs/compatibility.md](../../docs/compatibility.md).
 - `Route127.Amqp.Server.Tests` tests the parts of the engine from the inside, for example the limit on answers that a client does not read. Do not repeat its tests here.

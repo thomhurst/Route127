@@ -1,4 +1,3 @@
-using System.Net.Sockets;
 using Route127.Amqp;
 using Route127.Amqp.ProtocolTests;
 using Route127.Amqp.ProtocolTests.Smoke;
@@ -151,19 +150,8 @@ public sealed class RawProtocolTests(Route127Session broker) : IDisposable
 
     private async Task<ProtocolClient> ConnectAsync(CancellationToken cancellationToken)
     {
-        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
-        try
-        {
-            await socket.ConnectAsync(broker.AmqpEndPoint, cancellationToken);
-        }
-        catch
-        {
-            socket.Dispose();
-            throw;
-        }
-
-        var transport = new TcpTransport(socket);
+        var transport = await TcpTransport.ConnectAsync(broker.AmqpEndPoint, cancellationToken);
         _transports.Add(transport);
-        return new ProtocolClient(transport);
+        return transport.CreateClient();
     }
 }

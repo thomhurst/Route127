@@ -1,8 +1,16 @@
+using System.Net;
 using Azure.Messaging.ServiceBus;
+using Route127.Amqp;
+using Route127.Amqp.ProtocolTests;
+using Route127.Amqp.ProtocolTests.Smoke;
 
 namespace Route127.Azure.Tests;
 
-/// <summary>Messages of several frames and the memory budget, with the .NET SDK, whose frames have at most 64 KB.</summary>
+/// <summary>Messages of several frames and the memory budget.</summary>
+/// <remarks>
+/// The .NET SDK sends the messages that fill the budget. The refused one consists of raw frames, because the SDK can report a
+/// refused message as sent: https://github.com/Azure/azure-amqp/blob/v2.7.0/Microsoft.Azure.Amqp/Amqp/AmqpLink.cs#L706-L710
+/// </remarks>
 public class PartialMessageTests
 {
     private const int MessageSize = 200 * 1024;
@@ -29,18 +37,41 @@ public class PartialMessageTests
             await sender.SendMessageAsync(new ServiceBusMessage(new byte[MessageSize]), cancellationToken);
         }
 
-        var refusal = await Assert.That(async () => await sender.SendMessageAsync(new ServiceBusMessage(new byte[MessageSize]), cancellationToken))
-            .Throws<ServiceBusException>();
-        await Assert.That(refusal!.Reason).IsEqualTo(ServiceBusFailureReason.ServiceBusy);
+        using var transport = await TcpTransport.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.AmqpPort), cancellationToken);
+        var raw = transport.CreateClient();
+        await raw.BeginAsync();
+        await raw.AttachSenderAsync();
+        await raw.SendAsync(CreateTransfers(deliveryId: 0));
+        await Assert.That((await raw.ExpectAsync<Disposition>()).Error?.Condition).IsEqualTo("com.microsoft:server-busy");
         await Assert.That(memory.RefusalCount).IsEqualTo(1);
 
-        // The same connection still works.
         await using var receiver = client.CreateReceiver("queue");
-        for (var i = 0; i < 4; i++)
-        {
-            await receiver.CompleteMessageAsync(await receiver.ReceiveMessageAsync(cancellationToken: cancellationToken), cancellationToken);
-        }
+        await ReceiveAsync(4);
 
+        // The link of the refused message still works.
+        await raw.SendAsync(CreateTransfers(deliveryId: 1));
+        await Assert.That((await raw.ExpectAsync<Disposition>()).State).IsEqualTo(AmqpDescriptor.Accepted);
+        await ReceiveAsync(1);
         await Assert.That(memory.UsedInBytes).IsEqualTo(before);
+
+        async Task ReceiveAsync(int count)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                await receiver.CompleteMessageAsync(await receiver.ReceiveMessageAsync(cancellationToken: cancellationToken), cancellationToken);
+            }
+        }
+    }
+
+    /// <summary>Creates the frames of one message. Like those of the SDK, they have less than 64 KB.</summary>
+    private static byte[][] CreateTransfers(uint deliveryId)
+    {
+        var parts = Frames.Message(new byte[MessageSize]).Chunk(60 * 1024).ToArray();
+        return
+        [
+            .. parts.Select((part, i) => i == 0
+                ? Frames.Transfer(0, deliveryId, $"{deliveryId}", part, more: true)
+                : Frames.Transfer(0, null, null, part, more: i < parts.Length - 1)),
+        ];
     }
 }
