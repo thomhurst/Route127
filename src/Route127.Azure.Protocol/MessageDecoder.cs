@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Globalization;
 using System.Text;
 using Route127.Amqp;
+using Route127.Amqp.Server;
 using Route127.Azure.Broker;
 using Route127.Buffers;
 
@@ -23,7 +24,7 @@ internal static class MessageDecoder
     /// The largest message in bytes that is kept in one block. Provisional: a lower value would keep more arrays off the large object
     /// heap, but no measurement shows a gain yet.
     /// </summary>
-    public const int MaxBlockSize = 1024 * 1024;
+    public const int MaxBlockSize = LinkAttachResult.DefaultMaxBlockSize;
 
     /// <summary>
     /// The most bytes of all sections except the body, for a message above <see cref="MaxBlockSize"/>. They are read as one block, so

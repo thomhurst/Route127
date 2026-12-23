@@ -1,4 +1,5 @@
 using System.Buffers;
+using Route127.Buffers;
 
 namespace Route127.Amqp.Server.Links;
 
@@ -13,14 +14,21 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
 
     private IIncomingLink? _endpoint;
     private int _maxMessageSize;
+
+    // The largest message that the endpoint gets in one block.
+    private int _maxBlockSize;
     private bool _ignoresMemoryBudget;
 
-    // The delivery that has started and is not complete. There is at most one.
+    // The delivery that has started and is not complete. There is at most one. Its content moves from the buffer to chunks when it has
+    // more than one chunk, on a link that accepts large messages.
     private readonly FrameBuffer _content = new();
+    private ChunkBuffer? _chunks;
     private Delivery? _partial;
 
-    // What is counted for it.
+    // What is counted for it, and the part of that for its content. Once the message is larger than a block, it has other limits.
     private long _charge;
+    private long _contentCharge;
+    private LargeMessage? _large;
 
     // The deliveries that have started, which is the client's delivery count. Written by the read loop.
     private uint _deliveryCount = request.InitialDeliveryCount;
@@ -44,8 +52,11 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
         /// <summary>It did not fit into the memory budget while it arrived.</summary>
         BudgetUsed,
 
-        /// <summary>The connection has too many partly received messages.</summary>
+        /// <summary>The connection has too many partly received messages, or all connections have too many large ones.</summary>
         ConnectionFull,
+
+        /// <summary>It needs more than the whole memory budget.</summary>
+        NeverFits,
     }
 
     /// <summary>Whether half of the credit is used. The client can also have used more than all of it.</summary>
@@ -126,13 +137,15 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
 
     protected override void SetEndpoint(LinkAttachResult result)
     {
-        if (result.Incoming is null || result.Outgoing is not null || result.MaxMessageSize is 0 or > int.MaxValue)
+        if (result.Incoming is null || result.Outgoing is not null || result.MaxMessageSize is 0 or > int.MaxValue
+            || result.MaxBlockSize is <= 0 or > LinkAttachResult.LargestMaxBlockSize)
         {
             throw new InvalidOperationException("The resolver returned an invalid result for an incoming link.");
         }
 
         _endpoint = result.Incoming;
         _maxMessageSize = (int)result.MaxMessageSize;
+        _maxBlockSize = result.MaxBlockSize;
         _ignoresMemoryBudget = result.IgnoresMemoryBudget;
     }
 
@@ -220,23 +233,48 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
         }
 
         _partial = null;
+        if (partial.Problem != Problem.None)
+        {
+            Complete(CreateDelivery(partial, payload: default), GetFinalProblem(partial));
+        }
+        else if (_large is null)
+        {
+            CompleteBlock(partial);
+        }
+        else
+        {
+            CompleteLarge(partial, _large);
+        }
+    }
+
+    private static IncomingDelivery CreateDelivery(Delivery partial, ReadOnlySpan<byte> payload, ReceivedChunks? chunks = null) => new()
+    {
+        DeliveryId = partial.Id,
+        MessageFormat = partial.MessageFormat,
+        Settled = partial.IsSettled,
+        DeliveryTag = partial.Tag,
+        TransactionId = partial.TransactionId,
+        Payload = payload,
+        Chunks = chunks,
+    };
+
+    private void CompleteBlock(Delivery partial)
+    {
         var content = _content.Take();
+        if (_chunks is { } chunks)
+        {
+            // It could have become a large message, but it has at most the size of a block.
+            var length = (int)partial.Length;
+            content = new ArraySegment<byte>(ContentAllocator.TryTwice(length, ArrayPool<byte>.Shared.Rent), 0, length);
+            chunks.ToSequence().CopyTo(content);
+            _chunks = null;
+        }
 
         // Before the endpoint reserves room for the whole message. Otherwise it would have to fit into the budget twice.
         ReleaseCharge();
         try
         {
-            Complete(
-                new IncomingDelivery
-                {
-                    DeliveryId = partial.Id,
-                    MessageFormat = partial.MessageFormat,
-                    Settled = partial.IsSettled,
-                    DeliveryTag = partial.Tag,
-                    TransactionId = partial.TransactionId,
-                    Payload = content,
-                },
-                partial.Problem);
+            Complete(CreateDelivery(partial, content), Problem.None);
         }
         finally
         {
@@ -244,29 +282,54 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
         }
     }
 
+    private void CompleteLarge(Delivery partial, LargeMessage large)
+    {
+        // The budget counts the message without a gap: until the endpoint takes that over, or until it has refused the message.
+        var charge = _charge;
+        var received = new ReceivedChunks(_chunks!.ToSequence(), charge);
+        _chunks = null;
+        _large = null;
+        _charge = _contentCharge = 0;
+        Owner.Memory.EndLarge(large, isReleased: false);
+        try
+        {
+            Complete(CreateDelivery(partial, payload: default, received), Problem.None);
+        }
+        finally
+        {
+            if (!received.IsTakenOver)
+            {
+                Owner.Memory.ReleaseEnded(charge);
+            }
+        }
+    }
+
     private void Collect(Delivery partial, in AmqpTransfer transfer, ReadOnlySpan<byte> payload, int overhead)
     {
         partial.IsSettled |= transfer.Settled ?? false;
+        partial.Length += payload.Length;
         var transactionId = GetTransactionId(transfer);
         if (partial.Problem != Problem.None)
         {
-            // Nothing more is kept for it.
+            // Nothing more is kept for it. Its length still tells whether it could ever fit.
             return;
         }
 
         // Every frame can repeat the id of the transaction.
         var isNewTransactionId = !transactionId.IsEmpty && !transactionId.SequenceEqual(partial.TransactionId);
-        partial.Problem = FindProblem((long)_content.Length + payload.Length);
+        partial.Problem = FindProblem(partial.Length);
         if (partial.Problem == Problem.None)
         {
-            partial.Problem = Charge(overhead + payload.Length + (isNewTransactionId ? transactionId.Length : 0));
+            var contentCharge = GetContentCharge(partial.Length);
+            partial.Problem = Charge(
+                partial.Length, overhead + contentCharge - _contentCharge + (isNewTransactionId ? transactionId.Length : 0));
+            _contentCharge = contentCharge;
         }
 
         if (partial.Problem != Problem.None)
         {
             partial.TransactionId = [];
-            Return(_content.Take());
-            ReleaseCharge();
+            DropContent();
             return;
         }
 
@@ -275,12 +338,57 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
             partial.TransactionId = transactionId.ToArray();
         }
 
-        _content.AppendBytes(payload);
+        if (_chunks is null && UsesChunks(partial.Length))
+        {
+            _chunks = new ChunkBuffer();
+            var start = _content.Take();
+            _chunks.Append(start);
+            Return(start);
+        }
+
+        if (_chunks is null)
+        {
+            _content.AppendBytes(payload);
+        }
+        else
+        {
+            _chunks.Append(payload);
+        }
     }
 
-    private Problem Charge(long bytes)
+    /// <summary>
+    /// Whether a content of this length is in chunks. Only on a link that accepts large messages, because the others would only copy
+    /// their messages once more.
+    /// </summary>
+    private bool UsesChunks(long length) => length > ChunkBuffer.ChunkSize && _maxMessageSize > _maxBlockSize;
+
+    private long GetContentCharge(long length) => UsesChunks(length) ? ChunkBuffer.GetCharge(length) : length;
+
+    /// <summary>Counts bytes for a message that then has a number of bytes.</summary>
+    private Problem Charge(long length, long bytes)
     {
-        switch (Owner.Memory.AddPartial(bytes, _ignoresMemoryBudget))
+        if (length > _maxBlockSize && _large is null)
+        {
+            _large = Owner.Memory.StartLarge(_charge);
+        }
+
+        MemoryLimit? limit;
+        if (_large is null)
+        {
+            limit = Owner.Memory.AddPartial(bytes, _ignoresMemoryBudget);
+        }
+        else
+        {
+            limit = Owner.Memory.AddLarge(_large, bytes);
+            if (limit is not null)
+            {
+                // That has given back what was counted.
+                _large = null;
+                _charge = 0;
+            }
+        }
+
+        switch (limit)
         {
             case MemoryLimit.Budget:
                 return Problem.BudgetUsed;
@@ -294,11 +402,40 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
 
     private void ReleaseCharge()
     {
-        if (_charge > 0)
+        if (_large is not null)
+        {
+            Owner.Memory.EndLarge(_large, isReleased: true);
+        }
+        else if (_charge > 0)
         {
             Owner.Memory.ReleasePartial(_charge);
-            _charge = 0;
         }
+
+        _large = null;
+        _charge = _contentCharge = 0;
+    }
+
+    /// <summary>
+    /// Returns the problem of a message whose length is now known. When it was dropped because of others, but could not fit without them
+    /// either, the client must not try again.
+    /// </summary>
+    private Problem GetFinalProblem(Delivery partial)
+    {
+        if (partial.Problem is not (Problem.BudgetUsed or Problem.ConnectionFull))
+        {
+            return partial.Problem;
+        }
+
+        if (partial.Length > _maxMessageSize)
+        {
+            return Problem.TooLarge;
+        }
+
+        // A small request does not need room in the budget.
+        var needsBudget = !_ignoresMemoryBudget || partial.Length > _maxBlockSize;
+        return needsBudget && PartialOverhead + GetContentCharge(partial.Length) > Owner.Memory.BudgetInBytes
+            ? Problem.NeverFits
+            : partial.Problem;
     }
 
     private Problem FindProblem(long length)
@@ -337,9 +474,16 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
 
     private void Refuse(in IncomingDelivery delivery, Problem problem)
     {
-        if (problem is Problem.BudgetUsed or Problem.ConnectionFull)
+        MemoryLimit? limit = problem switch
         {
-            RefuseForMemory(delivery, problem == Problem.BudgetUsed ? MemoryLimit.Budget : MemoryLimit.Connection);
+            Problem.BudgetUsed => MemoryLimit.Budget,
+            Problem.ConnectionFull => MemoryLimit.Connection,
+            Problem.NeverFits => MemoryLimit.WholeBudget,
+            _ => null,
+        };
+        if (limit is { } passed)
+        {
+            RefuseForMemory(delivery, passed);
             return;
         }
 
@@ -366,7 +510,7 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
     private void RefuseForMemory(in IncomingDelivery delivery, MemoryLimit limit)
     {
         var error = Owner.Memory.Refuse(limit);
-        Observer?.OnRefused(MessageRefusal.Memory);
+        Observer?.OnRefused(limit == MemoryLimit.WholeBudget ? MessageRefusal.TooLarge : MessageRefusal.Memory);
         LinkLog.DeliveryRefused(Owner, Handle, delivery.DeliveryId, error);
         if (delivery.Settled)
         {
@@ -397,6 +541,12 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
     private void DropPartial()
     {
         _partial = null;
+        DropContent();
+    }
+
+    private void DropContent()
+    {
+        _chunks = null;
         Return(_content.Take());
         ReleaseCharge();
     }
@@ -417,6 +567,9 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
         public byte[] Tag { get; } = tag;
 
         public uint MessageFormat { get; } = messageFormat;
+
+        /// <summary>The bytes that have arrived, also those that were not kept.</summary>
+        public long Length { get; set; }
 
         public bool IsSettled { get; set; }
 

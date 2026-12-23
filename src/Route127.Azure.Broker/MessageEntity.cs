@@ -294,8 +294,15 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     {
         ArgumentNullException.ThrowIfNull(message);
 
-        return transaction is null ? Enqueue(message, options, default(ForwardedValues)) : EnqueueInTransaction(message, options, transaction);
+        return transaction is null
+            ? Enqueue(message, options, GetReceived(message))
+            : EnqueueInTransaction(message, options, transaction);
     }
+
+    /// <inheritdoc cref="ForwardedValues.ForReceived"/>
+    internal static ForwardedValues GetReceived(EncodedMessage message) => message.ReceivedBytes is > 0 and var held
+        ? new ForwardedValues(0, 0, null, ForwardingCredit.ForReceived(held))
+        : default;
 
     /// <summary>Stores a message that another entity forwards, under the same conditions as one from a client.</summary>
     internal BrokerError EnqueueForwarded(EncodedMessage message, in SendOptions options, in ForwardedValues forwarded)
@@ -366,7 +373,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
 
     public BrokerError EnqueueBatch(ReadOnlySpan<EnqueueItem> items, Span<long> sequenceNumbers, IBrokerTransaction? transaction = null) =>
         transaction is null
-            ? EnqueueBatch(items, sequenceNumbers, default(ForwardedValues))
+            ? EnqueueBatch(items, sequenceNumbers, ForwardedValues.ForReceived(items))
             : EnqueueBatchInTransaction(items, sequenceNumbers, transaction);
 
     private BrokerError EnqueueBatch(ReadOnlySpan<EnqueueItem> items, Span<long> sequenceNumbers, in ForwardedValues forwarded)

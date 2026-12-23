@@ -87,6 +87,17 @@ internal sealed record TestSender(FakeAmqpLink Link, IIncomingLink Endpoint, Lin
             Payload = message,
         });
 
+    /// <summary>Sends a message in chunks, as the engine passes on a large one.</summary>
+    public void Send(ReceivedChunks chunks, bool settled = false, string transactionId = "", uint format = 0) =>
+        Endpoint.OnMessage(new IncomingDelivery
+        {
+            DeliveryId = ++_lastId,
+            MessageFormat = format,
+            Settled = settled,
+            TransactionId = Wire.Bytes(transactionId),
+            Chunks = chunks,
+        });
+
     /// <summary>The answers to the transfers, as "kind condition".</summary>
     public string[] Outcomes => [.. Link.Settlements.Select(item => $"{item.Outcome.Kind} {item.Outcome.Error?.Condition}".TrimEnd())];
 }

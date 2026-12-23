@@ -11,8 +11,9 @@ internal sealed class ConnectionMemory(SharedConnectionMemory shared)
     public const int HighestMaxPartialBytes = 8 * 1024 * 1024;
 
     /// <summary>
-    /// The lowest value of <see cref="MaxPartialBytes"/>, because each message has to fit. The largest that an entity can allow
-    /// has 1 MB. A connection can also keep this much when <see cref="SharedConnectionMemory"/> is full.
+    /// The lowest value of <see cref="MaxPartialBytes"/>, because each message has to fit that is not one of the
+    /// <see cref="LargeMessages"/>. The largest of these messages has 1 MB, or 2 MB when it is a request. A connection can also keep
+    /// this much when <see cref="SharedConnectionMemory"/> is full.
     /// </summary>
     public const int LowestMaxPartialBytes = 2 * 1024 * 1024;
 
@@ -63,6 +64,31 @@ internal sealed class ConnectionMemory(SharedConnectionMemory shared)
         _partialBytes -= bytes;
         shared.Release(bytes);
     }
+
+    /// <inheritdoc cref="IMemoryBudget.LimitInBytes"/>
+    public long BudgetInBytes => shared.LimitInBytes;
+
+    /// <summary>
+    /// Takes a message out of the limit of the connection, because it has become too large for that. It then has the limits of
+    /// <see cref="LargeMessages"/>.
+    /// </summary>
+    /// <param name="bytes">What <see cref="AddPartial"/> has counted for it.</param>
+    public LargeMessage StartLarge(long bytes)
+    {
+        _partialBytes -= bytes;
+        var message = shared.LargeMessages.Start(bytes);
+        shared.Forget(bytes);
+        return message;
+    }
+
+    /// <inheritdoc cref="LargeMessages.Add"/>
+    public MemoryLimit? AddLarge(LargeMessage message, long bytes) => shared.LargeMessages.Add(message, bytes);
+
+    /// <inheritdoc cref="LargeMessages.End"/>
+    public void EndLarge(LargeMessage message, bool isReleased) => shared.LargeMessages.End(message, isReleased);
+
+    /// <summary>Gives back the bytes of a large message that has ended without it.</summary>
+    public void ReleaseEnded(long bytes) => shared.LargeMessages.Release(bytes);
 
     /// <inheritdoc cref="IMemoryBudget.Refuse"/>
     public AmqpErrorInfo Refuse(MemoryLimit limit) => shared.Refuse(limit);

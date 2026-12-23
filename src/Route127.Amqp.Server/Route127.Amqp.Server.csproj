@@ -10,6 +10,7 @@
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <Compile Include="../Shared/AllocationFaults.cs" LinkBase="Shared" />
     <Compile Include="../Shared/ContentAllocator.cs" LinkBase="Shared" />
+    <Compile Include="../Shared/ContentSegment.cs" LinkBase="Shared" />
     <Compile Include="../Shared/LogAddress.cs" LinkBase="Shared" />
     <Compile Include="../Shared/LogLimit.cs" LinkBase="Shared" />
     <Compile Include="../Shared/LogText.cs" LinkBase="Shared" />

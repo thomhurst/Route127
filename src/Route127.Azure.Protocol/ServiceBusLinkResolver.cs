@@ -19,7 +19,7 @@ public sealed class ServiceBusLinkResolver : ILinkEndpointResolver
 
     /// <summary>Creates a resolver for the links of one server.</summary>
     /// <param name="broker">Holds the entities.</param>
-    /// <param name="memory">Counts the responses that wait for a client. Normally the budget of the broker.</param>
+    /// <param name="memory">Counts the responses that wait for a client, and large messages while they arrive. The budget of the broker.</param>
     /// <param name="connectionClock">The clock for the expiry of tokens and the times in errors. Never the broker clock.</param>
     /// <param name="loggerFactory">Creates the loggers. They never receive a token or the content of a message.</param>
     /// <param name="metrics">Counts the messages, or null.</param>
@@ -56,7 +56,7 @@ public sealed class ServiceBusLinkResolver : ILinkEndpointResolver
 
             // The last one, because it answers every address.
             new EntityLinkResolver(
-                broker, _sessionLinks, transferGroups, connectionClock, loggerFactory.CreateLogger<EntityLinkResolver>(), metrics),
+                broker, _sessionLinks, transferGroups, memory, connectionClock, loggerFactory.CreateLogger<EntityLinkResolver>(), metrics),
         ];
     }
 

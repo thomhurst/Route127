@@ -49,4 +49,20 @@ public class EngineMemoryTests
         await Assert.That(_budget.RefusalCount).IsEqualTo(0);
         await Assert.That(_memory.TryReserve(1)).IsTrue();
     }
+
+    [Test]
+    public async Task A_message_that_is_larger_than_the_budget_is_not_a_refusal_of_the_budget()
+    {
+        _memory.Add(950);
+
+        var error = _memory.Refuse(MemoryLimit.WholeBudget);
+
+        await Assert.That(error.Condition).IsEqualTo("amqp:link:message-size-exceeded");
+        await Assert.That(error.Description).Contains("the whole memory budget of 1000 bytes");
+        await Assert.That(error.Description).Contains("ROUTE127_MEMORY_BUDGET_MB");
+        await Assert.That(_budget.RefusalCount).IsEqualTo(0);
+        await Assert.That(_memory.TryReserve(1)).IsTrue();
+        await Assert.That(_memory.TryReserveMore(50)).IsFalse();
+        await Assert.That(_memory.TryReserveMore(49)).IsTrue();
+    }
 }

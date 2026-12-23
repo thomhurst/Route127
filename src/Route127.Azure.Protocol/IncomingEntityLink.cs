@@ -13,13 +13,14 @@ namespace Route127.Azure.Protocol;
 /// <param name="entity">The entity of the link.</param>
 /// <param name="group">The transfer group of the AMQP session, or null when it is not one.</param>
 /// <param name="context">The request of the client.</param>
+/// <param name="memory">The budget that counts large messages from their first frame on.</param>
 /// <param name="connectionClock">The clock for the times in errors. Never the broker clock.</param>
 /// <param name="lostWarnings">Limits the warnings about lost messages.</param>
 /// <param name="logger">Gets the refused messages.</param>
 /// <param name="metrics">Counts the messages, or null.</param>
 internal sealed partial class IncomingEntityLink(
-    IBroker broker, IMessageEntity entity, TransferGroup? group, AttachContext context, TimeProvider connectionClock, LogLimit lostWarnings,
-    ILogger logger, EntityMetrics? metrics = null) : IIncomingLink
+    IBroker broker, IMessageEntity entity, TransferGroup? group, AttachContext context, MemoryBudget memory, TimeProvider connectionClock,
+    LogLimit lostWarnings, ILogger logger, EntityMetrics? metrics = null) : IIncomingLink
 {
     private readonly IAmqpLink _link = context.Link;
 
@@ -35,7 +36,7 @@ internal sealed partial class IncomingEntityLink(
         if (reason.IsSuccess)
         {
             metrics?.OnReceived(count);
-            LogStored(logger, context.Connection.ConnectionId, delivery.DeliveryId, delivery.Payload.Length, entity.Path);
+            LogStored(logger, context.Connection.ConnectionId, delivery.DeliveryId, delivery.Length, entity.Path);
             if (!delivery.Settled)
             {
                 _link.Settle(delivery.DeliveryId, new DeliveryOutcome { Kind = OutcomeKind.Accepted, TransactionId = delivery.TransactionId });
@@ -107,7 +108,12 @@ internal sealed partial class IncomingEntityLink(
 
         return delivery.MessageFormat switch
         {
+            0 when delivery.Chunks is { } chunks => StoreLargeMessage(chunks, transaction, via),
             0 => StoreMessage(delivery.Payload, transaction, via),
+
+            // Clients of the service cannot send a larger batch either, whatever the limit for one message is.
+            BatchDecoder.MessageFormat when delivery.Chunks is not null => new BrokerError(
+                BrokerErrorCode.MessageSizeExceeded, $"A batch can have at most {MessageDecoder.MaxBlockSize} bytes."),
             BatchDecoder.MessageFormat => StoreBatch(delivery.Payload, transaction, via, ref count),
             _ => new BrokerError(BrokerErrorCode.NotSupported, "The message format is not supported."),
         };
@@ -120,10 +126,32 @@ internal sealed partial class IncomingEntityLink(
             return new BrokerError(invalid.Code, invalid.Text);
         }
 
-        return via is null
-            ? entity.Enqueue(item.Message, item.Options, transaction).Error
-            : via.EnqueueTransfer(entity.Path, item.Message, item.Options, transaction!).Error;
+        return Store(item, transaction, via);
     }
+
+    /// <summary>Stores a message without a copy of its body, and without a moment at which the budget does not count it.</summary>
+    private BrokerError StoreLargeMessage(ReceivedChunks chunks, IBrokerTransaction? transaction, IMessageEntity? via)
+    {
+        if (!MessageDecoder.TryDecode(chunks.Content, addMissingId: true, out var item, out var invalid))
+        {
+            return new BrokerError(invalid.Code, invalid.Text);
+        }
+
+        var items = new ReadOnlySpan<EnqueueItem>(in item);
+        MessageChunks.BeginReceive(items, memory, chunks.TakeOver());
+        try
+        {
+            return Store(item, transaction, via);
+        }
+        finally
+        {
+            MessageChunks.EndReceive(items, memory);
+        }
+    }
+
+    private BrokerError Store(in EnqueueItem item, IBrokerTransaction? transaction, IMessageEntity? via) => via is null
+        ? entity.Enqueue(item.Message, item.Options, transaction).Error
+        : via.EnqueueTransfer(entity.Path, item.Message, item.Options, transaction!).Error;
 
     private BrokerError StoreBatch(ReadOnlySpan<byte> payload, IBrokerTransaction? transaction, IMessageEntity? via, ref int count)
     {
@@ -161,5 +189,5 @@ internal sealed partial class IncomingEntityLink(
         ILogger logger, string connectionId, LogText entity, string condition, string? description, long unloggedWarnings);
 
     [LoggerMessage(EventId = 13, Level = LogLevel.Trace, Message = "Connection {ConnectionId}: stored delivery {DeliveryId} of {Size} bytes in {Entity}.")]
-    private static partial void LogStored(ILogger logger, string connectionId, uint deliveryId, int size, LogText entity);
+    private static partial void LogStored(ILogger logger, string connectionId, uint deliveryId, long size, LogText entity);
 }

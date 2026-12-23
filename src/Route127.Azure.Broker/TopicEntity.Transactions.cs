@@ -27,12 +27,12 @@ internal sealed partial class TopicEntity : ITransactionTarget
 
     BrokerError ITransactionTarget.CheckOptions(in SendOptions options) => TopicPublisher.CheckOptions(options);
 
-    BrokerError ITransactionTarget.TryReserve(long bytes, long overhead)
+    BrokerError ITransactionTarget.TryReserve(long bytes, long overhead, ForwardingCredit? credit)
     {
-        var error = Size.TryReserve(bytes, overhead, MaxSizeInBytes);
+        var error = Size.TryReserve(bytes, overhead, MaxSizeInBytes, credit);
         while (!error.IsSuccess && RemoveExpired())
         {
-            error = Size.TryReserve(bytes, overhead, MaxSizeInBytes);
+            error = Size.TryReserve(bytes, overhead, MaxSizeInBytes, credit);
         }
 
         return _publisher.Refuse(error);

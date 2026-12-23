@@ -58,6 +58,9 @@ public class EncodedMessage(ReadOnlyMemory<byte> bytes, MessageSections sections
     internal long GetChunkOverhead(bool withChunks) =>
         this is ChunkedMessage { Content: var chunks } ? (withChunks ? chunks.ChargedBytes : 0) - chunks.Length : 0;
 
+    /// <inheritdoc cref="MessageChunks.ReceivedBytes"/>
+    internal long ReceivedBytes => this is ChunkedMessage { Content: var chunks } ? chunks.ReceivedBytes : 0;
+
     /// <inheritdoc cref="MessageChunks.Hold"/>
     internal void HoldChunks(MemoryBudget memory, bool isReserved)
     {

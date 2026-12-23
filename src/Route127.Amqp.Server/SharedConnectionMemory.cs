@@ -55,6 +55,12 @@ internal sealed class SharedConnectionMemory(IMemoryBudget budget, Func<IThreadP
         }
     }
 
+    /// <summary>
+    /// The partly received messages that are too large for the limit of a connection. Not in this total, because one of them would
+    /// otherwise make all connections keep only the small amount.
+    /// </summary>
+    public LargeMessages LargeMessages { get; } = new(budget);
+
     /// <inheritdoc/>
     public long LimitInBytes => budget.LimitInBytes;
 
@@ -62,6 +68,18 @@ internal sealed class SharedConnectionMemory(IMemoryBudget budget, Func<IThreadP
     public bool TryReserve(long bytes)
     {
         if (!budget.TryReserve(bytes))
+        {
+            return false;
+        }
+
+        Interlocked.Add(ref _bytes, bytes);
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public bool TryReserveMore(long bytes)
+    {
+        if (!budget.TryReserveMore(bytes))
         {
             return false;
         }
@@ -81,6 +99,12 @@ internal sealed class SharedConnectionMemory(IMemoryBudget budget, Func<IThreadP
     public void Release(long bytes)
     {
         budget.Release(bytes);
+        Forget(bytes);
+    }
+
+    /// <summary>Removes bytes from this total only. The budget still counts them, for whoever takes them over.</summary>
+    public void Forget(long bytes)
+    {
         var left = Interlocked.Add(ref _bytes, -bytes);
         if (left < MaxBytes && (left + bytes >= MaxBytes || _isWakeLost))
         {

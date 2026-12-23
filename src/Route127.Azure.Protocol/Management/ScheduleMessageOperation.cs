@@ -66,7 +66,7 @@ internal sealed class ScheduleMessageOperation : IManagementOperation
         using var batch = new DecodedBatch(items, count);
         for (var i = 0; i < count; i++)
         {
-            error = ReadEntry(entries.ReadEncodedValue(), limit.Value, out items[i]);
+            error = ReadEntry(entries.ReadEncodedValue(), request.Large?.GetMessage(i) ?? default, limit.Value, out items[i]);
             if (!error.IsSuccess)
             {
                 return error with { Detail = string.Create(CultureInfo.InvariantCulture, $"Entry {i} of 'messages' is invalid. {error.Detail}") };
@@ -75,7 +75,15 @@ internal sealed class ScheduleMessageOperation : IManagementOperation
 
         // The reply is encoded later, so it needs an array of its own.
         var sequenceNumbers = new long[count];
-        error = request.Entity.EnqueueBatch(batch.Items, sequenceNumbers, request.Transaction);
+        request.Large?.BeginReceive(batch.Items);
+        try
+        {
+            error = request.Entity.EnqueueBatch(batch.Items, sequenceNumbers, request.Transaction);
+        }
+        finally
+        {
+            request.Large?.EndReceive(batch.Items);
+        }
 
         return error.IsSuccess ? ManagementResult.Ok((ref writer) => WriteNumbers(ref writer, sequenceNumbers)) : error;
     }
@@ -101,7 +109,11 @@ internal sealed class ScheduleMessageOperation : IManagementOperation
     }
 
     /// <summary>Reads one message. The other keys of its entry count only for values that the message lacks.</summary>
-    private static BrokerError ReadEntry(ReadOnlySpan<byte> encoded, long maxMessageSize, out EnqueueItem item)
+    /// <param name="encoded">The entry.</param>
+    /// <param name="chunks">The message of a <see cref="LargeRequest"/>. The one in the entry is then empty. Otherwise empty.</param>
+    /// <param name="maxMessageSize">The limit of the entity.</param>
+    /// <param name="item">The message.</param>
+    private static BrokerError ReadEntry(ReadOnlySpan<byte> encoded, in ReadOnlySequence<byte> chunks, long maxMessageSize, out EnqueueItem item)
     {
         item = default;
         if (new AmqpReader(encoded).PeekType() != AmqpType.Map)
@@ -120,7 +132,8 @@ internal sealed class ScheduleMessageOperation : IManagementOperation
             return Invalid("The key 'message' is missing.");
         }
 
-        error = CheckSize(message.Length, maxMessageSize);
+        var length = chunks.IsEmpty ? message.Length : chunks.Length;
+        error = CheckSize(length, maxMessageSize);
         if (!error.IsSuccess)
         {
             return error;
@@ -128,7 +141,9 @@ internal sealed class ScheduleMessageOperation : IManagementOperation
 
         // An id from the entry wins over a new one.
         var addMissingId = !entry.TryFind("message-id"u8, out _);
-        if (!MessageDecoder.TryDecode(message, addMissingId, out item, out var invalid))
+        if (!(chunks.IsEmpty
+            ? MessageDecoder.TryDecode(message, addMissingId, out item, out var invalid)
+            : MessageDecoder.TryDecode(chunks, addMissingId, out item, out invalid)))
         {
             return new BrokerError(invalid.Code, invalid.Text);
         }
@@ -137,10 +152,10 @@ internal sealed class ScheduleMessageOperation : IManagementOperation
         var decodedLength = item.Message.Length;
         error = AddMissingValues(in entry, ref item);
 
-        return error.IsSuccess ? CheckSize(message.Length + item.Message.Length - decodedLength, maxMessageSize) : error;
+        return error.IsSuccess ? CheckSize(length + item.Message.Length - decodedLength, maxMessageSize) : error;
     }
 
-    private static BrokerError CheckSize(int size, long maxMessageSize) => size > maxMessageSize
+    private static BrokerError CheckSize(long size, long maxMessageSize) => size > maxMessageSize
         ? new BrokerError(
             BrokerErrorCode.MessageSizeExceeded,
             string.Create(CultureInfo.InvariantCulture, $"The message has {size} bytes, but can have at most {maxMessageSize}."))

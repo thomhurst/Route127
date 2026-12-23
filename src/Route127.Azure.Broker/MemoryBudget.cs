@@ -34,6 +34,9 @@ public sealed class MemoryBudget
 
     private const long NeverLogged = long.MinValue;
 
+    // The library does not read the variable, but most users have the container.
+    private const string HowToRaise = "Raise the budget to accept it. The container has the variable ROUTE127_MEMORY_BUDGET_MB for that.";
+
     private readonly long _resumeBelow;
     private readonly long _forwardingLimit;
 
@@ -49,6 +52,7 @@ public sealed class MemoryBudget
 
     private readonly string _refusal;
     private readonly string _tooLarge;
+    private readonly string _neverFits;
     private long _used;
     private long _refusals;
     private volatile bool _isFull;
@@ -87,6 +91,9 @@ public sealed class MemoryBudget
         _tooLarge = string.Create(
             CultureInfo.InvariantCulture,
             $"The destination needs more memory for the message and its copies than the whole memory budget of {limitInBytes} bytes.");
+        _neverFits = string.Create(
+            CultureInfo.InvariantCulture,
+            $"The message needs more memory than the whole memory budget of {limitInBytes} bytes. {HowToRaise}");
     }
 
     /// <summary>The limit.</summary>
@@ -120,6 +127,9 @@ public sealed class MemoryBudget
     /// <summary>The error for an operation that has to be refused.</summary>
     public BrokerError Refusal => new(BrokerErrorCode.ServerBusy, _refusal);
 
+    /// <summary>The error for a message that needs more than the whole budget, so that trying again is of no use.</summary>
+    public BrokerError NeverFits => new(BrokerErrorCode.MessageSizeExceeded, _neverFits);
+
     /// <summary>
     /// Runs with the number of a hop each time that a forward which was refused could succeed: usage is no longer above the limit or
     /// the ceiling of the hop, or that ceiling is higher now. Can be called under an entity lock, so it must only pass this on to
@@ -129,6 +139,27 @@ public sealed class MemoryBudget
 
     /// <summary>Reserves bytes that are about to be stored, or returns false and changes nothing.</summary>
     public bool TryReserve(long bytes) => TryReserve(bytes, null);
+
+    /// <summary>
+    /// Reserves bytes for the rest of a message that has started to arrive, or returns false and changes nothing. An earlier refusal
+    /// does not stop it. Otherwise, a refused message could stop another one that has room.
+    /// </summary>
+    public bool TryReserveMore(long bytes)
+    {
+        var used = UsedInBytes;
+        while (bytes <= LimitInBytes - used)
+        {
+            var found = Interlocked.CompareExchange(ref _used, used + bytes, used);
+            if (found == used)
+            {
+                return true;
+            }
+
+            used = found;
+        }
+
+        return false;
+    }
 
     /// <summary>Reserves bytes for a message that can be a forwarded one, or returns false and changes nothing.</summary>
     /// <param name="bytes">The bytes.</param>
@@ -144,7 +175,7 @@ public sealed class MemoryBudget
     internal bool TryReserve(long bytes, ForwardingCredit? credit)
     {
         // What the whole forward adds in the end, and what of the usage is its own until then.
-        var (returned, reserved, shared, hop) = credit.GetValueOrDefault();
+        var (returned, reserved, shared, hop, _) = credit.GetValueOrDefault();
         var needed = reserved + bytes - returned;
         if (credit is not null && needed <= 0)
         {
@@ -182,13 +213,14 @@ public sealed class MemoryBudget
 
     /// <summary>
     /// Returns the error for a reservation that failed. It is <see cref="BrokerErrorCode.MessageSizeExceeded"/> for a forward that can
-    /// never succeed, so that its source does not wait for it, and otherwise <see cref="Refusal"/>.
+    /// never succeed, so that its source does not wait for it, and for a message that arrived in chunks and can never fit, so that its
+    /// client does not try again. Otherwise it is <see cref="Refusal"/>.
     /// </summary>
     /// <param name="bytes">The bytes that were not reserved.</param>
     /// <param name="credit">The credit that was passed with them.</param>
     internal BrokerError GetRefusal(long bytes, ForwardingCredit? credit) =>
         credit is { } forward && IsTooLarge(forward.Reserved + bytes - forward.Returned, forward.Shared)
-            ? new BrokerError(BrokerErrorCode.MessageSizeExceeded, _tooLarge)
+            ? forward.IsReceived ? NeverFits : new BrokerError(BrokerErrorCode.MessageSizeExceeded, _tooLarge)
             : Refusal;
 
     /// <summary>

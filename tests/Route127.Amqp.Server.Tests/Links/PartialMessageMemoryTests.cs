@@ -107,14 +107,17 @@ public class PartialMessageMemoryTests
     [Test]
     public async Task Refuses_a_message_that_does_not_fit_the_budget_after_its_last_frame()
     {
-        var server = await new LinkServer { Memory = new FakeMemoryBudget { Limit = Overhead + 150 } }.BeginAsync();
+        // Others use the rest of the budget, in which the message would fit alone.
+        var server = await new LinkServer { Memory = new FakeMemoryBudget { Limit = 10_000 } }.BeginAsync();
+        const int Others = 10_000 - Overhead - 150;
+        server.Memory.Add(Others);
         var inbox = await server.OpenSenderAsync(0);
 
         await server.SendAsync(First(0, 0, 100), Next(0, 100, more: true));
 
         // No answer before the last frame, but nothing is kept any more.
         await server.ExpectNothingElseAsync();
-        await Assert.That((server.Memory.Used, server.Memory.Refusals.Count)).IsEqualTo((0L, 0));
+        await Assert.That((server.Memory.Used, server.Memory.Refusals.Count)).IsEqualTo(((long)Others, 0));
 
         // The rest would fit, but the message is no longer complete.
         await server.SendAsync(Next(0, 10, more: true), Next(0, 10, more: false));
