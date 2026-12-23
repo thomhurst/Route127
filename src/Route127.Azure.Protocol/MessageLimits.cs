@@ -16,7 +16,10 @@ internal static class MessageLimits
     /// <summary>The most pairs in a map that the codec can read.</summary>
     public const int MaxPairs = AmqpLimits.MaxElements / 2;
 
-    /// <summary>The most message annotations from a sender. The rest is for those that the broker adds.</summary>
+    /// <summary>
+    /// The most message annotations from a sender. The rest is for those that the broker adds. Delivery annotations have the
+    /// same limit.
+    /// </summary>
     public const int MaxAnnotations = MaxPairs - MessageEncoder.MaxAddedAnnotations - MessageRewriter.MaxAddedAnnotations;
 
     /// <summary>The most application properties from a sender. The rest is for those that the broker adds.</summary>
@@ -52,6 +55,10 @@ internal static class MessageLimits
     /// <summary>Checks the number of message annotations, without those that the decoder drops.</summary>
     public static MessageDecodeError CheckAnnotations(int count) =>
         count > MaxAnnotations ? TooMany("message annotations", MaxAnnotations) : default;
+
+    /// <summary>Checks the number of delivery annotations, without those that the decoder drops.</summary>
+    public static MessageDecodeError CheckDeliveryAnnotations(int count) =>
+        count > MaxAnnotations ? TooMany("delivery annotations", MaxAnnotations) : default;
 
     /// <summary>Checks the number of application properties.</summary>
     public static MessageDecodeError CheckApplicationProperties(int count) =>

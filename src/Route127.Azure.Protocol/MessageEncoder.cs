@@ -49,11 +49,13 @@ internal static class MessageEncoder
         + MessageAnnotationNames.MessageState.Length
         + GetMaxDeadLetterSourceLength(delivery.DeadLetterSource)
         + delivery.Message.Sections.Header.Length
+        + delivery.Message.Sections.DeliveryAnnotations.Length
         + delivery.Message.Sections.MessageAnnotations.Length
         + (delivery.ExpiresAt is null ? 0 : MaxExpiryLength + delivery.Message.Sections.Properties.Length);
 
     /// <summary>
-    /// Writes a new header and new message annotations. For a message that expires, also writes new properties.
+    /// Writes a new header, the delivery annotations of the sender and new message annotations. For a message that expires, also
+    /// writes new properties.
     /// </summary>
     /// <param name="delivery">The delivery.</param>
     /// <param name="destination">Receives the bytes. <see cref="GetMaxPrefixLength"/> gives a sufficient size.</param>
@@ -68,12 +70,14 @@ internal static class MessageEncoder
             var creationTime = AmqpTimestamp.FromDateTime(delivery.EnqueuedTime.UtcDateTime);
             var absoluteExpiryTime = Math.Max(creationTime, AmqpTimestamp.FromDateTime(expiresAt.UtcDateTime));
             WriteHeader(ref writer, delivery, (uint)Math.Min(uint.MaxValue, absoluteExpiryTime - creationTime));
+            WriteDeliveryAnnotations(ref writer, delivery.Message);
             WriteAnnotations(ref writer, delivery);
             WriteProperties(ref writer, delivery.Message, creationTime, absoluteExpiryTime);
         }
         else
         {
             WriteHeader(ref writer, delivery, timeToLive: null);
+            WriteDeliveryAnnotations(ref writer, delivery.Message);
             WriteAnnotations(ref writer, delivery);
         }
 
@@ -87,7 +91,7 @@ internal static class MessageEncoder
     public static ReadOnlyMemory<byte> GetPayload(in OutgoingDelivery delivery)
     {
         var sections = delivery.Message.Sections;
-        var start = sections.Header.Length + sections.MessageAnnotations.Length;
+        var start = sections.Header.Length + sections.DeliveryAnnotations.Length + sections.MessageAnnotations.Length;
         return delivery.Message.Bytes[(delivery.ExpiresAt is null ? start : start + sections.Properties.Length)..];
     }
 
@@ -140,6 +144,16 @@ internal static class MessageEncoder
 
         writer.WriteUInt32((uint)delivery.DeliveryCount);
         writer.EndList(list, HeaderFieldsFromSender + 1);
+    }
+
+    /// <summary>Copies the stored section, which has nothing that belongs to the broker.</summary>
+    private static void WriteDeliveryAnnotations(ref AmqpWriter writer, EncodedMessage message)
+    {
+        var section = message.GetSection(message.Sections.DeliveryAnnotations);
+        if (!section.IsEmpty)
+        {
+            writer.WriteEncoded(section);
+        }
     }
 
     private static void WriteProperties(

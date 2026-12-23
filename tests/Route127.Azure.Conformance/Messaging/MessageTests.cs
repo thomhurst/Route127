@@ -137,7 +137,7 @@ public sealed class MessageTests(Route127Session broker)
     public Task CanSendSequenceSection(CancellationToken ct) => AssertBodiesAsync([.. Sequences.Select(AmqpMessageBody.FromSequence)], ct);
 
     // The time-to-live replaces both times of the sender. The original compares them with its own clock, and this test with the
-    // enqueued time. The original also expects the delivery annotations of the sender, which is https://github.com/thomhurst/Route127/issues/155.
+    // enqueued time.
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Message/MessageLiveTests.cs#L562-L669
     [Test]
     [Arguments(true)]
@@ -169,6 +169,8 @@ public sealed class MessageTests(Route127Session broker)
         sent.Properties.To = new AmqpAddress("to");
         sent.Properties.UserId = new byte[] { 1, 2, 3 };
         sent.ApplicationProperties.Add("applicationKey1", "applicationVal1");
+        sent.DeliveryAnnotations.Add("deliveryAnnotationKey1", null);
+        sent.DeliveryAnnotations.Add("deliveryAnnotationKey2", "deliveryAnnotationVal2");
         sent.MessageAnnotations.Add("messageAnnotationKey1", null);
         sent.MessageAnnotations.Add("messageAnnotationKey2", "messageAnnotationVal2");
 
@@ -197,6 +199,8 @@ public sealed class MessageTests(Route127Session broker)
         await Assert.That(received.Properties.To).IsEqualTo(new AmqpAddress("to"));
         await Assert.That(Convert.ToHexString(received.Properties.UserId!.Value.Span)).IsEqualTo("010203");
         await Assert.That(received.ApplicationProperties["applicationKey1"]).IsEqualTo("applicationVal1");
+        await Assert.That(received.DeliveryAnnotations["deliveryAnnotationKey1"]).IsNull();
+        await Assert.That(received.DeliveryAnnotations["deliveryAnnotationKey2"]).IsEqualTo("deliveryAnnotationVal2");
         await Assert.That(received.MessageAnnotations["messageAnnotationKey1"]).IsNull();
         await Assert.That(received.MessageAnnotations["messageAnnotationKey2"]).IsEqualTo("messageAnnotationVal2");
         await Assert.That(received.Footer["footerKey1"]).IsEqualTo("footerVal1");

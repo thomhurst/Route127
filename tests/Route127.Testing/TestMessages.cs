@@ -14,13 +14,17 @@ public static class TestMessages
     /// <summary>Creates a message with the given sections. An empty section is absent.</summary>
     public static EncodedMessage Create(
         ReadOnlySpan<byte> header = default, ReadOnlySpan<byte> messageAnnotations = default, ReadOnlySpan<byte> properties = default,
-        ReadOnlySpan<byte> applicationProperties = default, ReadOnlySpan<byte> body = default, ReadOnlySpan<byte> footer = default)
+        ReadOnlySpan<byte> applicationProperties = default, ReadOnlySpan<byte> body = default, ReadOnlySpan<byte> footer = default,
+        ReadOnlySpan<byte> deliveryAnnotations = default)
     {
         var bytes = new byte[
-            header.Length + messageAnnotations.Length + properties.Length + applicationProperties.Length + body.Length + footer.Length];
+            header.Length + deliveryAnnotations.Length + messageAnnotations.Length + properties.Length + applicationProperties.Length
+            + body.Length + footer.Length];
         var offset = 0;
+        var headerRange = Append(header, bytes, ref offset);
+        Append(deliveryAnnotations, bytes, ref offset);
         var sections = new MessageSections(
-            Append(header, bytes, ref offset),
+            headerRange,
             Append(messageAnnotations, bytes, ref offset),
             Append(properties, bytes, ref offset),
             Append(applicationProperties, bytes, ref offset),

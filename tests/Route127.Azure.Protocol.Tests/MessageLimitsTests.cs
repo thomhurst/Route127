@@ -48,6 +48,7 @@ public class MessageLimitsTests
     }
 
     [Test]
+    [Arguments(AmqpDescriptor.DeliveryAnnotations, MessageLimits.MaxAnnotations)]
     [Arguments(AmqpDescriptor.MessageAnnotations, MessageLimits.MaxAnnotations)]
     [Arguments(AmqpDescriptor.ApplicationProperties, MessageLimits.MaxApplicationProperties)]
     public async Task The_number_of_entries_is_limited(ulong descriptor, int limit)

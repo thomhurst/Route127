@@ -55,7 +55,7 @@ internal static class DeadLettering
     /// <summary>The description for a message whose header and properties are too large together.</summary>
     public const string HeaderSizeExceededDescription = "The size quota for this stream exceeded the limit.";
 
-    /// <summary>The most bytes of the header, message annotations, properties and application properties together.</summary>
+    /// <summary>The most bytes of the header, both kinds of annotations, properties and application properties together.</summary>
     /// <remarks>
     /// Provisional, see docs/compatibility.md: https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas
     /// </remarks>
@@ -71,8 +71,8 @@ internal static class DeadLettering
     {
         var sections = message.Sections;
 
-        return sections.Header.Length + sections.MessageAnnotations.Length + sections.Properties.Length
-            + sections.ApplicationProperties.Length > MaxHeaderSize;
+        return sections.Header.Length + sections.DeliveryAnnotations.Length + sections.MessageAnnotations.Length
+            + sections.Properties.Length + sections.ApplicationProperties.Length > MaxHeaderSize;
     }
 
     /// <summary>
