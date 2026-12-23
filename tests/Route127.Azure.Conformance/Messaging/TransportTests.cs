@@ -16,8 +16,8 @@ namespace Route127.Azure.Conformance.Messaging;
 
 /// <summary>The most used operations, over every transport. All other tests use TCP.</summary>
 /// <remarks>
-/// Sessions and scheduled messages are not here yet, because Route127 does not have them:
-/// https://github.com/thomhurst/Route127/issues/20 and https://github.com/thomhurst/Route127/issues/28.
+/// Scheduled messages are not here yet, because Route127 does not have them:
+/// https://github.com/thomhurst/Route127/issues/28.
 /// </remarks>
 [ClassDataSource<Route127Session>(Shared = SharedType.PerTestSession)]
 public sealed class TransportTests(Route127Session broker)
@@ -84,6 +84,28 @@ public sealed class TransportTests(Route127Session broker)
         await MessagingExtensions.AssertSameAsync(deadLettered, sent);
         await Assert.That(deadLettered[0].DeadLetterReason).IsEqualTo("reason");
         await deadLetterReceiver.CompleteMessageAsync(deadLettered[0], ct);
+    }
+
+    [Test]
+    [MethodDataSource(nameof(Routes))]
+    public async Task Session_with_state(ClientRoute route, CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.SessionQueue, ct);
+        await using var client = broker.CreateClientFor(route);
+        await client.CreateSender(scope["queue"]).SendMessageAsync(new ServiceBusMessage("hello") { SessionId = "session" }, ct);
+
+        await using (var receiver = await client.AcceptNextSessionAsync(scope["queue"], cancellationToken: ct))
+        {
+            await Assert.That(receiver.SessionId).IsEqualTo("session");
+            var received = await receiver.ReceiveManyAsync(1, ct);
+            await Assert.That(received[0].Body.ToString()).IsEqualTo("hello");
+            await receiver.SetSessionStateAsync(new BinaryData("state"), ct);
+            await receiver.CompleteMessageAsync(received[0], ct);
+        }
+
+        await using var next = await client.AcceptSessionAsync(scope["queue"], "session", cancellationToken: ct);
+        await Assert.That((await next.GetSessionStateAsync(ct)).ToString()).IsEqualTo("state");
+        await Assert.That(await next.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
     }
 
     [Test]
