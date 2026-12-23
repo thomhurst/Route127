@@ -93,7 +93,7 @@ internal sealed partial class AmqpConnection
         _clock = host.ConnectionClock;
         _logger = host.Logger;
         _lastReceived = _clock.GetTimestamp();
-        Outbox = new ConnectionOutbox(_clock, Wake);
+        Outbox = new ConnectionOutbox(_clock, host.Memory, Wake);
         Memory = new ConnectionMemory(host.Memory);
     }
 

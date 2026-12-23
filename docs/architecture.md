@@ -185,12 +185,13 @@ The engine counts partly received messages through its own contract, `IMemoryBud
 - **Requests.** `LinkAttachResult.IgnoresMemoryBudget` is set for `$management` and `$cbs`: their messages count, but only the limit of the connection refuses them.
 - **Completion.** The bytes go back just before the endpoint gets the message. Otherwise the broker would need room for it twice.
 
-Two more things grow with what a client does. Both count with `Add`, which never refuses, because a client frees memory by receiving, settling and sending requests. Their limits are per connection.
+Three more things grow with what a client does. All count with `Add`, which never refuses, because a client frees memory by receiving, settling and sending requests. Their limits are per connection.
 
 - **Unsettled deliveries.** `UnsettledTotal` counts them for all sessions of a connection, one instance for each direction, under the outbox lock. It tells the budget only about blocks of 64, because all connections share that counter. At 262,144 a connection behaves as one AMQP session does at its own limit.
 - **Tables shrink.** A `DeliveryTracker` gives memory back when less than a quarter of it is used. Otherwise a client could fill one session after the other, and what it has settled would stay in memory uncounted.
 - **Waiting responses.** `WaitingResponses` counts what the `ResponseLink`s of a connection hold, for all nodes together. From 64 MiB on, further requests are refused as at the limit of one link. A response that can be sent at once is not counted.
-- **Not counted.** What is in the outbox of a connection, apart from its unsettled deliveries. The marks of the outbox limit it to 256 KB and one message or response. Empty queues and small tables also keep some memory: [#223](https://github.com/thomhurst/Route127/issues/223).
+- **Settled deliveries in the outbox.** The broker lets go of a message when it hands it to a receive-and-delete client, so `ConnectionOutbox` counts it until its last frame is taken for writing. It counts the whole array of the message, because the payload is a slice of it. It tells the budget only about blocks of 8 KB, so small deliveries to a client that keeps reading cost no call. The count ends slightly before the memory is free, because the writer keeps the arrays until it has written the frames that it took. The marks of the outbox are the limit: 256 KB to write, and one delivery of any size.
+- **Not counted.** Unsettled responses in the outbox, which have the same limit. Empty queues and small tables also keep some memory: [#223](https://github.com/thomhurst/Route127/issues/223).
 
 `MemoryTrimmer` gives memory back after a load peak, because the garbage collector keeps it otherwise. It is off unless `EmulatorServerOptions.TrimMemory` is set, and the container sets it.
 
