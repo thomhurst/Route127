@@ -16,6 +16,7 @@ internal sealed class SystemChanges
     private const int ReplyToField = 4;
     private const int CorrelationIdField = 5;
     private const int ContentTypeField = 6;
+    private const int AbsoluteExpiryTimeField = 8;
     private const int GroupIdField = 10;
     private const int ReplyToGroupIdField = 12;
 
@@ -41,6 +42,10 @@ internal sealed class SystemChanges
             }
 
             _header[TimeToLiveField] = value;
+
+            // The sender worked this time out from the old time-to-live. It would replace a new one that is the maximum of the
+            // header field, and the .NET SDK reads the time-to-live from it for any value.
+            _properties[AbsoluteExpiryTimeField] = default(PropertyValue);
         }
         else if (Is(name, "ScheduledEnqueueTimeUtc"))
         {

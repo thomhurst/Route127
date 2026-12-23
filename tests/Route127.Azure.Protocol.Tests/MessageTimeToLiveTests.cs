@@ -1,6 +1,7 @@
 using Route127.Amqp;
 using Route127.Amqp.Tests;
 using Route127.Azure.Broker;
+using Route127.Azure.Filters;
 using Route127.Testing;
 using Route127.Tests.Shared;
 using static Route127.Azure.Protocol.Tests.TestMessage;
@@ -22,9 +23,11 @@ public class MessageTimeToLiveTests
     {
         var times = Times(Created, Created + HundredDays);
 
-        await Assert.That(Decode(times).Options.TimeToLive).IsNull();
-        await Assert.That(Decode(Wire.Bytes("00 53 70 45"), times).Options.TimeToLive).IsNull();
-        await Assert.That(Decode(Header(null), times).Options.TimeToLive).IsNull();
+        foreach (var item in new[] { Decode(times), Decode(Wire.Bytes("00 53 70 45"), times), Decode(Header(null), times) })
+        {
+            await Assert.That(item.Options.TimeToLive).IsNull();
+            await Assert.That(Read(item)).IsNull();
+        }
     }
 
     [Test]
@@ -35,8 +38,11 @@ public class MessageTimeToLiveTests
     {
         var expected = TimeSpan.FromMilliseconds((long)ttl);
 
-        await Assert.That(Decode(Header(ttl)).Options.TimeToLive).IsEqualTo(expected);
-        await Assert.That(Decode(Header(ttl), Times(Created, Created + HundredDays)).Options.TimeToLive).IsEqualTo(expected);
+        foreach (var item in new[] { Decode(Header(ttl)), Decode(Header(ttl), Times(Created, Created + HundredDays)) })
+        {
+            await Assert.That(item.Options.TimeToLive).IsEqualTo(expected);
+            await Assert.That(Read(item)).IsEqualTo(expected);
+        }
     }
 
     [Test]
@@ -54,12 +60,16 @@ public class MessageTimeToLiveTests
         var item = Decode(Header(uint.MaxValue), Times(created, expires));
 
         await Assert.That(item.Options.TimeToLive).IsEqualTo(TimeSpan.FromMilliseconds(expected));
+        await Assert.That(Read(item)).IsEqualTo(TimeSpan.FromMilliseconds(expected));
     }
 
     [Test]
     public async Task The_maximum_ttl_without_properties_is_used_as_it_is()
     {
-        await Assert.That(Decode(Header(uint.MaxValue)).Options.TimeToLive).IsEqualTo(TimeSpan.FromMilliseconds((long)uint.MaxValue));
+        var item = Decode(Header(uint.MaxValue));
+
+        await Assert.That(item.Options.TimeToLive).IsEqualTo(TimeSpan.FromMilliseconds((long)uint.MaxValue));
+        await Assert.That(Read(item)).IsEqualTo(TimeSpan.FromMilliseconds((long)uint.MaxValue));
     }
 
     [Test]
@@ -71,7 +81,64 @@ public class MessageTimeToLiveTests
     [Arguments(-400_000_000_000_000, Created, DisplayName = "A difference that overflows a DateTimeOffset")]
     public async Task A_ttl_that_is_too_long_never_expires(long created, long expires)
     {
-        await Assert.That(Decode(Header(uint.MaxValue), Times(created, expires)).Options.TimeToLive).IsNull();
+        var item = Decode(Header(uint.MaxValue), Times(created, expires));
+
+        await Assert.That(item.Options.TimeToLive).IsNull();
+
+        // A filter sees the largest duration, so that the message counts as longer than any finite time.
+        await Assert.That(Read(item)).IsEqualTo(TimeSpan.MaxValue);
+    }
+
+    [Test]
+    [Arguments(Created + HundredDays, "sys.TimeToLive = @hundredDays", true)]
+    [Arguments(Created + HundredDays, "sys.TimeToLive > @hundredDays", false)]
+    [Arguments(Created + HundredDays, "sys.TimeToLive < @hundredDays", false)]
+    [Arguments(AmqpTimestamp.MaxValue, "sys.TimeToLive > @hundredDays", true)]
+    [Arguments(AmqpTimestamp.MaxValue, "sys.TimeToLive IS NULL", false)]
+    public async Task A_sql_filter_sees_the_exact_ttl(long expires, string expression, bool expected)
+    {
+        var filter = new SqlFilter(expression)
+        {
+            Parameters = new Dictionary<string, PropertyValue>
+            {
+                ["@hundredDays"] = PropertyValue.FromTimeSpan(TimeSpan.FromMilliseconds(HundredDays)),
+            },
+        };
+        var evaluator = new RuleCompiler().Compile(new RuleDescription("rule", filter)).Value!;
+        var item = Decode(Header(uint.MaxValue), Times(Created, expires));
+
+        var result = evaluator.Evaluate(new MessagePropertyReaderFactory().Create(item.Message));
+
+        await Assert.That(result.Outcome).IsEqualTo(expected ? RuleOutcome.Match : RuleOutcome.NoMatch);
+    }
+
+    [Test]
+    public async Task Reading_a_long_ttl_allocates_nothing()
+    {
+        var item = Decode(Header(uint.MaxValue), Times(Created, Created + HundredDays));
+        var reader = new MessagePropertyReaderFactory().Create(item.Message);
+
+        await Assert.That(Allocations.Measure(() => reader.TryGetSystem("TimeToLive", out _))).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments((long)uint.MaxValue)]
+    [Arguments(60_000L)]
+    [Arguments(null)]
+    public async Task A_new_ttl_does_not_give_way_to_the_old_times(long? milliseconds)
+    {
+        TimeSpan? expected = milliseconds is { } value ? TimeSpan.FromMilliseconds(value) : null;
+        var original = Decode(Header(uint.MaxValue), Times(Created, Created + HundredDays), Wire.Bytes(Data));
+
+        var changed = Rewrite(original.Message, [new PropertyChange(
+            "TimeToLive", IsSystem: true, IsRemoval: false, expected is { } time ? PropertyValue.FromTimeSpan(time) : default)]);
+
+        var decoded = Decode(changed.Bytes.ToArray());
+        await Assert.That(decoded.Options.TimeToLive).IsEqualTo(expected);
+        await Assert.That(Read(decoded)).IsEqualTo(expected);
+
+        // The .NET SDK would read the old time-to-live from the two times. The creation time alone does no harm.
+        await Assert.That(ReadProperties(changed)).IsEqualTo((Created, null));
     }
 
     [Test]
@@ -231,6 +298,18 @@ public class MessageTimeToLiveTests
             MessageEncoder.WritePrefix(delivery, buffer[..MessageEncoder.GetMaxPrefixLength(delivery)]);
             _ = MessageEncoder.GetPayload(delivery);
         }
+    }
+
+    /// <summary>Returns the time-to-live that a filter sees.</summary>
+    private static TimeSpan? Read(EnqueueItem item) =>
+        new MessagePropertyReaderFactory().Create(item.Message).TryGetSystem("TimeToLive", out var value)
+            ? TimeSpan.FromTicks(value.Bits)
+            : null;
+
+    private static (long? CreationTime, long? AbsoluteExpiryTime) ReadProperties(EncodedMessage message)
+    {
+        var properties = AmqpMessageProperties.Decode(message.GetSection(message.Sections.Properties));
+        return (properties.CreationTime, properties.AbsoluteExpiryTime);
     }
 
     private static OutgoingDelivery CreateDelivery(EnqueueItem item, TimeSpan? timeToLive) => new()

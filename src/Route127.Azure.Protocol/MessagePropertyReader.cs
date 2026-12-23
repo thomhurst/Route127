@@ -88,13 +88,25 @@ internal sealed class MessagePropertyReader : IMessagePropertyReader
     private bool TryGetTimeToLive(out PropertyValue value)
     {
         value = default;
-        var section = _message.GetSection(_message.Sections.Header);
-        if (section.IsEmpty || AmqpMessageHeader.Decode(section).TimeToLive is not { } milliseconds)
+        var header = _message.GetSection(_message.Sections.Header);
+        var milliseconds = header.IsEmpty ? null : AmqpMessageHeader.Decode(header).TimeToLive;
+
+        // Only the maximum can stand for a longer time, so the properties are not read for any other value.
+        long? creationTime = null;
+        long? absoluteExpiryTime = null;
+        if (milliseconds == uint.MaxValue && _message.GetSection(_message.Sections.Properties) is { IsEmpty: false } section)
+        {
+            var properties = AmqpMessageProperties.Decode(section);
+            creationTime = properties.CreationTime;
+            absoluteExpiryTime = properties.AbsoluteExpiryTime;
+        }
+
+        if (MessageTimeToLive.Get(milliseconds, creationTime, absoluteExpiryTime) is not { } timeToLive)
         {
             return false;
         }
 
-        value = PropertyValue.FromTimeSpan(TimeSpan.FromTicks(milliseconds * TimeSpan.TicksPerMillisecond));
+        value = PropertyValue.FromTimeSpan(timeToLive);
         return true;
     }
 
