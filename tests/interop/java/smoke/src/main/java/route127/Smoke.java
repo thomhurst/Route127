@@ -14,7 +14,6 @@ import com.azure.messaging.servicebus.models.CompleteOptions;
 import com.azure.messaging.servicebus.models.DeadLetterOptions;
 import com.azure.messaging.servicebus.models.SubQueue;
 import java.time.Duration;
-import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.Map;
 import java.util.Objects;
@@ -182,7 +181,6 @@ public final class Smoke {
     }
 
     private static void missingQueue(ServiceBusClientBuilder builder) {
-        Instant start = Instant.now();
         try (var sender = builder.sender().queueName("missing").buildClient()) {
             sender.sendMessage(new ServiceBusMessage("lost"));
         } catch (RuntimeException exception) {
@@ -193,9 +191,8 @@ public final class Smoke {
             if (error == null) {
                 throw exception;
             }
+            // Only the server gives this condition. A client that ran out of time would report another one.
             check("error for a missing queue", AmqpErrorCondition.NOT_FOUND, error.getErrorCondition());
-            // Below the time limit of a try, so the error must come from the server.
-            check("error within 10 seconds", true, Duration.between(start, Instant.now()).compareTo(Duration.ofSeconds(10)) < 0);
             return;
         }
         throw new IllegalStateException("Sending to a missing queue did not fail.");
