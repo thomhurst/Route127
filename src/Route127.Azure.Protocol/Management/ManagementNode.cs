@@ -3,6 +3,7 @@ using Route127.Amqp.Server;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Errors;
 using Route127.Azure.Protocol.RequestResponse;
+using Route127.Azure.Protocol.Transactions;
 
 namespace Route127.Azure.Protocol.Management;
 
@@ -30,19 +31,20 @@ internal sealed class ManagementNode : ILinkNode
     /// <summary>Creates the node for the entities of one broker.</summary>
     /// <param name="broker">Holds the entities.</param>
     /// <param name="sessionLinks">Finds the links that have locked a session of these entities.</param>
+    /// <param name="transferGroups">Finds the AMQP sessions with transactions across entities.</param>
     /// <param name="waitingResponses">Counts the responses that wait.</param>
     /// <param name="connectionClock">The clock for the times in errors. Never the broker clock.</param>
     /// <param name="logger">Gets the refused requests.</param>
     /// <param name="metrics">Counts the messages of requests, or null.</param>
     public ManagementNode(
-        IBroker broker, ISessionLinkFinder sessionLinks, WaitingResponses waitingResponses, TimeProvider connectionClock, ILogger logger,
-        MessageMetrics? metrics = null)
+        IBroker broker, ISessionLinkFinder sessionLinks, TransferGroups transferGroups, WaitingResponses waitingResponses,
+        TimeProvider connectionClock, ILogger logger, MessageMetrics? metrics = null)
     {
         _broker = broker;
         _connectionClock = connectionClock;
         _metrics = metrics;
         var operations = ManagementOperations.CreateAll(broker.Namespace, sessionLinks);
-        var handler = new ManagementRequestHandler(broker, connectionClock, logger, operations, metrics);
+        var handler = new ManagementRequestHandler(broker, transferGroups, connectionClock, logger, operations, metrics);
         _requests = new RequestResponseNode(
             handler, new RequestResponseOptions("statusCode", "statusDescription", MaxRequestSize), waitingResponses, connectionClock, logger);
     }

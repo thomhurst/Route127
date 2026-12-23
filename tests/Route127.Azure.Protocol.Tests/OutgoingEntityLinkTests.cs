@@ -209,7 +209,7 @@ public class OutgoingEntityLinkTests
 
         await Assert.That(receiver.Link.Settlements.Select(item => $"{item.Outcome.Kind} {item.Outcome.Error?.Condition}")).IsEquivalentTo(
         [
-            "Rejected amqp:not-implemented", "Rejected com.microsoft:argument-error", "Rejected com.microsoft:message-lock-lost",
+            "Rejected amqp:transaction:unknown-id", "Rejected com.microsoft:argument-error", "Rejected com.microsoft:message-lock-lost",
         ]);
         await Assert.That(_fixture.Queue.Settlements).IsEmpty();
         await Assert.That(receiver.Link.IsDetached).IsFalse();
@@ -255,7 +255,8 @@ public class OutgoingEntityLinkTests
         {
             Connection = _fixture.Client.Connection, SessionKey = this, Link = link, Name = "link", Direction = LinkDirection.Outgoing,
         };
-        var sink = new OutgoingEntityLink(_fixture.Queue, context, ReceiveMode.PeekLock, TimeProvider.System, _fixture.Logger);
+        var sink = new OutgoingEntityLink(
+            _fixture.Queue, _fixture.Broker.Transactions, context, ReceiveMode.PeekLock, TimeProvider.System, _fixture.Logger);
         var delivery = CreateDelivery() with { LockToken = LockToken };
         sink.TryDeliver(delivery);
 

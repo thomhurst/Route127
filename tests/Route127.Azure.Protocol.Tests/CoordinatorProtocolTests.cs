@@ -1,4 +1,3 @@
-using System.Text;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Amqp;
 using Route127.Amqp.ProtocolTests;
@@ -6,6 +5,7 @@ using Route127.Amqp.Tests;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Transactions;
 using Route127.Testing;
+using static Route127.Azure.Protocol.Tests.ExactFrames;
 
 namespace Route127.Azure.Protocol.Tests;
 
@@ -20,8 +20,8 @@ public class CoordinatorProtocolTests
 
     public CoordinatorProtocolTests()
     {
-        var node = new CoordinatorNode(_broker.Transactions, new FakeTimeProvider(DateTimeOffset.UnixEpoch), new RecordingLogger());
-        _server = new ProtocolServer(new ServiceBusLinkResolver(_broker, new MemoryBudget(long.MaxValue), new FakeTimeProvider(), new RecordingLogger(), [node]));
+        _server = new ProtocolServer(new ServiceBusLinkResolver(
+            _broker, new MemoryBudget(long.MaxValue), new FakeTimeProvider(DateTimeOffset.UnixEpoch), new RecordingLogger()));
     }
 
     private FakeTransactionManager Transactions => _broker.Transactions;
@@ -30,7 +30,7 @@ public class CoordinatorProtocolTests
     public async Task The_attach_reply_has_the_coordinator_as_target()
     {
         var client = await ConnectAsync();
-        await client.SendAsync(Attach(0));
+        await client.SendAsync(AttachCoordinator(0));
 
         var attach = AmqpAttach.Decode((await client.ExpectAsync<RawBody<AttachCode>>()).Bytes);
         var target = Wire.Hex(attach.Target);
@@ -64,7 +64,7 @@ public class CoordinatorProtocolTests
         var client = await OpenAsync();
 
         await client.SendAsync(Frames.Transfer(0, 0, "t", Wire.Bytes(command)));
-        var body = (await client.ExpectAsync<RawBody<DispositionCode>>()).Bytes;
+        var body = await client.ReadDispositionAsync();
         var description = Disposition.Decode(new RawFrame(0, 0, body)).Error!.Description!;
 
         // The tracking id is random, so the expected bytes repeat it.
@@ -87,7 +87,7 @@ public class CoordinatorProtocolTests
         Transactions.CommitError = new BrokerError(code, "The reason.");
 
         await client.SendAsync(Frames.Transfer(0, 1, "t", Wire.Bytes($"00 53 77 00 53 32 c0 14 02 a0 10 {id} 42")));
-        var body = (await client.ExpectAsync<RawBody<DispositionCode>>()).Bytes;
+        var body = await client.ReadDispositionAsync();
         var description = Disposition.Decode(new RawFrame(0, 0, body)).Error!.Description!;
 
         await Assert.That(description).StartsWith("The reason. TrackingId:");
@@ -129,7 +129,7 @@ public class CoordinatorProtocolTests
         var id = Wire.Hex(Transactions.Active.Single().Id.Span);
         await client.SendAsync(Frames.Begin(channel: 1));
         await client.ExpectAsync<Begin>();
-        await client.SendAsync(Attach(0, channel: 1));
+        await client.SendAsync(AttachCoordinator(0, channel: 1));
         await client.ExpectAsync<Attach>();
         await client.ExpectAsync<Flow>();
 
@@ -191,20 +191,9 @@ public class CoordinatorProtocolTests
         await AssertRolledBackAsync();
     }
 
-    private static byte[] Attach(uint handle, ushort channel = 0) => Frames.Encode(
-        new AmqpAttach
-        {
-            Name = "coordinator"u8,
-            Handle = handle,
-            Source = Frames.Source("client"),
-            Target = [0x00, 0x53, 0x30, 0x45],
-            InitialDeliveryCount = 0,
-        },
-        channel);
-
     private static async Task AttachAsync(ProtocolClient client)
     {
-        await client.SendAsync(Attach(0));
+        await client.SendAsync(AttachCoordinator(0));
         await client.ExpectAsync<Attach>();
         await client.ExpectAsync<Flow>();
     }
@@ -213,20 +202,8 @@ public class CoordinatorProtocolTests
     private static async Task<string> SendAsync(ProtocolClient client, uint deliveryId, string command)
     {
         await client.SendAsync(Frames.Transfer(0, deliveryId, "t", Wire.Bytes(command)));
-        return Wire.Hex((await client.ExpectAsync<RawBody<DispositionCode>>()).Bytes);
+        return Wire.Hex(await client.ReadDispositionAsync());
     }
-
-    // The fields are role, first, last, settled, state and batchable (AMQP 1.0 part 2, section 2.7.6). The engine always writes the last id.
-    private static string DispositionOf(string deliveryId, string state) => $"00 53 15 {List8($"41 {deliveryId} {deliveryId} 41 {state} 42", 6)}";
-
-    // An error has a condition, a description and an info (AMQP 1.0 part 2, section 2.8.14).
-    private static string Rejected(string condition, string description)
-    {
-        var error = $"a3 {condition.Length:x2} {Wire.Hex(Encoding.ASCII.GetBytes(condition))} a1 {description.Length:x2} {Wire.Hex(Encoding.ASCII.GetBytes(description))} 40";
-        return $"00 53 25 {List8($"00 53 1d {List8(error, 3)}", 1)}";
-    }
-
-    private static string List8(string fields, int count) => $"c0 {Wire.Bytes(fields).Length + 1:x2} {count:x2} {fields}";
 
     private async Task<ProtocolClient> ConnectAsync()
     {
@@ -247,29 +224,5 @@ public class CoordinatorProtocolTests
         await Assert.That(Transactions.Active).IsEmpty();
         await Assert.That(Transactions.Discharges.Single().Fail).IsTrue();
         await Assert.That(_server.InternalErrors).IsEmpty();
-    }
-
-    private interface ICode
-    {
-        static abstract ulong Code { get; }
-    }
-
-    private sealed class AttachCode : ICode
-    {
-        public static ulong Code => AmqpDescriptor.Attach;
-    }
-
-    private sealed class DispositionCode : ICode
-    {
-        public static ulong Code => AmqpDescriptor.Disposition;
-    }
-
-    /// <summary>A frame as it arrived, without its header.</summary>
-    private sealed record RawBody<T>(byte[] Bytes) : IServerFrame<RawBody<T>>
-        where T : ICode
-    {
-        public static ulong Code => T.Code;
-
-        public static RawBody<T> Decode(RawFrame frame) => new(frame.Body);
     }
 }

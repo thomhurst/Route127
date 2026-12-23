@@ -315,13 +315,14 @@ public sealed class SessionTests(Route127Session broker)
         await Assert.That(watch.Elapsed).IsLessThan(TimeSpan.FromSeconds(10));
     }
 
-    // The original has a second case with transactions across entities: https://github.com/thomhurst/Route127/issues/35.
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/SessionReceiverLiveTests.cs#L1427-L1457
     [Test]
-    public async Task OpenSessionIsNotClosedWhenAcceptNextSessionTimesOut(CancellationToken ct)
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task OpenSessionIsNotClosedWhenAcceptNextSessionTimesOut(bool enableCrossEntityTransactions, CancellationToken ct)
     {
         await using var scope = await broker.CreateAsync(Topologies.SessionQueue, ct);
-        await using var client = CreateClientWithoutRetries(TimeSpan.FromSeconds(4));
+        await using var client = CreateClientWithoutRetries(TimeSpan.FromSeconds(4), enableCrossEntityTransactions);
         await SendAsync(client, scope, "session", 1, ct);
         await using var receiver = await client.AcceptNextSessionAsync(scope["queue"], cancellationToken: ct);
 
@@ -484,8 +485,10 @@ public sealed class SessionTests(Route127Session broker)
         await Assert.That(exception!.Reason).IsEqualTo(expected);
     }
 
-    private ServiceBusClient CreateClientWithoutRetries(TimeSpan tryTimeout) => broker.CreateClient(new ServiceBusClientOptions
+    private ServiceBusClient CreateClientWithoutRetries(
+        TimeSpan tryTimeout, bool enableCrossEntityTransactions = false) => broker.CreateClient(new ServiceBusClientOptions
     {
+        EnableCrossEntityTransactions = enableCrossEntityTransactions,
         RetryOptions = new ServiceBusRetryOptions { TryTimeout = tryTimeout, MaxRetries = 0 },
     });
 }

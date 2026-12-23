@@ -21,6 +21,9 @@ internal sealed class ScheduleMessageOperation : IManagementOperation
     public string Name => "com.microsoft:schedule-message";
 
     /// <inheritdoc/>
+    public bool IsTransactional => true;
+
+    /// <inheritdoc/>
     public ValueTask<ManagementResult> ExecuteAsync(scoped in ManagementRequest request, CancellationToken ct)
     {
         var result = Schedule(in request, out var count);
@@ -72,7 +75,7 @@ internal sealed class ScheduleMessageOperation : IManagementOperation
 
         // The reply is encoded later, so it needs an array of its own.
         var sequenceNumbers = new long[count];
-        error = request.Entity.EnqueueBatch(batch.Items, sequenceNumbers);
+        error = request.Entity.EnqueueBatch(batch.Items, sequenceNumbers, request.Transaction);
 
         return error.IsSuccess ? ManagementResult.Ok((ref writer) => WriteNumbers(ref writer, sequenceNumbers)) : error;
     }

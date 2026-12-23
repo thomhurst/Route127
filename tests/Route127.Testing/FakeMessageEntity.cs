@@ -5,7 +5,7 @@ namespace Route127.Testing;
 /// <summary>A message passed to <see cref="IMessageEntity.Enqueue"/> or <see cref="IMessageEntity.EnqueueBatch"/>.</summary>
 public sealed record RecordedEnqueue(EncodedMessage Message, SendOptions Options, long SequenceNumber, IBrokerTransaction? Transaction);
 
-/// <summary>A call to <see cref="IMessageEntity.EnqueueTransfer"/>.</summary>
+/// <summary>A message passed to <see cref="IMessageEntity.EnqueueTransfer"/> or <see cref="IMessageEntity.EnqueueTransferBatch"/>.</summary>
 public sealed record RecordedEnqueueTransfer(
     string DestinationPath, EncodedMessage Message, SendOptions Options, long SequenceNumber, IBrokerTransaction Transaction);
 
@@ -44,6 +44,9 @@ public sealed class FakeMessageEntity(string path, EntityKind kind = EntityKind.
     public string Path { get; } = path;
 
     public EntityKind Kind { get; } = kind;
+
+    /// <summary>By default the part of the path before a subscription or subqueue.</summary>
+    public string TransactionPath { get; } = path.Split(["/Subscriptions/", "/$"], 2, StringSplitOptions.None)[0];
 
     public ISessionManager? Sessions { get; } = sessions;
 
@@ -140,6 +143,20 @@ public sealed class FakeMessageEntity(string path, EntityKind kind = EntityKind.
         _enqueuedTransfers.Add(new RecordedEnqueueTransfer(destinationPath, message, options, sequenceNumber, transaction));
 
         return new SendResult(default, sequenceNumber);
+    }
+
+    public BrokerError EnqueueTransferBatch(string destinationPath, ReadOnlySpan<EnqueueItem> items, IBrokerTransaction transaction)
+    {
+        foreach (ref readonly var item in items)
+        {
+            var error = EnqueueTransfer(destinationPath, item.Message, item.Options, transaction).Error;
+            if (!error.IsSuccess)
+            {
+                return error;
+            }
+        }
+
+        return default;
     }
 
     public BrokerResult<IConsumer> AddConsumer(IDeliverySink sink, in ConsumerOptions options)

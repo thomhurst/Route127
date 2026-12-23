@@ -3,14 +3,23 @@ using Microsoft.Extensions.Logging;
 using Route127.Amqp.Server;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Errors;
+using Route127.Azure.Protocol.Transactions;
 using Route127.Logging;
 
 namespace Route127.Azure.Protocol;
 
 /// <summary>Stores the messages of one client link in an entity.</summary>
+/// <param name="broker">Has the transactions, and the entity via which messages can go.</param>
+/// <param name="entity">The entity of the link.</param>
+/// <param name="group">The transfer group of the AMQP session, or null when it is not one.</param>
+/// <param name="context">The request of the client.</param>
+/// <param name="connectionClock">The clock for the times in errors. Never the broker clock.</param>
+/// <param name="lostWarnings">Limits the warnings about lost messages.</param>
+/// <param name="logger">Gets the refused messages.</param>
+/// <param name="metrics">Counts the messages, or null.</param>
 internal sealed partial class IncomingEntityLink(
-    IMessageEntity entity, AttachContext context, TimeProvider connectionClock, LogLimit lostWarnings, ILogger logger,
-    EntityMetrics? metrics = null) : IIncomingLink
+    IBroker broker, IMessageEntity entity, TransferGroup? group, AttachContext context, TimeProvider connectionClock, LogLimit lostWarnings,
+    ILogger logger, EntityMetrics? metrics = null) : IIncomingLink
 {
     private readonly IAmqpLink _link = context.Link;
 
@@ -29,7 +38,7 @@ internal sealed partial class IncomingEntityLink(
             LogStored(logger, context.Connection.ConnectionId, delivery.DeliveryId, delivery.Payload.Length, entity.Path);
             if (!delivery.Settled)
             {
-                _link.Settle(delivery.DeliveryId, new DeliveryOutcome { Kind = OutcomeKind.Accepted });
+                _link.Settle(delivery.DeliveryId, new DeliveryOutcome { Kind = OutcomeKind.Accepted, TransactionId = delivery.TransactionId });
             }
 
             return;
@@ -58,9 +67,10 @@ internal sealed partial class IncomingEntityLink(
 
         LogRefused(logger, context.Connection.ConnectionId, entity.Path, error.Condition, error.Description);
         _link.Settle(delivery.DeliveryId, new DeliveryOutcome { Kind = OutcomeKind.Rejected, Error = error });
-        if (reason.Code is BrokerErrorCode.EntityNotFound or BrokerErrorCode.EntityDisabled)
+        if (reason.Code is BrokerErrorCode.EntityNotFound or BrokerErrorCode.EntityDisabled && delivery.TransactionId.IsEmpty)
         {
-            // The entity was deleted or disabled after the link had opened. A new link finds an entity that was created again.
+            // The entity was deleted or disabled after the link had opened. A new link finds an entity that was created again. In a
+            // transaction the link stays, because the client still decides about the rest of the transaction.
             _link.Detach(error);
         }
     }
@@ -77,25 +87,45 @@ internal sealed partial class IncomingEntityLink(
     private BrokerError Store(in IncomingDelivery delivery, out int count)
     {
         count = 1;
+        IBrokerTransaction? transaction = null;
+        IMessageEntity? via = null;
         if (!delivery.TransactionId.IsEmpty)
         {
-            // https://github.com/thomhurst/Route127/issues/35
-            return new BrokerError(BrokerErrorCode.NotSupported, "Sending in a transaction is not supported yet.");
+            (var reason, transaction) = broker.Transactions.Find(context.Connection, delivery.TransactionId);
+            if (transaction is null)
+            {
+                return reason;
+            }
+
+            // Looked up for each message, because the entity can be deleted, and created again, while the link is open.
+            if (group is not null && group.IsOther(entity) && !broker.TryGetEntity(group.ViaPath!, out via))
+            {
+                return new BrokerError(
+                    BrokerErrorCode.NotAllowed, $"The transaction sends messages via '{group.ViaPath}', which does not exist any more.");
+            }
         }
 
         return delivery.MessageFormat switch
         {
-            0 => StoreMessage(delivery.Payload),
-            BatchDecoder.MessageFormat => StoreBatch(delivery.Payload, ref count),
+            0 => StoreMessage(delivery.Payload, transaction, via),
+            BatchDecoder.MessageFormat => StoreBatch(delivery.Payload, transaction, via, ref count),
             _ => new BrokerError(BrokerErrorCode.NotSupported, "The message format is not supported."),
         };
     }
 
-    private BrokerError StoreMessage(ReadOnlySpan<byte> payload) => MessageDecoder.TryDecode(payload, addMissingId: true, out var item, out var invalid)
-        ? entity.Enqueue(item.Message, item.Options).Error
-        : new BrokerError(invalid.Code, invalid.Text);
+    private BrokerError StoreMessage(ReadOnlySpan<byte> payload, IBrokerTransaction? transaction, IMessageEntity? via)
+    {
+        if (!MessageDecoder.TryDecode(payload, addMissingId: true, out var item, out var invalid))
+        {
+            return new BrokerError(invalid.Code, invalid.Text);
+        }
 
-    private BrokerError StoreBatch(ReadOnlySpan<byte> payload, ref int count)
+        return via is null
+            ? entity.Enqueue(item.Message, item.Options, transaction).Error
+            : via.EnqueueTransfer(entity.Path, item.Message, item.Options, transaction!).Error;
+    }
+
+    private BrokerError StoreBatch(ReadOnlySpan<byte> payload, IBrokerTransaction? transaction, IMessageEntity? via, ref int count)
     {
         if (!BatchDecoder.TryDecode(payload, out var batch, out var invalid))
         {
@@ -105,12 +135,16 @@ internal sealed partial class IncomingEntityLink(
         using (batch)
         {
             count = batch.Items.Length;
+            if (via is not null)
+            {
+                return via.EnqueueTransferBatch(entity.Path, batch.Items, transaction!);
+            }
 
             // The client gets one answer without numbers, but the broker needs room for them.
             var numbers = ArrayPool<long>.Shared.Rent(batch.Items.Length);
             try
             {
-                return entity.EnqueueBatch(batch.Items, numbers);
+                return entity.EnqueueBatch(batch.Items, numbers, transaction);
             }
             finally
             {

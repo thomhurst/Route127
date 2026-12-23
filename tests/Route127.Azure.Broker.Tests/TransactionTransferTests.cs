@@ -38,6 +38,60 @@ public class TransactionTransferTests
     }
 
     [Test]
+    [Arguments("queue", true)]
+    [Arguments("queue", false)]
+    [Arguments("topic", true)]
+    [Arguments("topic", false)]
+    public async Task Batch_goes_via_an_entity_as_one_step(string via, bool commits)
+    {
+        var fixture = Create();
+        var target = fixture.Entities.Get("target");
+        var used = fixture.Broker.Memory.UsedInBytes;
+        var transaction = fixture.Begin();
+
+        BrokerFixture.Require(SendBatch(fixture, via, "target", transaction, 3));
+        await Assert.That(fixture.Entities.GetInfo(via).SizeInBytes).IsEqualTo(0);
+        fixture.End(transaction, commits);
+        await Assert.That(fixture.Entities.GetInfo(via).TransferMessageCount).IsEqualTo(commits ? 3 : 0);
+        fixture.Entities.Forward();
+
+        await Assert.That(TransactionFixture.Bodies(target)).IsEquivalentTo(commits ? (string[])["0", "1", "2"] : [], CollectionOrdering.Matching);
+        BrokerFixture.Require(target.DeleteMessages(10, DateTimeOffset.MaxValue, null).Error);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(used);
+        await Assert.That(fixture.Entities.GetInfo(via).SizeInBytes).IsEqualTo(0);
+    }
+
+    // A transaction can have 100 messages.
+    [Test]
+    [Arguments("queue")]
+    [Arguments("topic")]
+    public async Task Batch_that_is_refused_sends_nothing(string via)
+    {
+        var fixture = Create();
+        var used = fixture.Broker.Memory.UsedInBytes;
+        var transaction = fixture.Begin();
+
+        await Assert.That(SendBatch(fixture, via, "target", transaction, 101).Code).IsEqualTo(BrokerErrorCode.QuotaExceeded);
+        await Assert.That(SendBatch(fixture, via, "missing", transaction, 2).Code).IsEqualTo(BrokerErrorCode.EntityNotFound);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(used);
+        BrokerFixture.Require(SendBatch(fixture, via, "target", transaction, 100));
+        await Assert.That(SendBatch(fixture, via, "target", transaction, 1).Code).IsEqualTo(BrokerErrorCode.QuotaExceeded);
+        fixture.End(transaction, commits: true);
+        fixture.Entities.Forward();
+
+        await Assert.That(TransactionFixture.Bodies(fixture.Entities.Get("target")).Length).IsEqualTo(100);
+    }
+
+    [Test]
+    [Arguments("queue", "queue")]
+    [Arguments("queue/$DeadLetterQueue", "queue")]
+    [Arguments("topic", "topic")]
+    [Arguments("topic/Subscriptions/sub", "topic")]
+    [Arguments("topic/Subscriptions/sub/$DeadLetterQueue", "topic")]
+    public async Task Entity_has_the_path_of_the_queue_or_topic_that_a_transaction_covers(string path, string expected) =>
+        await Assert.That(Create().Broker.GetEntity(path).TransactionPath).IsEqualTo(expected);
+
+    [Test]
     public async Task Settlement_and_messages_to_several_entities_are_one_step()
     {
         var fixture = Create();
@@ -162,6 +216,10 @@ public class TransactionTransferTests
         await Assert.That(TransactionFixture.Bodies(fixture.Entities.Get("target"))).IsEmpty();
         await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
     }
+
+    private static BrokerError SendBatch(TransactionFixture fixture, string via, string destination, IBrokerTransaction transaction, int count) =>
+        fixture.Broker.GetEntity(via).EnqueueTransferBatch(
+            destination, [.. Enumerable.Range(0, count).Select(i => new EnqueueItem(TestMessages.CreateText($"{i}"), default))], transaction);
 
     private static TransactionFixture Create()
     {

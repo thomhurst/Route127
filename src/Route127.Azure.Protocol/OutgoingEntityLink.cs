@@ -15,6 +15,7 @@ namespace Route127.Azure.Protocol;
 /// </remarks>
 internal sealed partial class OutgoingEntityLink(
     IMessageEntity entity,
+    ITransactionManager transactions,
     AttachContext context,
     ReceiveMode mode,
     TimeProvider connectionClock,
@@ -95,12 +96,19 @@ internal sealed partial class OutgoingEntityLink(
         if (Settle(deliveryTag, outcome) is not { } error)
         {
             LogSettled(logger, context.Connection.ConnectionId, deliveryId, entity.Path, outcome.Kind);
-            _link.Settle(deliveryId, new DeliveryOutcome { Kind = outcome.Kind, UndeliverableHere = outcome.UndeliverableHere });
+            _link.Settle(
+                deliveryId,
+                new DeliveryOutcome
+                {
+                    Kind = outcome.Kind,
+                    UndeliverableHere = outcome.UndeliverableHere,
+                    TransactionId = outcome.TransactionId,
+                });
             return;
         }
 
         LogNotSettled(logger, context.Connection.ConnectionId, entity.Path, error.Condition, error.Description);
-        _link.Settle(deliveryId, new DeliveryOutcome { Kind = OutcomeKind.Rejected, Error = error });
+        _link.Settle(deliveryId, new DeliveryOutcome { Kind = OutcomeKind.Rejected, Error = error, TransactionId = outcome.TransactionId });
     }
 
     /// <inheritdoc/>
@@ -149,20 +157,24 @@ internal sealed partial class OutgoingEntityLink(
     /// <inheritdoc/>
     public void OnClosed(BrokerError reason) => _link.Detach(Map(reason));
 
-    /// <summary>Returns the reason why the message was not settled, or null.</summary>
+    /// <summary>Returns the reason why the message was not settled, or null. In a transaction, the message is settled at the commit.</summary>
     private AmqpErrorInfo? Settle(ReadOnlySpan<byte> deliveryTag, in DeliveryOutcome outcome)
     {
+        IBrokerTransaction? transaction = null;
         if (!outcome.TransactionId.IsEmpty)
         {
-            // https://github.com/thomhurst/Route127/issues/35
-            return Map(new BrokerError(BrokerErrorCode.NotSupported, "Settling in a transaction is not supported yet."));
+            (var reason, transaction) = transactions.Find(context.Connection, outcome.TransactionId);
+            if (transaction is null)
+            {
+                return Map(reason);
+            }
         }
 
         // The byte order of MessageEncoder.WriteDeliveryTag. The engine passes back the tag of TryDeliver, never one from the client.
         var lockToken = new Guid(deliveryTag);
         if (DispositionMapper.TryMap(outcome, out var settlement, out var error))
         {
-            error = entity.Settle(lockToken, settlement with { SessionId = session?.Lock.SessionId });
+            error = entity.Settle(lockToken, settlement with { SessionId = session?.Lock.SessionId }, transaction);
             if (error.IsSuccess)
             {
                 metrics?.OnSettled(settlement.Kind, 1);

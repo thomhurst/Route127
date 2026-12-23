@@ -338,45 +338,54 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
     }
 }
 
-/// <summary>A message that a transaction sends to another entity via its queue or topic.</summary>
+/// <summary>Messages that a transaction sends to another entity via its queue or topic.</summary>
 internal sealed class PendingTransfer : TransactionOperation
 {
     private readonly ITransactionTarget _via;
     private readonly string _destination;
-    private readonly EncodedMessage _message;
-    private readonly SendOptions _options;
+    private readonly EnqueueItem[] _items;
+    private readonly long _bytes;
+    private readonly long _overhead;
 
-    private PendingTransfer(ITransactionTarget via, string destination, EncodedMessage message, in SendOptions options)
+    private PendingTransfer(ITransactionTarget via, string destination, EnqueueItem[] items, long bytes, long overhead)
     {
         _via = via;
         _destination = destination;
-        _message = message;
-        _options = options;
+        _items = items;
+        _bytes = bytes;
+        _overhead = overhead;
     }
 
-    /// <summary>Sends a message via an entity. Called without any broker lock.</summary>
+    /// <summary>Sends all messages via an entity, or none when it returns an error. Called without any broker lock.</summary>
     /// <param name="via">The queue or topic of the transaction.</param>
     /// <param name="forwarding">Finds the destination.</param>
-    /// <param name="destination">The name of the queue or topic that gets the message.</param>
-    /// <param name="message">The message.</param>
-    /// <param name="options">What the sender asked for. The destination acts on it.</param>
+    /// <param name="destination">The name of the queue or topic that gets the messages.</param>
+    /// <param name="items">The messages, in order, with what the sender asked for. The destination acts on it.</param>
     /// <param name="transaction">The transaction.</param>
     /// <param name="now">The time in UTC ticks.</param>
     public static BrokerError Send(
-        ITransactionTarget via, Forwarding forwarding, string destination, EncodedMessage message, in SendOptions options,
+        ITransactionTarget via, Forwarding forwarding, string destination, ReadOnlySpan<EnqueueItem> items,
         IBrokerTransaction transaction, long now)
     {
+        var bytes = 0L;
+        var overhead = 0L;
+        foreach (ref readonly var item in items)
+        {
+            ArgumentNullException.ThrowIfNull(item.Message, nameof(items));
+            bytes += item.Message.Bytes.Length;
+            overhead += MemoryOverhead.GetTransfer(item.Options);
+        }
+
         var error = forwarding.HasDestination(destination) ? default : EntityErrors.NotFound(destination);
-        var overhead = MemoryOverhead.GetTransfer(options);
         var refusal = default(BrokerError);
         var isReserved = false;
         if (error.IsSuccess)
         {
-            error = refusal = via.TryReserve(message.Bytes.Length, overhead);
+            error = refusal = via.TryReserve(bytes, overhead);
             isReserved = error.IsSuccess;
         }
 
-        using (var entry = BrokerTransaction.Enter(transaction, via.TransactionGroup, messages: 1, now))
+        using (var entry = BrokerTransaction.Enter(transaction, via.TransactionGroup, items.Length, now))
         {
             error = entry.Error.IsSuccess ? error : entry.Error;
             lock (via.SyncRoot)
@@ -391,14 +400,14 @@ internal sealed class PendingTransfer : TransactionOperation
 
             if (error.IsSuccess)
             {
-                via.Size.AddPending(message.Bytes.Length);
-                entry.Add(new PendingTransfer(via, destination, message, options));
+                via.Size.AddPending(bytes);
+                entry.Add(new PendingTransfer(via, destination, items.ToArray(), bytes, overhead));
             }
         }
 
         if (isReserved && !error.IsSuccess)
         {
-            via.Size.Release(message.Bytes.Length, overhead);
+            via.Size.Release(bytes, overhead);
         }
 
         PendingSends.RecordRefusal(via, error, refusal);
@@ -412,8 +421,12 @@ internal sealed class PendingTransfer : TransactionOperation
 
     public override void Apply(TransactionCommit commit)
     {
-        // The list counts the message itself. Release after that, so that its bytes never stop counting.
-        _via.AddTransfer(_destination, _message, _options);
+        // The list counts the messages itself. Release after that, so that their bytes never stop counting.
+        foreach (ref readonly var item in _items.AsSpan())
+        {
+            _via.AddTransfer(_destination, item.Message, item.Options);
+        }
+
         _via.RecordActivity(commit.Now);
         Release();
     }
@@ -422,8 +435,8 @@ internal sealed class PendingTransfer : TransactionOperation
 
     private void Release()
     {
-        _via.Size.AddPending(-_message.Bytes.Length);
-        _via.Size.Release(_message.Bytes.Length, MemoryOverhead.GetTransfer(_options));
+        _via.Size.AddPending(-_bytes);
+        _via.Size.Release(_bytes, _overhead);
     }
 }
 

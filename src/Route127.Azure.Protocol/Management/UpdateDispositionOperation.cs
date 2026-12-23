@@ -9,6 +9,9 @@ internal sealed class UpdateDispositionOperation : IManagementOperation
     public string Name => "com.microsoft:update-disposition";
 
     /// <inheritdoc/>
+    public bool IsTransactional => true;
+
+    /// <inheritdoc/>
     public ValueTask<ManagementResult> ExecuteAsync(scoped in ManagementRequest request, CancellationToken ct) => new(Settle(in request));
 
     private static ManagementResult Settle(scoped in ManagementRequest request)
@@ -44,7 +47,7 @@ internal sealed class UpdateDispositionOperation : IManagementOperation
         var settled = 0;
         foreach (var lockToken in lockTokens)
         {
-            error = request.Entity.Settle(lockToken, in settlement);
+            error = request.Entity.Settle(lockToken, in settlement, request.Transaction);
             if (!error.IsSuccess)
             {
                 break;

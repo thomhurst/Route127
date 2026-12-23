@@ -19,7 +19,7 @@ public class CoordinatorNodeTests
 
     public CoordinatorNodeTests()
     {
-        _node = new CoordinatorNode(_transactions, new FakeTimeProvider(), _logger);
+        _node = new CoordinatorNode(_transactions, new TransferGroups(), new FakeTimeProvider(), _logger);
     }
 
     [Test]

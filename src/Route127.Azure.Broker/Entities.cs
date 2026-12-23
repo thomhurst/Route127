@@ -63,6 +63,12 @@ public interface IMessageEntity
     /// <summary>The kind of the entity. Constant, so any thread can read it.</summary>
     EntityKind Kind { get; }
 
+    /// <summary>
+    /// The path of the queue or topic that a transaction with this entity covers: its own, or that of the one to which a subqueue or
+    /// subscription belongs. Constant, so any thread can read it.
+    /// </summary>
+    string TransactionPath { get; }
+
     /// <summary>The sessions of the entity. Null when it does not require sessions. Constant, so any thread can read it.</summary>
     ISessionManager? Sessions { get; }
 
@@ -109,6 +115,10 @@ public interface IMessageEntity
     /// transfer dead-letter subqueue of this entity. The result has no sequence number.
     /// </remarks>
     SendResult EnqueueTransfer(string destinationPath, EncodedMessage message, in SendOptions options, IBrokerTransaction transaction);
+
+    /// <summary>Does the same as <see cref="EnqueueTransfer"/> for all messages, or for none when it returns an error.</summary>
+    /// <remarks>Called on any thread. Does not keep the span.</remarks>
+    BrokerError EnqueueTransferBatch(string destinationPath, ReadOnlySpan<EnqueueItem> items, IBrokerTransaction transaction);
 
     /// <summary>Adds a consumer, without credit. It receives messages after <see cref="IConsumer.UpdateCredit"/>.</summary>
     /// <remarks>Called on any thread.</remarks>

@@ -5,6 +5,7 @@ using Route127.Azure.Protocol.Cbs;
 using Route127.Azure.Protocol.Management;
 using Route127.Azure.Protocol.RequestResponse;
 using Route127.Azure.Protocol.Sessions;
+using Route127.Azure.Protocol.Transactions;
 
 namespace Route127.Azure.Protocol;
 
@@ -12,6 +13,7 @@ namespace Route127.Azure.Protocol;
 public sealed class ServiceBusLinkResolver : ILinkEndpointResolver
 {
     private readonly CbsNode _cbs;
+    private readonly CoordinatorNode _coordinator;
     private readonly SessionLinks _sessionLinks = new();
     private readonly ILinkNode[] _nodes;
 
@@ -39,19 +41,22 @@ public sealed class ServiceBusLinkResolver : ILinkEndpointResolver
 
         var waitingResponses = new WaitingResponses(memory);
         _cbs = new CbsNode(path => broker.TryGetEntity(path, out _), waitingResponses, connectionClock, loggerFactory.CreateLogger<CbsNode>());
+        var transferGroups = new TransferGroups();
+        _coordinator = new CoordinatorNode(
+            broker.Transactions, transferGroups, connectionClock, loggerFactory.CreateLogger<CoordinatorNode>());
         _nodes =
         [
             _cbs,
             .. furtherNodes,
 
             new ManagementNode(
-                broker, _sessionLinks, waitingResponses, connectionClock, loggerFactory.CreateLogger<ManagementNode>(), metrics),
+                broker, _sessionLinks, transferGroups, waitingResponses, connectionClock, loggerFactory.CreateLogger<ManagementNode>(), metrics),
 
-            // https://github.com/thomhurst/Route127/issues/35
-            new UnsupportedNode(static context => context.IsCoordinator, "Transactions are not supported yet.", connectionClock),
+            _coordinator,
 
             // The last one, because it answers every address.
-            new EntityLinkResolver(broker, _sessionLinks, connectionClock, loggerFactory.CreateLogger<EntityLinkResolver>(), metrics),
+            new EntityLinkResolver(
+                broker, _sessionLinks, transferGroups, connectionClock, loggerFactory.CreateLogger<EntityLinkResolver>(), metrics),
         ];
     }
 
@@ -87,5 +92,6 @@ public sealed class ServiceBusLinkResolver : ILinkEndpointResolver
         ArgumentNullException.ThrowIfNull(connection);
 
         _cbs.OnConnectionEnded(connection);
+        _coordinator.OnConnectionEnded(connection);
     }
 }
