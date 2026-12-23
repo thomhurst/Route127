@@ -168,17 +168,17 @@ public class ResultComparerTests
     public async Task Does_not_pass_what_it_cannot_judge()
     {
         BenchResult Run(string scenario, string metric, double? value) =>
-            CreateRun(1, Better.Higher) with { Scenario = scenario, Metrics = [new Metric(metric, "x", value, Better.Higher)] };
+            CreateRun(1, Better.Higher) with { Scenario = scenario, Parameters = new() { ["client"] = "raw" }, Metrics = [new Metric(metric, "x", value, Better.Higher)] };
         BenchResult[] few = [Run("few", "throughput", 1), Run("other", "speed", 1)];
 
         var problems = ResultComparer.FindRegressions([.. few, Run("removed", "throughput", 1)], [.. few, Run("added", "throughput", 1)], 10);
 
         await Assert.That(string.Join("\n", problems)).IsEqualTo(
             """
-            Not compared, base only: load removed, container-native-aot, 
-            Not compared, candidate only: load added, container-native-aot, 
-            Too few values of throughput to compare: load few, container-native-aot, 
-            No throughput or latency to compare: load other, container-native-aot, 
+            Not compared, base only: load removed, container-native-aot, client=raw
+            Not compared, candidate only: load added, container-native-aot, client=raw
+            Too few values of throughput to compare: load few, container-native-aot, client=raw
+            No throughput or latency to compare: load other, container-native-aot, client=raw
             """);
     }
 
