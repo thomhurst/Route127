@@ -156,7 +156,8 @@ public class ServerCertificateLoaderTests
         using var files = new TestCertificates();
         var missing = Path.Combine(files.DirectoryPath, "first\nsecond");
 
-        await AssertRefusedAsync(new TlsOptions { CertificatePath = missing }, TlsOption.CertificatePath, "first second cannot be read. The file does not exist.");
+        // Without the cause, because Windows says that the name is not valid.
+        await AssertRefusedAsync(new TlsOptions { CertificatePath = missing }, TlsOption.CertificatePath, "first second cannot be read. ");
     }
 
     [Test]
