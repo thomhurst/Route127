@@ -177,35 +177,54 @@ public sealed class NetworkFaultTests(Route127Session broker)
         await direct.CreateSender(scope["a"]).SendMessageAsync(new ServiceBusMessage { MessageId = "1" }, ct);
         var receiverA = proxied.Client.CreateReceiver(scope["a"]);
         var senderB = proxied.Client.CreateSender(scope["b"]);
-        var received = await receiverA.ReceiveMessageAsync(cancellationToken: ct);
 
-        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        await InTransactionAsync(async _ =>
         {
-            await receiverA.CompleteMessageAsync(received, ct);
             proxied.Proxy.Reset();
             await TryAsync(async () =>
             {
                 await senderB.SendMessageAsync(new ServiceBusMessage { MessageId = "lost" }, ct);
                 return true;
             });
-        }
-
-        // If the client opened the link to B first, the receiver is refused once, and the client starts again.
-        received = await Eventually.AssertAsync(
-            token => TryAsync(() => receiverA.ReceiveMessageAsync(TimeSpan.FromSeconds(5), token)),
-            message => message is not null, TimeSpan.FromMinutes(3), ct);
-        await Assert.That(received!.MessageId).IsEqualTo("1");
-        using (var transaction = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        });
+        await InTransactionAsync(async transaction =>
         {
-            await receiverA.CompleteMessageAsync(received, ct);
             await senderB.SendMessageAsync(new ServiceBusMessage { MessageId = "2" }, ct);
             transaction.Complete();
-        }
+        });
 
         await Assert.That((await direct.CreateReceiver(scope["b"]).ReceiveMessageAsync(cancellationToken: ct)).MessageId).IsEqualTo("2");
         await Assert.That(await direct.CreateReceiver(scope["b"]).PeekMessagesAsync(10, 0, ct)).HasSingleItem();
         await Assert.That(await direct.CreateReceiver(scope["a"]).PeekMessageAsync(cancellationToken: ct)).IsNull();
         await proxied.AssertServerHoldsNoConnectionAsync(ct);
+
+        // Completes the message in a transaction, and then does the rest of it. The lock is short, so it can end before the message is
+        // completed when the machine pauses. Then nothing has happened in the transaction, and the message comes back.
+        async Task InTransactionAsync(Func<TransactionScope, Task> continueAsync)
+        {
+            while (true)
+            {
+                // If the client opened the link to B first, the receiver is refused once, and the client starts again.
+                var received = await Eventually.AssertAsync(
+                    token => TryAsync(() => receiverA.ReceiveMessageAsync(TimeSpan.FromSeconds(5), token)),
+                    message => message is not null, TimeSpan.FromMinutes(3), ct);
+                await Assert.That(received!.MessageId).IsEqualTo("1");
+                using var transaction = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+                try
+                {
+                    await receiverA.CompleteMessageAsync(received, ct);
+                }
+                catch (ServiceBusException exception) when (
+                    exception.Reason == ServiceBusFailureReason.MessageLockLost && DateTimeOffset.UtcNow > received.LockedUntil.AddSeconds(-2))
+                {
+                    // The two seconds allow for the clock of the server. A lock that is lost earlier is a defect.
+                    continue;
+                }
+
+                await continueAsync(transaction);
+                return;
+            }
+        }
 
         static async Task<T?> TryAsync<T>(Func<Task<T>> operation)
         {
