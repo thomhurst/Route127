@@ -346,6 +346,74 @@ public class Route127AzureTests
     }
 
     [Test]
+    public async Task Server_has_the_entities_of_the_file_at_the_path_and_those_in_code(CancellationToken cancellationToken)
+    {
+        const string Json = """{ "UserConfig": { "Namespaces": [{ "Name": "n", "Queues": [{ "Name": "in-file" }] }] } }""";
+        var directory = Directory.CreateTempSubdirectory("route127-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "Config.json");
+            await File.WriteAllTextAsync(path, Json, cancellationToken);
+
+            await using var bus = await Route127Azure.StartAsync(
+                options =>
+                {
+                    options.ConfigPath = path;
+                    options.AddQueue("in-code");
+                },
+                cancellationToken);
+
+            var admin = new ServiceBusAdministrationClient(bus.AdministrationConnectionString);
+            await Assert.That((await admin.QueueExistsAsync("in-file", cancellationToken)).Value).IsTrue();
+            await Assert.That((await admin.QueueExistsAsync("in-code", cancellationToken)).Value).IsTrue();
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Start_names_the_path_of_a_missing_file()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "missing", "Config.json");
+
+        var exception = await Assert.That(async () => await Route127Azure.StartAsync(options => options.ConfigPath = path))
+            .Throws<Route127ConfigurationException>();
+
+        await Assert.That(exception!.Message).Contains(path);
+    }
+
+    [Test]
+    public async Task Start_refuses_a_path_and_a_text_together() =>
+        await Assert.That(async () => await Route127Azure.StartAsync(options =>
+        {
+            options.ConfigPath = "Config.json";
+            options.ConfigJson = "{}";
+        })).ThrowsExactly<ArgumentException>();
+
+    [Test]
+    public async Task Memory_budget_of_the_options_is_that_of_the_broker(CancellationToken cancellationToken)
+    {
+        const long Budget = 5 * 1024 * 1024;
+
+        await using var bus = await Route127Azure.StartAsync(options => options.MemoryBudgetInBytes = Budget, cancellationToken);
+
+        await Assert.That(((Broker.Broker)bus.Emulator.Broker).Memory.LimitInBytes).IsEqualTo(Budget);
+    }
+
+    [Test]
+    [Arguments(0)]
+    [Arguments(-1)]
+    public async Task Start_refuses_a_memory_budget_that_is_not_positive(long budget)
+    {
+        var exception = await Assert.That(async () => await Route127Azure.StartAsync(options => options.MemoryBudgetInBytes = budget))
+            .Throws<ArgumentOutOfRangeException>();
+
+        await Assert.That(exception!.ParamName).IsEqualTo(nameof(Route127Options.MemoryBudgetInBytes));
+    }
+
+    [Test]
     public async Task Start_names_every_entity_that_is_not_valid_and_releases_the_ports()
     {
         var port = GetFreePort();
