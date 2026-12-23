@@ -123,7 +123,8 @@ jobs:
           SYFT: ${{ steps.syft.outputs.cmd }}
           ARCHITECTURE: ${{ matrix.architecture }}
         run: |
-          "$SYFT" scan "registry:$IMAGE@$(< "release/$ARCHITECTURE/digest")" -o "cyclonedx-json=release/$ARCHITECTURE/sbom.json"
+          # That cataloger repeats Ubuntu packages without the version of Ubuntu, so Grype reports fixes of other versions.
+          "$SYFT" scan "registry:$IMAGE@$(< "release/$ARCHITECTURE/digest")" --select-catalogers=-elf-binary-package-cataloger -o "cyclonedx-json=release/$ARCHITECTURE/sbom.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

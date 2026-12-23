@@ -1,6 +1,6 @@
 using System.Reflection;
 
-namespace Route127.Azure.Server;
+namespace Route127.Azure;
 
 /// <summary>The version of this build and the commit it comes from.</summary>
 internal static class ServerVersion

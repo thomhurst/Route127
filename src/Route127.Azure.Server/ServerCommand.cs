@@ -65,9 +65,6 @@ internal static partial class ServerCommand
 
         await using (server)
         {
-            var (version, commit) = ServerVersion.Current;
-            Started(logger, version, commit);
-
             // Tools read the log as soon as they see the readiness line, so what the server logged before it comes first.
             logOutput.FlushConsole(ReadyFlushLimit);
 
@@ -122,7 +119,4 @@ internal static partial class ServerCommand
 
     [LoggerMessage(EventId = 1, Level = LogLevel.Warning, Message = "The log is only on standard output, because no file can be written in {Directory}: {Reason}")]
     private static partial void LogFileFailed(ILogger logger, string directory, string reason);
-
-    [LoggerMessage(EventId = 2, Level = LogLevel.Information, Message = "This is Route127.Azure {Version}, commit {Commit}.")]
-    private static partial void Started(ILogger logger, string version, string commit);
 }

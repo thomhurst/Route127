@@ -1,4 +1,4 @@
-namespace Route127.Azure.Server.Tests;
+namespace Route127.Azure.Tests;
 
 public class ServerVersionTests
 {

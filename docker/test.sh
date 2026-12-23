@@ -161,9 +161,9 @@ pass "each event is one line with its time, level and category"
 label() {
   docker inspect -f "{{index .Config.Labels \"org.opencontainers.image.$1\"}}" "$container"
 }
-version_line="This is Route127.Azure "
+version_line=": Route127.Azure "
 if [[ -n $(label version) ]]; then
-  version_line="This is Route127.Azure $(label version), commit $(label revision)."
+  version_line=": Route127.Azure $(label version) (commit $(label revision)) is listening"
 fi
 [[ $(docker logs "$container" 2>&1) == *"$version_line"* ]] || fail "the log does not have: $version_line"
 pass "the log has the version"
