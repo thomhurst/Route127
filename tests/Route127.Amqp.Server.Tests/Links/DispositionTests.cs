@@ -301,6 +301,33 @@ public class DispositionTests
             outbox.SendDisposition(window, isReceiver, id, new DeliveryOutcome { Kind = kind });
     }
 
+    // A client that gets "accepted" for its declare has no transaction id. A comment on this issue suspects that other servers do that:
+    // https://github.com/Azure/azure-amqp/issues/262
+    [Test]
+    public async Task A_declare_between_two_accepted_messages_gets_its_own_declared_reply()
+    {
+        // The writer is not running, so all replies wait and could be merged.
+        var pipe = new System.IO.Pipelines.Pipe();
+        var outbox = new ConnectionOutbox(TimeProvider.System, new FakeMemoryBudget(), () => { }, NullLogger.Instance, "c1");
+        var session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: 10, new UnsettledTotal(new FakeMemoryBudget()));
+        outbox.SendDisposition(session, true, 1, new DeliveryOutcome { Kind = OutcomeKind.Accepted });
+        outbox.SendDisposition(session, true, 2, new DeliveryOutcome { Kind = OutcomeKind.Declared, TransactionId = [7] });
+        outbox.SendDisposition(session, true, 3, new DeliveryOutcome { Kind = OutcomeKind.Accepted });
+
+        var writer = outbox.RunWriterAsync(pipe.Writer);
+        var received = new FrameStream(pipe.Reader);
+        var first = (await received.ReadAsync(AmqpDescriptor.Disposition)).Disposition();
+        var declared = await received.ReadAsync(AmqpDescriptor.Disposition);
+        var last = (await received.ReadAsync(AmqpDescriptor.Disposition)).Disposition();
+        outbox.Complete();
+        await writer.WaitAsync(TimeSpan.FromSeconds(30));
+
+        await Assert.That(first).IsEqualTo(new DispositionFields(true, 1, 1, true, Accepted));
+        await Assert.That((declared.Disposition().First, declared.Disposition().Last, declared.Disposition().Settled)).IsEqualTo((2u, 2u, true));
+        await Assert.That(Convert.ToHexString(AmqpDeclared.Decode(AmqpDisposition.Decode(declared.Body).State).TransactionId)).IsEqualTo("07");
+        await Assert.That(last).IsEqualTo(new DispositionFields(true, 3, 3, true, Accepted));
+    }
+
     // Opens a link and receives a message for each text.
     private static async Task<(LinkServer Server, Feed Feed)> SendAsync(params string[] texts)
     {

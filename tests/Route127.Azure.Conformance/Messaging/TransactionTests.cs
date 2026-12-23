@@ -67,12 +67,12 @@ public sealed class TransactionTests(Route127Session broker)
         await using var client = broker.CreateClient();
         var message = CreateMessage("sent", sessionEnabled);
 
-        using (var transaction = CreateScope())
+        await SdkTransaction.RunAsync(async transaction =>
         {
             await client.CreateSender(scope["queue"]).SendMessageAsync(message, ct);
             await Assert.That(await PeekAsync(scope["queue"], ct)).IsEmpty();
             transaction.Complete();
-        }
+        });
 
         await using var receiver = await CreateReceiverAsync(client, scope["queue"], sessionEnabled, ct);
         var received = await receiver.ReceiveMessageAsync(cancellationToken: ct);
@@ -89,13 +89,13 @@ public sealed class TransactionTests(Route127Session broker)
         await using var client = broker.CreateClient();
         var sender = client.CreateSender(scope["queue"]);
 
-        using (var transaction = CreateScope())
+        await SdkTransaction.RunAsync(async transaction =>
         {
             await sender.SendMessageAsync(new ServiceBusMessage("1") { MessageId = "1", SessionId = "session1" }, ct);
             await sender.ScheduleMessageAsync(
                 new ServiceBusMessage("2") { MessageId = "2", SessionId = "session2" }, DateTimeOffset.UtcNow, ct);
             transaction.Complete();
-        }
+        });
 
         foreach (var number in (string[])["1", "2"])
         {
@@ -114,12 +114,12 @@ public sealed class TransactionTests(Route127Session broker)
         await using var client = broker.CreateClient();
         var sender = client.CreateSender(scope["queue"]);
 
-        using (CreateScope())
+        await SdkTransaction.RunAsync(async _ =>
         {
             await sender.SendMessageAsync(new ServiceBusMessage("1") { MessageId = "1", SessionId = "session1" }, ct);
             await sender.ScheduleMessageAsync(
                 new ServiceBusMessage("2") { MessageId = "2", SessionId = "session2" }, DateTimeOffset.UtcNow.AddMinutes(1), ct);
-        }
+        });
 
         await AssertNothingElseArrivesAsync(sender, scope["queue"], ct);
     }
@@ -135,7 +135,7 @@ public sealed class TransactionTests(Route127Session broker)
         var sender = client.CreateSender(scope["queue"]);
         var number = await sender.ScheduleMessageAsync(new ServiceBusMessage { MessageId = "later" }, DateTimeOffset.UtcNow.AddHours(1), ct);
 
-        using (var transaction = CreateScope())
+        await SdkTransaction.RunAsync(async transaction =>
         {
             await sender.CancelScheduledMessageAsync(number, ct);
             await Assert.That(await PeekAsync(scope["queue"], ct)).IsEquivalentTo(["later"]);
@@ -143,7 +143,7 @@ public sealed class TransactionTests(Route127Session broker)
             {
                 transaction.Complete();
             }
-        }
+        });
 
         if (!commits)
         {
@@ -165,12 +165,12 @@ public sealed class TransactionTests(Route127Session broker)
         var receiver = client.CreateReceiver(scope["topic"], "first");
         var received = await receiver.ReceiveMessageAsync(cancellationToken: ct);
 
-        using (var transaction = CreateScope())
+        await SdkTransaction.RunAsync(async transaction =>
         {
             await sender.SendMessageAsync(new ServiceBusMessage { MessageId = "2" }, ct);
             await receiver.CompleteMessageAsync(received, ct);
             transaction.Complete();
-        }
+        });
 
         received = await receiver.ReceiveMessageAsync(cancellationToken: ct);
         await Assert.That(received.MessageId).IsEqualTo("2");
@@ -189,10 +189,10 @@ public sealed class TransactionTests(Route127Session broker)
         await using var client = broker.CreateClient();
         var sender = client.CreateSender(scope["queue"]);
 
-        using (CreateScope())
+        await SdkTransaction.RunAsync(async _ =>
         {
             await sender.SendMessageAsync(CreateMessage("sent", sessionEnabled), ct);
-        }
+        });
 
         await AssertNothingElseArrivesAsync(sender, scope["queue"], ct);
     }
@@ -213,18 +213,19 @@ public sealed class TransactionTests(Route127Session broker)
         await receiver.DeferMessageAsync(received, cancellationToken: ct);
         var deferred = await receiver.ReceiveDeferredMessageAsync(received.SequenceNumber, ct);
 
-        using (CreateScope())
+        await SdkTransaction.RunAsync(async _ =>
         {
             await receiver.CompleteMessageAsync(deferred, ct);
-        }
+        });
 
         await UntilRolledBackAsync(
-            async () =>
-            {
-                using var transaction = completeInTransactionAfterRollback ? CreateScope() : null;
-                await receiver.CompleteMessageAsync(deferred, ct);
-                transaction?.Complete();
-            },
+            () => completeInTransactionAfterRollback
+                ? SdkTransaction.RunAsync(async transaction =>
+                {
+                    await receiver.CompleteMessageAsync(deferred, ct);
+                    transaction.Complete();
+                })
+                : receiver.CompleteMessageAsync(deferred, ct),
             ct);
 
         var lost = await Assert.That(async () => await receiver.CompleteMessageAsync(deferred, ct)).Throws<ServiceBusException>();
@@ -243,12 +244,12 @@ public sealed class TransactionTests(Route127Session broker)
         await sender.SendMessageAsync(new ServiceBusMessage { MessageId = "1" }, ct);
         var received = await receiver.ReceiveMessageAsync(cancellationToken: ct);
 
-        using (var transaction = CreateScope())
+        await SdkTransaction.RunAsync(async transaction =>
         {
             await receiver.CompleteMessageAsync(received, ct);
             await sender.SendMessageAsync(new ServiceBusMessage { MessageId = "2" }, ct);
             transaction.Complete();
-        }
+        });
 
         var lost = await Assert.That(async () => await receiver.CompleteMessageAsync(received, ct)).Throws<ServiceBusException>();
         await Assert.That(lost!.Reason).IsEqualTo(ServiceBusFailureReason.MessageLockLost);
@@ -283,21 +284,23 @@ public sealed class TransactionTests(Route127Session broker)
 
         async Task SendWithTransactionAsync()
         {
-            using var transaction = CreateScope();
-            if (!transactionFirst)
+            await SdkTransaction.RunAsync(async transaction =>
             {
-                await isStarted.Task.WaitAsync(ct);
-            }
+                if (!transactionFirst)
+                {
+                    await isStarted.Task.WaitAsync(ct);
+                }
 
-            await receiver.CompleteMessageAsync(received, ct);
-            if (transactionFirst)
-            {
-                isStarted.SetResult();
-            }
+                await receiver.CompleteMessageAsync(received, ct);
+                if (transactionFirst)
+                {
+                    isStarted.SetResult();
+                }
 
-            await senderA.SendMessageAsync(new ServiceBusMessage { MessageId = "inside" }, ct);
-            await senderA.SendMessageAsync(new ServiceBusMessage { MessageId = "inside" }, ct);
-            transaction.Complete();
+                await senderA.SendMessageAsync(new ServiceBusMessage { MessageId = "inside" }, ct);
+                await senderA.SendMessageAsync(new ServiceBusMessage { MessageId = "inside" }, ct);
+                transaction.Complete();
+            });
         }
 
         async Task SendWithoutTransactionAsync()
@@ -331,12 +334,12 @@ public sealed class TransactionTests(Route127Session broker)
         await sender.SendMessageAsync(new ServiceBusMessage { MessageId = "1" }, ct);
         var received = await receiver.ReceiveMessageAsync(cancellationToken: ct);
 
-        using (var transaction = CreateScope())
+        await SdkTransaction.RunAsync(async transaction =>
         {
             await receiver.CompleteMessageAsync(received, ct);
             await SendRefusedAsync(sender, ct);
             transaction.Complete();
-        }
+        });
 
         await Assert.That(await PeekAsync(scope["queue"], ct)).IsEmpty();
     }
@@ -352,11 +355,11 @@ public sealed class TransactionTests(Route127Session broker)
         await sender.SendMessageAsync(new ServiceBusMessage { MessageId = "1" }, ct);
         var received = await receiver.ReceiveMessageAsync(cancellationToken: ct);
 
-        using (CreateScope())
+        await SdkTransaction.RunAsync(async _ =>
         {
             await receiver.CompleteMessageAsync(received, ct);
             await sender.SendMessageAsync(new ServiceBusMessage { MessageId = "2" }, ct);
-        }
+        });
 
         await UntilRolledBackAsync(() => receiver.CompleteMessageAsync(received, ct), ct);
         await Assert.That(await PeekAsync(scope["queue"], ct)).IsEmpty();
@@ -375,13 +378,13 @@ public sealed class TransactionTests(Route127Session broker)
         await using var receiverA = await CreateReceiverAsync(client, scope["a"], enableSessions, ct);
         var received = await receiverA.ReceiveMessageAsync(cancellationToken: ct);
 
-        using (var transaction = CreateScope())
+        await SdkTransaction.RunAsync(async transaction =>
         {
             await receiverA.CompleteMessageAsync(received, ct);
             await client.CreateSender(scope["b"]).SendMessageAsync(CreateMessage("2", enableSessions), ct);
             await client.CreateSender(scope["c"]).SendMessageAsync(CreateMessage("3", enableSessions), ct);
             transaction.Complete();
-        }
+        });
 
         await Assert.That(await PeekAsync(scope["a"], ct)).IsEmpty();
         await UntilArrivedAsync(["2"], scope["b"], ct);
@@ -404,24 +407,24 @@ public sealed class TransactionTests(Route127Session broker)
         await plain.CreateSender(scope["a"]).SendMessageAsync(new ServiceBusMessage { MessageId = "1" }, ct);
         var received = await receiverA.ReceiveMessageAsync(cancellationToken: ct);
 
-        using (CreateScope())
+        await SdkTransaction.RunAsync(async _ =>
         {
             await receiverA.CompleteMessageAsync(received, ct);
             await senderB.SendMessageAsync(new ServiceBusMessage { MessageId = "rolled back" }, ct);
             await senderC.SendMessageAsync(new ServiceBusMessage { MessageId = "rolled back" }, ct);
-        }
+        });
 
         await UntilRolledBackAsync(() => receiverA.AbandonMessageAsync(received, cancellationToken: ct), ct);
         received = await receiverA.ReceiveMessageAsync(cancellationToken: ct);
         await Assert.That((received.MessageId, received.DeliveryCount)).IsEqualTo(("1", 2));
 
-        using (var transaction = CreateScope())
+        await SdkTransaction.RunAsync(async transaction =>
         {
             await receiverA.CompleteMessageAsync(received, ct);
             await senderB.SendMessageAsync(new ServiceBusMessage { MessageId = "committed" }, ct);
             await senderC.SendMessageAsync(new ServiceBusMessage { MessageId = "committed" }, ct);
             transaction.Complete();
-        }
+        });
 
         // Messages take the same way in order, so the first ones would have arrived before these.
         await UntilArrivedAsync(["committed"], scope["b"], ct);
@@ -441,13 +444,15 @@ public sealed class TransactionTests(Route127Session broker)
 
         foreach (var commits in (bool[])[false, true])
         {
-            using var transaction = CreateScope();
-            await senderA.SendMessageAsync(new ServiceBusMessage { MessageId = $"{commits}" }, ct);
-            await senderB.SendMessageAsync(new ServiceBusMessage { MessageId = $"{commits}" }, ct);
-            if (commits)
+            await SdkTransaction.RunAsync(async transaction =>
             {
-                transaction.Complete();
-            }
+                await senderA.SendMessageAsync(new ServiceBusMessage { MessageId = $"{commits}" }, ct);
+                await senderB.SendMessageAsync(new ServiceBusMessage { MessageId = $"{commits}" }, ct);
+                if (commits)
+                {
+                    transaction.Complete();
+                }
+            });
         }
 
         await UntilArrivedAsync(["True"], scope["a"], ct);
@@ -481,26 +486,28 @@ public sealed class TransactionTests(Route127Session broker)
         await using var receiverB = await CreateReceiverAsync(client, scope["b"], enableSessions, ct);
         var received = await receiverB.ReceiveMessageAsync(cancellationToken: ct);
 
-        using (var transaction = CreateScope())
+        await SdkTransaction.RunAsync(async transaction =>
         {
             await receiverB.CompleteMessageAsync(received, ct);
             await client.CreateSender(scope["c"]).SendMessageAsync(CreateMessage("3", enableSessions), ct);
             transaction.Complete();
-        }
+        });
 
         await UntilArrivedAsync(["3"], scope["c"], ct);
         await Assert.That(await PeekAsync(scope["b"], ct)).IsEmpty();
 
         await senderB.SendMessageAsync(CreateMessage("4", enableSessions), ct);
-        using (var transaction = CreateScope())
+        ServiceBusReceivedMessage? second = null;
+        await SdkTransaction.RunAsync(async transaction =>
         {
-            received = await receiverB.ReceiveMessageAsync(cancellationToken: ct);
-            await receiverB.CompleteMessageAsync(received, ct);
+            // Only once, because the message stays locked when the transaction does not start.
+            second ??= await receiverB.ReceiveMessageAsync(cancellationToken: ct);
+            await receiverB.CompleteMessageAsync(second, ct);
 
             // The transaction belongs to the connection of the other client.
             await SendRefusedAsync(senderA, ct, enableSessions);
             transaction.Complete();
-        }
+        });
 
         await Assert.That(await PeekAsync(scope["b"], ct)).IsEmpty();
         await Assert.That(await PeekAsync(scope["a"], ct)).IsEquivalentTo(["2"]);
@@ -523,25 +530,30 @@ public sealed class TransactionTests(Route127Session broker)
         var received = await receiverB.ReceiveMessageAsync(cancellationToken: ct);
 
         // The scope is complete, but not the transaction that it belongs to.
-        using var outer = new CommittableTransaction();
-        using (var transaction = new TransactionScope(outer, TransactionScopeAsyncFlowOption.Enabled))
+        await SdkTransaction.UntilStartedAsync(async () =>
         {
-            await receiverB.CompleteMessageAsync(received, ct);
-            await senderC.SendMessageAsync(new ServiceBusMessage { MessageId = "rolled back" }, ct);
-            transaction.Complete();
-        }
+            using var outer = new CommittableTransaction();
+            using (var transaction = new TransactionScope(outer, TransactionScopeAsyncFlowOption.Enabled))
+            {
+                await receiverB.CompleteMessageAsync(received, ct);
+                await senderC.SendMessageAsync(new ServiceBusMessage { MessageId = "rolled back" }, ct);
+                transaction.Complete();
+            }
 
-        outer.Rollback();
+            outer.Rollback();
+        });
         await UntilRolledBackAsync(() => receiverB.AbandonMessageAsync(received, cancellationToken: ct), ct);
 
-        using (var transaction = CreateScope())
+        ServiceBusReceivedMessage? second = null;
+        await SdkTransaction.RunAsync(async transaction =>
         {
-            received = await receiverB.ReceiveMessageAsync(cancellationToken: ct);
-            await receiverB.CompleteMessageAsync(received, ct);
+            // Only once, because the message stays locked when the transaction does not start.
+            second ??= await receiverB.ReceiveMessageAsync(cancellationToken: ct);
+            await receiverB.CompleteMessageAsync(second, ct);
             await SendRefusedAsync(senderA, ct);
             await senderC.SendMessageAsync(new ServiceBusMessage { MessageId = "committed" }, ct);
             transaction.Complete();
-        }
+        });
 
         await UntilArrivedAsync(["committed"], scope["c"], ct);
         await Assert.That(await PeekAsync(scope["b"], ct)).IsEmpty();
@@ -569,7 +581,7 @@ public sealed class TransactionTests(Route127Session broker)
         {
             // The second delivery is the one after the rollback. It always commits.
             var isLast = commits || args.Message.DeliveryCount > 1;
-            using (var transaction = CreateScope())
+            await SdkTransaction.RunAsync(async transaction =>
             {
                 await args.CompleteMessageAsync(args.Message, ct);
                 await senderB.SendMessageAsync(new ServiceBusMessage { MessageId = $"{args.Message.DeliveryCount}" }, ct);
@@ -578,7 +590,7 @@ public sealed class TransactionTests(Route127Session broker)
                 {
                     transaction.Complete();
                 }
-            }
+            });
 
             if (isLast)
             {
@@ -620,7 +632,7 @@ public sealed class TransactionTests(Route127Session broker)
         processor.ProcessErrorAsync += errors.OnErrorAsync;
         processor.ProcessMessageAsync += async args =>
         {
-            using (var transaction = CreateScope())
+            await SdkTransaction.RunAsync(async transaction =>
             {
                 await args.CompleteMessageAsync(args.Message, ct);
                 await senderB.SendMessageAsync(CreateMessage("2", hasSession: true), ct);
@@ -629,7 +641,7 @@ public sealed class TransactionTests(Route127Session broker)
                 {
                     transaction.Complete();
                 }
-            }
+            });
 
             isDone.TrySetResult();
         };
@@ -656,8 +668,6 @@ public sealed class TransactionTests(Route127Session broker)
 
         await errors.AssertNoneAsync();
     }
-
-    private static TransactionScope CreateScope() => new(TransactionScopeAsyncFlowOption.Enabled);
 
     private static ServiceBusMessage CreateMessage(string id, bool hasSession = false) =>
         new($"body of {id}") { MessageId = id, SessionId = hasSession ? "session" : null };
@@ -729,11 +739,11 @@ public sealed class TransactionTests(Route127Session broker)
     /// </summary>
     private async Task AssertNothingElseArrivesAsync(ServiceBusSender sender, string entity, CancellationToken ct)
     {
-        using (var transaction = CreateScope())
+        await SdkTransaction.RunAsync(async transaction =>
         {
             await sender.SendMessageAsync(new ServiceBusMessage { MessageId = "last", SessionId = "last" }, ct);
             transaction.Complete();
-        }
+        });
 
         await UntilArrivedAsync(["last"], entity, ct);
     }

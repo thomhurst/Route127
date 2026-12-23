@@ -220,6 +220,11 @@ public sealed class NetworkFaultTests(Route127Session broker)
                     // The two seconds allow for the clock of the server. A lock that is lost earlier is a defect.
                     continue;
                 }
+                catch (InvalidCastException exception) when (SdkTransaction.IsFailedStart(exception))
+                {
+                    // Nothing has happened in the transaction, so the message comes back when its lock ends.
+                    continue;
+                }
 
                 await continueAsync(transaction);
                 return;
