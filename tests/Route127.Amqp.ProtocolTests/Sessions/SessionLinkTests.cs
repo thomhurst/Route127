@@ -77,6 +77,29 @@ public class SessionLinkTests
         await client.CloseAsync();
     }
 
+    // The attach has the end in ticks, and the renewal in whole milliseconds.
+    [Test]
+    [Arguments(1, 0)]
+    [Arguments(1, 9_998)]
+    [Arguments(9_999, 0)]
+    public async Task Renewal_in_the_same_millisecond_does_not_move_the_reported_end_back(long ticksAtAccept, long ticksToRenewal)
+    {
+        // The clock starts at 0x019000000000 milliseconds, and the lock takes 60,000.
+        const long End = 0x0190_0000_EA60;
+        _harness.BrokerClock.Advance(TimeSpan.FromTicks(ticksAtAccept));
+        var client = await _harness.ConnectAsync();
+        var reply = await AttachAsync(client, First, Session, name: "link");
+        await client.AttachAsync("sessions/$management");
+
+        _harness.BrokerClock.Advance(TimeSpan.FromTicks(ticksToRenewal));
+        var renewed = ReadBody(await client.SendAsync(Renew, StateBody(Session), linkName: "link"));
+
+        var endTicks = DateTime.UnixEpoch.Ticks + (End * TimeSpan.TicksPerMillisecond);
+        await Assert.That(reply.Properties).IsEqualTo(Map(LockedUntilKey, $"81 {endTicks:x16}"));
+        await Assert.That(renewed).IsEqualTo(Body("a1 0a 65 78 70 69 72 61 74 69 6f 6e", $"83 {End:x16}"));
+        await client.CloseAsync();
+    }
+
     [Test]
     [Arguments("a3 03 73 2d 31")]
     [Arguments("a0 03 73 2d 31")]
