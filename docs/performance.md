@@ -610,7 +610,7 @@ The collection stops every thread. **Decision:** it stays aggressive. The longes
 | Held | arm64 | Blocking | 93 (71 to 104) | 93 (70 to 104) | 841 | 519 (518 to 527) |
 | Held | arm64 | Background | | 8.2 (6.2 to 8.7) | 824 | 412 (386 to 646) |
 
-- **Drained:** the collection takes about 3 ms. Something else causes the longest wait, because it is about as long with every collection.
+- **Drained:** the collection takes about 3 ms. Something else causes the longest wait, because it is about as long with every collection. [#324](https://github.com/thomhurst/Route127/issues/324) is open to find it.
 - **Held:** the pause is what the client waits for. The other blocking collections are 15% to 29% shorter, but leave about 300 MB more in use.
 - **Background:** hardly stops the server, but gives back less, and a different amount each time. It has no collection time here, because it goes on after the call that starts it.
 

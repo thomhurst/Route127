@@ -76,7 +76,7 @@ internal static class Program
         return command;
     }
 
-    private static Command CreatePauseCommand()
+    internal static Command CreatePauseCommand()
     {
         var defaults = new FootprintOptions();
         var image = new Option<string>("--image") { Description = "The server image, which must exist locally.", Required = true };

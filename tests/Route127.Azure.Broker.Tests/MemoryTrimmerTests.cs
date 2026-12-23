@@ -158,6 +158,25 @@ public class MemoryTrimmerTests
         await Assert.That(logger.GetTexts(LogLevel.Information).Length).IsEqualTo(2);
     }
 
+    /// <summary>The broker drops the exceptions of the logger of its host. One in the timer would end the process.</summary>
+    [Test]
+    public async Task Logger_that_throws_does_not_stop_later_collections()
+    {
+        var logs = 0;
+        var logger = new RecordingLogger { Failure = new InvalidOperationException("broken logger"), Logging = () => logs++ };
+        var test = new Fixture(new BrokerFixture(logger: logger).Memory);
+
+        for (var i = 1; i <= 2; i++)
+        {
+            await test.DrainAsync();
+            test.Clock.Advance(MemoryTrimmer.MinimumInterval);
+
+            await Assert.That(test.Collections).IsEqualTo(i);
+            await Assert.That(logs).IsEqualTo(i);
+            await Assert.That(test.IsIdle).IsTrue();
+        }
+    }
+
     [Test]
     public async Task Disposed_trimmer_does_not_collect()
     {

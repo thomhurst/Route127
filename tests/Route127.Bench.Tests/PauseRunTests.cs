@@ -25,4 +25,21 @@ public class PauseRunTests
         await Assert.That(metric.Value).IsNull();
         await Assert.That(metric.Note).IsEqualTo($"The server logged {collections} collections instead of one.");
     }
+
+    [Test]
+    [Arguments("", true)]
+    [Arguments("--keep 0", true)]
+    [Arguments("--keep -1", false)]
+    [Arguments("--keep 99999", true)]
+    [Arguments("--keep 100000", false)]
+    [Arguments("--messages 500 --keep 499", true)]
+    [Arguments("--messages 500 --keep 500", false)]
+    public async Task Kept_messages_must_be_fewer_than_the_messages(string options, bool isValid)
+    {
+        string[] arguments = ["--image", "unused", "--output", "unused.json", .. options.Split(' ', StringSplitOptions.RemoveEmptyEntries)];
+
+        var errors = Program.CreatePauseCommand().Parse(arguments).Errors.Select(error => error.Message);
+
+        await Assert.That(string.Join('\n', errors)).IsEqualTo(isValid ? "" : "--keep must not be negative, and must be less than --messages.");
+    }
 }
