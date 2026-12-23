@@ -382,14 +382,40 @@ internal sealed class TopicEntity : IMessageEntity
             _isActivating = true;
         }
 
-        var due = new DueMessages();
-        while (TakeDue(due))
+        var isEnded = false;
+        try
         {
-            _publisher.PublishDue(due);
-            due.Clear();
-        }
+            var due = new DueMessages();
+            while (TakeDue(due))
+            {
+                _publisher.PublishDue(due);
+                due.Clear();
+            }
 
-        UpdateTimer();
+            isEnded = true;
+        }
+        finally
+        {
+            if (!isEnded)
+            {
+                AbandonActivation();
+            }
+
+            UpdateTimer();
+        }
+    }
+
+    /// <summary>
+    /// Lets the timer start another activation after an exception, which only a defect can cause. Not for an activation that
+    /// ended: <see cref="TakeDue"/> has told that already, and the next one can be running.
+    /// </summary>
+    private void AbandonActivation()
+    {
+        lock (_lock)
+        {
+            _isActivating = false;
+            _schedule!.RestartTimer();
+        }
     }
 
     /// <summary>

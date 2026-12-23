@@ -15,6 +15,12 @@ internal sealed class RecordingTimers(TimeProvider clock) : TimeProvider
     /// <summary>Called when an entity creates its timer, which it does without a lock.</summary>
     public Action OnCreate { get; set; } = () => { };
 
+    /// <summary>
+    /// Gets the exceptions of callbacks. When null, they reach the clock, and a <c>FakeTimeProvider</c> then never rings a
+    /// timer again.
+    /// </summary>
+    public Action<Exception>? OnException { get; set; }
+
     public override DateTimeOffset GetUtcNow() => clock.GetUtcNow();
 
     public override long TimestampFrequency => clock.TimestampFrequency;
@@ -23,7 +29,7 @@ internal sealed class RecordingTimers(TimeProvider clock) : TimeProvider
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
-        var timer = new RecordedTimer(clock, callback, state, dueTime, period);
+        var timer = new RecordedTimer(clock, Ring, state, dueTime, period);
         lock (_lock)
         {
             _timers.Add(timer);
@@ -32,6 +38,18 @@ internal sealed class RecordingTimers(TimeProvider clock) : TimeProvider
         OnCreate();
 
         return timer;
+
+        void Ring(object? argument)
+        {
+            try
+            {
+                callback(argument);
+            }
+            catch (Exception exception) when (OnException is not null)
+            {
+                OnException(exception);
+            }
+        }
     }
 
     internal sealed class RecordedTimer : ITimer

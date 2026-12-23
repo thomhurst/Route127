@@ -97,6 +97,9 @@ internal sealed class TopicSchedule
         _bytes = _overhead = 0;
     }
 
+    /// <inheritdoc cref="ScheduleTracker.RestartTimer"/>
+    public void RestartTimer() => _times.RestartTimer();
+
     /// <inheritdoc cref="ScheduleTracker.UpdateTimer"/>
     public void UpdateTimer() => _times.UpdateTimer();
 

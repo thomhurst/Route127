@@ -468,6 +468,30 @@ public class TopicScheduleTests
         await Assert.That(TopicFixture.Peek(other).Length).IsEqualTo(1);
     }
 
+    // With the system clock the exception ends the process. Another clock can handle it, and the topic then has to go on.
+    [Test]
+    public async Task Defect_during_an_activation_does_not_block_the_next_one()
+    {
+        var fixture = new TopicFixture();
+        var subscription = fixture.Subscribe("sub");
+        var consumer = BrokerFixture.Require(subscription.AddConsumer(new DefectiveSink(), new ConsumerOptions(ReceiveMode.ReceiveAndDelete)));
+        consumer.UpdateCredit(1, drain: false);
+        EncodedMessage[] messages = [TestMessages.CreateText("1"), TestMessages.CreateText("2")];
+        Schedule(fixture, Now(fixture) + Minute, messages[0]);
+        Schedule(fixture, Now(fixture) + (Minute * 2), messages[1]);
+
+        var exceptions = new List<Exception>();
+        fixture.Broker.Timers.OnException = exceptions.Add;
+
+        fixture.Broker.Clock.Advance(Minute);
+        await Assert.That(exceptions.Single()).IsTypeOf<InvalidOperationException>();
+        consumer.Close();
+        fixture.Broker.Clock.Advance(Minute);
+
+        await Assert.That(TopicFixture.Peek(subscription).Select(copy => copy.Message)).IsEquivalentTo(messages, CollectionOrdering.Matching);
+        await AssertEverythingIsReleasedAsync(fixture);
+    }
+
     // Until https://github.com/thomhurst/Route127/issues/27. The time-to-live must not be ignored.
     [Test]
     public async Task Copy_with_a_time_to_live_from_a_rule_is_dead_lettered()
@@ -537,5 +561,18 @@ public class TopicScheduleTests
     {
         BrokerFixture.Require(fixture.Namespace.DeleteTopic("topic"));
         await Assert.That((fixture.Topic.Size.Bytes, fixture.Broker.Memory.UsedInBytes)).IsEqualTo((0L, 0L));
+    }
+
+    private sealed class DefectiveSink : IDeliverySink
+    {
+        public bool TryDeliver(in OutgoingDelivery delivery) => throw new InvalidOperationException("bug");
+
+        public void OnDrained()
+        {
+        }
+
+        public void OnClosed(BrokerError reason)
+        {
+        }
     }
 }
