@@ -1,6 +1,7 @@
 // Adapted from Azure/azure-sdk-for-net at 49790d3ee99e4327abe31819607cb6e2b62c3093
 //   sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs
-//   (CanCompleteAfterLinkReconnect, CanAbandonAfterLinkReconnect, CanDeadLetterAfterLinkReconnect)
+//   (CanCompleteAfterLinkReconnect, CanAbandonAfterLinkReconnect, CanDeferAfterLinkReconnect,
+//   CanDeadLetterAfterLinkReconnect)
 //   sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/SessionReceiverLiveTests.cs
 //   (CannotCompleteAfterLinkReconnect, CanAbandonAfterLinkReconnect)
 // Copyright (c) Microsoft Corporation. Licensed under the MIT License.
@@ -11,10 +12,7 @@ using Route127.Azure.Conformance.Messaging;
 
 namespace Route127.Azure.Conformance.Recovery;
 
-/// <summary>
-/// Receivers that settle a message after their connection was reset. CanDeferAfterLinkReconnect is missing until
-/// https://github.com/thomhurst/Route127/issues/29 adds deferral.
-/// </summary>
+/// <summary>Receivers that settle a message after their connection was reset.</summary>
 [ClassDataSource<Route127Session>(Shared = SharedType.PerTestSession)]
 public sealed class ReconnectTests(Route127Session broker)
 {
@@ -39,6 +37,17 @@ public sealed class ReconnectTests(Route127Session broker)
             var again = await receiver.ReceiveMessageAsync(cancellationToken: ct);
             await Assert.That(again.ApplicationProperties["test key"]).IsEqualTo("test value");
             await Assert.That(again.DeliveryCount).IsEqualTo(2);
+        },
+        ct);
+
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L235-L254
+    [Test]
+    public Task CanDeferAfterLinkReconnect(CancellationToken ct) => SettleAfterResetAsync(
+        async (receiver, message) =>
+        {
+            await receiver.DeferMessageAsync(message, TestProperty, ct);
+            var deferred = await receiver.ReceiveDeferredMessageAsync(message.SequenceNumber, ct);
+            await Assert.That(deferred.ApplicationProperties["test key"]).IsEqualTo("test value");
         },
         ct);
 

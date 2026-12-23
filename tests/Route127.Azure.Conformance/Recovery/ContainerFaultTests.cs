@@ -17,14 +17,15 @@ public sealed class ContainerFaultTests
         await using var scope = await server.Provisioner.CreateAsync(Topologies.Queue, ct);
         await using var other = await server.Provisioner.CreateAsync(Topologies.Queue, ct);
         await using var proxied = server.Container.CreateProxiedClient(RecoveryExtensions.FastRetries);
-        await using var processor = proxied.Client.CreateProcessor(scope["queue"]);
+        await using var processor = proxied.Client.CreateProcessor(scope["queue"], new ServiceBusProcessorOptions { AutoCompleteMessages = false });
         var errors = new ProcessorErrors(exception => exception is ServiceBusException { IsTransient: true });
         var received = new ConcurrentQueue<string>();
         processor.ProcessErrorAsync += errors.OnErrorAsync;
-        processor.ProcessMessageAsync += args =>
+        processor.ProcessMessageAsync += async args =>
         {
+            // Before the test goes on, because a fault during the completion would lose its answer.
+            await args.CompleteMessageAsync(args.Message, ct);
             received.Enqueue(args.Message.Body.ToString());
-            return Task.CompletedTask;
         };
         await processor.StartProcessingAsync(ct);
         await server.SendAsync(scope["queue"], "before", ct);
@@ -55,15 +56,16 @@ public sealed class ContainerFaultTests
         await using var scope = await server.Provisioner.CreateAsync(Topologies.SessionQueue, ct);
         await using var proxied = server.Container.CreateProxiedClient(RecoveryExtensions.FastRetries);
         await using var processor = proxied.Client.CreateSessionProcessor(
-            scope["queue"], new ServiceBusSessionProcessorOptions { MaxConcurrentSessions = 1 });
+            scope["queue"], new ServiceBusSessionProcessorOptions { MaxConcurrentSessions = 1, AutoCompleteMessages = false });
         var errors = new ProcessorErrors(exception =>
             RecoveryExtensions.IsSessionLost(exception) || exception is ServiceBusException { IsTransient: true });
         var received = new ConcurrentQueue<string>();
         processor.ProcessErrorAsync += errors.OnErrorAsync;
-        processor.ProcessMessageAsync += args =>
+        processor.ProcessMessageAsync += async args =>
         {
+            // Before the test goes on, because a fault during the completion would lose its answer.
+            await args.CompleteMessageAsync(args.Message, ct);
             received.Enqueue(args.Message.Body.ToString());
-            return Task.CompletedTask;
         };
         await processor.StartProcessingAsync(ct);
         await server.SendAsync(scope["queue"], "before", ct);
@@ -100,8 +102,8 @@ public sealed class ContainerFaultTests
         await Assert.That(proxied.Proxy.AcceptedConnections).IsGreaterThanOrEqualTo(WarmUp + Resets);
         await proxied.AssertServerHoldsNoConnectionAsync(ct);
         await Assert.That(ServerLog.ReadConnections(await server.Container.GetLogAsync(cancellationToken: ct)).Count(connection => connection.IsHeld)).IsEqualTo(0);
-        TestContext.Current!.Output.WriteLine($"Memory: {before} bytes after {WarmUp} resets, {after} bytes after {Resets} more.");
-        await Assert.That(after - before).IsLessThan(16 * 1024 * 1024);
+        await Assert.That(after - before).IsLessThan(8 * 1024 * 1024)
+            .Because($"the server used {before} bytes after {WarmUp} resets, and {after} bytes after {Resets} more");
 
         async Task ResetAsync(int count)
         {

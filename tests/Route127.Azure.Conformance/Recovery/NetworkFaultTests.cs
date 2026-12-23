@@ -139,14 +139,15 @@ public sealed class NetworkFaultTests(Route127Session broker)
     {
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
         await using var proxied = broker.CreateProxiedClient(RecoveryExtensions.FastRetries);
-        await using var processor = proxied.Client.CreateProcessor(scope["queue"]);
+        await using var processor = proxied.Client.CreateProcessor(scope["queue"], new ServiceBusProcessorOptions { AutoCompleteMessages = false });
         var errors = new ProcessorErrors(exception => exception is ServiceBusException { IsTransient: true });
         var received = new ConcurrentQueue<string>();
         processor.ProcessErrorAsync += errors.OnErrorAsync;
-        processor.ProcessMessageAsync += args =>
+        processor.ProcessMessageAsync += async args =>
         {
+            // Before the test goes on, because a fault during the completion would lose its answer.
+            await args.CompleteMessageAsync(args.Message, ct);
             received.Enqueue(args.Message.Body.ToString());
-            return Task.CompletedTask;
         };
         await using var direct = broker.CreateClient();
         await using var sender = direct.CreateSender(scope["queue"]);
