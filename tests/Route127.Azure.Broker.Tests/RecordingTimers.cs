@@ -37,6 +37,7 @@ internal sealed class RecordingTimers(TimeProvider clock) : TimeProvider
     internal sealed class RecordedTimer : ITimer
     {
         private readonly ITimer _timer;
+        private int _changes;
 
         public RecordedTimer(TimeProvider clock, TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
@@ -58,14 +59,19 @@ internal sealed class RecordingTimers(TimeProvider clock) : TimeProvider
 
         public int Rings { get; private set; }
 
-        /// <summary>How often the timer was set or stopped.</summary>
-        public int Changes { get; private set; }
+        /// <summary>
+        /// How often the timer was set or stopped. It counts a change once that is complete, so a test that waits for it on another
+        /// thread can advance the clock.
+        /// </summary>
+        public int Changes => Volatile.Read(ref _changes);
 
         public bool Change(TimeSpan dueTime, TimeSpan period)
         {
+            // Before the change, because a timer without a wait can ring during it.
             Wait = dueTime;
-            Changes++;
-            return _timer.Change(dueTime, period);
+            var isChanged = _timer.Change(dueTime, period);
+            Interlocked.Increment(ref _changes);
+            return isChanged;
         }
 
         public void Dispose() => _timer.Dispose();
