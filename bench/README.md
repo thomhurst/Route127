@@ -396,6 +396,13 @@ The command `latency-parts` of the load tool finds the parts. It starts where th
 
 `*-threads-woken` counts the threads that had to wake one after the other. The parts are means over the half of the messages nearest to the median, so that they add up. The time between the planned start of a send and the first wake-up is not in them, and the time in which the client handles the last answer is. A thread that waits busily for an answer counts as `*-code`, because the scheduler does not see what it does. `messages-dropped-share` is the share of messages whose path could not be followed. The command fails when the kernel lost events of the trace, when the trace has fewer messages than the measurement, or when more than 20% of its messages were dropped, because the parts could then be wrong.
 
+`bench/limits.sh wake-ups 1 results` builds the server of the checkout with symbols, and records the call stack of each wake-up too. `wake-ups-parts` then also has:
+
+| Metric | Meaning |
+|---|---|
+| `woken-by <code>` | The threads of the server that this code woke, for each message. `client` is data that arrives. `ThreadPoolWorkQueue.Dispatch` is a worker of the thread pool that takes one piece of work and sees more |
+| `wait-after <code>` | How long each of these threads needed until it ran |
+
 The script starts privileged containers that see all processes of the machine. Run it on a machine that does nothing else.
 
 ## Garbage collector settings

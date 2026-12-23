@@ -89,7 +89,7 @@ internal readonly record struct SchedulerEvent(SchedulerEventKind Kind, int Proc
                 SchedulerEventKind.CallStart => new SchedulerEvent(kind, process, thread, time, 0, false, 0),
                 _ => new SchedulerEvent(
                     kind, process, thread, time, ParseNumber(details["NR ".Length..details.IndexOf(" =")]), false,
-                    long.Parse(details[(details.LastIndexOf('=') + 1)..], CultureInfo.InvariantCulture)),
+                    long.Parse(ValueOf(details, " = "), CultureInfo.InvariantCulture)),
             };
         }
         catch (Exception exception) when (exception is FormatException or ArgumentOutOfRangeException)
@@ -108,6 +108,7 @@ internal readonly record struct SchedulerEvent(SchedulerEventKind Kind, int Proc
             throw new FormatException($"The field{field} is missing.");
         }
 
+        // With call stacks, perf adds an address and a function to the end of a line without one.
         var value = details[(start + field.Length)..];
         var end = value.IndexOf(' ');
         return end < 0 ? value : value[..end];
