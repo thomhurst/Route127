@@ -16,9 +16,9 @@ docker/build.sh route127-azure:local
 ```
 
 > [!NOTE]
-> The server does not support sessions and topics yet, so `Load` ends with exit code 3 for the presets `sessions` and `fan-out-10`. The other presets and every row of `Footprint` work.
+> The server does not support sessions yet, so `Load` ends with exit code 3 for the preset `sessions`. The other presets and every row of `Footprint` work.
 
-The tests of the tools use a sample image with a small fake server. It is not a benchmark target. It supports every preset except `sessions`, so you can use it to try `fan-out-10`:
+The tests of the tools use a sample image with a small fake server. It is not a benchmark target. It supports every preset except `sessions`:
 
 ```shell
 dotnet build tests/Route127.Bench.SampleServer -c Release
