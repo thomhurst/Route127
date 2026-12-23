@@ -554,11 +554,23 @@ internal sealed class ConnectionOutbox
         _writerSignal.Set();
     }
 
-    /// <summary>Makes the writer stop at once, also when it waits for the client to read.</summary>
+    /// <summary>
+    /// Makes the writer stop at once, also when it waits for the client to read. Does nothing when the output is completed.
+    /// </summary>
     public void Abort()
     {
         _isAborted = true;
-        Volatile.Read(ref _output)?.CancelPendingFlush();
+        try
+        {
+            Volatile.Read(ref _output)?.CancelPendingFlush();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The writer has completed the output, or does so now. The PipeWriter of a stream, which TLS uses, then disposes the
+            // CancellationTokenSource that this call cancels. That source allows both at the same time. A lock cannot prevent
+            // this, because completing the output can wait for the client, and only this call ends that wait.
+        }
+
         _writerSignal.Set();
     }
 
@@ -600,7 +612,10 @@ internal sealed class ConnectionOutbox
         Complete();
         try
         {
-            await output.CompleteAsync().ConfigureAwait(false);
+            // The PipeWriter of a stream keeps what a cancelled flush did not write, and would wait for the client again to write
+            // it. An error makes it drop that. A Pipe has already passed everything on, so its reader never sees the error.
+            var isCutOff = _isAborted && output is { CanGetUnflushedBytes: true, UnflushedBytes: > 0 };
+            await output.CompleteAsync(isCutOff ? new OperationCanceledException("The connection was aborted.") : null).ConfigureAwait(false);
         }
         catch (Exception exception)
         {

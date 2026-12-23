@@ -351,6 +351,49 @@ public class ConnectionOutboxTests
     }
 
     [Test]
+    public async Task Abort_does_nothing_when_a_stream_output_is_completed()
+    {
+        var test = new OutboxTest();
+        test.Outbox.SendFlow(test.Session, link: null);
+        test.Start(PipeWriter.Create(new MemoryStream()));
+        await test.CompleteAsync();
+
+        await Assert.That(test.Outbox.Abort).ThrowsNothing();
+    }
+
+    [Test]
+    public async Task Abort_does_nothing_while_a_stream_output_completes()
+    {
+        var test = new OutboxTest();
+        var stream = new HeldStream { HoldsDispose = true };
+        test.Start(PipeWriter.Create(stream));
+        test.Outbox.Complete();
+
+        // The writer has disposed its token source by now, but the output is not completed yet.
+        await stream.Held.WaitAsync(TimeSpan.FromSeconds(30));
+        await Assert.That(test.Outbox.Abort).ThrowsNothing();
+        await Assert.That(test.Outbox.IsWriterEnded).IsFalse();
+
+        stream.Release();
+        await test.CompleteAsync();
+    }
+
+    [Test]
+    public async Task One_abort_stops_a_writer_that_waits_for_a_stream()
+    {
+        var test = new OutboxTest();
+        var stream = new HeldStream { HoldsWrites = true };
+        test.Outbox.SendFlow(test.Session, link: null);
+        test.Start(PipeWriter.Create(stream));
+        await stream.Held.WaitAsync(TimeSpan.FromSeconds(30));
+
+        test.Outbox.Abort();
+
+        await Assert.That(await test.Writer!.WaitAsync(TimeSpan.FromSeconds(30))).IsNull();
+        await Assert.That(stream.Writes).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task Ending_a_session_drops_its_transfers_and_keeps_the_others()
     {
         var test = new OutboxTest();
@@ -643,6 +686,48 @@ public class ConnectionOutboxTests
         protected internal override void OnWritable() => Writable++;
     }
 
+    /// <summary>A stream that takes no data, or whose disposal waits, until the test releases it.</summary>
+    private sealed class HeldStream : MemoryStream
+    {
+        private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _writes;
+
+        public bool HoldsWrites { get; init; }
+
+        public bool HoldsDispose { get; init; }
+
+        /// <summary>Completes when a write or the disposal waits.</summary>
+        public Task Held => _held.Task;
+
+        public int Writes => Volatile.Read(ref _writes);
+
+        public void Release() => _released.TrySetResult();
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _writes);
+            if (HoldsWrites)
+            {
+                _held.TrySetResult();
+                await _released.Task.WaitAsync(cancellationToken);
+            }
+
+            await base.WriteAsync(buffer, cancellationToken);
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            if (HoldsDispose)
+            {
+                _held.TrySetResult();
+                await _released.Task;
+            }
+
+            await base.DisposeAsync();
+        }
+    }
+
     private sealed class OutboxTest
     {
         private readonly Pipe _pipe = new();
@@ -685,7 +770,9 @@ public class ConnectionOutboxTests
             }
         }
 
-        public void Start() => Writer = Outbox.RunWriterAsync(_pipe.Writer);
+        public void Start() => Start(_pipe.Writer);
+
+        public void Start(PipeWriter output) => Writer = Outbox.RunWriterAsync(output);
 
         public async Task CompleteAsync()
         {
