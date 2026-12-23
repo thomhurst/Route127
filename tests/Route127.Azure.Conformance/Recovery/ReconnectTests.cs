@@ -85,12 +85,12 @@ public sealed class ReconnectTests(Route127Session broker)
         await using var receiver = proxied.Client.CreateReceiver(scope["queue"]);
         var message = await receiver.ReceiveMessageAsync(cancellationToken: ct);
 
-        proxied.Proxy.Reset();
         // The original aborts the connection inside the client. Here the client has to notice the reset first. When it settles
         // on a link that is just being lost, it reports a lost message lock without asking the server:
         // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/AmqpReceiver.cs#L727-L748
-        await receiver.PeekMessageAsync(cancellationToken: ct);
-        await proxied.WaitForReconnectAsync(previous: 1, ct);
+        using var linkClosed = new ReceiveLinkClosed(receiver);
+        proxied.Proxy.Reset();
+        await linkClosed.WaitAsync(ct);
 
         await settle(receiver, message);
 
@@ -111,7 +111,12 @@ public sealed class ReconnectTests(Route127Session broker)
         await using var receiver = await proxied.Client.AcceptNextSessionAsync(scope["queue"], cancellationToken: ct);
         var message = await receiver.ReceiveMessageAsync(cancellationToken: ct);
 
+        // Before the client has recorded that the link is gone, it can try to accept the session again. The server refuses that
+        // while it still holds the old connection:
+        // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/AmqpReceiver.cs#L690-L693
+        using var linkClosed = new ReceiveLinkClosed(receiver);
         proxied.Proxy.Reset();
+        await linkClosed.WaitAsync(ct);
         var exception = await Assert.That(() => settle(receiver, message)).Throws<Exception>();
 
         await Assert.That(RecoveryExtensions.IsSessionLost(exception)).IsTrue().Because($"the operation threw {exception}");
