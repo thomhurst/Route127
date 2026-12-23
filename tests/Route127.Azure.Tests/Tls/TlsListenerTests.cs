@@ -263,7 +263,8 @@ public class TlsListenerTests
         const int Length = 4 * 1024 * 1024;
         using var hang = new CancellationTokenSource(HangLimit);
         using var certificate = (await ServerCertificateLoader.LoadAsync(new TlsOptions { SelfSigned = true }, TimeProvider.System, NullLogger.Instance))!;
-        var result = new TaskCompletionSource<(byte[] Hash, int Cancelled)>();
+        var cancelled = 0;
+        var result = new TaskCompletionSource<byte[]>();
         ListenOptions? endpoint = null;
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
         builder.WebHost.UseKestrelCore().ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0, listener =>
@@ -274,7 +275,7 @@ public class TlsListenerTests
             {
                 try
                 {
-                    result.TrySetResult(await HashWithCancelledReadsAsync(connection.Transport.Input, Length));
+                    result.TrySetResult(await HashWithCancelledReadsAsync(connection.Transport.Input, Length, () => Interlocked.Increment(ref cancelled)));
                 }
                 catch (Exception exception)
                 {
@@ -289,20 +290,31 @@ public class TlsListenerTests
 
         await using var client = await ConnectAsync(endpoint!.IPEndPoint!.Port, new SslClientAuthenticationOptions());
         var random = new Random(2);
+        var pieces = 0;
         for (var offset = 0; offset < Length;)
         {
+            // Without these stops, all the bytes can arrive before the first cancellation on a busy machine.
+            if (pieces++ % 20 == 0)
+            {
+                var before = Volatile.Read(ref cancelled);
+                while (Volatile.Read(ref cancelled) == before && !result.Task.IsCompleted)
+                {
+                    await Task.Delay(1, hang.Token);
+                }
+            }
+
             // Small and large pieces, so that reads wait at every place in a TLS record.
             var count = Math.Min(random.Next(1, 20_000), Length - offset);
             await client.WriteAsync(sent.AsMemory(offset, count), hang.Token);
             offset += count;
         }
 
-        var (hash, cancelled) = await result.Task.WaitAsync(hang.Token);
+        var hash = await result.Task.WaitAsync(hang.Token);
         await Assert.That(hash.SequenceEqual(SHA256.HashData(sent))).IsTrue();
-        await Assert.That(cancelled).IsGreaterThan(0);
+        await Assert.That(Volatile.Read(ref cancelled)).IsGreaterThan(0);
     }
 
-    private static async Task<(byte[] Hash, int Cancelled)> HashWithCancelledReadsAsync(PipeReader input, int length)
+    private static async Task<byte[]> HashWithCancelledReadsAsync(PipeReader input, int length, Action onCancelled)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         using var stop = new CancellationTokenSource();
@@ -315,14 +327,17 @@ public class TlsListenerTests
             }
         });
         var received = 0L;
-        var cancelled = 0;
 
         try
         {
             while (received < length)
             {
                 var read = await input.ReadAsync();
-                cancelled += read.IsCanceled ? 1 : 0;
+                if (read.IsCanceled)
+                {
+                    onCancelled();
+                }
+
                 foreach (var segment in read.Buffer)
                 {
                     hash.AppendData(segment.Span);
@@ -342,7 +357,7 @@ public class TlsListenerTests
             await cancelling;
         }
 
-        return (hash.GetHashAndReset(), cancelled);
+        return hash.GetHashAndReset();
     }
 
     private static Task<EmulatorServer> StartAsync(TlsOptions? tls = null, RecordingLoggerFactory? loggerFactory = null) =>
