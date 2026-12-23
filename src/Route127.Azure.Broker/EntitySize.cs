@@ -94,15 +94,18 @@ internal sealed class EntitySize(MemoryBudget memory)
 
 /// <summary>The part of an <see cref="EntitySize"/> that one send to a topic reserves before it stores anything.</summary>
 /// <remarks>
-/// Reserving each payload when it is made limits the memory of a send that many rules change, also when several run at the same
-/// time. The price is that a send can be refused because of the space of another one that is refused later.
+/// Reserving each payload that a rule or a reason makes at once limits the memory of a send that many rules change, also when several
+/// run at the same time. The rest needs no new memory before it is stored, so one step at the end reserves it. The price is that a send can be refused because of the space of another one that is refused later.
 /// Scheduled messages that become active were accepted before, so nothing is refused for them. See <see cref="ForAccepted"/>.
 /// </remarks>
 internal struct TopicReservation(EntitySize size, long limit, ForwardingCredit? credit = null)
 {
     private long _bytes;
     private long _overhead;
-    private long _recordOverhead;
+
+    // What TryAddPending still has to reserve.
+    private long _pendingBytes;
+    private long _pendingOverhead;
 
     /// <summary>The credit after what is reserved here, or null when the message was not forwarded.</summary>
     public readonly ForwardingCredit? Credit => credit?.Use(_bytes + _overhead);
@@ -146,16 +149,24 @@ internal struct TopicReservation(EntitySize size, long limit, ForwardingCredit? 
         return true;
     }
 
-    /// <summary>Remembers the overhead of a record that will hold a payload. <see cref="TryAddRecords"/> reserves it.</summary>
-    public void AddRecord(int overhead) => _recordOverhead += overhead;
-
-    /// <summary>Reserves the overhead of all records in one step, or returns false when it does not fit.</summary>
-    public bool TryAddRecords()
+    /// <summary>
+    /// Remembers what a record or a payload takes, for <see cref="TryAddPending"/>. Not for a payload that a rule or a reason made,
+    /// because its memory is in use already.
+    /// </summary>
+    public void AddPending(long bytes, long overhead)
     {
-        var overhead = _recordOverhead;
-        _recordOverhead = 0;
+        _pendingBytes += bytes;
+        _pendingOverhead += overhead;
+    }
 
-        return overhead == 0 || TryAdd(0, overhead);
+    /// <summary>Reserves everything that is pending in one step, or returns false when it does not fit.</summary>
+    public bool TryAddPending()
+    {
+        var bytes = _pendingBytes;
+        var overhead = _pendingOverhead;
+        _pendingBytes = _pendingOverhead = 0;
+
+        return (bytes | overhead) == 0 || TryAdd(bytes, overhead);
     }
 
     /// <summary>
@@ -168,10 +179,10 @@ internal struct TopicReservation(EntitySize size, long limit, ForwardingCredit? 
         Release();
     }
 
-    /// <summary>Returns what was reserved and not committed, and forgets the records, so that another try can start.</summary>
+    /// <summary>Returns what was reserved and not committed, and forgets what is pending, so that another try can start.</summary>
     public void Release()
     {
-        _recordOverhead = 0;
+        _pendingBytes = _pendingOverhead = 0;
         var bytes = _bytes + _heldBytes;
         var overhead = _overhead + _heldOverhead;
         if ((bytes | overhead) != 0)
