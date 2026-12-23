@@ -41,7 +41,7 @@ public sealed class ProcessorTests(Route127Session broker)
             await Assert.That(args.FullyQualifiedNamespace).IsEqualTo(processor.FullyQualifiedNamespace);
             if (!autoComplete)
             {
-                await args.CompleteMessageAsync(args.Message, args.CancellationToken);
+                await args.CompleteMessageAsync(args.Message, ct);
             }
 
             if (Interlocked.Increment(ref count) == numThreads)
@@ -56,6 +56,7 @@ public sealed class ProcessorTests(Route127Session broker)
         await processor.StopProcessingAsync(ct);
 
         await Assert.That(watch.Elapsed).IsLessThan(TimeSpan.FromSeconds(10));
+        await errors.AssertNoneAsync();
         await Assert.That(count).IsBetween(numThreads, numThreads * 2);
     }
 
@@ -94,6 +95,7 @@ public sealed class ProcessorTests(Route127Session broker)
         await errors.WaitAsync(all.Task, ct);
         await Assert.That(processor.IsProcessing).IsTrue();
         await processor.StopProcessingAsync(ct);
+        await errors.AssertNoneAsync();
 
         await Assert.That(processor.IsProcessing).IsFalse();
         await Assert.That(count).IsEqualTo(numThreads);
@@ -190,6 +192,7 @@ public sealed class ProcessorTests(Route127Session broker)
         await processor.StartProcessingAsync(ct);
         await errors.WaitAsync(all.Task, ct);
         await processor.StopProcessingAsync(ct);
+        await errors.AssertNoneAsync();
 
         await Assert.That(received).IsEquivalentTo(sent.Select(message => message.MessageId));
     }
@@ -391,6 +394,7 @@ public sealed class ProcessorTests(Route127Session broker)
         await processor.StartProcessingAsync(ct);
         await errors.WaitAsync(done.Task, ct);
         await processor.CloseAsync(ct);
+        await errors.AssertNoneAsync();
     }
 
     // The original waits for twice the lock time. This waits until the first lock and the first renewed one have ended, and
@@ -434,6 +438,7 @@ public sealed class ProcessorTests(Route127Session broker)
         await processor.StartProcessingAsync(ct);
         await errors.WaitAsync(done.Task, ct);
         await processor.CloseAsync(ct);
+        await errors.AssertNoneAsync();
 
         await AssertEmptyAsync(direct, scope, ct);
         await proxied.AssertServerHoldsNoConnectionAsync(ct);

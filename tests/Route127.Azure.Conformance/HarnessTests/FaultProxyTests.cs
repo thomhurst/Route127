@@ -16,7 +16,9 @@ public sealed class FaultProxyTests
         var bytes = new byte[1_000_000];
         Random.Shared.NextBytes(bytes);
 
-        var send = test.Client.SendAsync(bytes, ct);
+        // A stream writes everything, while a socket can send only a part.
+        await using var stream = new NetworkStream(test.Client, ownsSocket: false);
+        var send = stream.WriteAsync(bytes, ct);
         var received = await ReceiveAsync(test.Client, bytes.Length, ct);
         await send;
 
@@ -298,7 +300,10 @@ public sealed class FaultProxyTests
                 {
                     while (await socket.ReceiveAsync(buffer) is > 0 and var count)
                     {
-                        await socket.SendAsync(buffer.AsMemory(0, count));
+                        for (var sent = 0; sent < count;)
+                        {
+                            sent += await socket.SendAsync(buffer.AsMemory(sent, count - sent));
+                        }
                     }
 
                     _serverEnd.TrySetResult(SocketError.Success);

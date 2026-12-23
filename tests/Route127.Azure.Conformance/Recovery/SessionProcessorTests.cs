@@ -121,6 +121,7 @@ public sealed class SessionProcessorTests(Route127Session broker)
         {
             // Closing the processor can cancel an automatic completion, so only the other cases have an empty queue.
             await AssertNoSessionIsAvailableAsync(scope, ct);
+            await errors.AssertNoneAsync();
         }
     }
 
@@ -313,6 +314,7 @@ public sealed class SessionProcessorTests(Route127Session broker)
         await processor.StartProcessingAsync(ct);
         await errors.WaitAsync(done.Task, ct);
         await processor.CloseAsync(ct);
+        await errors.AssertNoneAsync();
     }
 
     // The client raises the event without asking the server, so this also checks that another client can take the session:
@@ -356,6 +358,7 @@ public sealed class SessionProcessorTests(Route127Session broker)
         await processor.StartProcessingAsync(ct);
         await errors.WaitAsync(done.Task, ct);
         await processor.CloseAsync(ct);
+        await errors.AssertNoneAsync();
 
         await proxied.AssertServerHoldsNoConnectionAsync(ct);
     }
@@ -455,6 +458,7 @@ public sealed class SessionProcessorTests(Route127Session broker)
         await next.StartProcessingAsync(ct);
         await errors.WaitAsync(recovered.Task, ct);
         await next.CloseAsync(ct);
+        await errors.AssertNoneAsync();
 
         await proxied.AssertServerHoldsNoConnectionAsync(ct);
 
