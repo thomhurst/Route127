@@ -33,6 +33,8 @@ public class IdleDeletionTests
         ["queue: peek at the dead-letter subqueue"] = f => BrokerFixture.Peek(f.GetEntity(DeadLetterPath)),
         ["queue: receive from the dead-letter subqueue"] = f => ReceiveNothing(f.GetEntity(DeadLetterPath)),
         ["topic: send"] = f => BrokerFixture.Require(BrokerFixture.Send(f.GetEntity("topic"))),
+        ["topic: schedule"] = f => BrokerFixture.Require(f.GetEntity("topic").Enqueue(
+            TestMessages.CreateText(), new SendOptions { ScheduledEnqueueTime = f.Clock.GetUtcNow().AddDays(1) }).Error),
         ["topic: update"] = f => BrokerFixture.Require(f.Namespace.UpdateTopic(new TopicDescription("topic") { UserMetadata = "new" })),
         ["topic: create a subscription"] = f => f.CreateSubscription(name: "other"),
         ["subscription: receive nothing"] = f => ReceiveNothing(f.GetEntity(SubscriptionPath)),
@@ -314,6 +316,26 @@ public class IdleDeletionTests
         await Assert.That(Exists(fixture, SubscriptionPath)).IsFalse();
         await Assert.That(subscription.Peek(0, null, new OutgoingDelivery[1]).Error.Code).IsEqualTo(BrokerErrorCode.EntityNotFound);
         await Assert.That(sink.ClosedReasons.Single().Code).IsEqualTo(BrokerErrorCode.EntityNotFound);
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(0);
+        await Assert.That(fixture.Timers.Created.Any(timer => timer.IsSet)).IsFalse();
+    }
+
+    [Test]
+    public async Task Scheduled_messages_and_cancelling_them_do_not_keep_the_topic()
+    {
+        var fixture = CreateEntities("topic");
+        var topic = fixture.GetEntity("topic");
+        var options = new SendOptions { ScheduledEnqueueTime = fixture.Clock.GetUtcNow().AddDays(1) };
+        var cancelled = topic.Enqueue(TestMessages.CreateText(), options);
+        BrokerFixture.Require(cancelled.Error);
+        BrokerFixture.Require(topic.Enqueue(TestMessages.CreateText(), options).Error);
+
+        fixture.Clock.Advance(Part);
+        BrokerFixture.Require(topic.CancelScheduled([cancelled.SequenceNumber]));
+        fixture.Clock.Advance(Idle - Part);
+
+        // The message that is left goes too, and its timer is off.
+        await Assert.That(Exists(fixture, "topic")).IsFalse();
         await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(0);
         await Assert.That(fixture.Timers.Created.Any(timer => timer.IsSet)).IsFalse();
     }
