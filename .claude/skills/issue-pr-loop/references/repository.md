@@ -72,6 +72,7 @@ $repoName = ($repoSlug -split '/')[-1]
 $worktreeRoot = Join-Path (Split-Path $repo -Parent) ($repoName + '-worktrees')
 ```
 
+- The scripts and guidance run from the shared checkout, so it must match `origin/main`. The driver runs `scripts/Update-SharedCheckout.ps1` before each unit. Without a driver, run it from the shared checkout at the start of each unit. When it reports that it could not update, read the guidance and compare the scripts with `git show origin/main:<path>` before relying on them.
 - Verify the repository and intended base; examples use `origin/main`. Use a writable temporary `<repoName>-worktrees` root if needed.
 - No sparse-checkout or custom push refspec applies here.
 - PR setup takes no temporary Git lock here. The sweep unlocks a leftover `PR checkout setup` or `Issue checkout setup` lock only once it is older than the two-hour Redis TTL.
@@ -88,7 +89,7 @@ Write nothing loose beside the repository. Every file an agent produces outside 
 - Long command output (builds, tests, `gh api` dumps, logs) goes to a file under the evidence root, with or without subagents.
 - Throwaway checkouts and baselines are worktrees under `$worktreeRoot`, never plain copies or clones.
 - Downloaded SDKs and CLI tools go in `<repo-parent>/toolchains/<name>-<version>/`, shared by every repository.
-- Never write to `<repo-parent>` itself or to the shared checkout.
+- Never write to `<repo-parent>` itself or to the shared checkout. Only `scripts/Update-SharedCheckout.ps1` updates that checkout.
 
 ## Review cycle
 

@@ -6,7 +6,10 @@
 #
 # The script, not the agent, does the cheap deterministic work of each unit:
 #   1. Checks that the lock Redis answers. When it does not (for example Docker is
-#      down), it backs off without starting an agent.
+#      down), it backs off without starting an agent. Then it fast-forwards this checkout
+#      to origin/main (Update-SharedCheckout.ps1), or prints why it cannot. PowerShell has
+#      already loaded this file, so it says when an update means that the driver must be
+#      restarted.
 #   2. Schedules shared maintenance and surveys open PRs and issues with `gh`. When
 #      the latest push CI run of any workflow on main failed, fixing main comes first.
 #   3. Includes draft PRs, which the skill reviews and promotes while draft. Skips
@@ -259,7 +262,26 @@ if ($Stop) {
 $selected = Resolve-Agent $Agent
 $agentLocks = Join-Path $repo 'scripts/AgentLocks.ps1'
 $sweepScript = Join-Path $repo 'scripts/Remove-MergedWorktrees.ps1'
-. (Join-Path $PSScriptRoot 'Invoke-IsolatedPowerShell.ps1')
+$updateScript = Join-Path $repo 'scripts/Update-SharedCheckout.ps1'
+
+# The files that this process keeps in memory. Every other script is read again on each use.
+$driverFiles = @($PSCommandPath, (Join-Path $PSScriptRoot 'Invoke-IsolatedPowerShell.ps1'))
+function Get-DriverVersion { (Get-FileHash -LiteralPath $driverFiles).Hash -join ',' }
+$driverVersion = Get-DriverVersion
+. $driverFiles[1]
+
+# Brings the scripts and guidance up to date before a unit. A checkout that cannot be
+# updated is reported and still used.
+function Update-LoopCheckout {
+    try {
+        & $updateScript -Repo $repo
+        # Another driver or a person may have updated the checkout, so compare on every unit.
+        if ((Get-DriverVersion) -ne $driverVersion) {
+            Write-Warning 'issue-pr-loop: the driver scripts changed after this driver started. Restart it to use the new version: run with -Stop, then start it again.'
+        }
+    }
+    catch { Write-Warning "issue-pr-loop: could not update the checkout: $_" }
+}
 
 # Each repository's lock script names its own owner variable (for example ROUTE127_AGENT_LOCK_OWNER_ID).
 $ownerVariable = Select-String -LiteralPath $agentLocks -CaseSensitive -Pattern '\b([A-Z][A-Z0-9_]*_AGENT_LOCK_OWNER_ID)\b' |
@@ -1387,6 +1409,8 @@ while (-not (Test-StopRequested $stopFile $startedUtc)) {
         Wait-Backoff "lock Redis unavailable (exit $($ping.ExitCode): $($ping.Output))"
         continue
     }
+
+    if (-not $DryRun) { Update-LoopCheckout }
 
     if ($maintenance -and $maintenance.State -in 'Completed','Failed','Stopped') {
         Receive-Job $maintenance -Wait -AutoRemoveJob -ErrorAction Continue
