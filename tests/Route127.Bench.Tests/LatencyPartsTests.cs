@@ -40,6 +40,23 @@ public class LatencyPartsTests
         (130, $"{Client}/{Worker} [001] {{0}}: sched:sched_switch: prev_comm=.NET TP Worker prev_pid={Worker} prev_prio=120 prev_state=S ==> next_comm=swapper/1 next_pid=0 next_prio=120"),
     ];
 
+    /// <summary>
+    /// The message, but the starter wakes another thread 8 before the worker. Between the two wake-ups it loses its CPU for 2
+    /// outside a call and for 1 in a call. It runs for 2 outside calls and for 3 in them.
+    /// </summary>
+    private static readonly (double At, string Line)[] InterruptedStarter =
+    [
+        (-8, $"{Client}/{Starter} [000] {{0}}: raw_syscalls:sys_enter: NR 98 (aaaadde5f380, 81, 1, 0, 0, 0)"),
+        (-8, $"{Client}/{Starter} [000] {{0}}: sched:sched_waking: comm=.NET TP Worker pid=202 prio=120 target_cpu=003"),
+        (-7, $"{Client}/{Starter} [000] {{0}}: raw_syscalls:sys_exit: NR 98 = 1"),
+        (-6, $"{Client}/{Starter} [000] {{0}}: sched:sched_switch: prev_comm=dotnet prev_pid={Starter} prev_prio=120 prev_state=R+ ==> next_comm=other next_pid=300 next_prio=120"),
+        (-4, $"300/300 [000] {{0}}: sched:sched_switch: prev_comm=other prev_pid=300 prev_prio=120 prev_state=S ==> next_comm=dotnet next_pid={Starter} next_prio=120"),
+        (-3, $"{Client}/{Starter} [000] {{0}}: raw_syscalls:sys_enter: NR 98 (aaaadde5f380, 81, 1, 0, 0, 0)"),
+        (-2, $"{Client}/{Starter} [000] {{0}}: sched:sched_switch: prev_comm=dotnet prev_pid={Starter} prev_prio=120 prev_state=R+ ==> next_comm=other next_pid=300 next_prio=120"),
+        (-1, $"300/300 [000] {{0}}: sched:sched_switch: prev_comm=other prev_pid=300 prev_prio=120 prev_state=S ==> next_comm=dotnet next_pid={Starter} next_prio=120"),
+        .. Message[1..],
+    ];
+
     [Test]
     public async Task Follows_a_message_from_its_last_answer_to_its_start()
     {
@@ -117,6 +134,30 @@ public class LatencyPartsTests
         await Assert.That(parts.Dropped).IsEqualTo(0);
         await AssertPartsAsync(parts, clientCode: 11 + 2, clientCalls: 18 + 2, clientWakeUps: 50, serverCode: 7, serverCalls: 10, serverWakeUps: 30, other: 0);
         await Assert.That(ValueOf(parts, "traced-latency-p50")).IsEqualTo(126 + 4).Within(0.01);
+    }
+
+    [Test]
+    public async Task The_time_in_which_the_starter_loses_its_CPU_is_not_client_work()
+    {
+        var parts = LatencyParts.Read(TraceOf(messages: 3, InterruptedStarter), Server, Client);
+
+        await Assert.That(parts.Dropped).IsEqualTo(0);
+        await AssertPartsAsync(parts, clientCode: 11 + 2, clientCalls: 18 + 3, clientWakeUps: 50, serverCode: 7, serverCalls: 10, serverWakeUps: 30, other: 2 + 1);
+        await Assert.That(ValueOf(parts, "traced-latency-p50")).IsEqualTo(126 + 8).Within(0.01);
+    }
+
+    [Test]
+    public async Task A_message_whose_starter_sleeps_before_the_wake_up_is_dropped()
+    {
+        var lines = TraceOf(messages: 4, InterruptedStarter).ToArray();
+        // The starter of the first message waits for something, and the trace does not say what that is.
+        var sleep = Array.FindIndex(lines, line => line.Contains($"prev_pid={Starter} prev_prio=120 prev_state=R+", StringComparison.Ordinal));
+        lines[sleep] = lines[sleep].Replace("prev_state=R+", "prev_state=S", StringComparison.Ordinal);
+
+        var parts = LatencyParts.Read(lines, Server, Client);
+
+        await Assert.That(parts.Dropped).IsEqualTo(1);
+        await Assert.That(parts.Messages.Count).IsEqualTo(2);
     }
 
     [Test]

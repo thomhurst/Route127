@@ -278,11 +278,29 @@ internal sealed class LatencyParts
             return null;
         }
 
-        // The starter can wake another thread first, or need time before it wakes the one that the path came from.
-        var starting = starter.SecondsInCalls(start, time);
-        Count(LatencyPart.ClientCode, time - start - starting);
-        Count(LatencyPart.ClientSystemCalls, starting);
-        return new TracedMessage(microseconds, clientWakeUps, serverWakeUps);
+        // The starter can wake another thread first, or need time before it wakes the one that the path came from. It can lose
+        // its CPU in that time too. Without a known start of its run, it has run since before the trace.
+        while (true)
+        {
+            var index = starter.FindRun(time);
+            var from = index is { } known ? Math.Max(start, starter.Runs[known].Start) : start;
+            var inCalls = starter.SecondsInCalls(from, time);
+            Count(LatencyPart.ClientCode, time - from - inCalls);
+            Count(LatencyPart.ClientSystemCalls, inCalls);
+            if (from <= start)
+            {
+                return new TracedMessage(microseconds, clientWakeUps, serverWakeUps);
+            }
+
+            // When it slept instead, it waited for something that this path does not have.
+            if (index is not > 0 || starter.Runs[index.Value - 1] is not { StillRunnable: true } previous)
+            {
+                return null;
+            }
+
+            Count(LatencyPart.Other, from - previous.End);
+            time = previous.End;
+        }
     }
 
     /// <summary>What one thread did. All times are in seconds, and all lists in the order of time.</summary>
