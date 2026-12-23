@@ -4,18 +4,20 @@
 set -euo pipefail
 
 instances=35
+# Messages never expire, which is the default of Azure and of the template. Config.json needs a value, because without one it is an hour.
+never=P10675199DT2H48M5.4775807S
 
 # Arguments: name, RequiresSession
 queue() {
-  printf '{"Name":"%s","Properties":{"DeadLetteringOnMessageExpiration":false,"DefaultMessageTimeToLive":"PT1H","DuplicateDetectionHistoryTimeWindow":"PT20S","ForwardDeadLetteredMessagesTo":"","ForwardTo":"","LockDuration":"PT15S","MaxDeliveryCount":5,"RequiresDuplicateDetection":false,"RequiresSession":%s}}' "$1" "$2"
+  printf '{"Name":"%s","Properties":{"DeadLetteringOnMessageExpiration":false,"DefaultMessageTimeToLive":"%s","DuplicateDetectionHistoryTimeWindow":"PT20S","ForwardDeadLetteredMessagesTo":"","ForwardTo":"","LockDuration":"PT15S","MaxDeliveryCount":5,"RequiresDuplicateDetection":false,"RequiresSession":%s}}' "$1" "$never" "$2"
 }
 
 subscription() {
-  printf '{"Name":"%s","Properties":{"DeadLetteringOnMessageExpiration":false,"DefaultMessageTimeToLive":"PT1H","ForwardDeadLetteredMessagesTo":"","ForwardTo":"","LockDuration":"PT15S","MaxDeliveryCount":5,"RequiresSession":%s},"Rules":[]}' "$1" "$2"
+  printf '{"Name":"%s","Properties":{"DeadLetteringOnMessageExpiration":false,"DefaultMessageTimeToLive":"%s","ForwardDeadLetteredMessagesTo":"","ForwardTo":"","LockDuration":"PT15S","MaxDeliveryCount":5,"RequiresSession":%s},"Rules":[]}' "$1" "$never" "$2"
 }
 
 topic() {
-  printf '{"Name":"%s","Properties":{"DefaultMessageTimeToLive":"PT1H","DuplicateDetectionHistoryTimeWindow":"PT20S","RequiresDuplicateDetection":false},"Subscriptions":[\n' "$1"
+  printf '{"Name":"%s","Properties":{"DefaultMessageTimeToLive":"%s","DuplicateDetectionHistoryTimeWindow":"PT20S","RequiresDuplicateDetection":false},"Subscriptions":[\n' "$1" "$never"
   subscription subscription false
   printf ',\n'
   subscription subscription-session true

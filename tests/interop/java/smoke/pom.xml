@@ -6,6 +6,9 @@
   <version>1</version>
 
   <properties>
+    <!-- The smoke test also runs with 7.17.8. See Dockerfile. -->
+    <servicebus.version>7.19.2</servicebus.version>
+    <lib>${project.build.directory}/lib</lib>
     <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
   </properties>
@@ -14,7 +17,7 @@
     <dependency>
       <groupId>com.azure</groupId>
       <artifactId>azure-messaging-servicebus</artifactId>
-      <version>7.19.2</version>
+      <version>${servicebus.version}</version>
     </dependency>
     <dependency>
       <groupId>org.slf4j</groupId>
@@ -38,7 +41,7 @@
         <version>3.9.0</version>
         <configuration>
           <includeScope>runtime</includeScope>
-          <outputDirectory>${project.build.directory}/lib</outputDirectory>
+          <outputDirectory>${lib}</outputDirectory>
         </configuration>
       </plugin>
     </plugins>

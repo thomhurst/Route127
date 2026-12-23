@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests the generator, the overlay and the runner without a server. Usage: test.sh [image]
+# Tests the generator, the overlay, the runner and the start script without a real server. Usage: test.sh [image]
 # The checks run at the same time. The closed port check is the slowest and takes about three minutes.
 set -euo pipefail
 
@@ -7,7 +7,12 @@ cd "$(dirname "$0")"
 image=${1:-route127-java-suite}
 connection_string='Endpoint=sb://127.0.0.1:1;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;'
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+stand_in=route127-java-suite-test-$$
+cleanup() {
+  docker rmi "$stand_in:server" "$stand_in:stopped" "$stand_in:suite" >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
 
 fail() {
   echo "FAILED: $*" >&2
@@ -22,7 +27,7 @@ run_suite() {
 
 check_config() {
   ./generate-config.sh | jq -e '
-    def common: {DeadLetteringOnMessageExpiration: false, DefaultMessageTimeToLive: "PT1H", ForwardDeadLetteredMessagesTo: "",
+    def common: {DeadLetteringOnMessageExpiration: false, DefaultMessageTimeToLive: "P10675199DT2H48M5.4775807S", ForwardDeadLetteredMessagesTo: "",
       ForwardTo: "", LockDuration: "PT15S", MaxDeliveryCount: 5};
     def duplicates: {DuplicateDetectionHistoryTimeWindow: "PT20S", RequiresDuplicateDetection: false};
     def queue($name; $session): {Name: $name, Properties: (common + duplicates + {RequiresSession: $session})};
@@ -35,14 +40,14 @@ check_config() {
       == ([range(35) | queue("queue-\(.)"; false), queue("queue-session-\(.)"; true)] | sort_by(.Name))
     and $namespace.Topics == [range(35) | {
       Name: "topic-\(.)",
-      Properties: (duplicates + {DefaultMessageTimeToLive: "PT1H"}),
+      Properties: (duplicates + {DefaultMessageTimeToLive: "P10675199DT2H48M5.4775807S"}),
       Subscriptions: [subscription("subscription"; false), subscription("subscription-session"; true)]}]
   ' || fail "the generated Config.json is wrong"
 }
 
 check_patch() {
   mkdir "$work/context"
-  cp Dockerfile "$work/context/"
+  cp Dockerfile no-blocking-receive.patch "$work/context/"
   sed 's/extends TestProxyTestBase/extends AnotherTestBase/' no-recording-proxy.patch >"$work/context/no-recording-proxy.patch"
   local status=0
   docker build --progress=plain --target source "$work/context" 2>&1 | tee "$work/patch.out" || status=$?
@@ -147,7 +152,51 @@ EOF
   grep -q 'cannot save the reports and the log' "$work/unsaved.out" || fail "the run failed for another reason"
 }
 
-checks=(config patch skipped closed_port methods unsaved_results bad_selection real_namespace live_mode)
+# Stand-ins for the server and the suite. The suite saves its arguments, and exits with the code in the last one.
+check_start_script() {
+  local base=BASE=busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028 status code left size
+  docker build -t "$stand_in:server" --build-arg "$base" - <<'END'
+ARG BASE
+FROM $BASE
+RUN mkdir -p /ServiceBus_Emulator/ConfigFiles
+HEALTHCHECK --interval=1s CMD true
+CMD ["sh", "-c", "wc -c </ServiceBus_Emulator/ConfigFiles/Config.json; exec sleep 600"]
+END
+  docker build -t "$stand_in:stopped" --build-arg "$base" - <<'END'
+ARG BASE
+FROM $BASE
+RUN mkdir -p /ServiceBus_Emulator/ConfigFiles
+HEALTHCHECK --interval=1s CMD true
+CMD ["sh", "-c", "echo cannot start; exit 1"]
+END
+  docker build -t "$stand_in:suite" --build-arg "$base" - <<'END'
+ARG BASE
+FROM $BASE
+ENTRYPOINT ["sh", "-c", "echo \"$*\" >/results/arguments; exit $2", "suite"]
+END
+
+  size=$(./generate-config.sh | wc -c | tr -d ' ')
+  mkdir "$work/start"
+  echo old >"$work/start/TEST-old.xml"
+  for code in 0 3; do
+    status=0
+    ./route127.sh --image "$stand_in:server" --suite-image "$stand_in:suite" --results "$work/start" "$code" || status=$?
+    ((status == code)) || fail "the script exited with $status when the suite exited with $code"
+    grep -q "^Endpoint=sb://.*;UseDevelopmentEmulator=true; $code\$" "$work/start/arguments" || fail "the suite got the wrong arguments"
+    grep -qx "$size" "$work/start/server.log" || fail "the server did not get the generated Config.json, or its log was not saved"
+  done
+  [[ ! -e $work/start/TEST-old.xml ]] || fail "a report of an earlier run was kept"
+
+  status=0
+  ./route127.sh --image "$stand_in:stopped" --suite-image "$stand_in:suite" --results "$work/start" 0 || status=$?
+  ((status == 1)) || fail "the script exited with $status when the server did not start"
+  grep -qx 'cannot start' "$work/start/server.log" || fail "the log of the server that did not start was not saved"
+
+  left=$(docker ps -aq --filter "ancestor=$stand_in:server" --filter "ancestor=$stand_in:stopped" --filter "ancestor=$stand_in:suite")
+  [[ -z $left ]] || fail "the script left containers behind"
+}
+
+checks=(start_script config patch skipped closed_port methods unsaved_results bad_selection real_namespace live_mode)
 pids=()
 for check in "${checks[@]}"; do
   "check_$check" >"$work/$check.log" 2>&1 &

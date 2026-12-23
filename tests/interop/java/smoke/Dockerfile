@@ -9,12 +9,15 @@ WORKDIR /smoke
 COPY settings.xml /root/.m2/settings.xml
 COPY smoke/pom.xml ./
 RUN --mount=type=bind,from=maven-repository,target=/saved \
-  mkdir -p /root/.m2/repository && cp -R /saved/. /root/.m2/repository/ && mvn -B -ntp dependency:copy-dependencies
+  mkdir -p /root/.m2/repository && cp -R /saved/. /root/.m2/repository/ \
+  && mvn -B -ntp dependency:copy-dependencies -Dlib=/smoke/lib/7.19.2 \
+  && mvn -B -ntp dependency:copy-dependencies -Dservicebus.version=7.17.8 -Dlib=/smoke/lib/7.17.8
 COPY smoke/src src
-RUN mvn -B -ntp compile
-# The limit stops a run that hangs, with exit code 124.
-ENTRYPOINT ["timeout", "120", "java", "-Dorg.slf4j.simpleLogger.defaultLogLevel=error", "-cp", "target/classes:target/lib/*", "route127.Smoke"]
+# The older release, because the program may use only what both have.
+RUN mvn -B -ntp compile -Dservicebus.version=7.17.8
+COPY smoke/run-version.sh ./
+ENTRYPOINT ["./run-version.sh"]
 
-# Everything that Maven downloaded, for .github/workflows/java-smoke-cache.yml to save.
+# Everything that Maven downloaded, for .github/workflows/maven-cache.yml to save.
 FROM scratch AS downloads
 COPY --from=smoke /root/.m2/repository /
