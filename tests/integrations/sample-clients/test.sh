@@ -1,39 +1,33 @@
 #!/usr/bin/env bash
 # Runs the sample clients in Microsoft's Compose template against an image. Start it with ../run.sh.
 # They create their own entities, and send and receive messages. SQL Server does not start, because of --no-deps.
+# ROUTE127_MAVEN_REPOSITORY can name a directory that save-maven.sh filled. Without it, Maven downloads everything.
 set -euo pipefail
 
 cd "$(dirname "$0")"
-commit=c2791685c540ac74a06416fa1280db2872f6ba17
+source ./template.sh
 clients=(dotnet python js go java)
 services=("${clients[@]/%/-sample-client-app}")
-work=$(mktemp -d)
-templates=$work/installer/Docker-Compose-Template
-printf 'services:\n  emulator:\n    image: "%s"\n' "$ROUTE127_TEST_IMAGE" >"$work/image.yml"
-
-# The template passes these on. Unset ones become empty values.
-unset ACCEPT_EULA SQL_PASSWORD SQL_WAIT_INTERVAL EMULATOR_HTTP_PORT EMULATOR_HOST CONFIG_PATH COMPOSE_FILE
-
-compose() {
-  docker compose --project-name "route127-samples-$$" --project-directory "$templates" \
-    -f "$templates/docker-compose-with-containerized-app.yml" -f ../compose/route127.yml -f override.yml -f "$work/image.yml" "$@"
-}
-
-cleanup() {
-  compose down --volumes --remove-orphans --timeout 0 >/dev/null 2>&1 || true
-  # The clients build into their directories as root.
-  docker run --rm -v "$work:/work" busybox:1.37.0 rm -rf /work/installer >/dev/null 2>&1 || true
-  rm -rf "$work"
-}
-trap cleanup EXIT
 
 now_ms() {
   perl -MTime::HiRes=time -e 'printf "%d", time * 1000'
 }
 
-git init -q "$work/installer"
-git -C "$work/installer" fetch -q --depth 1 https://github.com/Azure/azure-service-bus-emulator-installer.git "$commit"
-git -C "$work/installer" checkout -q FETCH_HEAD
+printf 'services:\n  emulator:\n    image: "%s"\n' "$ROUTE127_TEST_IMAGE" >"$work/changes.yml"
+if [[ -n ${ROUTE127_MAVEN_REPOSITORY:-} ]]; then
+  if [[ -d $ROUTE127_MAVEN_REPOSITORY ]]; then
+    # A copy, because Maven writes to it as root.
+    cp -R "$ROUTE127_MAVEN_REPOSITORY" "$work/maven"
+    cat >>"$work/changes.yml" <<EOF
+  java-sample-client-app:
+    volumes:
+      - "$work/maven:/root/.m2/repository"
+EOF
+  else
+    echo "No saved Maven downloads in $ROUTE127_MAVEN_REPOSITORY, so Maven downloads everything."
+  fi
+fi
+fetch_template
 
 compose up -d --no-deps --quiet-pull emulator "${services[@]}"
 
