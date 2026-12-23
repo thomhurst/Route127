@@ -45,6 +45,12 @@ on:
       soak-minutes:
         description: Run the mixed soak for this many minutes instead, at most 90. The full run is 60. 0 runs the usual benchmarks
         default: '0'
+      full-budget-rounds:
+        description: Measure the peak memory with a full memory budget instead, once for each number in this JSON array, for example [1,2,3,4,5]
+        default: '[]'
+      full-budget-percentages:
+        description: The budgets to compare, in percent of the available memory, separated by spaces. "default" is the one of the server
+        default: default
 
 permissions:
   contents: read
@@ -57,7 +63,7 @@ jobs:
   measure:
     name: measure (${{ matrix.runner }})
     # A scheduled run has no inputs, so the event decides.
-    if: github.event_name == 'schedule' || (inputs.collector-rounds == '0' && inputs.baseline-rounds == '[]' && inputs.limits-rounds == '[]' && inputs.compare-base == '' && inputs.soak-minutes == 0)
+    if: github.event_name == 'schedule' || (inputs.collector-rounds == '0' && inputs.baseline-rounds == '[]' && inputs.limits-rounds == '[]' && inputs.compare-base == '' && inputs.soak-minutes == 0 && inputs.full-budget-rounds == '[]')
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -471,3 +477,49 @@ jobs:
           path: results/**/*.json
           if-no-files-found: error
           retention-days: 90
+
+  # Shows how much memory a server needs while clients keep its memory budget full. Fails when a server does not survive that.
+  full-budget:
+    name: full budget ${{ matrix.round }}, ${{ matrix.limit }} MB (${{ matrix.runner }})
+    if: github.event_name != 'schedule' && inputs.full-budget-rounds != '[]'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        limit: [256, 512]
+        round: ${{ fromJSON(inputs.full-budget-rounds) }}
+    env:
+      LIMITS: ${{ matrix.limit }}
+      ROUND: ${{ matrix.round }}
+      PERCENTAGES: ${{ inputs.full-budget-percentages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Build the tool
+        run: dotnet build bench/Footprint -c Release
+
+      - name: Build the server image
+        run: docker/build.sh route127-azure:local
+
+      - name: Measure
+        run: bench/full-budget.sh route127-azure:local "$ROUND" results
+
+      - name: Summarise
+        if: ${{ !cancelled() }}
+        run: bench/baseline.sh summary results | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: full-budget-${{ matrix.round }}-${{ matrix.limit }}-${{ matrix.runner }}
+          path: results/**/*.json
+          if-no-files-found: error

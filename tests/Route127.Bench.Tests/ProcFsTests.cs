@@ -11,6 +11,14 @@ public class ProcFsTests
     }
 
     [Test]
+    public async Task Reads_the_peaks()
+    {
+        await Assert.That(ProcFs.ParsePeakRssBytes("Name:\troute127-azure\nVmHWM:\t   20000 kB\nVmRSS:\t   18000 kB\n")).IsEqualTo(20_000 * 1_024);
+        await Assert.That(ProcFs.ParseLimitHits("low 0\nhigh 0\nmax 12\noom 1\noom_kill 1\n")).IsEqualTo(12);
+        await Assert.That(ProcFs.ParseLimitHits(null)).IsNull();
+    }
+
+    [Test]
     public async Task Reads_the_CPU_time_of_a_program_with_a_difficult_name()
     {
         const string stat = "1 (a) b (c) S 0 1 1 0 -1 4194560 1000 0 0 0 250 50 0 0 20 0 12 0 100 1000000 5000";

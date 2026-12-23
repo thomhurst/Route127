@@ -30,10 +30,10 @@ internal static class MemoryProbe
     public const string IdleRow = "memory-idle";
 
     /// <summary>The first process of a container has this number in the container's own namespace.</summary>
-    private const int ServerProcessId = 1;
+    public const int ServerProcessId = 1;
 
-    private const string Host = "127.0.0.1";
-    private const int AmqpPort = 5672;
+    public const string Host = "127.0.0.1";
+    public const int AmqpPort = 5672;
 
     private static ServiceBusClient CreateClient(FootprintOptions options) => options.Tls
         ? AmqpCheck.CreateTlsClient(Host, ServerContainer.TlsPort)

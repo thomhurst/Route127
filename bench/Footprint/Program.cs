@@ -13,6 +13,7 @@ internal static class Program
         {
             CreateMeasureCommand(),
             CreatePauseCommand(),
+            CreateFullBudgetCommand(),
             CreateCheckCommand(),
             CreateProbeCommand(),
         };
@@ -123,6 +124,32 @@ internal static class Program
         return command;
     }
 
+    private static Command CreateFullBudgetCommand()
+    {
+        var image = new Option<string>("--image") { Description = "The server image, which must exist locally.", Required = true };
+        var output = new Option<string>("--output") { Description = "Where to write the JSON result.", Required = true };
+        var load = new Option<FullBudgetLoad>("--load") { Description = "What fills the memory budget.", DefaultValueFactory = _ => FullBudgetLoad.Small };
+        var duration = CreateSeconds("--duration", "Seconds to keep the budget full, after the first refusal.", TimeSpan.FromSeconds(60));
+        var server = new ServerContainerOptions();
+
+        var command = new Command("full-budget", "Measures the peak memory while clients keep the memory budget full. Exits with 1 when the server does not survive.")
+        {
+            image, output, load, duration,
+        };
+        server.AddTo(command);
+        command.SetAction(async (arguments, cancellationToken) =>
+        {
+            var result = await FullBudgetRun.MeasureAsync(
+                await server.ReadAsync(arguments, arguments.GetValue(image)!, cancellationToken),
+                new FullBudgetOptions(arguments.GetValue(load), TimeSpan.FromSeconds(arguments.GetValue(duration))),
+                cancellationToken);
+            result.Write(arguments.GetValue(output)!);
+            Console.Write(ResultTable.Format(result));
+            return result.Failure is null ? 0 : 1;
+        });
+        return command;
+    }
+
     private static Command CreateCheckCommand()
     {
         var result = new Option<string>("--result") { Description = "A result file of the measure command.", Required = true };
@@ -182,7 +209,20 @@ internal static class Program
             Console.WriteLine(JsonSerializer.Serialize(rows, FootprintJson.Default.ListMemoryRow));
         });
 
-        return new Command("probe", "Used by the tool itself.") { environment, start, memory }.Hide();
+        var fullBudgetOptions = new Option<string>("--options") { Required = true };
+        var fullBudget = new Command("full-budget", "Keeps the memory budget of the server in this process namespace full.") { fullBudgetOptions };
+        fullBudget.SetAction(async (arguments, cancellationToken) =>
+        {
+            var reading = await FullBudgetProbe.RunAsync(
+                MemoryProbe.Host,
+                MemoryProbe.AmqpPort,
+                MemoryProbe.ServerProcessId,
+                JsonSerializer.Deserialize(arguments.GetValue(fullBudgetOptions)!, FullBudgetJson.Default.FullBudgetOptions)!,
+                cancellationToken);
+            Console.WriteLine(JsonSerializer.Serialize(reading, FullBudgetJson.Default.FullBudgetReading));
+        });
+
+        return new Command("probe", "Used by the tool itself.") { environment, start, memory, fullBudget }.Hide();
     }
 
     private static Command Hide(this Command command)
