@@ -146,9 +146,9 @@ A scheduled message of a queue is in its `MessageStore` with the state `Schedule
 
 `IdleDeletion` deletes entities that nobody has used for their `AutoDeleteOnIdle` time. It has one timer for the namespace, which is off while no entity has such a time.
 
-- **Using an entity.** The operation stores the time in the entity, under the lock that it already holds. It does not touch the timer. A new operation that uses an entity calls `RecordActivity`.
+- **Using an entity.** The operation stores the time in the entity, under the lock that it already holds. It does not touch the timer. A new operation that uses an entity calls `RecordActivity`. One that needs the time for nothing else gets it from `GetActivityTime`, which reads the clock only when the entity or its topic can become idle.
 - **Looking.** `IdleDeletion` plans a look for the earliest moment at which each entity can be idle. It then finds the last use, and deletes the entity or plans the next look. A consumer with credit, a caller that waits for a session, and forwarding keep an entity in use. The end of a receive is recorded, so the time starts then.
-- **Topics.** Using a subscription also uses its topic. Only the subscription stores the time, and the topic looks at all of its subscriptions. When a subscription goes, the topic keeps its last use.
+- **Topics.** Using a subscription also uses its topic. Only the subscription stores the time, and the topic looks at all of its subscriptions, so one that forwards keeps its topic too. When a subscription goes, the topic keeps its last use.
 - **Races.** The last check and the deletion happen under the namespace lock and the locks of the topic, its subscriptions and their subqueues. An operation at the same moment either keeps the entity or finds it deleted.
 
 ## Clocks

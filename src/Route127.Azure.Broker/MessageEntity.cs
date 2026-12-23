@@ -465,7 +465,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
 
     public BrokerResult<int> Peek(long fromSequenceNumber, string? sessionId, Span<OutgoingDelivery> destination)
     {
-        var now = GetNow();
+        var now = GetActivityTime();
         lock (_lock)
         {
             var error = CheckCanReceive();
@@ -594,6 +594,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
                 if (!hasMore)
                 {
                     error = ReceiveDeferred(sequenceNumbers, mode, sessionId, destination, now, ref followUp);
+                    RecordReceive(error, now);
                 }
             }
 
@@ -881,7 +882,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     /// <summary>Implements <see cref="IConsumer.UpdateCredit"/>.</summary>
     internal void UpdateCredit(Consumer consumer, uint credit, bool drain)
     {
-        var now = GetNow();
+        var now = credit > 0 ? GetNow() : GetActivityTime();
         bool isDone;
         lock (_lock)
         {
@@ -957,7 +958,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     /// <summary>Implements <see cref="IConsumer.Close"/>.</summary>
     internal void Close(Consumer consumer)
     {
-        var now = GetNow();
+        var now = GetActivityTime();
         lock (_lock)
         {
             RecordEndOfReceive(consumer, now);
@@ -975,6 +976,13 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     /// </summary>
     internal long GetNow() => _clock.GetUtcNow().UtcTicks;
 
+    /// <summary>
+    /// Returns the time for an operation that needs it only for <see cref="RecordActivity"/>, or zero, which records nothing, when
+    /// neither the entity nor its topic can become idle. An update that changes that is an activity itself. Called without a lock.
+    /// </summary>
+    private long GetActivityTime() =>
+        Settings.IdleTimeout is not null || (_parent ?? this).Topic?.IdleTimeout is not null ? GetNow() : 0;
+
     /// <summary>Checks that the entity was not deleted. Called under the lock.</summary>
     internal BrokerError CheckExists() => _isDeleted ? EntityErrors.NotFound(Path) : default;
 
@@ -984,18 +992,29 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     internal BrokerError CheckCanReceive() => CheckState(_parent is not null || _settings.CanReceive);
 
     /// <summary>
-    /// Checks that a session can be accepted, or messages received by number or deleted, and counts it as an access. Called under
-    /// the lock.
+    /// Checks that a session can be accepted, or messages received by number or deleted, and counts it as an access. The caller
+    /// then reports the result to <see cref="RecordReceive"/>. Called under the lock.
     /// </summary>
     internal BrokerError StartReceive(long now)
     {
         var error = CheckCanReceive();
         if (error.IsSuccess)
         {
-            RecordAccess(now);
+            _times.MarkAccessed(EntityTimes.ToMilliseconds(now));
         }
 
         return error;
+    }
+
+    /// <summary>
+    /// Records an activity when a receive succeeded or found nothing, but not when it was refused. Called under the lock.
+    /// </summary>
+    internal void RecordReceive(BrokerError error, long now)
+    {
+        if (error.IsSuccess || error.Code is BrokerErrorCode.Timeout or BrokerErrorCode.MessageNotFound)
+        {
+            RecordActivity(now);
+        }
     }
 
     /// <summary>Gives a consumer a turn if it can receive messages. Called under the lock, and followed by a dispatch.</summary>

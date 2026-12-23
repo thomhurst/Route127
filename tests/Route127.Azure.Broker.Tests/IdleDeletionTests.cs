@@ -126,6 +126,64 @@ public class IdleDeletionTests
     }
 
     [Test]
+    public async Task Locked_message_does_not_keep_the_entity()
+    {
+        var fixture = CreateEntities("queue");
+        BrokerFixture.Require(fixture.Namespace.UpdateQueue(new QueueDescription("queue") { LockDuration = TimeSpan.FromMinutes(4) }));
+        var entity = fixture.GetEntity();
+        BrokerFixture.Send(entity);
+        var (sink, _) = BrokerFixture.Receive(entity, credit: 1, ReceiveMode.PeekLock);
+        var token = sink.Deliveries.Single().LockToken;
+
+        // The lock is valid until after the deletion, because renewing it is not among the documented activities.
+        fixture.Clock.Advance(Part);
+        BrokerFixture.Require(entity.RenewLock(token));
+        fixture.Clock.Advance(Idle - Part);
+
+        await Assert.That(Exists(fixture, "queue")).IsFalse();
+        await Assert.That(entity.Settle(token, new Settlement(SettlementKind.Complete)).Code).IsEqualTo(BrokerErrorCode.EntityNotFound);
+    }
+
+    [Test]
+    public async Task Refused_receive_does_not_postpone_the_deletion()
+    {
+        var fixture = new BrokerFixture();
+        BrokerFixture.Require(fixture.Namespace.CreateQueue(
+            new QueueDescription("queue") { AutoDeleteOnIdle = Idle, RequiresSession = true, LockDuration = TimeSpan.FromMinutes(4) }));
+        var entity = fixture.GetEntity();
+        BrokerFixture.Require((await entity.Sessions!.AcceptAsync("a", TimeSpan.Zero, default)).Error);
+
+        fixture.Clock.Advance(Part);
+        var accepted = await entity.Sessions.AcceptAsync("a", TimeSpan.Zero, default);
+        var received = entity.ReceiveBySequenceNumber([1], ReceiveMode.PeekLock, "unknown", new OutgoingDelivery[1]);
+        await Assert.That(accepted.Error.Code).IsEqualTo(BrokerErrorCode.SessionCannotBeLocked);
+        await Assert.That(received.Error.Code).IsEqualTo(BrokerErrorCode.SessionLockLost);
+        fixture.Clock.Advance(Idle - Part);
+
+        await Assert.That(Exists(fixture, "queue")).IsFalse();
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("a")]
+    public async Task Accepting_a_session_postpones_the_deletion(string? sessionId)
+    {
+        var fixture = new BrokerFixture();
+        BrokerFixture.Require(fixture.Namespace.CreateQueue(
+            new QueueDescription("queue") { AutoDeleteOnIdle = Idle, RequiresSession = true }));
+
+        // Without an id there is no session to accept, which is a receive that finds nothing.
+        fixture.Clock.Advance(Part);
+        var accepted = await fixture.GetEntity().Sessions!.AcceptAsync(sessionId, TimeSpan.Zero, default);
+        await Assert.That(accepted.Error.Code).IsEqualTo(sessionId is null ? BrokerErrorCode.Timeout : default);
+        fixture.Clock.Advance(Idle - Moment);
+        await Assert.That(Exists(fixture, "queue")).IsTrue();
+
+        fixture.Clock.Advance(Moment);
+        await Assert.That(Exists(fixture, "queue")).IsFalse();
+    }
+
+    [Test]
     public async Task Message_that_a_topic_adds_does_not_keep_the_subscription()
     {
         var fixture = CreateEntities(SubscriptionPath);
@@ -295,6 +353,30 @@ public class IdleDeletionTests
     }
 
     [Test]
+    public async Task Topic_keeps_the_time_of_a_use_just_before_its_subscription_is_deleted()
+    {
+        var clock = new RingingClock();
+        var broker = CreateBroker(clock);
+        BrokerFixture.Require(broker.Namespace.CreateTopic(new TopicDescription("topic") { AutoDeleteOnIdle = Idle }));
+        BrokerFixture.Require(broker.Namespace.CreateSubscription(new SubscriptionDescription("topic", "sub"), null));
+        broker.TryGetEntity(SubscriptionPath, out var subscription);
+
+        // The deletion has read the clock, but does not have the namespace lock yet.
+        clock.OnRead = () =>
+        {
+            clock.Advance(Part);
+            BrokerFixture.Peek(subscription!);
+        };
+        BrokerFixture.Require(broker.Namespace.DeleteSubscription("topic", "sub"));
+
+        clock.Advance(Idle - Moment);
+        await Assert.That(broker.Namespace.GetTopic("topic")).IsNotNull();
+
+        clock.Advance(Moment);
+        await Assert.That(broker.Namespace.GetTopic("topic")).IsNull();
+    }
+
+    [Test]
     [Arguments("queue", 7)]
     [Arguments("queue", 20)]
     [Arguments("topic", 7)]
@@ -412,9 +494,7 @@ public class IdleDeletionTests
     public async Task Activity_at_the_deadline_keeps_the_entity()
     {
         var clock = new RingingClock();
-        var broker = new Broker(
-            new BrokerClocks(clock, new FakeTimeProvider()), BrokerFixture.CreateRewriter(), new FakeMessagePropertyReaderFactory(),
-            BrokerFixture.CreateRuleCompiler());
+        var broker = CreateBroker(clock);
         BrokerFixture.Require(broker.Namespace.CreateQueue(new QueueDescription("queue") { AutoDeleteOnIdle = Idle }));
         broker.TryGetEntity("queue", out var entity);
 
@@ -429,6 +509,29 @@ public class IdleDeletionTests
         clock.Advance(Idle);
         await Assert.That(broker.Namespace.GetQueue("queue")).IsNull();
         await Assert.That(BrokerFixture.Send(entity!).Code).IsEqualTo(BrokerErrorCode.EntityNotFound);
+    }
+
+    [Test]
+    [Arguments("queue", false)]
+    [Arguments("queue", true)]
+    [Arguments("topic", true)]
+    public async Task Clock_is_only_read_for_an_entity_with_a_time(string path, bool hasTime)
+    {
+        var clock = new RingingClock();
+        var broker = CreateBroker(clock);
+        TimeSpan? idle = hasTime ? Idle : null;
+        BrokerFixture.Require(broker.Namespace.CreateQueue(new QueueDescription("queue") { AutoDeleteOnIdle = path == "queue" ? idle : null }));
+        BrokerFixture.Require(broker.Namespace.CreateTopic(new TopicDescription("topic") { AutoDeleteOnIdle = path == "topic" ? idle : null }));
+        BrokerFixture.Require(broker.Namespace.CreateSubscription(new SubscriptionDescription("topic", "sub"), null));
+        broker.TryGetEntity(path == "queue" ? DeadLetterPath : $"{SubscriptionPath}/$DeadLetterQueue", out var entity);
+        var (_, consumer) = BrokerFixture.Receive(entity!, credit: 1);
+
+        var reads = clock.Reads;
+        consumer.UpdateCredit(0, drain: false);
+        BrokerFixture.Peek(entity!);
+        consumer.Close();
+
+        await Assert.That(clock.Reads - reads).IsEqualTo(hasTime ? 3 : 0);
     }
 
     [Test]
@@ -530,6 +633,10 @@ public class IdleDeletionTests
         return fixture;
     }
 
+    private static Broker CreateBroker(TimeProvider clock) => new(
+        new BrokerClocks(clock, new FakeTimeProvider()), BrokerFixture.CreateRewriter(), new FakeMessagePropertyReaderFactory(),
+        BrokerFixture.CreateRuleCompiler());
+
     private static BrokerFixture CreateEntities(string path) => CreateEntities(path, Idle);
 
     private static bool Exists(BrokerFixture fixture, string path) => fixture.Broker.TryGetEntity(path, out _);
@@ -545,16 +652,31 @@ public class IdleDeletionTests
         ? fixture.Namespace.UpdateQueue(new QueueDescription(path) { ForwardTo = target }).Error
         : fixture.Namespace.UpdateSubscription(new SubscriptionDescription("topic", "sub") { ForwardTo = target }).Error);
 
-    /// <summary>A clock that runs an action after a timer has rung and before its callback runs.</summary>
+    /// <summary>
+    /// A clock that counts its reads, and runs an action after a timer has rung and before its callback runs, or once after a read.
+    /// </summary>
     private sealed class RingingClock : TimeProvider
     {
         private readonly FakeTimeProvider _clock = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
 
         public Action? OnRing { get; set; }
 
+        public Action? OnRead { get; set; }
+
+        public int Reads { get; private set; }
+
         public void Advance(TimeSpan time) => _clock.Advance(time);
 
-        public override DateTimeOffset GetUtcNow() => _clock.GetUtcNow();
+        public override DateTimeOffset GetUtcNow()
+        {
+            Reads++;
+            var now = _clock.GetUtcNow();
+            var action = OnRead;
+            OnRead = null;
+            action?.Invoke();
+
+            return now;
+        }
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
             _clock.CreateTimer(

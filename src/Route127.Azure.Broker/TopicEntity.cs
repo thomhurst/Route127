@@ -329,7 +329,7 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
     /// <summary>Removes a subscription of this topic and deletes it. Called under the namespace lock.</summary>
     /// <param name="entity">The entity of the subscription.</param>
     /// <param name="lastActivity">
-    /// When a client last used the subscription, which counts for the topic. For a deletion by a client, that is now.
+    /// The last use that the caller knows of, which counts for the topic. For a deletion by a client, that is the deletion.
     /// </param>
     public DeletedEntities DeleteSubscription(MessageEntity entity, long lastActivity)
     {
@@ -340,6 +340,10 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
 
         _subscriptions.TryRemove(subscription.Description.Name, out _);
         _sorted.Invalidate();
+
+        // First, because a client can use the subscription until then, also after the caller has read the clock.
+        var deleted = entity.Delete();
+        lastActivity = Math.Max(lastActivity, entity.GetLastActivity(lastActivity));
         lock (_lock)
         {
             RecordActivity(lastActivity);
@@ -350,7 +354,7 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
             }
         }
 
-        return new DeletedEntities(null, [entity.Delete()]);
+        return new DeletedEntities(null, [deleted]);
     }
 
     /// <summary>Counts the filter of a changed rule in one step. Called under the namespace lock.</summary>

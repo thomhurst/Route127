@@ -99,6 +99,8 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
                     _waiterCount++;
                 }
             }
+
+            entity.RecordReceive(error, now);
         }
 
         entity.Finish(followUp);
