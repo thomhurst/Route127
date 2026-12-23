@@ -121,7 +121,7 @@ public sealed class TopicTests(Route127Session broker)
         await MessagingExtensions.AssertSameAsync(await second.PeekMessagesAsync(10, fromSequenceNumber: 1, ct), sent);
     }
 
-    // The original also lists the rules, which needs https://github.com/thomhurst/Route127/issues/32. Both tests send at once here.
+    // Here the rules come from the configuration, and both tests send at once. RuleManagerTests has the originals.
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/RuleManager/RuleManagerLiveTests.cs#L130-L151
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/RuleManager/RuleManagerLiveTests.cs#L199-L232
     [Test]

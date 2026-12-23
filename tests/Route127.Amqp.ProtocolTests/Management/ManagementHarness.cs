@@ -9,8 +9,8 @@ using Route127.Testing;
 namespace Route127.Amqp.ProtocolTests.Management;
 
 /// <summary>
-/// The real broker and protocol layer behind the engine, with the queue <c>orders</c>, and with the queue <c>sessions</c>, which
-/// requires sessions.
+/// The real broker and protocol layer behind the engine, with the queue <c>orders</c>, the queue <c>sessions</c>, which requires
+/// sessions, and the subscription <c>audit</c> of the topic <c>events</c>.
 /// </summary>
 internal sealed class ManagementHarness
 {
@@ -24,9 +24,11 @@ internal sealed class ManagementHarness
     {
         Broker = new Broker(
             new BrokerClocks(BrokerClock, ConnectionClock), new MessageRewriter(), new MessagePropertyReaderFactory(),
-            new FakeRuleCompiler());
+            FakeRuleCompiler.Returning(FakeRuleEvaluator.MatchAll()));
         Broker.Namespace.CreateQueue(new QueueDescription("orders") { LockDuration = TimeSpan.FromMinutes(1) });
         Broker.Namespace.CreateQueue(new QueueDescription("sessions") { LockDuration = TimeSpan.FromMinutes(1), RequiresSession = true });
+        Broker.Namespace.CreateTopic(new TopicDescription("events"));
+        Broker.Namespace.CreateSubscription(new SubscriptionDescription("events", "audit"), new RuleDescription("$Default", new TrueFilter()));
         Server = new ProtocolServer(new ServiceBusLinkResolver(Broker, new FakeTimeProvider(), NullLoggerFactory.Instance));
     }
 
