@@ -18,7 +18,7 @@ from azure.servicebus import ServiceBusMessage, ServiceBusMessageState, ServiceB
 from azure.servicebus.exceptions import MessageLockLostError, MessageSizeExceededError, MessagingEntityNotFoundError
 
 from connection import CAN_SETTLE_DEFERRED, create_client, entity_name
-from messages import check_round_trip, receive_exactly, text, wait_until_empty
+from messages import check_round_trip, receive_exactly, renew_until_later, text, wait_until_empty
 
 
 @pytest.mark.scenario(1)
@@ -191,10 +191,9 @@ def test_renew_a_lock_and_peek():
             assert [text(message) for message in received] == ["0", "1", "2", "3"]
             assert all(message.delivery_count == 0 for message in received)
 
-            before = received[0].locked_until_utc
-            time.sleep(0.1)
-            renewed = receiver.renew_message_lock(received[0])
-            assert renewed > before
+            renewed = renew_until_later(
+                lambda: receiver.renew_message_lock(received[0]), received[0].locked_until_utc
+            )
             assert received[0].locked_until_utc == renewed
 
             for message in received:

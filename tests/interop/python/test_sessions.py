@@ -11,7 +11,7 @@ from azure.servicebus import NEXT_AVAILABLE_SESSION, ServiceBusMessage
 from azure.servicebus.exceptions import OperationTimeoutError, SessionCannotBeLockedError
 
 from connection import create_client, entity_name
-from messages import receive_exactly, text
+from messages import receive_exactly, renew_until_later, text
 
 
 @pytest.mark.scenario(11)
@@ -58,10 +58,7 @@ def test_session_state_and_lock():
             session.set_state(b"\x00state\xff")
             assert session.get_state() == b"\x00state\xff"
 
-            before = session.locked_until_utc
-            time.sleep(0.1)
-            renewed = session.renew_lock()
-            assert renewed > before
+            renewed = renew_until_later(session.renew_lock, session.locked_until_utc)
             assert session.locked_until_utc == renewed
 
         # The state belongs to the session and not to the receiver.

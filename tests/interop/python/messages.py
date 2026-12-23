@@ -2,6 +2,8 @@
 
 import time
 import uuid
+from collections.abc import Callable
+from datetime import datetime
 
 from azure.servicebus import ServiceBusClient, ServiceBusMessage, ServiceBusReceivedMessage, ServiceBusReceiver
 
@@ -28,6 +30,15 @@ def wait_until_empty(receiver: ServiceBusReceiver) -> None:
     while receiver.peek_messages(sequence_number=1):
         assert time.monotonic() < deadline, "the entity still has a message"
         time.sleep(0.1)
+
+
+def renew_until_later(renew: Callable[[], datetime], before: datetime) -> datetime:
+    """Renew a lock until it ends later than before, and return the new time."""
+    # Times have a precision of a millisecond, so a renewal in the millisecond of the lock gives the same time.
+    deadline = time.monotonic() + 10
+    while (renewed := renew()) <= before:
+        assert time.monotonic() < deadline, "the lock does not end later after a renewal"
+    return renewed
 
 
 def check_round_trip(client: ServiceBusClient, queue: str) -> None:

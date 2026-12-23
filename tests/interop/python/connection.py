@@ -43,6 +43,7 @@ def create_administration_client() -> ServiceBusAdministrationClient:
     client = ServiceBusAdministrationClient.from_connection_string(connection_string, retry_total=0)
     # The client always uses HTTPS. Microsoft's sample for its emulator replaces the address in the same way.
     # https://github.com/Azure/azure-service-bus-emulator-installer/blob/c2791685c540ac74a06416fa1280db2872f6ba17/Sample-Code-Snippets/Python/azure-service-bus-emulator-console-sample/sample-send-receive.py
+    # The attributes are private. If a new release renames them, scenarios 14 and 19 fail here, not in the server.
     # Route127 serves the management API on the AMQP port too, so the connection string needs no other port.
     host = parse_connection_string(connection_string).fully_qualified_namespace
     client._impl._client._base_url = f"http://{host}"
