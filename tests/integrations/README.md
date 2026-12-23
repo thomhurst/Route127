@@ -43,8 +43,8 @@ The image exists only for amd64.
 ## CI
 
 - `.github/workflows/integrations.yml` runs everything that needs no SQL Server on pull requests that change the server, the image or this directory.
-- `.github/workflows/integrations-sql-server.yml` runs the rest. A person starts it, and accepts the licence there. Whether CI may do that by itself is for the repository owner to decide in [#45](https://github.com/thomhurst/Route127/issues/45).
-- `.github/workflows/maven-cache.yml` saves the Maven downloads of `testcontainers-java` and `sample-clients` on `main`, because Maven Central limits the requests of hosted runners. `integrations.yml` gives them to the checks in `ROUTE127_MAVEN_REPOSITORY`. Without them, Maven downloads everything.
+- `.github/workflows/integrations-sql-server.yml` runs the .NET, Java, Go and Aspire checks with SQL Server, on amd64. It runs on fewer pull requests, because that image is large: those that change the host, the configuration loader, the image, these checks or the package versions. The repository owner accepted the licence for CI in [#45](https://github.com/thomhurst/Route127/issues/45). To run it for a branch, use `gh workflow run integrations-sql-server.yml --ref <branch>`.
+- `.github/workflows/maven-cache.yml` saves the Maven downloads of `testcontainers-java` and `sample-clients` on `main`, because Maven Central limits the requests of hosted runners. Both workflows give them to the checks in `ROUTE127_MAVEN_REPOSITORY`. Without them, Maven downloads everything.
 
 Nothing here downloads Microsoft's Service Bus emulator or uses secrets.
 
