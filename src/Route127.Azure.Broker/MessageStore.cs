@@ -84,15 +84,25 @@ internal sealed class MessageStore(EntitySize size)
         // The only place where one record lets go of its message. ReleaseAll does it for all.
         SizeInBytes -= stored.Message.Bytes.Length;
         stored.Release(size);
-        Count--;
-        CountLeft(state);
+        RemoveSlot(segment, slot, state);
+    }
 
-        segment.Remove(slot, state, ref _spareBlock);
-        if (segment.Count == 0)
-        {
-            _segments.RemoveAt(FindSegment(segment.FirstNumber));
-            _spareSegment ??= segment;
-        }
+    /// <summary>
+    /// Moves a message to the end under the next sequence number, and returns that number. It stays counted, so this needs no
+    /// reservation.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">There is no message with this number.</exception>
+    public long MoveToEnd(long sequenceNumber, long enqueuedTicks, StoredState state)
+    {
+        var segment = GetSegment(sequenceNumber);
+        var slot = SlotOf(sequenceNumber);
+        var previousState = GetState(segment, slot);
+        var record = segment[slot];
+        SizeInBytes -= record.Message.Bytes.Length;
+        RemoveSlot(segment, slot, previousState);
+        record.EnqueuedTicks = enqueuedTicks;
+
+        return Add(record, state);
     }
 
     /// <summary>Lets go of all messages. The store must not be used afterwards.</summary>
@@ -208,6 +218,19 @@ internal sealed class MessageStore(EntitySize size)
         }
 
         return false;
+    }
+
+    /// <summary>Removes a record whose message was released or is kept by the caller.</summary>
+    private void RemoveSlot(MessageSegment segment, int slot, StoredState state)
+    {
+        Count--;
+        CountLeft(state);
+        segment.Remove(slot, state, ref _spareBlock);
+        if (segment.Count == 0)
+        {
+            _segments.RemoveAt(FindSegment(segment.FirstNumber));
+            _spareSegment ??= segment;
+        }
     }
 
     private static int SlotOf(long sequenceNumber) => (int)((sequenceNumber - 1) % MessageSegment.SlotCount);

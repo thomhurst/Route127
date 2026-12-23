@@ -73,11 +73,7 @@ internal sealed class SessionTable(EntitySize size)
             size.Release(0, MemoryOverhead.GetSession(sessionId));
         }
 
-        var message = new SessionMessage(number, session, isScheduled);
-        _messages.Add(number, message);
-        session.Messages.AddLast(message);
-        session.MessageCount++;
-        session.ScheduledCount += isScheduled ? 1 : 0;
+        AddMessage(number, session, isScheduled);
     }
 
     /// <summary>
@@ -86,8 +82,9 @@ internal sealed class SessionTable(EntitySize size)
     /// </summary>
     public void Activate(long number, long newNumber)
     {
-        // The new one first, so that the session is never without a message.
-        Add(newNumber, _messages[number].Session.Id);
+        // The new one first, so that the session is never without a message. Removing the old one returns what the new one counts.
+        size.Add(0, MemoryOverhead.SessionMessage);
+        AddMessage(newNumber, _messages[number].Session, isScheduled: false);
         Remove(number);
     }
 
@@ -357,6 +354,15 @@ internal sealed class SessionTable(EntitySize size)
         _sessionOverhead += MemoryOverhead.GetSession(id);
 
         return true;
+    }
+
+    private void AddMessage(long number, Session session, bool isScheduled)
+    {
+        var message = new SessionMessage(number, session, isScheduled);
+        _messages.Add(number, message);
+        session.Messages.AddLast(message);
+        session.MessageCount++;
+        session.ScheduledCount += isScheduled ? 1 : 0;
     }
 
     private void LeaveGroup(SessionMessage message)

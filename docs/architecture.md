@@ -115,7 +115,7 @@ A queue or topic that requires it has a `DuplicateDetector`, which uses the lock
 
 A scheduled message is in the `MessageStore` of its entity with the state `Scheduled`, so counts, size and peek include it. `ScheduleTracker` holds only the times, in a heap. An entity creates it, with a timer of its own, when the first message is scheduled.
 
-- **Activation.** The callback of the timer takes at most 256 due messages under the entity lock, then releases it. Each one is removed and added again as `Ready`, which gives it a new number at the end of the queue. The callback then dispatches as a send does.
+- **Activation.** The callback of the timer takes at most 256 due messages under the entity lock, then releases it. `MessageStore.MoveToEnd` makes each one `Ready` under a new number at the end of the queue. It stays counted in the [memory budget](#memory), so activation is never refused. The callback then dispatches as a send does.
 - **Cancelling.** It takes the same lock, so either the cancel or the activation wins. The times of cancelled messages stay in the heap until they are half of it.
 
 ## Clocks

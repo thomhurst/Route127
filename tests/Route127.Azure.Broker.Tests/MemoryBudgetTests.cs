@@ -300,6 +300,72 @@ public class MemoryBudgetTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    public async Task Everything_that_scheduled_messages_held_is_released(bool requiresSession)
+    {
+        var fixture = new BrokerFixture();
+        BrokerFixture.Require(fixture.Namespace.CreateQueue(new QueueDescription("queue") { RequiresSession = requiresSession }));
+        var queue = fixture.GetEntity();
+        var deadLetters = fixture.GetEntity("queue/$DeadLetterQueue");
+        var options = new SendOptions
+        {
+            SessionId = requiresSession ? "a" : null,
+            ScheduledEnqueueTime = fixture.Clock.GetUtcNow().AddMinutes(1),
+        };
+        var sessionMessage = requiresSession ? MemoryOverhead.SessionMessage : 0;
+        var session = requiresSession ? MemoryOverhead.GetSession("a") : 0;
+        EnqueueItem[] batch = [new(Create(), options), new(Create(), options), new(CreateLargeHeader(), options)];
+        var numbers = new long[3];
+
+        BrokerFixture.Require(queue.EnqueueBatch(batch, numbers));
+
+        // A scheduled message is in its session, also when its header is too large.
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(GetStoredCharge(queue) + (3 * sessionMessage) + session);
+
+        BrokerFixture.Require(queue.CancelScheduled([numbers[0]]));
+
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(GetStoredCharge(queue) + (2 * sessionMessage) + session);
+
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+
+        await Assert.That(BrokerFixture.Peek(queue).Length).IsEqualTo(1);
+        await Assert.That(BrokerFixture.Peek(deadLetters).Length).IsEqualTo(1);
+        await Assert.That(fixture.Memory.UsedInBytes)
+            .IsEqualTo(GetStoredCharge(queue) + GetStoredCharge(deadLetters) + sessionMessage + session);
+
+        BrokerFixture.Require(queue.Enqueue(Create(), options with { ScheduledEnqueueTime = fixture.Clock.GetUtcNow().AddMinutes(1) }).Error);
+        BrokerFixture.Require(fixture.Namespace.DeleteQueue("queue"));
+
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Scheduled_messages_become_active_and_can_be_cancelled_when_the_budget_is_used()
+    {
+        var fixture = new BrokerFixture(memoryBudgetInBytes: Limit);
+        fixture.CreateQueue();
+        var queue = fixture.GetEntity();
+        var now = fixture.Clock.GetUtcNow();
+        BrokerFixture.Require(queue.Enqueue(Create(), new SendOptions { ScheduledEnqueueTime = now.AddMinutes(1) }).Error);
+        var later = queue.Enqueue(Create(), new SendOptions { ScheduledEnqueueTime = now.AddMinutes(2) });
+        BrokerFixture.Require(later.Error);
+        Fill(queue, 98);
+
+        await Assert.That(queue.Enqueue(Create(), new SendOptions { ScheduledEnqueueTime = now.AddMinutes(1) }).Error.Code)
+            .IsEqualTo(BrokerErrorCode.ServerBusy);
+
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+
+        await Assert.That(((MessageEntity)queue).GetRuntimeInfo()!.Value.ScheduledMessageCount).IsEqualTo(1);
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(Limit);
+
+        BrokerFixture.Require(queue.CancelScheduled([later.SequenceNumber]));
+
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(Limit - MessageCharge);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     public async Task Everything_that_sessions_held_is_released(bool isDeleted)
     {
         var fixture = new BrokerFixture();

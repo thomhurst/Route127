@@ -1287,8 +1287,7 @@ internal sealed class MessageEntity : IMessageEntity
     {
         isHeaderTooLarge = DeadLettering.IsHeaderTooLarge(message);
         var enqueuedTicks = EntityTimes.ToMilliseconds(scheduledTicks + TimeSpan.TicksPerMillisecond - 1);
-        _store.Remove(number);
-        var activated = _store.Add(message, enqueuedTicks, isHeaderTooLarge ? StoredState.Locked : StoredState.Ready);
+        var activated = _store.MoveToEnd(number, enqueuedTicks, isHeaderTooLarge ? StoredState.Locked : StoredState.Ready);
         if (isHeaderTooLarge)
         {
             _sessions?.Remove(number);
