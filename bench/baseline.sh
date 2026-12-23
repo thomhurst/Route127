@@ -2,19 +2,20 @@
 # Measures everything that docs/performance.md has a budget for, except allocations. See bench/README.md.
 # Usage: bench/baseline.sh measure <image> <round> <output directory>
 #        bench/baseline.sh summary <output directory>
-# A round takes about 25 minutes. DURATION sets the seconds of each load run. SIZES and CLIENTS limit the matrix.
+# A round takes about 30 minutes. DURATION sets the seconds of each load run. SIZES and CLIENTS limit the matrix.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
 failed=0
+config=bench/Config.json
 
 # Runs one load measurement. A failed run does not stop the round, because the others are still useful.
 load() {
   local mode=$1 output=$2
   shift 2
   echo "$output"
-  if ! dotnet run --project bench/Load -c Release --no-build -- "$mode" --image "$image" --server-config bench/Config.json \
+  if ! dotnet run --project bench/Load -c Release --no-build -- "$mode" --image "$image" --server-config "$config" \
     --duration "${DURATION:-10}" --warm-up 3 --output "$output" "$@"; then
     echo "Failed: $output" >&2
     failed=1
@@ -38,6 +39,25 @@ throughput() {
         done
       done
     done
+  done
+}
+
+# What only the .NET SDK client can do, with 1 KB messages.
+features() {
+  local preset
+  for preset in processor sessions fan-out-10; do
+    load throughput "$output/features/$preset.json" --client sdk --preset "$preset" --clients 8
+  done
+}
+
+# The matrix has 64 clients on one queue. This gives each client a queue of its own.
+many_queues() {
+  local preset queues=64 config=$output/many-queues.config
+  mkdir -p "$output"
+  # Not named .json, because the summary reads every JSON file as a result.
+  bench/many-queues.sh "$queues" > "$config"
+  for preset in send-single receive-and-delete peek-lock-complete; do
+    load throughput "$output/many-queues/$preset.json" --client raw --preset "$preset" --clients 64 --queues "$queues"
   done
 }
 
@@ -104,6 +124,8 @@ case "${1:-}" in
     image=$2
     output=$4/round-$3
     throughput
+    features
+    many_queues
     one_cpu
     latency
     footprint
