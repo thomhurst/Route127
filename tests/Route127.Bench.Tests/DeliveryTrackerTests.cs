@@ -48,4 +48,33 @@ public class DeliveryTrackerTests
         await Assert.That(tracker.Arrived(1, 1)).IsNotNull();
         await Assert.That(tracker.UnderWay).IsEqualTo(0);
     }
+
+    [Test]
+    public async Task Counts_a_message_once_when_its_acceptance_and_its_arrival_race()
+    {
+        const int Messages = 20_000;
+        var tracker = new DeliveryTracker(destinations: 1);
+        for (var sequence = 0; sequence < Messages; sequence++)
+        {
+            tracker.Sending(sequence, new SendOperation(0, 1));
+        }
+
+        await Assert.That(tracker.UnderWay).IsEqualTo(Messages);
+        using var start = new Barrier(2);
+        await Task.WhenAll(
+            Task.Run(() => ForEachMessage(sequence => tracker.Accepted(sequence))),
+            Task.Run(() => ForEachMessage(sequence => tracker.Arrived(sequence, 0))));
+
+        await Assert.That(tracker.UnderWay).IsEqualTo(0);
+        await Assert.That(tracker.Received).IsEqualTo(Messages);
+
+        void ForEachMessage(Action<long> action)
+        {
+            start.SignalAndWait();
+            for (var sequence = 0; sequence < Messages; sequence++)
+            {
+                action(sequence);
+            }
+        }
+    }
 }

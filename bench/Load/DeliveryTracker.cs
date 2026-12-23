@@ -24,6 +24,7 @@ internal sealed class DeliveryTracker
 
     private readonly ConcurrentDictionary<long, Entry> _underWay = new();
     private readonly int _destinations;
+    private int _underWayCount;
     private long _duplicates;
     private long _received;
 
@@ -35,7 +36,11 @@ internal sealed class DeliveryTracker
     }
 
     /// <summary>The number of messages that were sent and have not arrived everywhere.</summary>
-    public int UnderWay => _underWay.Count;
+    /// <remarks>
+    /// Read for every measured message. The count of the dictionary would take all its locks each time, and it has more of them
+    /// the more messages are under way. That made the tool the limit with 64 clients.
+    /// </remarks>
+    public int UnderWay => Volatile.Read(ref _underWayCount);
 
     /// <summary>Counts every arrival at a destination that already had the message.</summary>
     public long Duplicates => Interlocked.Read(ref _duplicates);
@@ -44,8 +49,12 @@ internal sealed class DeliveryTracker
     public long Received => Interlocked.Read(ref _received);
 
     /// <summary>Call this before sending, because a message can arrive before its send returns.</summary>
-    public void Sending(long sequence, SendOperation operation) =>
+    public void Sending(long sequence, SendOperation operation)
+    {
+        // Counted first, so that the count is never below zero.
+        Interlocked.Increment(ref _underWayCount);
         _underWay[sequence] = new Entry(operation, NotAccepted | ((1 << _destinations) - 1));
+    }
 
     public void Accepted(long sequence)
     {
@@ -54,7 +63,7 @@ internal sealed class DeliveryTracker
             entry.Clear(NotAccepted);
             if (entry.IsComplete)
             {
-                _underWay.TryRemove(sequence, out _);
+                Remove(sequence);
             }
         }
     }
@@ -71,10 +80,19 @@ internal sealed class DeliveryTracker
         Interlocked.Increment(ref _received);
         if (entry.IsComplete)
         {
-            _underWay.TryRemove(sequence, out _);
+            Remove(sequence);
         }
 
         return entry.HasArrivedEverywhere && entry.ClaimArrival() ? entry.Operation : null;
+    }
+
+    /// <summary>The acceptance and the last arrival can both see a complete message. Only one of them removes it.</summary>
+    private void Remove(long sequence)
+    {
+        if (_underWay.TryRemove(sequence, out _))
+        {
+            Interlocked.Decrement(ref _underWayCount);
+        }
     }
 
     private sealed class Entry(SendOperation operation, int pending)
