@@ -156,6 +156,27 @@ public class ScheduledMessageTests
     }
 
     [Test]
+    public async Task Scheduled_and_deferred_messages_are_not_mistaken_for_each_other()
+    {
+        var fixture = new EntityFixture();
+        var entity = fixture.Entity;
+        var scheduled = Schedule(fixture, fixture.Clock.GetUtcNow().AddMinutes(1));
+        var destination = new OutgoingDelivery[1];
+
+        await Assert.That(entity.ReceiveBySequenceNumber([scheduled], ReceiveMode.PeekLock, null, destination).Error.Code)
+            .IsEqualTo(BrokerErrorCode.MessageNotFound);
+
+        // The refused request left the message scheduled, and once active it can be deferred like any other.
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+        var active = fixture.Lock(max: 1).Single();
+        await Assert.That(fixture.Settle(active, SettlementKind.Defer)).IsEqualTo(BrokerErrorCode.None);
+
+        await Assert.That(entity.CancelScheduled([active.SequenceNumber]).Code).IsEqualTo(BrokerErrorCode.MessageNotFound);
+        BrokerFixture.Require(entity.ReceiveBySequenceNumber([active.SequenceNumber], ReceiveMode.PeekLock, null, destination).Error);
+        await Assert.That((destination[0].SequenceNumber, destination[0].State)).IsEqualTo((active.SequenceNumber, MessageState.Deferred));
+    }
+
+    [Test]
     public async Task Cancel_needs_a_number_and_an_entity_that_accepts_messages()
     {
         var fixture = new EntityFixture();
