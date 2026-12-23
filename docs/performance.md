@@ -51,7 +51,7 @@ These come from the first targets of the project, which were estimates. They sta
 
 | Goal | amd64 | arm64 | Notes |
 |---|---|---|---|
-| 200,000 messages/s or more, peek-lock and complete, raw client | **Not met:** 173,000 | **Not met:** 85,000 | With 64 clients on 64 queues it is 195,000 and 122,000. With [CPUs of its own](#cpus-for-the-server-alone), the server reaches it on two of seven processors, so the goal stays. On the others, [the client is close to its limit too](#why-a-message-costs-more-with-2-cpus) |
+| 200,000 messages/s or more, peek-lock and complete, raw client | **Not met:** 173,000 | **Not met:** 85,000 | With 64 clients on 64 queues it is 195,000 and 122,000. With [CPUs of its own](#cpus-for-the-server-alone), the server reaches it on two of eight processors, so the goal stays. On the others, [the client is close to its limit too](#why-a-message-costs-more-with-2-cpus) |
 | 100,000 messages/s or more, sent in batches by the .NET SDK | **Not met:** 98,000 | **Not met:** 36,000 | It depends on the machine, and [a server that used less CPU time was not clearly faster](#batches-of-the-net-sdk) |
 | p50 latency of 0.3 ms or less at a low rate | Met: 0.19 ms | **Not met:** 0.36 ms | Raw client. With the .NET SDK it is 0.20 and 0.48 ms. The server is almost idle at this rate, so it is not a lack of CPU time. It depends on the processor, and [some amd64 machines miss it too](#where-the-time-goes-at-a-low-rate). [Writing on the thread of the read loop](#what-wakes-the-threads-of-the-server) has since made it 8% to 9% lower on the arm64 machines that miss it, to 0.31 to 0.34 ms. What is left is mostly in .NET and the kernel |
 
@@ -349,21 +349,21 @@ In the other measurements the client and the server share 4 CPUs. Here each has 
 
 [`limits.sh`](https://github.com/thomhurst/Route127/blob/main/bench/README.md#what-limits-peek-lock-and-complete) counts what the server does for each message. Peek-lock and complete, raw client, 8 clients on one queue, 1 KB, with 1 and 2 CPUs for the server, means of the machines:
 
-| For each message | amd64, AMD EPYC 9V45 | amd64, AMD EPYC 7763 | arm64, part 0xd49 | arm64, part 0xd84 |
-|---|---:|---:|---:|---:|
-| Machines | 2 | 1 | 3 | 1 |
-| CPU time while counting, µs | 8.4 and 13.2 | 14.4 and 25.0 | 10.6 and 18.3 | 5.7 and 8.8 |
-| Sends on the sockets | 0.12 and 0.23 | 0.13 and 0.21 | 0.14 and 0.28 | 0.13 and 0.19 |
-| Receives from the sockets | 1.13 and 1.28 | 1.17 and 1.27 | 1.15 and 1.30 | 1.16 and 1.18 |
-| Waits of the event loop | 0.28 and 0.44 | 0.28 and 0.37 | 0.31 and 0.45 | 0.34 and 0.40 |
-| `futex` calls, which wake or stop a thread | 0.03 and 0.08 | 0.01 and 0.07 | 0.01 and 0.13 | 0.01 and 0.08 |
-| Thread switches | 0.47 and 0.65 | 0.46 and 0.67 | 0.52 and 0.75 | 0.59 and 0.64 |
+| For each message | amd64, AMD EPYC 9V45 | amd64, AMD EPYC 9V74 | amd64, Intel Xeon 6973P-C | amd64, Intel Xeon 6975P-C | arm64, part 0xd49 |
+|---|---:|---:|---:|---:|---:|
+| Machines | 1 | 2 | 1 | 1 | 5 |
+| CPU time while counting, µs | 8.5 and 13.1 | 12.4 and 18.8 | 7.3 and 10.5 | 6.3 and 8.9 | 11.1 and 17.8 |
+| Sends on the sockets | 0.13 and 0.23 | 0.13 and 0.21 | 0.13 and 0.20 | 0.13 and 0.19 | 0.14 and 0.26 |
+| Receives from the sockets | 1.18 and 1.26 | 1.18 and 1.21 | 1.10 and 1.16 | 1.13 and 1.15 | 1.17 and 1.27 |
+| Waits of the event loop | 0.30 and 0.42 | 0.30 and 0.40 | 0.28 and 0.36 | 0.28 and 0.35 | 0.32 and 0.44 |
+| `futex` calls, which wake or stop a thread | 0.03 and 0.08 | 0.02 and 0.09 | 0.02 and 0.08 | 0.01 and 0.08 | 0.01 and 0.13 |
+| Thread switches | 0.50 and 0.65 | 0.50 and 0.70 | 0.44 and 0.55 | 0.47 and 0.58 | 0.55 and 0.73 |
 
-The first three processors are from [a run before](https://github.com/thomhurst/Route127/actions/runs/51362726673) the server [wrote on the thread of the read loop](#what-wakes-the-threads-of-the-server), and part 0xd84 is from [a run after](https://github.com/thomhurst/Route127/actions/runs/51362641478) it.
+The values are from [5 machines of each architecture](https://github.com/thomhurst/Route127/actions/runs/51380537154). Each is divided by the messages that finished while it was counted.
 
-- **Sends grow most**, by 1.4 to 2.2 times on all 12 machines of the two runs. A message always has the same frames, so each send has about half as many.
-- **The kernel has 26% to 74% of the extra time**, in sends, receives, the scheduler, `epoll` and `futex`. The share is lowest on part 0xd84. The rest is in code that was not split up. It was not measured whether that code does more, or runs slower because data moves between the CPUs. Smaller pieces are not the only cause: in one short run on an Apple M5 Pro, the sends hardly grew (0.14 and 0.15), and a message still cost 27% more CPU time.
-- **The same happens with 1 CPU that is not busy.** This was checked on a laptop that other work used too, so it only shows a direction. At a fixed rate, with 1 and 2 CPUs, from one or two runs of 3 to 5 seconds each:
+- **Sends grow by 1.4 to 1.9 times** on all 10 machines, and the CPU time by 1.4 to 1.7 times. A message always has the same frames, so each send has 30% to 48% fewer of them.
+- **Four kinds of system call have 42% to 67% of the extra time:** sends, receives, `epoll` waits and `futex`. Sends and receives alone have 34% to 51%. The scheduler is not added, because part of its time is already in these calls. The rest of the extra time was not split up. It was not measured whether that code does more, or runs slower because data moves between the CPUs, so smaller pieces are a part of the cause and maybe not all of it.
+- **The same happens with 1 CPU that is not busy.** This was checked on a laptop that other work used too, so it only shows a direction. At a fixed rate, with 1 and 2 CPUs, from one or two short runs each. The raw output is not published, so these values cannot be checked:
 
 | Messages/s | CPU time for each message, µs | Sends for each message |
 |---:|---:|---:|
@@ -382,7 +382,7 @@ What was tried to reduce it:
 - **One wake-up of the writer for each received buffer, and larger socket buffers**, did not help either. See [the rejected settings](#rejected-settings).
 - **Waiting for more frames before each send** was not tried. It needs a timer, and would make the latency longer.
 
-**The goal of 200,000 messages/s** was measured again in the same two runs. With 2 CPUs for each side, part 0xd84 reached 200,000 with 8 clients and 221,000 with 64. The other five processors reached 82,000 to 135,000 with 8 clients. There the client used 1.8 to 1.9 of its own 2 CPUs, so a machine with 4 CPUs cannot show what the server alone would reach.
+**The goal of 200,000 messages/s** was measured again in three runs, with 2 CPUs for each side. In [the first](https://github.com/thomhurst/Route127/actions/runs/51362726673) and [the second](https://github.com/thomhurst/Route127/actions/runs/51362641478), arm64 part 0xd84 reached 200,000 with 8 clients and 221,000 with 64, and the other five processors 82,000 to 135,000 with 8 clients. In [the third](https://github.com/thomhurst/Route127/actions/runs/51380537154), an Intel Xeon 6975P-C reached 207,000 with 8 clients and 193,000 with 64, and the other four processors 89,000 to 164,000 with 8 clients. The client used 1.8 to 1.9 of its own 2 CPUs with 8 clients, so a machine with 4 CPUs cannot show what the server alone would reach.
 
 #### Many queues
 

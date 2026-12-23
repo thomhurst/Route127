@@ -381,7 +381,7 @@ bench/limits.sh summary results
 |---|---|
 | `shared-*` | The usual setup: the client and the server share all CPUs. `-8` has 8 clients on one queue, and `-64` has 64 clients with a queue each |
 | `server-cpus-1-*` to `server-cpus-3-*` | The server has that many CPUs of its own, and the client has the others. When `tool-cpu` is near the number of its CPUs, the client is still the limit |
-| `counts-1`, `counts-2` | What the server does for each message with 1 and 2 CPUs of its own and 8 clients: system calls, thread switches, and the CPU time of parts of the kernel. Each value is for the messages that finished while it was collected, because collecting slows the server down. It also adds to the CPU time |
+| `counts-1`, `counts-2` | What the server does for each message with 1 and 2 CPUs of its own and 8 clients: system calls, thread switches, and the CPU time of parts of the kernel. Each value is for the messages that finished while it was collected, because collecting slows the server down. It also adds to the CPU time. The time of a kernel function includes what it calls, so do not add `__schedule` or `try_to_wake_up` to the time of the system calls |
 | `in-process-*` | [Without sockets](#in-this-process), on the normal runtime |
 | `low-rate` | The latency at 500 messages/s with 1 client |
 | `low-rate-traced`, `low-rate-parts` | The same while the kernel records its scheduler, and the parts of that latency |
