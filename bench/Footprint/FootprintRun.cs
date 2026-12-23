@@ -41,10 +41,19 @@ internal static class FootprintRun
         metrics.AddRange(Summarise("container-start", await MeasureContainerStartAsync(server, options.ContainerRuns, cancellationToken), FootprintOptions.MinimumContainerRuns));
 
         // A fresh server for each part, because memory that an earlier part used may not be returned.
-        log("Reading the memory when idle and with idle connections");
-        metrics.AddRange(await MeasureMemoryAsync(server, MemoryPhase.Connections, options, cancellationToken));
+        log($"Reading the memory of {options.IdleRuns} idle servers");
+        var idle = new List<MemoryRow>();
+        for (var run = 0; run < options.IdleRuns; run++)
+        {
+            idle.AddRange(await MeasureMemoryAsync(server, MemoryPhase.Idle, options, cancellationToken));
+        }
+
+        log($"The RSS of each was {string.Join(", ", idle.Select(row => row.RssBytes))} bytes");
+        metrics.AddRange(ToMetrics(MedianOf(idle)));
+        log("Reading the memory with idle connections");
+        metrics.AddRange((await MeasureMemoryAsync(server, MemoryPhase.Connections, options, cancellationToken)).SelectMany(ToMetrics));
         log("Reading the memory with messages held and after they are drained");
-        metrics.AddRange(await MeasureMemoryAsync(server, MemoryPhase.Messages, options, cancellationToken));
+        metrics.AddRange((await MeasureMemoryAsync(server, MemoryPhase.Messages, options, cancellationToken)).SelectMany(ToMetrics));
 
         return new BenchResult
         {
@@ -61,6 +70,7 @@ internal static class FootprintRun
                 ["containerRuns"] = Format(options.ContainerRuns),
                 ["drainSettleSeconds"] = Format(options.DrainSettle.TotalSeconds),
                 ["entity"] = options.Queue,
+                ["idleRuns"] = Format(options.IdleRuns),
                 ["messageBytes"] = Format(options.MessageBytes),
                 ["messages"] = Format(options.Messages),
                 ["processRuns"] = Format(options.ProcessRuns),
@@ -214,7 +224,19 @@ internal static class FootprintRun
         yield return new Metric($"{name}-p95", "ms", milliseconds.Count == 0 ? null : Percentiles.NearestRank(milliseconds, 95), Better.Lower, note);
     }
 
-    private static async Task<IEnumerable<Metric>> MeasureMemoryAsync(
+    /// <summary>Takes the median of each value. One server that needed more memory than the others does not change it.</summary>
+    internal static MemoryRow MedianOf(IReadOnlyList<MemoryRow> rows)
+    {
+        return new MemoryRow(rows[0].Name, Median(row => row.RssBytes), Median(row => row.CgroupBytes), rows[0].Note);
+
+        long? Median(Func<MemoryRow, long?> read)
+        {
+            var values = rows.Select(read).OfType<long>().Select(value => (double)value).ToArray();
+            return values.Length == rows.Count ? (long)Percentiles.Median(values) : null;
+        }
+    }
+
+    private static async Task<List<MemoryRow>> MeasureMemoryAsync(
         ServerContainer server,
         MemoryPhase phase,
         FootprintOptions options,
@@ -232,7 +254,7 @@ internal static class FootprintRun
                     .. ToolCommand("memory", "--phase", phase.ToString(), "--options", JsonSerializer.Serialize(options, FootprintJson.Default.FootprintOptions)),
                 ],
                 cancellationToken);
-            return JsonSerializer.Deserialize(output, FootprintJson.Default.ListMemoryRow)!.SelectMany(ToMetrics);
+            return JsonSerializer.Deserialize(output, FootprintJson.Default.ListMemoryRow)!;
         }
         catch (DockerException exception)
         {

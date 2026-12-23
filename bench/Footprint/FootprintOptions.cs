@@ -10,6 +10,9 @@ internal sealed record FootprintOptions
 
     public int ContainerRuns { get; init; } = MinimumContainerRuns;
 
+    /// <summary>How many servers to start for the idle memory. Now and then one needs 8% more than the others.</summary>
+    public int IdleRuns { get; init; } = 5;
+
     public int Connections { get; init; } = 1_000;
 
     public int Messages { get; init; } = 100_000;

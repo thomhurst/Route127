@@ -44,7 +44,7 @@ public class ContainerTests
     public async Task Footprint_measures_every_row()
     {
         var result = await RunToolAsync(
-            "Footprint", "measure", "--image", Image, "--process-runs", "2", "--container-runs", "2",
+            "Footprint", "measure", "--image", Image, "--process-runs", "2", "--container-runs", "2", "--idle-runs", "2",
             "--connections", "20", "--messages", "500", "--settle", "0", "--drain-settle", "0");
 
         await Assert.That(result.Metrics.Select(metric => metric.Name)).IsEquivalentTo(
@@ -63,7 +63,7 @@ public class ContainerTests
     public async Task Footprint_reports_null_for_what_the_server_cannot_do()
     {
         var result = await RunToolAsync(
-            "Footprint", "measure", "--image", Image, "--process-runs", "1", "--container-runs", "1",
+            "Footprint", "measure", "--image", Image, "--process-runs", "1", "--container-runs", "1", "--idle-runs", "1",
             "--settle", "0", "--drain-settle", "0", "--server-env", "SAMPLE_AMQP=false");
 
         var missing = result.Metrics.Where(metric => metric.Value is null && !HasNoUsableStart(metric)).ToArray();

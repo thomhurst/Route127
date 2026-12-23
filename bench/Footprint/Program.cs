@@ -12,6 +12,7 @@ internal static class Program
         var root = new RootCommand("Measures the size, start time and memory use of the Route127 server image.")
         {
             CreateMeasureCommand(),
+            CreateCheckCommand(),
             CreateProbeCommand(),
         };
 
@@ -33,6 +34,7 @@ internal static class Program
         var output = new Option<string>("--output") { Description = "Where to write the JSON result.", Required = true };
         var processRuns = CreateCount("--process-runs", "How often to start the process.", defaults.ProcessRuns);
         var containerRuns = CreateCount("--container-runs", "How often to start the container.", defaults.ContainerRuns);
+        var idleRuns = CreateCount("--idle-runs", "How many servers to start for the idle memory. The result is the median.", defaults.IdleRuns);
         var connections = CreateCount("--connections", "How many idle connections to open.", defaults.Connections);
         var messages = CreateCount("--messages", "How many messages to hold.", defaults.Messages);
         var messageBytes = CreateCount("--size", "The body size of each held message, in bytes.", defaults.MessageBytes);
@@ -43,7 +45,7 @@ internal static class Program
 
         var command = new Command("measure", "Measures every row and writes one result file.")
         {
-            image, output, processRuns, containerRuns, connections, messages, messageBytes, queue, settle, drainSettle,
+            image, output, processRuns, containerRuns, idleRuns, connections, messages, messageBytes, queue, settle, drainSettle,
         };
         server.AddTo(command);
         command.SetAction(async (arguments, cancellationToken) =>
@@ -54,6 +56,7 @@ internal static class Program
                 {
                     ProcessRuns = arguments.GetValue(processRuns),
                     ContainerRuns = arguments.GetValue(containerRuns),
+                    IdleRuns = arguments.GetValue(idleRuns),
                     Connections = arguments.GetValue(connections),
                     Messages = arguments.GetValue(messages),
                     MessageBytes = arguments.GetValue(messageBytes),
@@ -66,6 +69,38 @@ internal static class Program
             result.Write(arguments.GetValue(output)!);
             Console.Write(ResultTable.Format(result));
             return 0;
+        });
+        return command;
+    }
+
+    private static Command CreateCheckCommand()
+    {
+        var result = new Option<string>("--result") { Description = "A result file of the measure command.", Required = true };
+        var budgets = new Option<string>("--budgets") { Description = "The file with the stored values.", DefaultValueFactory = _ => "bench/Footprint/budgets.json" };
+        var update = new Option<bool>("--update") { Description = "Write the measured values to the file, instead of comparing them." };
+        var command = new Command("check", "Compares the sizes and the idle memory of a result with the stored values.") { result, budgets, update };
+        command.SetAction(arguments =>
+        {
+            var measured = BenchResult.Read(arguments.GetValue(result)!);
+            var path = arguments.GetValue(budgets)!;
+            if (arguments.GetValue(update))
+            {
+                var updated = File.Exists(path) ? FootprintBudgets.Read(path) : [];
+                updated.Set(measured);
+                updated.Write(path);
+                Console.WriteLine($"Wrote {path}.");
+                return 0;
+            }
+
+            var check = FootprintBudgets.Read(path).Check(measured);
+            Console.Write(check.Format());
+            foreach (var comparison in check.Comparisons.Where(comparison => comparison.NotComparable is not null))
+            {
+                // GitHub Actions shows a line in this format as a warning on the run.
+                Console.Error.WriteLine($"::warning::{comparison.Metric} was not compared. {comparison.NotComparable}");
+            }
+
+            return check.Passed ? 0 : 1;
         });
         return command;
     }
