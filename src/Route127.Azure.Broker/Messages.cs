@@ -33,7 +33,7 @@ public sealed class EncodedMessage(ReadOnlyMemory<byte> bytes, MessageSections s
 /// <summary>The values of a message that the broker acts on, already read from its bytes.</summary>
 public readonly record struct SendOptions
 {
-    /// <summary>The message id, for duplicate detection.</summary>
+    /// <summary>The message id that the sender chose, for duplicate detection. Null when the server added one.</summary>
     public string? MessageId { get; init; }
 
     /// <summary>The session of the message.</summary>

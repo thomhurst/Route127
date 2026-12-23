@@ -41,6 +41,17 @@ public class BatchDecoderTests
     }
 
     [Test]
+    public async Task Only_messages_without_an_id_get_a_new_one()
+    {
+        var items = DecodeBatch(BatchEntry(Wire.Bytes(Data)), BatchEntry(CreateMessage(7)), BatchEntry(Wire.Bytes(Data)));
+
+        var ids = items.Select(item => ReadId(item.Message)).ToArray();
+        await Assert.That(ids[1]).IsEqualTo("id7");
+        await Assert.That(ids).DoesNotContain((string?)null);
+        await Assert.That(ids.Distinct().Count()).IsEqualTo(3);
+    }
+
+    [Test]
     [Arguments("", DisplayName = "No sections")]
     [Arguments("00 53 73 c0 05 01 a1 02 69 64", DisplayName = "Properties only")]
     [Arguments("00 53 77 a0 02 01 02", DisplayName = "A value instead of data")]

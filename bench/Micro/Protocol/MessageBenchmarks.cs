@@ -8,6 +8,7 @@ namespace Route127.Bench.Micro.Protocol;
 public class MessageBenchmarks
 {
     private readonly byte[] _payload = SampleMessage.Encode();
+    private readonly byte[] _payloadWithoutId = SampleMessage.Encode(hasId: false);
     private readonly byte[] _buffer = new byte[1_024];
     private OutgoingDelivery _delivery;
 
@@ -28,10 +29,16 @@ public class MessageBenchmarks
 
     /// <summary>Allocates the stored copy of the message, so a part of the result is the message itself.</summary>
     [Benchmark]
-    public EnqueueItem Decode() => MessageDecoder.TryDecode(_payload, out var item, out var error)
-        ? item
-        : throw new InvalidOperationException($"The sample message is refused: {error}");
+    public EnqueueItem Decode() => Decode(_payload);
+
+    /// <summary>Like <see cref="Decode()"/>, for a message that gets a new id.</summary>
+    [Benchmark]
+    public EnqueueItem DecodeWithoutId() => Decode(_payloadWithoutId);
 
     [Benchmark]
     public int EncodePrefix() => MessageEncoder.WritePrefix(_delivery, _buffer);
+
+    private static EnqueueItem Decode(byte[] payload) => MessageDecoder.TryDecode(payload, addMissingId: true, out var item, out var error)
+        ? item
+        : throw new InvalidOperationException($"The sample message is refused: {error}");
 }

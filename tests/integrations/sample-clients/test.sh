@@ -5,8 +5,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 commit=c2791685c540ac74a06416fa1280db2872f6ba17
-# Not js: it completes a message without an id, see https://github.com/thomhurst/Route127/issues/206.
-clients=(dotnet python go java)
+clients=(dotnet python js go java)
 services=("${clients[@]/%/-sample-client-app}")
 work=$(mktemp -d)
 templates=$work/installer/Docker-Compose-Template
@@ -44,6 +43,7 @@ for client in "${clients[@]}"; do
   case $client in
     dotnet) count=9 received='Received message: Batch:' deleted="Deleted topic '" ;;
     python) count=1 received='Received message: Hello, Azure Service Bus!' deleted='Queue deleted: ' ;;
+    js) count=1 received='[Receiver] Data: Hello World!' deleted='[Admin] Cleanup complete.' ;;
     go) count=1 received='Received message: Hello, Azure Service Bus!' deleted='deleted queue: ' ;;
     java) count=1 received='Received: Hello, Service Bus!' deleted='Deleted queue: ' ;;
   esac

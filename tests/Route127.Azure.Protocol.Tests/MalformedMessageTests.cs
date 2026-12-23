@@ -122,7 +122,7 @@ public class MalformedMessageTests
     /// <summary>Decodes a message and, when that succeeds, does everything with it that the broker can do.</summary>
     private static bool Use(ReadOnlySpan<byte> payload)
     {
-        if (!MessageDecoder.TryDecode(payload, out var item, out _))
+        if (!MessageDecoder.TryDecode(payload, addMissingId: true, out var item, out _))
         {
             return false;
         }

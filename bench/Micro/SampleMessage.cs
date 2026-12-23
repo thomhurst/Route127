@@ -8,14 +8,15 @@ internal static class SampleMessage
     private const int BodyLength = 1_024;
 
     /// <summary>Returns the message as a client sends it.</summary>
-    public static byte[] Encode()
+    /// <param name="hasId">Whether the client set a message id.</param>
+    public static byte[] Encode(bool hasId = true)
     {
         var buffer = new byte[BodyLength + 512];
         var writer = new AmqpWriter(buffer);
 
         writer.WriteDescriptor(AmqpDescriptor.Properties);
         var properties = writer.BeginList();
-        writer.WriteString("0f8fad5b-d9cb-469f-a165-70867728950e");
+        writer.WriteString(hasId ? "0f8fad5b-d9cb-469f-a165-70867728950e" : null);
         writer.WriteNull(); // user-id
         writer.WriteNull(); // to
         writer.WriteNull(); // subject
