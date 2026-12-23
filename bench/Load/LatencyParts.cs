@@ -35,7 +35,8 @@ internal sealed record TracedMessage(double[] Microseconds, int ClientWakeUps, i
 /// <summary>
 /// Splits the latency of messages into parts, from the events of the Linux scheduler. It starts where the client has read
 /// the last answer for a message and goes back in time: through the running thread to where it was woken, then to the
-/// thread that woke it, and so on, until the thread that starts the sends. The parts of that path are the whole latency.
+/// thread that woke it, and so on, until the thread that starts the sends. The parts of that path are the whole time since
+/// that thread first woke another one for the message.
 /// </summary>
 /// <remarks>
 /// It needs messages that do not overlap, and a thread that starts the sends without ever sleeping. The raw client with one
@@ -128,7 +129,7 @@ internal sealed class LatencyParts
         var metrics = new List<Metric>
         {
             new("traced-latency-p50", "us", Percentiles.Median([.. ordered.Select(message => message.Total)]), Better.Lower,
-                "From the wake-up of the first sending thread. Tracing makes it longer."),
+                "From the wake-up of the first sending thread. Tracing changes it."),
         };
         foreach (var part in Enum.GetValues<LatencyPart>())
         {
@@ -170,6 +171,13 @@ internal sealed class LatencyParts
 
                 break;
             case SchedulerEventKind.Wake:
+                // A thread can only wake another one in a system call. Outside of one, an interrupt did it, and the kernel
+                // names the thread that was interrupted. That is often the starter, because it is always running.
+                if (thread is { InCall: false } && (entry.Process == _server || entry.Process == _client))
+                {
+                    thread = null;
+                }
+
                 ThreadOf(entry.Other).Wake(entry.Time, thread);
                 if (thread is not null && entry.Process == _client)
                 {
@@ -265,7 +273,16 @@ internal sealed class LatencyParts
             }
         }
 
-        return time >= start ? new TracedMessage(microseconds, clientWakeUps, serverWakeUps) : null;
+        if (time < start)
+        {
+            return null;
+        }
+
+        // The starter can wake another thread first, or need time before it wakes the one that the path came from.
+        var starting = starter.SecondsInCalls(start, time);
+        Count(LatencyPart.ClientCode, time - start - starting);
+        Count(LatencyPart.ClientSystemCalls, starting);
+        return new TracedMessage(microseconds, clientWakeUps, serverWakeUps);
     }
 
     /// <summary>What one thread did. All times are in seconds, and all lists in the order of time.</summary>
@@ -279,6 +296,8 @@ internal sealed class LatencyParts
 
         public List<Run> Runs { get; } = [];
 
+        public bool InCall => _callStart is not null;
+
         public void SwitchIn(double time)
         {
             Runs.Add(new Run(time, double.PositiveInfinity, false, _wake?.Waker, _wake?.Time ?? time));
@@ -287,6 +306,12 @@ internal sealed class LatencyParts
 
         public void SwitchOut(double time, bool stillRunnable)
         {
+            if (stillRunnable)
+            {
+                // It was woken before it slept, and does not sleep now either.
+                _wake = null;
+            }
+
             if (Runs.Count == 0)
             {
                 // It has run since before the trace.
@@ -297,7 +322,8 @@ internal sealed class LatencyParts
             Runs[^1] = Runs[^1] with { End = time, StillRunnable = stillRunnable };
         }
 
-        public void Wake(double time, TracedThread? waker) => _wake ??= (time, waker);
+        /// <summary>The last wake-up before a run counts. An earlier one came before the thread slept, and had no effect.</summary>
+        public void Wake(double time, TracedThread? waker) => _wake = (time, waker);
 
         public void StartCall(double time) => _callStart = time;
 

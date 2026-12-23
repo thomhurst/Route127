@@ -19,7 +19,9 @@ public class LatencyPartsTests
     /// </summary>
     private static readonly (double At, string Line)[] Message =
     [
+        (0, $"{Client}/{Starter} [000] {{0}}: raw_syscalls:sys_enter: NR 98 (aaaadde5f380, 81, 1, 0, 0, 0)"),
         (0, $"{Client}/{Starter} [000] {{0}}: sched:sched_waking: comm=.NET TP Worker pid={Worker} prio=120 target_cpu=001"),
+        (1, $"{Client}/{Starter} [000] {{0}}: raw_syscalls:sys_exit: NR 98 = 1"),
         (10, $"0/0 [001] {{0}}: sched:sched_switch: prev_comm=swapper/1 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=.NET TP Worker next_pid={Worker} next_prio=120"),
         (15, $"{Client}/{Worker} [001] {{0}}: raw_syscalls:sys_enter: NR 206 (29, ffbf74400050, 51, 0, 0, 0)"),
         (30, $"{Client}/{Worker} [001] {{0}}: sched:sched_waking: comm=.NET Sockets pid={Server} prio=120 target_cpu=002"),
@@ -80,6 +82,56 @@ public class LatencyPartsTests
         await Assert.That(parts.Dropped).IsEqualTo(1);
         await Assert.That(parts.Messages.Count).IsEqualTo(2);
         await Assert.That(ValueOf(parts, "messages-dropped-share")).IsEqualTo(100.0 / 3).Within(0.01);
+    }
+
+    [Test]
+    public async Task An_interrupt_is_not_a_wake_up_by_the_thread_that_it_interrupts()
+    {
+        // A timer interrupts the busy starter. It wakes another process between two messages, and the server for the first one.
+        var lines = TraceOf(messages: 4, [.. Message, (1_000, $"{Client}/{Starter} [000] {{0}}: sched:sched_waking: comm=other pid=300 prio=120 target_cpu=003")]).ToArray();
+        var wake = Array.FindIndex(lines, line => line.Contains($"sched_waking: comm=.NET Sockets pid={Server}", StringComparison.Ordinal));
+        lines[wake] = lines[wake].Replace($"{Client}/{Worker} ", $"{Client}/{Starter} ", StringComparison.Ordinal);
+
+        var parts = LatencyParts.Read(lines, Server, Client);
+
+        await Assert.That(parts.Dropped).IsEqualTo(1);
+        await Assert.That(parts.Messages.Count).IsEqualTo(2);
+        await Assert.That(ValueOf(parts, "traced-latency-p50")).IsEqualTo(126).Within(0.01);
+    }
+
+    [Test]
+    public async Task The_time_until_the_starter_wakes_the_next_thread_is_part_of_the_message()
+    {
+        // The starter wakes another thread first, and the worker 4 later. It is in calls for 1 + 1 of that time.
+        (double At, string Line)[] message =
+        [
+            (-4, $"{Client}/{Starter} [000] {{0}}: raw_syscalls:sys_enter: NR 98 (aaaadde5f380, 81, 1, 0, 0, 0)"),
+            (-4, $"{Client}/{Starter} [000] {{0}}: sched:sched_waking: comm=.NET TP Worker pid=202 prio=120 target_cpu=003"),
+            (-3, $"{Client}/{Starter} [000] {{0}}: raw_syscalls:sys_exit: NR 98 = 1"),
+            (-1, $"{Client}/{Starter} [000] {{0}}: raw_syscalls:sys_enter: NR 98 (aaaadde5f380, 81, 1, 0, 0, 0)"),
+            .. Message[1..],
+        ];
+
+        var parts = LatencyParts.Read(TraceOf(messages: 3, message), Server, Client);
+
+        await Assert.That(parts.Dropped).IsEqualTo(0);
+        await AssertPartsAsync(parts, clientCode: 11 + 2, clientCalls: 18 + 2, clientWakeUps: 50, serverCode: 7, serverCalls: 10, serverWakeUps: 30, other: 0);
+        await Assert.That(ValueOf(parts, "traced-latency-p50")).IsEqualTo(126 + 4).Within(0.01);
+    }
+
+    [Test]
+    public async Task A_wake_up_before_a_thread_sleeps_does_not_hide_the_next_one()
+    {
+        // Another process wakes the server while that still runs, so it does not sleep then. The wake-up for the next message counts.
+        (double, string)[] early =
+        [
+            (68, $"300/300 [003] {{0}}: sched:sched_waking: comm=.NET Sockets pid={Server} prio=120 target_cpu=002"),
+        ];
+
+        var parts = LatencyParts.Read(TraceOf(messages: 4, [.. Message, .. early]), Server, Client);
+
+        await Assert.That(parts.Dropped).IsEqualTo(0);
+        await AssertPartsAsync(parts, clientCode: 11, clientCalls: 18, clientWakeUps: 50, serverCode: 7, serverCalls: 10, serverWakeUps: 30, other: 0);
     }
 
     [Test]

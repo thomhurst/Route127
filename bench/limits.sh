@@ -15,7 +15,7 @@ run() {
   local mode=$1 name=$2
   shift 2
   echo "$name"
-  if ! "${load[@]}" "$mode" --preset peek-lock-complete --duration "${DURATION:-10}" --warm-up 3 --output "$output/$name.json" "$@"; then
+  if ! "${load[@]}" "$mode" --preset peek-lock-complete --duration "${DURATION:-10}" --warm-up "${WARM_UP:-3}" --output "$output/$name.json" "$@"; then
     echo "Failed: $name" >&2
     failed=1
   fi
@@ -45,9 +45,9 @@ throughput() {
   both throughput in-process --in-process
 }
 
-# The trace needs the whole time, so DURATION does not change it.
+# The long warm-up is the time to start the trace, so that it has the whole measurement. DURATION does not change these runs.
 low_rate() {
-  DURATION=10 run latency "$1" --image "$image" --client raw --server-config bench/Config.json --clients 1 --rate 500
+  WARM_UP=10 DURATION=10 run latency "$1" --image "$image" --client raw --server-config bench/Config.json --clients 1 --rate 500
 }
 
 # Records what the scheduler does during a run, and follows each message through it.
@@ -58,7 +58,7 @@ traced() {
   running=$!
   # Other runs of the tool can use this machine, so the client is the container that shares the processes of our server.
   for ((i = 0; i < 120; i++)); do
-    server=$(docker ps --quiet --no-trunc --filter "ancestor=$image" --filter label=route127-bench | head -n 1)
+    server=$(docker ps --quiet --no-trunc --filter "ancestor=$image" --filter label=route127-bench | sed -n 1p)
     for id in $(docker ps --quiet --filter label=route127-bench); do
       if [ -n "$server" ] && [ "$(docker inspect --format '{{.HostConfig.PidMode}}' "$id")" = "container:$server" ]; then client=$id; fi
     done
@@ -70,14 +70,14 @@ traced() {
   client=$(docker inspect --format '{{.State.Pid}}' "$client")
 
   # --exclude-perf belongs to the event before it. Without it, perf records its own calls without end.
-  docker run --rm --privileged --pid=host -v "$output:/output" route127-perf:local bash -c '
+  docker run --rm --privileged --pid=host --env CLIENT="$client" -v "$output:/output" route127-perf:local bash -c '
     set -euo pipefail
     mountpoint -q /sys/kernel/tracing || mount -t tracefs tracefs /sys/kernel/tracing
-    # The warm-up, and then a few seconds of the measurement.
-    sleep 5
+    # Most of the warm-up. The rest is in the trace, up to the end of the client.
+    sleep 6
     perf record -a -m 8M -o /tmp/perf.data \
       -e sched:sched_switch --exclude-perf -e sched:sched_waking --exclude-perf \
-      -e raw_syscalls:sys_enter --exclude-perf -e raw_syscalls:sys_exit --exclude-perf -- sleep 4
+      -e raw_syscalls:sys_enter --exclude-perf -e raw_syscalls:sys_exit --exclude-perf -- tail --pid="$CLIENT" -f /dev/null
     # The analysis refuses a trace with lost events, and only this option writes them into it.
     perf script -i /tmp/perf.data --show-lost-events --ns -F pid,tid,cpu,time,event,trace > /output/trace.txt' 2> "$output/perf.log" || { cat "$output/perf.log" >&2; failed=1; }
   wait "$running" || failed=1
