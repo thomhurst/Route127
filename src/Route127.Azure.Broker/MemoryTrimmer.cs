@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace Route127.Azure.Broker;
 
 /// <summary>
@@ -27,7 +29,7 @@ public sealed class MemoryTrimmer : IThreadPoolWorkItem, IDisposable
 
     private readonly MemoryBudget _budget;
     private readonly TimeProvider _clock;
-    private readonly Action _collect;
+    private readonly Func<TimeSpan> _collect;
     private readonly ITimer _timer;
 
     // The highest use since the last collection. Only a release updates it, because every peak ends with one.
@@ -48,8 +50,8 @@ public sealed class MemoryTrimmer : IThreadPoolWorkItem, IDisposable
     {
     }
 
-    /// <summary>Creates a trimmer with another collection, for tests.</summary>
-    internal MemoryTrimmer(MemoryBudget budget, TimeProvider connectionClock, Action collect)
+    /// <summary>Creates a trimmer with another collection, which returns how long it took, for tests.</summary>
+    internal MemoryTrimmer(MemoryBudget budget, TimeProvider connectionClock, Func<TimeSpan> collect)
     {
         ArgumentNullException.ThrowIfNull(budget);
         ArgumentNullException.ThrowIfNull(connectionClock);
@@ -102,7 +104,14 @@ public sealed class MemoryTrimmer : IThreadPoolWorkItem, IDisposable
 
     private static bool IsDrained(long used, long peak) => peak > MinimumPeak && used < peak / PeakDivisor;
 
-    private static void Collect() => GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+    /// <summary>Returns the real time that the process stood still, which no clock of a test changes.</summary>
+    private static TimeSpan Collect()
+    {
+        var start = Stopwatch.GetTimestamp();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+
+        return Stopwatch.GetElapsedTime(start);
+    }
 
     private void StartWhenDrained(long used, long peak)
     {
@@ -134,9 +143,10 @@ public sealed class MemoryTrimmer : IThreadPoolWorkItem, IDisposable
             return;
         }
 
-        _collect();
+        var pause = _collect();
         _lastTrim = _clock.GetTimestamp();
         Interlocked.Exchange(ref _peak, _budget.UsedInBytes);
+        BrokerLog.MemoryGivenBack(_budget.Logger, pause.TotalMilliseconds);
         Finish();
     }
 

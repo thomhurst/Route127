@@ -17,12 +17,7 @@ internal static class FootprintRun
         CancellationToken cancellationToken)
     {
         var startedAt = TimeProvider.System.GetUtcNow();
-        // Without a network, a copy that exists already is good enough.
-        await Docker.TryRunAsync(["pull", "--quiet", Docker.ToolImage], cancellationToken);
-        var kernel = JsonSerializer.Deserialize(
-            await Docker.RunAsync(["run", "--rm", .. Docker.MountTool(), Docker.ToolImage, .. ToolCommand("environment")], cancellationToken),
-            BenchJson.Default.EnvironmentFacts)!;
-        var host = await EnvironmentFacts.ReadHostAsync(cancellationToken);
+        var environment = await ReadEnvironmentAsync(server, cancellationToken);
 
         log("Measuring the binary and the image");
         var metrics = new List<Metric> { await MeasureBinaryAsync(server.Image, cancellationToken) };
@@ -63,7 +58,7 @@ internal static class FootprintRun
             ServerMode = server.Image.ServerMode,
             StartedAt = startedAt,
             Failure = null,
-            Environment = host.Or(server.ToFacts()).Or(kernel),
+            Environment = environment,
             Parameters = new(StringComparer.Ordinal)
             {
                 ["connections"] = Format(options.Connections),
@@ -81,7 +76,19 @@ internal static class FootprintRun
         };
     }
 
-    private static string Format(double value) => value.ToString(CultureInfo.InvariantCulture);
+    /// <summary>Gets the image of the tool, and describes the machine and the server.</summary>
+    internal static async Task<EnvironmentFacts> ReadEnvironmentAsync(ServerContainer server, CancellationToken cancellationToken)
+    {
+        // Without a network, a copy that exists already is good enough.
+        await Docker.TryRunAsync(["pull", "--quiet", Docker.ToolImage], cancellationToken);
+        var kernel = JsonSerializer.Deserialize(
+            await Docker.RunAsync(["run", "--rm", .. Docker.MountTool(), Docker.ToolImage, .. ToolCommand("environment")], cancellationToken),
+            BenchJson.Default.EnvironmentFacts)!;
+        var host = await EnvironmentFacts.ReadHostAsync(cancellationToken);
+        return host.Or(server.ToFacts()).Or(kernel);
+    }
+
+    internal static string Format(double value) => value.ToString(CultureInfo.InvariantCulture);
 
     private static async Task<Metric> MeasureBinaryAsync(ImageFacts image, CancellationToken cancellationToken)
     {
@@ -236,11 +243,17 @@ internal static class FootprintRun
         }
     }
 
-    private static async Task<List<MemoryRow>> MeasureMemoryAsync(
+    /// <param name="server">The server to start.</param>
+    /// <param name="phase">What to measure.</param>
+    /// <param name="options">The settings.</param>
+    /// <param name="cancellationToken">Stops the measurement.</param>
+    /// <param name="measured">Gets the name of the server container before it is removed.</param>
+    internal static async Task<List<MemoryRow>> MeasureMemoryAsync(
         ServerContainer server,
         MemoryPhase phase,
         FootprintOptions options,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<string, Task>? measured = null)
     {
         var name = Docker.NewName("server");
         var probe = Docker.NewName("probe");
@@ -254,6 +267,11 @@ internal static class FootprintRun
                     .. ToolCommand("memory", "--phase", phase.ToString(), "--options", JsonSerializer.Serialize(options, FootprintJson.Default.FootprintOptions)),
                 ],
                 cancellationToken);
+            if (measured is not null)
+            {
+                await measured(name);
+            }
+
             return JsonSerializer.Deserialize(output, FootprintJson.Default.ListMemoryRow)!;
         }
         catch (DockerException exception)
@@ -266,7 +284,7 @@ internal static class FootprintRun
         }
     }
 
-    private static IEnumerable<Metric> ToMetrics(MemoryRow row)
+    internal static IEnumerable<Metric> ToMetrics(MemoryRow row)
     {
         yield return new Metric($"{row.Name}-rss", "bytes", row.RssBytes, Better.Lower, row.Note);
         yield return new Metric($"{row.Name}-cgroup", "bytes", row.CgroupBytes, Better.Lower, row.Note

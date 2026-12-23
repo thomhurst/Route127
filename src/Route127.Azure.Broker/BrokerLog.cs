@@ -52,4 +52,8 @@ internal static partial class BrokerLog
 
     [LoggerMessage(EventId = 15, Level = LogLevel.Error, Message = "Forwarding message {SequenceNumber} of {Entity} to {Destination} failed unexpectedly.")]
     public static partial void ForwardingThrew(ILogger logger, Exception exception, long sequenceNumber, LogText entity, LogText destination);
+
+    // bench/Footprint reads the number from this text.
+    [LoggerMessage(EventId = 16, Level = LogLevel.Information, Message = "Gave memory back after a load peak, which stopped the server for {Milliseconds:0.0} ms.")]
+    public static partial void MemoryGivenBack(ILogger logger, double milliseconds);
 }

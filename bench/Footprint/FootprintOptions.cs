@@ -17,6 +17,9 @@ internal sealed record FootprintOptions
 
     public int Messages { get; init; } = 100_000;
 
+    /// <summary>How many of the messages stay in the queue. Only the pause measurement uses it.</summary>
+    public int KeptMessages { get; init; }
+
     public int MessageBytes { get; init; } = 1_024;
 
     public string Queue { get; init; } = "bench-queue";

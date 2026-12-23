@@ -584,3 +584,34 @@ Resident memory of the server in MB, as the median of 3 rounds with the lowest a
 | arm64 | On | 23.5 (23.5 to 23.6) | 142.0 (141.9 to 142.1) | 22.1 (22.0 to 22.2) |
 
 Throughput and latency showed no clear difference in 5 rounds on each architecture. The results are in the artifacts of [the workflow run](https://github.com/thomhurst/Route127/actions/runs/51246473259), until GitHub deletes them.
+
+### How long it stops the server
+
+The collection stops every thread. **Decision:** it stays aggressive. The longest measured pause was 0.23 seconds, with close to 25% of a large peak still held, which is the most that can be left when it runs. It comes only after 10 seconds without a message and at most once a minute, and the time limits of clients are much longer.
+
+"Drained" is a peak of 100,000 messages of 1 KB that were all settled, with 512 MB for the server. "Held" is a peak of 600,000 of which 144,000 stay, with 2 GB. Each value is the median of 3 rounds with the lowest and highest value in brackets. The longest wait is that of a client that asked for `/health` about every millisecond, for 25 seconds after the last message was settled. Memory is resident memory in MB.
+
+| Peak | Architecture | Collection | Collection time, ms | Longest wait, ms | Memory before | Memory after |
+|---|---|---|---:|---:|---:|---:|
+| Drained | amd64 | Aggressive (used) | 3.1 (3.0 to 4.4) | 24.5 (22.0 to 26.6) | 159 | 32 |
+| Drained | amd64 | Blocking, compacting | 2.4 (2.0 to 2.9) | 20.4 (3.1 to 26.7) | 159 | 38 |
+| Drained | amd64 | Blocking | 2.2 (1.9 to 2.4) | 22.9 (22.3 to 26.9) | 159 | 38 |
+| Drained | amd64 | Background | | 23.4 (22.9 to 27.4) | 159 | 38 |
+| Drained | arm64 | Aggressive (used) | 3.2 (2.8 to 4.7) | 12.8 (3.9 to 15.6) | 160 | 33 |
+| Drained | arm64 | Blocking, compacting | 2.1 (1.9 to 2.3) | 12.9 (12.5 to 16.0) | 160 | 39 |
+| Drained | arm64 | Blocking | 2.2 (1.9 to 2.5) | 13.0 (3.2 to 14.7) | 160 | 39 |
+| Drained | arm64 | Background | | 12.8 (12.7 to 15.6) | 160 | 39 |
+| Held | amd64 | Aggressive (used) | 219 (213 to 226) | 219 (214 to 226) | 819 | 216 |
+| Held | amd64 | Blocking, compacting | 182 (176 to 184) | 182 (176 to 184) | 819 | 524 (520 to 524) |
+| Held | amd64 | Blocking | 185 (175 to 189) | 185 (174 to 190) | 819 | 524 (516 to 525) |
+| Held | amd64 | Background | | 16.2 (10.5 to 16.4) | 835 | 613 (564 to 756) |
+| Held | arm64 | Aggressive (used) | 128 (95 to 134) | 127 (94 to 132) | 840 | 219 |
+| Held | arm64 | Blocking, compacting | 91 (70 to 95) | 91 (70 to 95) | 824 | 525 (520 to 527) |
+| Held | arm64 | Blocking | 93 (71 to 104) | 93 (70 to 104) | 841 | 519 (518 to 527) |
+| Held | arm64 | Background | | 8.2 (6.2 to 8.7) | 824 | 412 (386 to 646) |
+
+- **Drained:** the collection takes about 3 ms. Something else causes the longest wait, because it is about as long with every collection. [#324](https://github.com/thomhurst/Route127/issues/324) is open to find it.
+- **Held:** the pause is what the client waits for. The other blocking collections are 15% to 29% shorter, but leave about 300 MB more in use.
+- **Background:** hardly stops the server, but gives back less, and a different amount each time. It has no collection time here, because it goes on after the call that starts it.
+
+The server logs each collection with its duration. [The benchmark guide](https://github.com/thomhurst/Route127/blob/main/bench/README.md#pause-after-a-load-peak) explains how to repeat the measurement. The results are from GitHub-hosted runners, with a new machine for each round and all collections of a round on the same one. They are in the artifacts of [the workflow run](https://github.com/thomhurst/Route127/actions/runs/51346002982), until GitHub deletes them.
