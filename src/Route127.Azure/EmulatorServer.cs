@@ -205,7 +205,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
             var httpPort = httpListener!.IPEndPoint!.Port;
 
             var logger = loggerFactory.CreateLogger<EmulatorServer>();
-            LogListening(logger, AmqpConnectionHandler.Version, amqpPort, httpPort, GCSettings.IsServerGC ? "server" : "workstation");
+            LogListening(logger, ServerVersion.Current.Version, ServerVersion.Current.Commit, amqpPort, httpPort, GCSettings.IsServerGC ? "server" : "workstation");
             var tlsPort = tlsListener?.IPEndPoint!.Port;
             if (tlsPort is { } port)
             {
@@ -287,8 +287,8 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         }
     }
 
-    [LoggerMessage(EventId = 2, Level = LogLevel.Information, Message = "Route127.Azure {Version} is listening for AMQP on port {AmqpPort} and HTTP on port {HttpPort}, with the {GarbageCollector} garbage collector.")]
-    private static partial void LogListening(ILogger logger, string version, int amqpPort, int httpPort, string garbageCollector);
+    [LoggerMessage(EventId = 2, Level = LogLevel.Information, Message = "Route127.Azure {Version} (commit {Commit}) is listening for AMQP on port {AmqpPort} and HTTP on port {HttpPort}, with the {GarbageCollector} garbage collector.")]
+    private static partial void LogListening(ILogger logger, string version, string commit, int amqpPort, int httpPort, string garbageCollector);
 
     [LoggerMessage(EventId = 12, Level = LogLevel.Information, Message = "Listening for AMQP and HTTP over TLS on port {TlsPort}. The SHA-256 fingerprint of the certificate is {Fingerprint}.")]
     private static partial void LogListeningWithTls(ILogger logger, int tlsPort, string fingerprint);

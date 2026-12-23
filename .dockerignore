@@ -5,7 +5,9 @@
 !Directory.Packages.props
 !docker/Config.json
 !global.json
+!LICENSE
 !nuget.config
 !src
+!THIRD-PARTY-NOTICES.md
 **/bin
 **/obj

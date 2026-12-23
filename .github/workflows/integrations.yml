@@ -15,12 +15,22 @@ on:
       - Directory.Build.props
       - Directory.Packages.props
       - global.json
+  # For release.yml, with an image that is already in the registry.
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      image:
+        description: Repository and digest
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: integrations-${{ github.event.pull_request.number }}
+  group: integrations-${{ github.event.pull_request.number || github.run_id }}-${{ inputs.runner }}
   cancel-in-progress: true
 
 env:
@@ -31,7 +41,10 @@ jobs:
   # One job, because building the image takes longer than most checks.
   tools:
     if: github.event.pull_request.draft == false
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
+      packages: read
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,9 +85,19 @@ jobs:
         with:
           name: testcontainers-java
 
-      - name: Build the image
+      - name: Build the image, or pull the one of the release
         id: image
-        run: docker build -f docker/Dockerfile -t route127-azure:local .
+        env:
+          IMAGE: ${{ inputs.image }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -z $IMAGE ]]; then
+            docker build -f docker/Dockerfile -t route127-azure:local .
+          else
+            docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
+            docker pull "$IMAGE"
+            docker tag "$IMAGE" route127-azure:local
+          fi
 
       # A tool that fails does not hide the results of the others.
       - name: Docker Compose

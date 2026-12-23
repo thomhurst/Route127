@@ -57,7 +57,7 @@ The budgets, and the goals that are not met yet, are in [docs/performance.md](do
 | Area | Decision |
 |---|---|
 | Runtime | Libraries target .NET 10 and .NET 11. The container executable is .NET 11 with Native AOT |
-| Distribution | Docker image and NuGet package |
+| Distribution | Docker image and NuGet package. The image is on `ghcr.io/thomhurst/route127-azure`, with a copy on `docker.io/tomhurst/route127-azure`. [docs/releasing.md](docs/releasing.md) explains how to release it |
 | Projects | `Route127.Azure` is the library that can be embedded. `Route127.Azure.Server` is the thin executable in the container |
 | AMQP 1.0 | Our own purpose-built codec and connection, session and link engine, on `System.IO.Pipelines` |
 | Test framework | TUnit |
@@ -80,6 +80,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Pack the NuGet package, and test it in a separate project | `tests/Route127.Azure.PackageConsumer/test.sh` |
 | Build the Docker image | `docker build -f docker/Dockerfile -t route127-azure:local .` |
 | Test the Docker image | `docker/test.sh` |
+| Test the release tooling | `docker/test-publish.sh`, and `python3 -B -m unittest discover -s scripts/workflows -p 'Release*Tests.py'` |
 | Check the allocations of the micro benchmarks | `dotnet run --project bench/Micro -c Release -- allocations` |
 | Measure the Docker image | `dotnet run --project bench/Footprint -c Release -- measure --image route127-azure:local --output results/footprint.json` |
 | Check the sizes and the idle memory of that result | `dotnet run --project bench/Footprint -c Release -- check --result results/footprint.json` |
@@ -101,7 +102,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 - CI compares the speed of a ready pull request that changes the server with its base. Add the label `performance` to compare another pull request, or `performance-skip`, with a reason in the description, to skip the comparison. [bench/README.md](bench/README.md#pull-requests) explains both.
 - Native AOT cannot cross-compile between operating systems. Replace `linux-x64` with the identifier of your own system, for example `osx-arm64`.
 - Warnings are errors, including trimming and AOT warnings.
-- The `aot` job in `ci.yml` also publishes and runs test projects with Native AOT. After changing one of those, publish it locally too, because a normal build does not report every trimming warning. TUnit's `IsEquivalentTo` is one cause.
+- The `aot` job in `build-test.yml` also publishes and runs test projects with Native AOT. After changing one of those, publish it locally too, because a normal build does not report every trimming warning. TUnit's `IsEquivalentTo` is one cause.
 - The build fails when the public API of `Route127.Azure` changes without its `PublicAPI.Unshipped.txt`. Update that file with the change.
 - Package versions live only in `Directory.Packages.props`.
 - Shared settings live in the `Directory.Build.props` files in the root, `src/` and `tests/`. Do not repeat them in project files.

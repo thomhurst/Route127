@@ -1,0 +1,81 @@
+name: Scan the release
+
+# Looks for security fixes that the latest release does not have. It never changes an image: a maintainer releases a patch.
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      IMAGE: ghcr.io/thomhurst/route127-azure
+    steps:
+      - name: Get the list of software in the latest release
+        id: release
+        run: |
+          set -o pipefail
+          tag=$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '[.[] | select(.draft or .prerelease | not)][].tag_name' | sort -V | tail -n 1)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [[ -z $tag ]]; then
+            echo "There is no release yet." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit
+          fi
+          gh release download "$tag" --pattern sbom.cdx.json
+
+      - uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        if: steps.release.outputs.tag != ''
+        id: grype
+
+      - name: Open an issue when there are fixes
+        if: steps.release.outputs.tag != ''
+        env:
+          GRYPE: ${{ steps.grype.outputs.cmd }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -o pipefail
+          "$GRYPE" sbom:sbom.cdx.json --only-fixed -o json > scan.json
+          jq -r '[.matches[] | "| \(.vulnerability.id) | \(.vulnerability.severity) | \(.artifact.name) \(.artifact.version) | \(.vulnerability.fix.versions | join(", ")) |"] | unique[]' scan.json > fixes
+          if [[ ! -s fixes ]]; then
+            echo "$TAG has every known fix." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit
+          fi
+
+          labels=$(docker buildx imagetools inspect "$IMAGE:${TAG#v}" --format '{{json (index .Image "linux/amd64").Config.Labels}}')
+          base=$(jq -er '."org.opencontainers.image.base.name"' <<< "$labels")
+          old=$(jq -er '."org.opencontainers.image.base.digest"' <<< "$labels")
+          new=$(docker buildx imagetools inspect "$base" --format '{{json .Manifest}}' | jq -er .digest)
+          {
+            echo "\`$IMAGE:${TAG#v}\` has software with known security fixes."
+            echo
+            echo "| Vulnerability | Severity | Software | Fixed in |"
+            echo "|---|---|---|---|"
+            cat fixes
+            echo
+            if [[ $old == "$new" ]]; then
+              echo "The base image \`$base\` has not changed since, so a new build may not have the fixes yet."
+            else
+              echo "The base image \`$base\` has changed, from \`$old\` to \`$new\`. Merge the update from Dependabot first."
+            fi
+            echo
+            echo "A maintainer decides whether to release a patch, as [docs/releasing.md]($GITHUB_SERVER_URL/$GH_REPO/blob/main/docs/releasing.md) describes."
+          } > body.md
+          cat body.md >> "$GITHUB_STEP_SUMMARY"
+
+          title="Release a patch for the security fixes missing in $TAG"
+          number=$(gh issue list --state open --limit 1000 --json number,title | jq -r --arg title "$title" 'map(select(.title == $title))[0].number // empty')
+          if [[ -n $number ]]; then
+            gh issue edit "$number" --body-file body.md
+          else
+            gh issue create --title "$title" --label area:docker --body-file body.md
+          fi

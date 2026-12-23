@@ -201,7 +201,7 @@ public class EmulatorServerTests
         var entries = loggerFactory.Entries.Where(entry => entry.StartsWith(Category, StringComparison.Ordinal)).Select(entry => entry[Category.Length..]).ToArray();
         await Assert.That(entries.Length).IsEqualTo(3);
         await Assert.That(entries[0]).Matches(
-            $@"^Route127\.Azure \d+\.\d+\.\d+ is listening for AMQP on port {server.AmqpPort} and HTTP on port {server.HttpPort}, with the (server|workstation) garbage collector\.$");
+            $@"^Route127\.Azure \d+\.\d+\.\d+(-[\w.-]+)? \(commit \w+\) is listening for AMQP on port {server.AmqpPort} and HTTP on port {server.HttpPort}, with the (server|workstation) garbage collector\.$");
         await Assert.That(entries[1]).IsEqualTo("The server is stopping.");
         await Assert.That(entries[2]).IsEqualTo("The server has stopped.");
     }

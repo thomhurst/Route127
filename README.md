@@ -175,7 +175,7 @@ A queue or topic that has reached its own `MaxSizeInMegabytes` refuses messages 
 The container writes one line for each event to standard output. `ROUTE127_LOG_LEVEL` sets the lowest level: `Trace`, `Debug`, `Information` (the default), `Warning`, `Error` or `None`. Upper and lower case are the same. The events of ASP.NET Core below `Warning` appear only with `Debug` and `Trace`. The line `Emulator Service is Successfully Up!` appears at every level.
 
 ```text
-2026-12-22T18:30:00.123Z Information Route127.Azure.EmulatorServer: Route127.Azure 1.0.0 is listening for AMQP on port 5672 and HTTP on port 5300, with the server garbage collector. Version=1.0.0 AmqpPort=5672 HttpPort=5300 GarbageCollector=server
+2026-12-22T18:30:00.123Z Information Route127.Azure.EmulatorServer: Route127.Azure 1.0.0 (commit 0123abc) is listening for AMQP on port 5672 and HTTP on port 5300, with the server garbage collector. Version=1.0.0 Commit=0123abc AmqpPort=5672 HttpPort=5300 GarbageCollector=server
 ```
 
 | Level | What it adds |
