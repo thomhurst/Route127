@@ -10,7 +10,6 @@ namespace Route127.Azure.PackageConsumer.Examples;
 public class EndALock
 {
     [Test]
-    [Timeout(PackageTests.HangLimit)]
     public async Task Lock_ends_when_the_clock_advances(CancellationToken cancellationToken)
     {
         #region example

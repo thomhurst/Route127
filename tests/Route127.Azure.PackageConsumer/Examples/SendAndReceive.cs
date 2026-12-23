@@ -10,7 +10,6 @@ namespace Route127.Azure.PackageConsumer.Examples;
 public class SendAndReceive
 {
     [Test]
-    [Timeout(PackageTests.HangLimit)]
     public async Task Sends_receives_and_administers(CancellationToken cancellationToken)
     {
         #region example

@@ -17,6 +17,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../Route127.Azure.PackageConsumer/HangLimitTests.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <AssemblyMetadata Include="Version" Value="$(Route127PackageVersion)" />
     <AssemblyMetadata Include="Route127.Azure.Aspire.Hosting" Value="$(PkgRoute127_Azure_Aspire_Hosting)" />
     <AssemblyMetadata Include="Route127.Azure.Testcontainers" Value="$(PkgRoute127_Azure_Testcontainers)" />
