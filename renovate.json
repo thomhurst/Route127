@@ -2,5 +2,65 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "schedule": [
+    "* * * * 1"
+  ],
+  "packageRules": [
+    {
+      "description": "Directory.Packages.props says why each of these has its version, and when to change it by hand.",
+      "matchManagers": ["nuget"],
+      "matchPackageNames": [
+        "Microsoft.Azure.Amqp",
+        "Microsoft.Extensions.Logging.Abstractions"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "The Aspire packages and Aspire.AppHost.Sdk must have the same version.",
+      "matchManagers": ["nuget"],
+      "matchPackageNames": ["Aspire.*"],
+      "groupName": "Aspire"
+    },
+    {
+      "matchManagers": ["nuget"],
+      "matchPackageNames": ["TUnit*"],
+      "groupName": "TUnit"
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["@docusaurus/*"],
+      "groupName": "Docusaurus"
+    },
+    {
+      "description": "The overrides replace vulnerable packages below Docusaurus, and are checked by hand when it is upgraded.",
+      "matchManagers": ["npm"],
+      "matchDepTypes": ["overrides"],
+      "enabled": false
+    },
+    {
+      "description": "AGENTS.md decides which .NET versions the project uses. The workflows install .NET 10 as well, to test net10.0.",
+      "matchPackageNames": ["dotnet-sdk", "mcr.microsoft.com/dotnet/**"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "These match the images in tests/, which Renovate ignores, and the engines of website/package.json.",
+      "matchDepNames": ["java-jdk", "node"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "A new Python version is a minor update. The version matches the images in tests/.",
+      "matchDepNames": ["python"],
+      "matchUpdateTypes": ["major", "minor"],
+      "enabled": false
+    },
+    {
+      "description": "The budgets in docs/performance.md were measured on these runners.",
+      "matchManagers": ["github-actions"],
+      "matchDatasources": ["github-runners"],
+      "enabled": false
+    }
   ]
 }

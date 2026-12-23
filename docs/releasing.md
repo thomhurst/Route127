@@ -57,7 +57,7 @@ Then edit the GitHub release: say what is wrong at the top, and mark it as a pre
 
 ## Security fixes
 
-[`release-scan.yml`](https://github.com/thomhurst/Route127/blob/main/.github/workflows/release-scan.yml) compares the latest release with known fixes each week, and opens an issue when some are missing. It reads the list of software of the release, which includes the .NET packages inside the server. Dependabot proposes new base images. Merge its update, then release a patch.
+[`release-scan.yml`](https://github.com/thomhurst/Route127/blob/main/.github/workflows/release-scan.yml) compares the latest release with known fixes each week, and opens an issue when some are missing. It reads the list of software of the release, which includes the .NET packages inside the server. Renovate proposes new base images. Merge its update, then release a patch.
 
 ## Test the tooling
 
