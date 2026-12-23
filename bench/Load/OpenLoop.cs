@@ -32,6 +32,9 @@ internal sealed class OpenLoop(TimeProvider time, int slots, Func<CancellationTo
         CancellationToken stop,
         CancellationToken cancellationToken)
     {
+        // At a high rate, nothing below may yield for the whole run. The caller has work to do at the start of the measurement.
+        await Task.Yield();
+
         using var stopWaiting = CancellationTokenSource.CreateLinkedTokenSource(stop, cancellationToken);
         using var free = new SemaphoreSlim(slots);
         var running = new List<Task>();

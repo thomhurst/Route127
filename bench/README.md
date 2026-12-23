@@ -174,12 +174,33 @@ This works for the results of all tools. It prints the medians, the change and a
 
 Only runs with the same tool, scenario, server mode and parameters are compared. A difference in the environment, or another image name, gives a warning.
 
+## Garbage collector settings
+
+`collector.sh` compares five collector settings, and the image without the glibc arena limit. Native AOT fixes the collector when it links, so `build` makes an image for each setting. The arguments of the others are the CPUs of the server, the number of rounds and a directory for the results. Every round measures each setting once:
+
+```shell
+dotnet build bench/Load -c Release
+dotnet build bench/Footprint -c Release
+bench/collector.sh build
+bench/collector.sh load 4 5 results/collector-load
+bench/collector.sh memory 4 5 results/collector-memory
+bench/collector.sh summary results/collector-load
+```
+
+`load` uses the raw client and takes about 7 minutes for each round. `memory` runs `Footprint`, which uses the .NET SDK, and takes about 10 minutes for each round. `summary` needs `jq`. The [performance page](../docs/performance.md) has the results and the decision.
+
 ## In CI
 
 The [Benchmarks workflow](../.github/workflows/bench.yml) runs the tools on amd64 and arm64 and uploads the JSON files. Start it by hand:
 
 ```shell
 gh workflow run bench.yml -f presets='send-single peek-lock-complete' -f clients='sdk raw'
+```
+
+To compare the garbage collector settings instead, give the number of rounds:
+
+```shell
+gh workflow run bench.yml -f collector-rounds=5
 ```
 
 Hosted runners are shared, so do not trust their absolute numbers. The results are labelled with the runner.

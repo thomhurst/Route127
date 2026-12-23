@@ -41,6 +41,28 @@ public class OpenLoopTests
     }
 
     [Test]
+    public async Task Returns_to_the_caller_while_no_wait_yields()
+    {
+        // The caller reads the CPU time at the start of the measurement. A busy wait completes synchronously, and so does
+        // everything else that the loop waits for at a high rate.
+        var time = new FakeTimeProvider();
+        using var callerContinued = new ManualResetEventSlim();
+        var sawCaller = false;
+        var start = time.GetTimestamp();
+        var loop = new OpenLoop(time, slots: 1, _ => Task.CompletedTask, (_, _) =>
+        {
+            sawCaller = callerContinued.Wait(TimeSpan.FromSeconds(10));
+            return ValueTask.CompletedTask;
+        });
+
+        var run = loop.RunAsync(start, start, start + time.TimestampFrequency, 1, _ => Task.CompletedTask, CancellationToken.None, CancellationToken.None);
+        callerContinued.Set();
+        await run;
+
+        await Assert.That(sawCaller).IsTrue();
+    }
+
+    [Test]
     public async Task A_send_that_waits_for_a_full_server_is_late()
     {
         var time = new FakeTimeProvider();
