@@ -38,15 +38,15 @@ function New-Checkout([string]$Name) {
     Set-Identity $path
     $path
 }
-function Invoke-Update([string]$Path, [int]$WaitSeconds = 60) {
-    $output = & pwsh -NoProfile -File $updateScript -Repo $Path -WaitSeconds $WaitSeconds 2>&1
+function Invoke-Update([string]$Path, [int]$WaitSeconds = 60, [int]$FetchSeconds = 60) {
+    $output = & pwsh -NoProfile -File $updateScript -Repo $Path -WaitSeconds $WaitSeconds -FetchSeconds $FetchSeconds 2>&1
     # Warnings wrap at the console width and carry colours.
     $text = (($output -join ' ') -replace '\x1b\[[0-9;]*m', '') -replace '\s+', ' '
     [pscustomobject]@{ ExitCode = $LASTEXITCODE; Text = $text }
 }
-function Assert-Refused([string]$Case, [string]$Path, [string]$Reason, [string]$Distance, [int]$WaitSeconds = 60) {
+function Assert-Refused([string]$Case, [string]$Path, [string]$Reason, [string]$Distance, [int]$WaitSeconds = 60, [int]$FetchSeconds = 60) {
     $before = Get-State $Path
-    $result = Invoke-Update $Path $WaitSeconds
+    $result = Invoke-Update $Path $WaitSeconds $FetchSeconds
     Assert ($result.ExitCode -eq 1) "$Case exited $($result.ExitCode): $($result.Text)"
     Assert ($result.Text.Contains($Reason)) "$Case did not give the reason '$Reason': $($result.Text)"
     Assert ($result.Text.Contains($Distance)) "$Case did not give the distance '$Distance': $($result.Text)"
@@ -61,7 +61,7 @@ try {
     Publish-Commit 'tool.ps1' 'version 1'
 
     $checkouts = @{}
-    foreach ($name in 'behind', 'changed', 'branch', 'detached', 'ahead', 'offline', 'unfetched', 'collision', 'parallel', 'driver') {
+    foreach ($name in 'behind', 'changed', 'branch', 'detached', 'ahead', 'offline', 'unfetched', 'collision', 'ignored', 'hanging', 'parallel', 'driver') {
         $checkouts[$name] = New-Checkout $name
     }
     Publish-Commit 'tool.ps1' 'version 2'
@@ -111,6 +111,30 @@ try {
     Set-Content -LiteralPath (Join-Path $path 'new.ps1') -Value 'mine'
     Assert-Refused 'An untracked file in the way' $path 'git merge --ff-only failed' '2 commit(s) behind'
     Assert ((Get-Content -LiteralPath (Join-Path $path 'new.ps1')) -eq 'mine') 'The update overwrote an untracked file'
+
+    # Git overwrites an ignored file by default, and git status does not list it.
+    $path = $checkouts.ignored
+    Set-Content -LiteralPath (Join-Path $path '.git/info/exclude') -Value 'new.ps1'
+    Set-Content -LiteralPath (Join-Path $path 'new.ps1') -Value 'mine'
+    Assert-Refused 'An ignored file in the way' $path 'git merge --ff-only failed' '2 commit(s) behind'
+    Assert ((Get-Content -LiteralPath (Join-Path $path 'new.ps1')) -eq 'mine') 'The update overwrote an ignored file'
+
+    # An SSH transport that never answers. The comment sign drops the arguments of ssh.
+    $path = $checkouts.hanging
+    Invoke-TestGit -C $path fetch --quiet origin
+    Invoke-TestGit -C $path remote set-url origin 'ssh://checkout-tests.invalid/repo.git'
+    Invoke-TestGit -C $path config ssh.variant ssh
+    Invoke-TestGit -C $path config core.sshCommand 'echo $$ > .git/transport.pid; exec sleep 300 #'
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    Assert-Refused 'A fetch that hangs' $path 'git fetch failed: stopped after 5 s' '2 commit(s) behind' 60 5
+    Assert ($elapsed.Elapsed.TotalSeconds -lt 120) "A fetch that hangs held the update for $($elapsed.Elapsed.TotalSeconds) s"
+    $transport = Join-Path $path '.git/transport.pid'
+    Assert (Test-Path -LiteralPath $transport) 'The fetch that hangs did not start its transport'
+    # On Windows the shell of Git writes its own process number, not the one of the system.
+    if (-not $IsWindows) {
+        $process = Get-Process -Id ([int](Get-Content -LiteralPath $transport)) -ErrorAction SilentlyContinue
+        Assert (-not $process -or $process.WaitForExit(10000)) 'The transport of a stopped fetch still runs'
+    }
 
     # An update that holds the handle makes a second one wait, and then give up.
     $path = $checkouts.parallel
