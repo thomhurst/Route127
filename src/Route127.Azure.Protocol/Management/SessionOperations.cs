@@ -139,7 +139,7 @@ internal readonly record struct SessionTarget(ISessionManager Sessions, string S
         ISessionLock? holder = null;
         if (request.HasAssociatedLinkName)
         {
-            holder = sessionLinks.Find(request.Connection, request.Entity, request.AssociatedLinkName);
+            holder = sessionLinks.Find(request.Connection, request.Entity, request.AssociatedLinkName, sessionId);
             if (holder is null)
             {
                 // Without this, a receiver that lost its session could change the session of the next one.

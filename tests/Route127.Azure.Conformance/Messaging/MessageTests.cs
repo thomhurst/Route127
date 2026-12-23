@@ -136,15 +136,16 @@ public sealed class MessageTests(Route127Session broker)
     [Test]
     public Task CanSendSequenceSection(CancellationToken ct) => AssertBodiesAsync([.. Sequences.Select(AmqpMessageBody.FromSequence)], ct);
 
-    // Without the time-to-live of the original, which is https://github.com/thomhurst/Route127/issues/27, and without its case with
-    // a session, which is https://github.com/thomhurst/Route127/issues/20. The times are therefore those of the sender, as in
-    // CanRoundTripAbsoluteExpiryCreationTime. The original also expects the delivery annotations of the sender, which is
+    // Without the time-to-live of the original, which is https://github.com/thomhurst/Route127/issues/27. The times are therefore
+    // those of the sender, as in CanRoundTripAbsoluteExpiryCreationTime. The original also expects the delivery annotations of the sender, which is
     // https://github.com/thomhurst/Route127/issues/155.
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Message/MessageLiveTests.cs#L562-L669
     [Test]
-    public async Task CanRoundTripAmqpProperties(CancellationToken ct)
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task CanRoundTripAmqpProperties(bool enableSession, CancellationToken ct)
     {
-        await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
+        await using var scope = await broker.CreateAsync(enableSession ? Topologies.SessionQueue : Topologies.Queue, ct);
         await using var client = broker.CreateClient();
         var message = CreateMessage(AmqpMessageBody.FromValue("body"));
         var sent = message.GetRawAmqpMessage();
@@ -171,7 +172,7 @@ public sealed class MessageTests(Route127Session broker)
         sent.MessageAnnotations.Add("messageAnnotationKey1", null);
         sent.MessageAnnotations.Add("messageAnnotationKey2", "messageAnnotationVal2");
 
-        var received = (await SendAndReceiveAsync(client, scope, message, ct)).GetRawAmqpMessage();
+        var received = (await SendAndReceiveAsync(client, scope, message, ct, enableSession)).GetRawAmqpMessage();
 
         received.Body.TryGetValue(out var body);
         await Assert.That(body).IsEqualTo("body");
@@ -294,10 +295,12 @@ public sealed class MessageTests(Route127Session broker)
     private static string Encode(AmqpMessageBody body) => Convert.ToHexString(new AmqpAnnotatedMessage(body).ToBytes());
 
     private static async Task<ServiceBusReceivedMessage> SendAndReceiveAsync(
-        ServiceBusClient client, EntityScope scope, ServiceBusMessage message, CancellationToken ct)
+        ServiceBusClient client, EntityScope scope, ServiceBusMessage message, CancellationToken ct, bool enableSession = false)
     {
         await client.CreateSender(scope["queue"]).SendMessageAsync(message, ct);
-        await using var receiver = client.CreateReceiver(scope["queue"]);
+        await using var receiver = enableSession
+            ? await client.AcceptNextSessionAsync(scope["queue"], cancellationToken: ct)
+            : client.CreateReceiver(scope["queue"]);
         var received = await receiver.ReceiveMessageAsync(cancellationToken: ct);
         await receiver.CompleteMessageAsync(received, ct);
 

@@ -37,13 +37,4 @@ public sealed class UnsupportedTests(Route127Session broker)
 
         await Assert.That(async () => await sender.SendMessageAsync(new ServiceBusMessage(), ct)).Throws<NotSupportedException>();
     }
-
-    [Test]
-    public async Task Session(CancellationToken ct)
-    {
-        await using var scope = await broker.CreateAsync(Topologies.SessionQueue, ct);
-        await using var client = broker.CreateClient();
-
-        await Assert.That(async () => await client.AcceptSessionAsync(scope["queue"], "session", cancellationToken: ct)).Throws<NotSupportedException>();
-    }
 }

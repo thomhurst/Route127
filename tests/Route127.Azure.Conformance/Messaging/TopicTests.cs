@@ -13,7 +13,6 @@ using Route127.Azure.Conformance.Harness;
 
 namespace Route127.Azure.Conformance.Messaging;
 
-// Subscriptions that require sessions need https://github.com/thomhurst/Route127/issues/20.
 [ClassDataSource<Route127Session>(Shared = SharedType.PerTestSession)]
 public sealed class TopicTests(Route127Session broker)
 {
@@ -65,6 +64,28 @@ public sealed class TopicTests(Route127Session broker)
         var again = await second.ReceiveManyAsync(10, ct);
         await Assert.That(again.All(message => message.DeliveryCount == 2)).IsTrue();
         await Assert.That(await first.ReceiveMessageAsync(ShortWait, ct)).IsNull();
+    }
+
+    // Each subscription locks its sessions and keeps their state on its own, because it is an independent queue:
+    // https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-sessions
+    [Test]
+    public async Task Subscriptions_that_require_sessions_lock_a_session_and_keep_its_state_on_their_own(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.SessionTopic, ct);
+        await using var client = broker.CreateClient();
+        await client.CreateSender(scope["topic"]).SendMessageAsync(new ServiceBusMessage("body") { SessionId = "session" }, ct);
+        await using var first = await client.AcceptNextSessionAsync(scope["topic"], "first", cancellationToken: ct);
+        await using var second = await client.AcceptSessionAsync(scope["topic"], "second", "session", cancellationToken: ct);
+
+        await first.SetSessionStateAsync(BinaryData.FromString("state"), ct);
+        await first.RenewSessionLockAsync(ct);
+        await first.CompleteMessageAsync(await first.ReceiveMessageAsync(cancellationToken: ct), ct);
+
+        await Assert.That(first.SessionId).IsEqualTo("session");
+        await Assert.That((await first.GetSessionStateAsync(ct)).ToString()).IsEqualTo("state");
+        await Assert.That(await first.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
+        await Assert.That(await second.GetSessionStateAsync(ct)).IsNull();
+        await Assert.That((await second.ReceiveMessageAsync(cancellationToken: ct)).Body.ToString()).IsEqualTo("body");
     }
 
     // Peek and lock renewal use <topic>/Subscriptions/<name>/$management. Each subscription answers for its own copies.
