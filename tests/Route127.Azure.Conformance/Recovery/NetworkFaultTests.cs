@@ -151,12 +151,8 @@ public sealed class NetworkFaultTests(Route127Session broker)
         }
     }
 
-    // The server announces an idle timeout of 120 seconds and allows twice that, so this is the slowest test of the suite.
-    // It starts first, so that the others run beside it.
-    // https://docs.oasis-open.org/amqp/core/v1.0/os/amqp-core-transport-v1.0-os.html#doc-doc-idle-time-out
     [Test]
-    [ExecutionPriority(TUnit.Core.Enums.Priority.High)]
-    public async Task Silent_client_loses_its_message_lock_and_then_its_connection(CancellationToken ct)
+    public async Task Silent_client_loses_its_message_lock(CancellationToken ct)
     {
         await using var scope = await broker.CreateAsync(Topologies.ShortLockQueue, ct);
         await using var direct = broker.CreateClient();
@@ -172,6 +168,24 @@ public sealed class NetworkFaultTests(Route127Session broker)
         await Assert.That(second.MessageId).IsEqualTo(first.MessageId);
         await Assert.That(second.DeliveryCount).IsEqualTo(2);
         await other.CompleteMessageAsync(second, ct);
+
+        proxied.Proxy.Reset();
+        await proxied.AssertServerHoldsNoConnectionAsync(ct);
+    }
+
+    // The server announces an idle timeout of 120 seconds and allows twice that, so this takes more than four minutes. Only
+    // conformance-nightly.yml runs it. SilentClientTests in Route127.Azure.Tests has the same scenario with a fake clock.
+    // https://docs.oasis-open.org/amqp/core/v1.0/os/amqp-core-transport-v1.0-os.html#doc-doc-idle-time-out
+    [Test]
+    [Explicit]
+    public async Task Silent_client_loses_its_connection(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
+        await using var proxied = broker.CreateProxiedClient();
+        await proxied.Client.CreateSender(scope["queue"]).SendManyAsync(1, ct);
+
+        proxied.Proxy.BlackHole();
+
         await proxied.AssertServerDropsConnectionsAsync(TimeSpan.FromSeconds(270), ct);
     }
 

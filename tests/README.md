@@ -2,7 +2,7 @@
 
 `Route127.Azure.Conformance` runs the official .NET SDK, `Azure.Messaging.ServiceBus`, against the Route127 container. `Route127.Azure.Conformance.InProcess` runs the same tests against a server in the process of the tests, which it starts as a user of the NuGet package would. A conformance test describes behaviour that a client can see. Its expected result comes from the source of an SDK, an existing SDK test or documentation.
 
-The other projects in this directory are unit tests. They need no Docker and run with `dotnet test --solution Route127.slnx`. The conformance project is not in the solution, because it needs Docker and an image. The in-process project is not in it either, because one of its tests waits four minutes for a timeout of the server. `Route127.Azure.PackageConsumer` is also left out: it installs the NuGet package instead of referencing the source, so run it with its `test.sh`, which creates the package first.
+The other projects in this directory are unit tests. They need no Docker and run with `dotnet test --solution Route127.slnx`. The conformance project is not in the solution, because it needs Docker and an image. The in-process project is not in it either, because CI runs it in jobs of its own. `Route127.Azure.PackageConsumer` is also left out: it installs the NuGet package instead of referencing the source, so run it with its `test.sh`, which creates the package first.
 
 A unit test that hangs fails after 5 minutes, and the run then ends by itself. The limit is in [`Shared/HangLimit.cs`](Shared/HangLimit.cs) for every test project in the solution. A test that needs longer can have its own with `[Timeout]`. Do not give a test a shorter one, because a busy machine can make any test many times slower. When a test timed out, fix it first: its thread continues until the run ends, and can make other tests fail.
 
@@ -26,6 +26,12 @@ dotnet run --project tests/Route127.Azure.Conformance -c Release -- --treenode-f
 | Variable | Meaning | Default |
 |---|---|---|
 | `ROUTE127_TEST_IMAGE` | Image to start. Docker must already have it | `route127-azure:local` |
+
+One test waits more than four minutes for the server to drop a silent client. It is `[Explicit]`, so it runs only when a filter names it, as [`conformance-nightly.yml`](../.github/workflows/conformance-nightly.yml) does every night:
+
+```shell
+dotnet run --project tests/Route127.Azure.Conformance -c Release -- --treenode-filter '/*/*/NetworkFaultTests/Silent_client_loses_its_connection'
+```
 
 A missing image fails every test at once, with a message that says what to do. Nothing here uses Azure, credentials or Microsoft's emulator.
 
