@@ -132,7 +132,7 @@ public final class Messages {
 
 ### WebSockets in Java
 
-Over WebSockets the client always uses TLS, so [turn on the port with TLS](run-from-source.md#tls) and use 5671. With `UseDevelopmentEmulator=true` the client accepts any certificate, so you do not have to trust it. Change these parts of the program:
+Over WebSockets the client always uses TLS, so [turn on the port with TLS](configuration.md#tls) and use 5671. With `UseDevelopmentEmulator=true` the client accepts any certificate, so you do not have to trust it. Change these parts of the program:
 
 ```java title="java/WebSockets.java"
 import com.azure.core.amqp.AmqpTransportType;
@@ -405,7 +405,7 @@ func main() {
 
 ## TLS
 
-Of the programs above, only Java over WebSockets needs TLS. To use it with the others, [turn on the port with TLS](run-from-source.md#tls) and save its certificate as `route127.pem`.
+Of the programs above, only Java over WebSockets needs TLS. To use it with the others, [turn on the port with TLS](configuration.md#tls) and save its certificate as `route127.pem`.
 
 Then make the client trust the certificate, and leave out `UseDevelopmentEmulator=true` where the client would turn TLS off:
 

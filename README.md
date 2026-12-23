@@ -65,11 +65,7 @@ Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAcce
 
 [Connect with an SDK](docs/connecting.md) explains this string and when it needs a port, and has a complete program for .NET, Java, Python, JavaScript and Go.
 
-| Port | Use |
-|---|---|
-| 5672 | AMQP, and the same HTTP as port 5300. Without TLS |
-| 5300 | HTTP: the management API and `/health`. Set `EMULATOR_HTTP_PORT` to change it |
-| 5671 | The same as port 5672, with TLS. Off by default: see [TLS](#tls) |
+[Configuration](docs/configuration.md) lists the [ports](docs/configuration.md#ports), and every other setting of the container.
 
 #### AMQP over WebSockets
 
@@ -77,35 +73,13 @@ Every port also accepts AMQP over WebSockets, at `/$servicebus/websocket`. [Conn
 
 #### TLS
 
-Some clients use TLS even with `UseDevelopmentEmulator=true`, such as Java over WebSockets. For them, turn on a port with TLS. It accepts AMQP, AMQP over WebSockets, the management API and `/health`.
-
-The quickest way is a certificate that the server creates when it starts:
-
-```shell
-docker run --rm --name route127 -p 5672:5672 -p 5300:5300 -p 5671:5671 -e ROUTE127_TLS_SELF_SIGNED=true route127-azure:local
-curl -o route127.pem http://localhost:5300/.route127/certificate.pem
-```
-
-Each start creates a new certificate, so get it again after a restart. The download is not encrypted, so do it only over a network that you trust. To check the file, compare its SHA-256 fingerprint with the one in the log of the container. It is valid for `localhost`, `127.0.0.1`, `::1`, `host.docker.internal`, `servicebus-emulator` and the host name of the container.
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `ROUTE127_TLS_SELF_SIGNED` | `false` | `true` creates a certificate |
-| `ROUTE127_TLS_SELF_SIGNED_HOSTS` | | More DNS names or IP addresses for that certificate, separated by commas, for example the name of a Compose service |
-| `ROUTE127_TLS_CERT_PATH` | | Your own certificate instead: a PEM file, with any intermediates after the certificate of the server, or a PFX file |
-| `ROUTE127_TLS_KEY_PATH` | | The private key as a PEM file. Without it, the key is in the PEM file of the certificate |
-| `ROUTE127_TLS_CERT_PASSWORD` | | The password of the PFX file or of the encrypted PEM key. It is never logged |
-| `ROUTE127_TLS_PORT` | `5671` | The port inside the container |
-
-TLS needs more memory for each connection, so the port accepts fewer of them in a small container: 1,331 with `docker run -m 512m`, and 5,000 from 2 GB on. It closes further connections at once, and logs a warning.
-
-User 1654 must be able to read the mounted files. A setting that cannot be used, or that has no effect, stops the server with an error that names the variable. An expired certificate gives only a warning. The server reads the files once, when it starts.
+Some clients use TLS even with `UseDevelopmentEmulator=true`, such as Java over WebSockets. For them, turn on [the port with TLS](docs/configuration.md#tls). That section also shows how to get its certificate as `route127.pem`.
 
 Then [make the client trust the certificate](docs/connecting.md#tls).
 
 #### Configuration
 
-The container reads the same `Config.json` as Microsoft's emulator, from `/ServiceBus_Emulator/ConfigFiles/Config.json`, once at start-up. The image has Microsoft's default file, with `queue.1`, and `topic.1` with four subscriptions. Mount your own file to replace it. If a file is not valid, the container stops and prints every error with its JSON path.
+The container reads the same `Config.json` as Microsoft's emulator. [Configuration](docs/configuration.md) describes that file, the environment variables, [memory](docs/configuration.md#memory), [TLS](docs/configuration.md#tls) and the [log](docs/configuration.md#log).
 
 To switch a Docker Compose file from Microsoft's emulator, change only the image:
 
@@ -124,47 +98,9 @@ services:
       ACCEPT_EULA: "${ACCEPT_EULA}"
 ```
 
-`ACCEPT_EULA`, `SQL_SERVER`, `MSSQL_SA_PASSWORD` and `SQL_WAIT_INTERVAL` are accepted and ignored. Route127 has no EULA and never connects to SQL Server, so you can also remove these variables and the SQL Server service. Until an image is published, remove `pull_policy: always` if your file has it, because Docker cannot pull a local image.
+You can also remove the SQL Server service and [the variables for it](docs/configuration.md#variables-of-microsofts-emulator), because Route127 ignores them. Until an image is published, remove `pull_policy: always` if your file has it, because Docker cannot pull a local image.
 
-#### Memory
-
-All data is in memory. When messages and other data of clients have used the memory budget, the server refuses new messages with `com.microsoft:server-busy`, which the SDKs report as busy and try again. It never drops a message that it has accepted. Sending works again when clients have received or deleted enough to be below 90% of the budget.
-
-The budget is 40% of the memory that .NET gives the server, which is 75% of the memory limit of the container. For `docker run -m 512m` that is 153 MB, enough for about 120,000 messages of 1 KB. The server needs the rest while clients send and receive, so a larger budget makes it [more likely to run out of memory](docs/performance.md#the-default-memory-budget). `ROUTE127_MEMORY_BUDGET_MB` sets another value, and the log shows it at start-up.
-
-After a load peak, when most messages are gone and none was sent or delivered for 10 to 20 seconds, the container gives the memory that it no longer needs back to the system.
-
-A queue or topic that has reached its own `MaxSizeInMegabytes` refuses messages with `amqp:resource-limit-exceeded` instead, which the SDKs do not try again.
-
-#### Log
-
-The container writes one line for each event to standard output. `ROUTE127_LOG_LEVEL` sets the lowest level: `Trace`, `Debug`, `Information` (the default), `Warning`, `Error` or `None`. Upper and lower case are the same. The events of ASP.NET Core below `Warning` appear only with `Debug` and `Trace`. The line `Emulator Service is Successfully Up!` appears at every level.
-
-```text
-2026-12-22T18:30:00.123Z Information Route127.Azure.EmulatorServer: Route127.Azure 1.0.0 (commit 0123abc) is listening for AMQP on port 5672 and HTTP on port 5300, with the server garbage collector. Version=1.0.0 Commit=0123abc AmqpPort=5672 HttpPort=5300 GarbageCollector=server
-```
-
-| Level | What it adds |
-|---|---|
-| `Error` | Unexpected failures, with a stack trace |
-| `Warning` | The memory budget is used up or has room again, a queue or topic is full (at most once a minute each), a dead-letter reason does not fit in its message (at most once a minute for each queue, topic or subscription), a connection closed because of a protocol error (at most 10 a minute; `Debug` has them all), and settings that are wrong or ignored |
-| `Information` | Start and stop, and entities that are created, updated or deleted. Sending and receiving messages adds no lines |
-| `Debug` | Connections, sessions, links, refused requests, token checks, management requests, and messages that expired, were dead-lettered or were forwarded |
-| `Trace` | Each AMQP frame, sent message, delivery and settlement |
-
-The server's own events never contain keys, tokens, passwords or message bodies, at any level. Names that clients choose are cut at 256 characters, and control characters in them are escaped.
-
-If the output is blocked, the server continues and drops lines when its queue is full. A `Warning` then says how many, with the time of the first one. Logging scopes are not in the output. A very long line ends in `...(cut)`, which can be inside a quoted value.
-
-When `Logging.Type` in `Config.json` includes `File`, as in the default file, the same lines also go to `/home/app/EmulatorLogs/route127.log`. At 10 MB that file becomes `route127.1.log` and a new one starts. At most 5 files are kept. The empty `route127.lock` stops a second container from using the same files. Standard output always has the log, whatever `Logging.Type` says.
-
-To keep the files, mount a named volume at `/home/app/EmulatorLogs`, or a host directory that user 1654 can write to. Use one volume for each container. If the directory cannot be written, for example with `--read-only`, the server logs one `Warning` and continues without the files.
-
-#### Security and hardware
-
-The container runs as a non-root user and needs no writable file system or capabilities, so it also works with `--read-only --cap-drop ALL`.
-
-On x64 the image needs a CPU that supports x86-64-v2, which .NET 11 requires. A very old CPU, or a virtual machine that hides newer instructions from its guest, cannot run it.
+#### Tests and measurements
 
 `docker/test.sh` tests the image, and [`bench/Footprint`](bench/README.md#footprint) measures its size, start-up time and memory.
 

@@ -33,4 +33,9 @@
     <Compile Include="../Route127.Amqp.ProtocolTests/Smoke/TcpTransport.cs" LinkBase="Protocol" />
   </ItemGroup>
 
+  <!-- Has the full example of a Config.json. -->
+  <ItemGroup>
+    <EmbeddedResource Include="../../docs/configuration.md" LogicalName="configuration.md" />
+  </ItemGroup>
+
 </Project>

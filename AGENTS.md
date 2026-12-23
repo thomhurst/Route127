@@ -162,6 +162,7 @@ Changes that only edit documentation (including this file and the agent skills),
 - Programs in `docs/connecting.md` do not qualify either. They must match the tested code in `tests/interop/connecting`, which only CI on a pull request runs.
 - C# examples in `docs/in-process.md` and `src/Route127.Azure/README.md` do not qualify either. They must match the tested code in `tests/Route127.Azure.PackageConsumer/Examples`, which only CI on a pull request checks.
 - Compile the project after editing XML documentation comments, because warnings are errors.
+- Run `Route127.Azure.Server.Tests` and `Route127.Azure.Tests` after editing `docs/configuration.md`, because they compare it with the source and load its example.
 - Build the documentation site after editing `docs/`, because a broken link stops it from being published. In `docs/`, link to files outside that folder with full GitHub URLs.
 - Rebase on the latest `origin/main`, then push. Never force-push `main`. GitHub reports that the push bypassed the required `CI Passed` check, which is expected here.
 - An open pull request that qualifies does not need to wait for a missing review. Under its lock, address any findings, merge its head into an up-to-date `main` with `git merge --no-ff`, and push. GitHub then marks it as merged. This is the only exception to merging with `scripts/Enable-AutoMerge.ps1` or `scripts/Merge-Pr.ps1`.
