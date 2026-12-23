@@ -412,15 +412,28 @@ public sealed class SessionTests(Route127Session broker)
         await Assert.That(received.SessionId).IsEqualTo("session");
     }
 
+    // The original expects an InvalidOperationException. But the SDK can report a refused message as sent, see "Limitations of the
+    // SDKs" in docs/compatibility.md, so this checks that the queue did not store it. SenderTests checks the refusal with raw frames.
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Sender/SenderLiveTests.cs#L385-L396
     [Test]
     public async Task SendNonSessionMessageToSessionfulEntityShouldThrow(CancellationToken ct)
     {
         await using var scope = await broker.CreateAsync(Topologies.SessionQueue, ct);
         await using var client = broker.CreateClient();
+        var sender = client.CreateSender(scope["queue"]);
 
-        await Assert.That(async () => await client.CreateSender(scope["queue"]).SendMessageAsync(new ServiceBusMessage(), ct))
-            .Throws<InvalidOperationException>();
+        try
+        {
+            await sender.SendMessageAsync(new ServiceBusMessage(), ct);
+        }
+        catch (InvalidOperationException exception)
+        {
+            await Assert.That(exception.Message).Contains("TrackingId:");
+        }
+
+        await sender.SendMessageAsync(new ServiceBusMessage { SessionId = "session" }, ct);
+        var runtime = (await broker.CreateAdministrationClient().GetQueueRuntimePropertiesAsync(scope["queue"], ct)).Value;
+        await Assert.That(runtime.TotalMessageCount).IsEqualTo(1);
     }
 
     // https://github.com/Azure/azure-sdk-for-go/blob/534275c0903d028c52e654a4208bd4b8eadc3b21/sdk/messaging/azservicebus/session_receiver_test.go#L214-L245
