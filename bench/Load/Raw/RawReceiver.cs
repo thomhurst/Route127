@@ -30,11 +30,12 @@ internal sealed class RawReceiver(
     /// <summary>Opens the link and gives the first credit.</summary>
     public void Start()
     {
-        Span<byte> source = stackalloc byte[512];
-        scoped var sourceWriter = new AmqpWriter(source);
-        new AmqpSource { Address = System.Text.Encoding.UTF8.GetBytes(address).AsSpan() }.WriteTo(ref sourceWriter);
+        var addressBytes = System.Text.Encoding.UTF8.GetBytes(address);
+        Span<byte> source = new byte[RawConnection.TerminusOverhead + addressBytes.Length];
+        var sourceWriter = new AmqpWriter(source);
+        new AmqpSource { Address = addressBytes.AsSpan() }.WriteTo(ref sourceWriter);
 
-        Span<byte> target = stackalloc byte[64];
+        Span<byte> target = stackalloc byte[RawConnection.TerminusOverhead];
         var targetWriter = new AmqpWriter(target);
         new AmqpTarget().WriteTo(ref targetWriter);
 
@@ -72,6 +73,11 @@ internal sealed class RawReceiver(
         if (_isStopped)
         {
             return;
+        }
+
+        if (transfer.Aborted)
+        {
+            throw new InvalidDataException("The server aborted a message, which this client does not support.");
         }
 
         if (transfer.DeliveryId is { } id)

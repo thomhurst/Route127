@@ -19,6 +19,9 @@ internal sealed class RawConnection : ILoadConnection
     /// <summary>The largest frame that this client accepts and sends. Enough for a message of the largest standard size.</summary>
     public const int MaxFrameSize = 256 * 1_024;
 
+    /// <summary>More than the source or the target of a link needs, apart from the address.</summary>
+    public const int TerminusOverhead = 64;
+
     private const uint SenderHandle = 0;
     private const uint ReceiverHandle = 1;
 
@@ -40,6 +43,10 @@ internal sealed class RawConnection : ILoadConnection
     private uint? _remoteReceiverHandle;
     private byte[] _frame = [];
     private volatile bool _isClosing;
+
+    /// <summary>For frames that only make sense when this client receives.</summary>
+    private RawReceiver Receiver =>
+        _receiver ?? throw new InvalidDataException("The server sent a frame for a receiving link that this client did not open.");
 
     private RawConnection(RawTransport transport)
     {
@@ -332,7 +339,7 @@ internal sealed class RawConnection : ILoadConnection
             case AmqpDescriptor.Transfer:
                 var transfer = AmqpTransfer.Decode(body, out var payload);
                 _session.NextIncomingId = unchecked(_session.NextIncomingId + 1);
-                _receiver!.OnTransfer(transfer, frame[^payload.Length..]);
+                Receiver.OnTransfer(transfer, frame[^payload.Length..]);
                 return true;
             case AmqpDescriptor.Disposition:
                 OnDisposition(AmqpDisposition.Decode(body));
@@ -366,7 +373,7 @@ internal sealed class RawConnection : ILoadConnection
         }
         else
         {
-            _receiver!.OnDisposition(disposition.First, last, disposition.State);
+            Receiver.OnDisposition(disposition.First, last, disposition.State);
         }
     }
 
@@ -398,13 +405,13 @@ internal sealed class RawConnection : ILoadConnection
         else
         {
             _remoteReceiverHandle = attach.Handle;
-            _receiver!.OnAttached(attach.InitialDeliveryCount ?? 0);
+            Receiver.OnAttached(attach.InitialDeliveryCount ?? 0);
         }
     }
 
     private void OnDetach(in AmqpDetach detach)
     {
-        if (detach.Handle != _remoteReceiverHandle || !_receiver!.IsStopped)
+        if (detach.Handle != _remoteReceiverHandle || !Receiver.IsStopped)
         {
             throw RawAmqpException.Create("The server closed a link", detach.Error);
         }

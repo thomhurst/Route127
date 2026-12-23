@@ -96,6 +96,21 @@ public class RawClientTests
     }
 
     [Test]
+    public async Task Works_with_a_long_queue_name_that_is_not_ASCII()
+    {
+        // The broker counts characters. Each of these needs three bytes in UTF-8.
+        var queue = new string('\u4e2d', 200);
+
+        var outcome = await RunAsync(new InProcessTarget(queue), LoadRunTests.CreateOptions("peek-lock-complete") with
+        {
+            Entity = queue,
+            Messages = 10,
+        });
+
+        await Assert.That(outcome.Failure).IsNull();
+    }
+
+    [Test]
     public async Task Names_the_queue_that_the_server_does_not_have()
     {
         await using var server = await StartServerAsync();

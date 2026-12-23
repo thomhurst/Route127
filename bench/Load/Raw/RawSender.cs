@@ -102,13 +102,14 @@ internal sealed class RawSender(FrameOutput output, RawSession session, uint han
 
     private void Attach(string address)
     {
-        Span<byte> source = stackalloc byte[64];
+        Span<byte> source = stackalloc byte[RawConnection.TerminusOverhead];
         var sourceWriter = new AmqpWriter(source);
         new AmqpSource().WriteTo(ref sourceWriter);
 
-        Span<byte> target = stackalloc byte[512];
-        scoped var targetWriter = new AmqpWriter(target);
-        new AmqpTarget { Address = System.Text.Encoding.UTF8.GetBytes(address).AsSpan() }.WriteTo(ref targetWriter);
+        var addressBytes = System.Text.Encoding.UTF8.GetBytes(address);
+        Span<byte> target = new byte[RawConnection.TerminusOverhead + addressBytes.Length];
+        var targetWriter = new AmqpWriter(target);
+        new AmqpTarget { Address = addressBytes.AsSpan() }.WriteTo(ref targetWriter);
 
         output.Append(new AmqpAttach
         {
