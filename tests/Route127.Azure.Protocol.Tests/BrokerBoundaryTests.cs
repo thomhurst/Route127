@@ -178,17 +178,18 @@ public class BrokerBoundaryTests
     [Arguments("orders")]
     [Arguments("orders/$DeadLetterQueue")]
     [Arguments("orders/$DeadLetterQueue/$management")]
+    [Arguments("orders/$Transfer/$DeadLetterQueue")]
     [Arguments("events")]
     [Arguments("events/Subscriptions/all")]
     [Arguments("events/Subscriptions/all/$DeadLetterQueue")]
-    public async Task A_token_for_an_entity_or_its_dead_letter_queue_is_accepted(string path)
+    [Arguments("events/Subscriptions/all/$Transfer/$DeadLetterQueue")]
+    public async Task A_token_for_an_entity_or_its_dead_letter_queues_is_accepted(string path)
     {
         CreateSubscription();
 
         await Assert.That(SendToken(path)).StartsWith("status-code=71 00 00 00 ca;");
     }
 
-    // The transfer subqueue does not exist until https://github.com/thomhurst/Route127/issues/33, for a token and for a link.
     [Test]
     [Arguments("orders/$DeadLetterQueue")]
     [Arguments("orders/$Transfer/$DeadLetterQueue")]
