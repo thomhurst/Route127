@@ -248,7 +248,8 @@ internal sealed class SessionTable(EntitySize size)
     }
 
     /// <summary>
-    /// Replaces the state of a session, or returns why the new one does not fit. A state that is not larger always fits.
+    /// Replaces the state of a session, or returns why the new one does not fit. A state that is not larger always fits. Called under
+    /// the lock, and followed by <see cref="MemoryBudget.LogRefusal"/> when it fails.
     /// </summary>
     /// <param name="session">The session. It is locked, so it stays, also without state.</param>
     /// <param name="state">The new state, or null to clear it.</param>
@@ -262,7 +263,10 @@ internal sealed class SessionTable(EntitySize size)
             var error = size.TryReserve(growth, 0, limit);
             if (!error.IsSuccess)
             {
-                size.Memory.RecordRefusal(error.Code);
+                if (error.Code == BrokerErrorCode.ServerBusy)
+                {
+                    size.Memory.CountRefusal();
+                }
 
                 return error;
             }

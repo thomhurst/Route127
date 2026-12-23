@@ -116,29 +116,109 @@ public class BrokerLogTests
     [Test]
     public async Task Refusals_while_the_warning_is_kept_back_do_not_try_to_log()
     {
-        var clock = new ThreadRecordingClock();
-        var memory = CreateSmallBudget(clock);
+        var attempts = 0;
+        var memory = new MemoryBudget(1000)
+        {
+            Logger = _logger,
+            ConnectionClock = _connectionClock,
+            QueueLog = budget =>
+            {
+                attempts++;
+                budget.LogState();
+            },
+        };
+        memory.TryReserve(950);
         await FillAndEmptyAsync(memory);
+        await Assert.That(attempts).IsEqualTo(2);
 
-        await Assert.That(CountCallsFromOtherThreads(clock, memory)).IsEqualTo(0);
+        for (var i = 0; i < 1000; i++)
+        {
+            memory.RecordRefusal(BrokerErrorCode.ServerBusy);
+        }
 
-        clock.Advance(TimeSpan.FromMinutes(1));
+        await Assert.That(attempts).IsEqualTo(2);
+
+        _connectionClock.Advance(TimeSpan.FromMinutes(1));
         memory.RecordRefusal(BrokerErrorCode.ServerBusy);
 
-        await WaitForWarningsAsync(3);
+        await Assert.That(attempts).IsEqualTo(3);
         await Assert.That(_logger.GetTexts(LogLevel.Warning)[2]).StartsWith("The memory budget of 1000 bytes is used.");
+    }
 
-        // Not async, so that all refusals come from one thread. Only an attempt to log asks for the time on another one.
-        static int CountCallsFromOtherThreads(ThreadRecordingClock clock, MemoryBudget memory)
+    // FakeTimeProvider rings timers inside each read. A read on another thread can make Advance return before they have rung.
+    [Test]
+    public async Task Memory_budget_is_logged_without_reading_the_clock_on_another_thread()
+    {
+        var clock = new ThreadRecordingClock();
+        var memory = CreateSmallBudget(clock);
+        clock.Expect(Environment.CurrentManagedThreadId);
+
+        memory.RecordRefusal(BrokerErrorCode.ServerBusy);
+
+        await WaitForWarningsAsync(1);
+        await Assert.That(clock.CallsFromOtherThreads).IsEqualTo(0);
+    }
+
+    // The timers that such a read rings take the locks of the broker.
+    [Test]
+    [Arguments("queue")]
+    [Arguments("topic")]
+    [Arguments("subscription")]
+    [Arguments("rule")]
+    [Arguments("session state")]
+    public async Task Refusal_for_memory_reads_the_clock_without_a_lock(string operation)
+    {
+        const int Limit = 1_000_000;
+        var clock = new ThreadRecordingClock();
+        var properties = new FakeMessagePropertyReaderFactory();
+        var broker = new Broker(
+            new BrokerClocks(_clock, clock), new FakeMessageRewriter(properties), properties, BrokerFixture.CreateRuleCompiler(),
+            memoryBudgetInBytes: Limit, logger: _logger);
+        var entities = broker.Namespace;
+        BrokerFixture.Require(entities.CreateTopic(new TopicDescription("events")));
+        BrokerFixture.Require(entities.CreateSubscription(new SubscriptionDescription("events", "audit"), null));
+        BrokerFixture.Require(entities.CreateQueue(new QueueDescription("sessions") { RequiresSession = true }));
+        broker.TryGetEntity("sessions", out var queue);
+        var held = BrokerFixture.Require(await queue!.Sessions!.AcceptAsync("a", TimeSpan.Zero, CancellationToken.None));
+
+        // The warning is kept back after this, which is when every refusal reads the clock.
+        broker.Memory.Add(Limit);
+        broker.Memory.RecordRefusal(BrokerErrorCode.ServerBusy);
+        await WaitForWarningsAsync(1);
+        broker.Memory.Release(Limit);
+        await WaitForWarningsAsync(2);
+        broker.Memory.Add(Limit);
+
+        var reads = 0;
+        var blockedReads = 0;
+        clock.OnRead = () =>
         {
-            clock.Expect(Environment.CurrentManagedThreadId);
-            for (var i = 0; i < 100_000; i++)
-            {
-                memory.RecordRefusal(BrokerErrorCode.ServerBusy);
-            }
+            reads++;
 
-            return clock.CallsFromOtherThreads;
-        }
+            // Each takes one of the locks.
+            var other = Task.Run(() =>
+            {
+                entities.DeleteQueue("missing");
+                queue.Peek(0, sessionId: null, new OutgoingDelivery[1]);
+            });
+            if (!other.Wait(TimeSpan.FromSeconds(5)))
+            {
+                blockedReads++;
+            }
+        };
+        var error = operation switch
+        {
+            "queue" => entities.CreateQueue(new QueueDescription("new")).Error,
+            "topic" => entities.CreateTopic(new TopicDescription("new")).Error,
+            "subscription" => entities.CreateSubscription(new SubscriptionDescription("events", "new"), null).Error,
+            "rule" => entities.CreateRule("events", "audit", new RuleDescription("new", new TrueFilter())),
+            _ => queue.Sessions.SetState("a", new byte[100], held),
+        };
+        clock.OnRead = null;
+
+        await Assert.That(error.Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+        await Assert.That(reads).IsEqualTo(1);
+        await Assert.That(blockedReads).IsEqualTo(0);
     }
 
     [Test]
@@ -568,6 +648,9 @@ public class BrokerLogTests
         private volatile int _expectedThread;
         private int _callsFromOtherThreads;
 
+        /// <summary>Called for each read, on the thread that reads.</summary>
+        public Action? OnRead { get; set; }
+
         public int CallsFromOtherThreads => Volatile.Read(ref _callsFromOtherThreads);
 
         public void Expect(int thread)
@@ -582,6 +665,8 @@ public class BrokerLogTests
             {
                 Interlocked.Increment(ref _callsFromOtherThreads);
             }
+
+            OnRead?.Invoke();
 
             return base.GetTimestamp();
         }

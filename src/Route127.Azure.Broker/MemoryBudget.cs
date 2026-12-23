@@ -42,6 +42,9 @@ public sealed class MemoryBudget
 
     // The time of the last warning that the budget is used. Not a LogLimit, because each refusal reads it without a lock.
     private long _fullLoggedAt = NeverLogged;
+
+    // The time of the last refusal that asked for that warning.
+    private long _refusedAt = NeverLogged;
     private int _isLogQueued;
     private long _unloggedTimesFull;
 
@@ -88,6 +91,10 @@ public sealed class MemoryBudget
 
     /// <summary>The connection clock, for the limit of the warnings.</summary>
     internal TimeProvider ConnectionClock { get; init; } = TimeProvider.System;
+
+    /// <summary>Has <see cref="LogState"/> called on another thread. Tests pass their own.</summary>
+    internal Action<MemoryBudget> QueueLog { get; init; } =
+        static budget => ThreadPool.UnsafeQueueUserWorkItem(static item => item.LogState(), budget, preferLocal: false);
 
     /// <summary>The error for an operation that has to be refused.</summary>
     public BrokerError Refusal => new(BrokerErrorCode.ServerBusy, _refusal);
@@ -146,19 +153,54 @@ public sealed class MemoryBudget
 
     /// <summary>
     /// Counts an operation that ends with this error, and refuses others until usage is below 90%. Does nothing unless the error
-    /// is <see cref="BrokerErrorCode.ServerBusy"/>. Called once for each operation, when it no longer tries again.
+    /// is <see cref="BrokerErrorCode.ServerBusy"/>. Called without a lock, once for each operation, when it no longer tries again.
     /// </summary>
     public void RecordRefusal(BrokerErrorCode code)
     {
         if (code == BrokerErrorCode.ServerBusy)
         {
-            SetFull(true);
-            Interlocked.Increment(ref _refusals);
+            CountRefusal();
+            LogRefusal();
         }
     }
 
     /// <summary>
-    /// Returns whether something can be created whose own size is not counted, such as an entity. Counts a refusal otherwise.
+    /// The part of <see cref="RecordRefusal"/> that can be called under a lock. Followed by <see cref="LogRefusal"/> after the lock.
+    /// </summary>
+    internal void CountRefusal()
+    {
+        if (!_isFull)
+        {
+            Interlocked.Increment(ref _unloggedTimesFull);
+            _isFull = true;
+        }
+
+        Interlocked.Increment(ref _refusals);
+    }
+
+    /// <summary>Logs that the budget is used, unless that was logged. Does nothing when it is not used. Called without a lock.</summary>
+    internal void LogRefusal()
+    {
+        // Also for a later refusal than the first. Otherwise, a budget that stays full after the warning was kept back would never be
+        // logged. Every refusal gets here in that time, so it must not cost more than reading the clock.
+        if (!_isFull || _isLoggedAsFull)
+        {
+            return;
+        }
+
+        // Not read by LogState. The clock of a test can run its timers inside this call, and while another thread is in there, a test
+        // that advances the clock would go on before they have rung.
+        var now = ConnectionClock.GetTimestamp();
+        if (!IsFullLogKeptBack(now))
+        {
+            Volatile.Write(ref _refusedAt, now);
+            RequestLog();
+        }
+    }
+
+    /// <summary>
+    /// Returns whether something can be created whose own size is not counted, such as an entity. Counts a refusal otherwise, which
+    /// the caller passes to <see cref="LogRefusal"/>. Can be called under a lock.
     /// </summary>
     internal bool HasRoom()
     {
@@ -169,7 +211,7 @@ public sealed class MemoryBudget
         }
 
         // Usage can reach the limit without a refusal.
-        RecordRefusal(BrokerErrorCode.ServerBusy);
+        CountRefusal();
 
         return false;
     }
@@ -202,56 +244,36 @@ public sealed class MemoryBudget
     {
         if (_isFull && used < _resumeBelow)
         {
-            SetFull(false);
+            _isFull = false;
+            RequestLog();
         }
 
         return _isFull;
     }
 
-    /// <summary>Changes the state and logs it, on another thread because the caller can hold an entity lock.</summary>
-    private void SetFull(bool isFull)
+    /// <summary>Has the state logged on another thread, because the caller can hold an entity lock.</summary>
+    private void RequestLog()
     {
-        if (_isFull != isFull)
-        {
-            if (isFull)
-            {
-                Interlocked.Increment(ref _unloggedTimesFull);
-            }
-
-            _isFull = isFull;
-        }
-        else if (!isFull || _isLoggedAsFull)
-        {
-            return;
-        }
-
-        // Every refusal gets here while the warning is kept back, so it must not cost more than reading the clock.
-        if (isFull && IsFullLogKeptBack())
-        {
-            return;
-        }
-
-        // Also for the first refusal after that. Otherwise, a budget that stays full would never be logged.
         if (Interlocked.Exchange(ref _isLogQueued, 1) == 0)
         {
-            ThreadPool.UnsafeQueueUserWorkItem(static budget => budget.LogState(), this, preferLocal: false);
+            QueueLog(this);
         }
     }
 
-    /// <summary>Returns whether a full budget was logged less than <see cref="LogLimit.Interval"/> ago.</summary>
-    private bool IsFullLogKeptBack()
+    /// <summary>Returns whether a full budget was logged less than <see cref="LogLimit.Interval"/> before a time.</summary>
+    private bool IsFullLogKeptBack(long now)
     {
         var loggedAt = Volatile.Read(ref _fullLoggedAt);
 
-        return loggedAt != NeverLogged && ConnectionClock.GetElapsedTime(loggedAt) < LogLimit.Interval;
+        return loggedAt != NeverLogged && ConnectionClock.GetElapsedTime(loggedAt, now) < LogLimit.Interval;
     }
 
     /// <summary>
     /// Logs the state, unless it is the one that was logged last. Several quick changes therefore give one event or none. Clients can
     /// fill and empty a small budget again and again, so a full one is logged at most once in <see cref="LogLimit.Interval"/>. That
-    /// there is room again is logged only after a full one was.
+    /// there is room again is logged only after a full one was. Does not read the clock.
     /// </summary>
-    private void LogState()
+    internal void LogState()
     {
         lock (_logLock)
         {
@@ -265,13 +287,15 @@ public sealed class MemoryBudget
 
             if (isFull)
             {
-                if (IsFullLogKeptBack())
+                // The refusal that filled the budget may not have got to its log yet. It then queues another call.
+                var refusedAt = Volatile.Read(ref _refusedAt);
+                if (refusedAt == NeverLogged || IsFullLogKeptBack(refusedAt))
                 {
                     return;
                 }
 
                 // Before the state below, so that no refusal sees a budget that is neither logged nor kept back.
-                Volatile.Write(ref _fullLoggedAt, ConnectionClock.GetTimestamp());
+                Volatile.Write(ref _fullLoggedAt, refusedAt);
             }
 
             _isLoggedAsFull = isFull;

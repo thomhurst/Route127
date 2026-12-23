@@ -27,24 +27,29 @@ internal readonly struct LogAddress(string? address)
             return new LogText(null).ToString();
         }
 
-        var visible = address.AsSpan(0, FindQuery(address));
-        var schemeEnd = visible.IndexOf(SchemeEnd, StringComparison.Ordinal);
-        if (schemeEnd >= 0)
+        var query = FindQuery(address);
+        var schemeEnd = address.IndexOf(SchemeEnd, StringComparison.Ordinal);
+        if (schemeEnd >= 0 && schemeEnd < query)
         {
+            // Look for the user information in the whole authority, because a password can contain a question mark.
             var start = schemeEnd + SchemeEnd.Length;
-            var authority = visible[start..];
-            if (authority.IndexOfAny('/', '#') is >= 0 and var length)
+            var authority = address.AsSpan(start);
+            if (authority.IndexOf('/') is >= 0 and var length)
             {
                 authority = authority[..length];
             }
 
             if (authority.LastIndexOf('@') is >= 0 and var at)
             {
-                return new LogText(string.Concat(visible[..start], visible[(start + at + 1)..])).ToString();
+                // With a question mark before the at sign, either side of the at sign could be part of a secret.
+                var host = start + at + 1;
+                return new LogText(query < host
+                    ? address[..start]
+                    : string.Concat(address.AsSpan(0, start), address.AsSpan(host, query - host))).ToString();
             }
         }
 
-        return new LogText(visible.Length == address.Length ? address : visible.ToString()).ToString();
+        return new LogText(address[..query]).ToString();
     }
 
     /// <summary>Returns where the query starts, or the length of the text when it has none.</summary>

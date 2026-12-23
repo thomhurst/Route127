@@ -48,14 +48,19 @@ internal sealed class NamespaceManager(
                 error = CheckMemory();
             }
 
-            if (!error.IsSuccess)
+            if (error.IsSuccess)
             {
-                return new BrokerResult<QueueDescription>(error, null);
+                var entity = CreateEntity(created.Name, EntityKind.Queue, created, now);
+                registry.Add(entity);
+                _idle.Watch(entity, now);
             }
+        }
 
-            var entity = CreateEntity(created.Name, EntityKind.Queue, created, now);
-            registry.Add(entity);
-            _idle.Watch(entity, now);
+        if (!error.IsSuccess)
+        {
+            memory.LogRefusal();
+
+            return new BrokerResult<QueueDescription>(error, null);
         }
 
         _idle.UpdateTimer();
@@ -130,17 +135,22 @@ internal sealed class NamespaceManager(
                 error = CheckMemory();
             }
 
-            if (!error.IsSuccess)
+            if (error.IsSuccess)
             {
-                return new BrokerResult<TopicDescription>(error, null);
+                // Its subqueue gets the id after its own.
+                var entity = new TopicEntity(
+                    _lastId + 1, new EntitySettings(created), clocks, rewriter, readers, forwarding, now, memory, logger);
+                _lastId += 2;
+                registry.Add(entity);
+                _idle.Watch(entity, now);
             }
+        }
 
-            // Its subqueue gets the id after its own.
-            var entity = new TopicEntity(
-                _lastId + 1, new EntitySettings(created), clocks, rewriter, readers, forwarding, now, memory, logger);
-            _lastId += 2;
-            registry.Add(entity);
-            _idle.Watch(entity, now);
+        if (!error.IsSuccess)
+        {
+            memory.LogRefusal();
+
+            return new BrokerResult<TopicDescription>(error, null);
         }
 
         _idle.UpdateTimer();
@@ -231,14 +241,19 @@ internal sealed class NamespaceManager(
                 error = CheckMemory();
             }
 
-            if (!error.IsSuccess)
+            if (error.IsSuccess)
             {
-                return new BrokerResult<SubscriptionDescription>(error, null);
+                var entity = CreateEntity(path, EntityKind.Subscription, created, now, topic);
+                topic.AddSubscription(new Subscription(entity, rule.Value), now);
+                _idle.Watch(entity, now);
             }
+        }
 
-            var entity = CreateEntity(path, EntityKind.Subscription, created, now, topic);
-            topic.AddSubscription(new Subscription(entity, rule.Value), now);
-            _idle.Watch(entity, now);
+        if (!error.IsSuccess)
+        {
+            memory.LogRefusal();
+
+            return new BrokerResult<SubscriptionDescription>(error, null);
         }
 
         _idle.UpdateTimer();
@@ -295,6 +310,7 @@ internal sealed class NamespaceManager(
         }
 
         var now = GetNow();
+        BrokerError error;
         lock (_lock)
         {
             if (!TryGetSubscription(topic, subscription, out var parent, out var existing))
@@ -307,20 +323,25 @@ internal sealed class NamespaceManager(
                 return EntityErrors.AlreadyExists(GetRulePath(topic, subscription, rule.Name));
             }
 
-            var error = parent.CheckFilterLimit(removed: null, added.Value);
+            error = parent.CheckFilterLimit(removed: null, added.Value);
             if (error.IsSuccess)
             {
                 error = CheckMemory();
             }
 
-            if (!error.IsSuccess)
+            if (error.IsSuccess)
             {
-                return error;
+                existing.AddRule(added.Value);
+                parent.OnRuleChanged(removed: null, added.Value);
+                existing.Entity.MarkUsed(now);
             }
+        }
 
-            existing.AddRule(added.Value);
-            parent.OnRuleChanged(removed: null, added.Value);
-            existing.Entity.MarkUsed(now);
+        if (!error.IsSuccess)
+        {
+            memory.LogRefusal();
+
+            return error;
         }
 
         return default;
@@ -579,6 +600,7 @@ internal sealed class NamespaceManager(
 
     /// <summary>
     /// Refuses something new while the memory budget is used up. The last check, so that a client still learns that an entity exists.
+    /// Called under the lock, and followed by <see cref="MemoryBudget.LogRefusal"/> when it fails.
     /// </summary>
     private BrokerError CheckMemory() => memory.HasRoom() ? default : memory.Refusal;
 
