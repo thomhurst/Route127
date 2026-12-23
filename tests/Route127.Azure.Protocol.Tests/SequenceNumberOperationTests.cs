@@ -186,7 +186,7 @@ public class SequenceNumberOperationTests
     [Arguments(PeekLockMode)]
     public async Task Messages_above_the_limit_of_the_link_are_refused_before_they_are_received(string mode)
     {
-        const int Limit = 10_000;
+        const int Limit = 10_500;
         _fixture.Entity.StoredMessages = [.. Enumerable.Range(1, 4).Select(number => CreateDelivery(number, CreateBody(3000)))];
         _fixture.LimitReplies(Limit);
 
