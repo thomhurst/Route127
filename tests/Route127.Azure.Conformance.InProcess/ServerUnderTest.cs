@@ -29,14 +29,22 @@ internal sealed class ServerUnderTest : IServerUnderTest
         return new ServerUnderTest(await Route127Azure.StartAsync(options => options.LoggerFactory = log), log);
     }
 
-    public Task<string> GetLogSinceAsync(DateTimeOffset since, CancellationToken cancellationToken) => Task.FromResult(_log.ReadSince(since));
+    public Task<string> GetLogSinceAsync(DateTimeOffset since, CancellationToken cancellationToken)
+    {
+        var log = _log.ReadSince(since, out var isComplete);
+
+        // A test that looks for a connection could pass without a check when its lines are gone.
+        return isComplete
+            ? Task.FromResult(log)
+            : throw new InvalidOperationException($"The log has dropped lines since {since:O}. Increase the capacity of {nameof(MemoryLog)}.");
+    }
 
     public Task WriteLogOnFailureAsync(TestContext test)
     {
         if (test.Execution.Result?.State is TestState.Failed or TestState.Timeout)
         {
-            var log = _log.ReadSince(test.Execution.TestStart ?? DateTimeOffset.MinValue);
-            test.Output.WriteLine($"Log of the server during this test, including lines from tests that ran at the same time:\n{log}");
+            var log = _log.ReadSince(test.Execution.TestStart ?? DateTimeOffset.MinValue, out var isComplete);
+            test.Output.WriteLine($"Log of the server during this test, including lines from tests that ran at the same time{(isComplete ? "" : ", without the oldest lines")}:\n{log}");
         }
 
         return Task.CompletedTask;

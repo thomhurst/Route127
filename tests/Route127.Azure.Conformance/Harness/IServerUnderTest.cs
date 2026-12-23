@@ -4,7 +4,8 @@ namespace Route127.Azure.Conformance.Harness;
 
 /// <summary>
 /// The server behind <see cref="Route127Session"/>. Each project that compiles these tests has its own class
-/// <c>ServerUnderTest</c>, which starts it. That is the only difference between them.
+/// <c>ServerUnderTest</c>, which starts it with the static methods <c>CheckAsync</c> and <c>StartAsync</c>. That is the only
+/// difference between them.
 /// </summary>
 internal interface IServerUnderTest : IAsyncDisposable
 {
