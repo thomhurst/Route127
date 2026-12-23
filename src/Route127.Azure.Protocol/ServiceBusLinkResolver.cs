@@ -20,14 +20,17 @@ public sealed class ServiceBusLinkResolver : ILinkEndpointResolver
     /// <param name="memory">Counts the responses that wait for a client. Normally the budget of the broker.</param>
     /// <param name="connectionClock">The clock for the expiry of tokens and the times in errors. Never the broker clock.</param>
     /// <param name="loggerFactory">Creates the loggers. They never receive a token or the content of a message.</param>
-    public ServiceBusLinkResolver(IBroker broker, MemoryBudget memory, TimeProvider connectionClock, ILoggerFactory loggerFactory)
-        : this(broker, memory, connectionClock, loggerFactory, [])
+    /// <param name="metrics">Counts the messages, or null.</param>
+    public ServiceBusLinkResolver(
+        IBroker broker, MemoryBudget memory, TimeProvider connectionClock, ILoggerFactory loggerFactory, MessageMetrics? metrics = null)
+        : this(broker, memory, connectionClock, loggerFactory, [], metrics)
     {
     }
 
     /// <summary>Creates a resolver with further nodes, which are asked in their order and before the entities.</summary>
     internal ServiceBusLinkResolver(
-        IBroker broker, MemoryBudget memory, TimeProvider connectionClock, ILoggerFactory loggerFactory, ReadOnlySpan<ILinkNode> furtherNodes)
+        IBroker broker, MemoryBudget memory, TimeProvider connectionClock, ILoggerFactory loggerFactory, ReadOnlySpan<ILinkNode> furtherNodes,
+        MessageMetrics? metrics = null)
     {
         ArgumentNullException.ThrowIfNull(broker);
         ArgumentNullException.ThrowIfNull(memory);
@@ -41,13 +44,14 @@ public sealed class ServiceBusLinkResolver : ILinkEndpointResolver
             _cbs,
             .. furtherNodes,
 
-            new ManagementNode(broker, _sessionLinks, waitingResponses, connectionClock, loggerFactory.CreateLogger<ManagementNode>()),
+            new ManagementNode(
+                broker, _sessionLinks, waitingResponses, connectionClock, loggerFactory.CreateLogger<ManagementNode>(), metrics),
 
             // https://github.com/thomhurst/Route127/issues/35
             new UnsupportedNode(static context => context.IsCoordinator, "Transactions are not supported yet.", connectionClock),
 
             // The last one, because it answers every address.
-            new EntityLinkResolver(broker, _sessionLinks, connectionClock, loggerFactory.CreateLogger<EntityLinkResolver>()),
+            new EntityLinkResolver(broker, _sessionLinks, connectionClock, loggerFactory.CreateLogger<EntityLinkResolver>(), metrics),
         ];
     }
 

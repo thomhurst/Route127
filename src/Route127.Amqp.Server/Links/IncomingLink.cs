@@ -336,6 +336,11 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
             return;
         }
 
+        if (problem == Problem.TooLarge)
+        {
+            Observer?.OnRefused(MessageRefusal.TooLarge);
+        }
+
         LinkLog.DeliveryRefused(Owner, Handle, delivery.DeliveryId, problem == Problem.TooLarge ? "It is too large." : "The link is not attached yet.");
         if (delivery.Settled)
         {
@@ -354,6 +359,7 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
     private void RefuseForMemory(in IncomingDelivery delivery, MemoryLimit limit)
     {
         var error = Owner.Memory.Refuse(limit);
+        Observer?.OnRefused(MessageRefusal.Memory);
         LinkLog.DeliveryRefused(Owner, Handle, delivery.DeliveryId, error);
         if (delivery.Settled)
         {

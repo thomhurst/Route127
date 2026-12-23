@@ -34,8 +34,8 @@ internal sealed class TopicSchedule
         _times = new ScheduleTracker(clock, onDue, _messages.ContainsKey);
     }
 
-    /// <summary>The number of messages.</summary>
-    public int Count => _messages.Count;
+    /// <summary>The number of messages. Can be read without the lock, unlike that of the dictionary.</summary>
+    public int Count { get; private set; }
 
     /// <summary>The number of messages and times that fit without new memory, for tests.</summary>
     internal (int Messages, int Times) Capacity => (_messages.Capacity, _times.Capacity);
@@ -47,6 +47,7 @@ internal sealed class TopicSchedule
     public void Add(long number, in EnqueueItem item)
     {
         _messages.Add(number, new HeldMessage(item.Message, item.Options.SessionId, item.Options.TimeToLive));
+        Count++;
         _bytes += item.Message.Bytes.Length;
         _overhead += GetOverhead(item.Options.SessionId);
         _times.Add(number, item.Options.ScheduledEnqueueTime.GetValueOrDefault().UtcTicks);
@@ -95,6 +96,7 @@ internal sealed class TopicSchedule
         _times.Clear();
         _size.Release(_bytes, _overhead);
         _bytes = _overhead = 0;
+        Count = 0;
     }
 
     /// <inheritdoc cref="ScheduleTracker.RestartTimer"/>
@@ -106,6 +108,7 @@ internal sealed class TopicSchedule
     private HeldMessage Remove(long number)
     {
         _messages.Remove(number, out var message);
+        Count--;
         _bytes -= message.Message.Bytes.Length;
         _overhead -= GetOverhead(message.SessionId);
 

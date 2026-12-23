@@ -11,7 +11,7 @@ const sidebars = {
       type: 'category',
       label: 'Reference',
       collapsed: false,
-      items: ['compatibility'],
+      items: ['compatibility', 'metrics'],
     },
     {
       type: 'category',

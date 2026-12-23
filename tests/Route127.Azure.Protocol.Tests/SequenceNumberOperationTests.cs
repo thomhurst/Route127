@@ -106,6 +106,25 @@ public class SequenceNumberOperationTests
         await Assert.That(Pairs(layout.MessageAnnotations.Slice(message))).DoesNotContain("x-opt-locked-until");
     }
 
+    // The engine counts them when it sends the reply, so a reply that is never sent does not count.
+    [Test]
+    public async Task Only_a_reply_with_received_messages_counts_as_deliveries()
+    {
+        _fixture.Entity.StoredMessages = [CreateDelivery(1, Wire.Bytes(Data)), CreateDelivery(2, Wire.Bytes(Data))];
+        using var recorder = new MeterRecorder(_fixture.Meter);
+
+        _fixture.Send(Receive, ("sequence-numbers", Numbers(1, 2)), ("receiver-settle-mode", PeekLockMode));
+        await Assert.That(_fixture.LastMessageCount).IsEqualTo(2);
+
+        _fixture.Send(Receive, ("sequence-numbers", Numbers(3)), ("receiver-settle-mode", PeekLockMode));
+        await Assert.That(_fixture.LastMessageCount).IsEqualTo(0);
+
+        var peeked = _fixture.Send("com.microsoft:peek-message", ("from-sequence-number", "55 01"), ("message-count", "54 02"));
+        await Assert.That(peeked.Properties).IsEqualTo(Ok);
+        await Assert.That(_fixture.LastMessageCount).IsEqualTo(0);
+        await Assert.That(recorder.Counters).IsEqualTo("");
+    }
+
     [Test]
     public async Task Messages_keep_the_order_of_the_request()
     {

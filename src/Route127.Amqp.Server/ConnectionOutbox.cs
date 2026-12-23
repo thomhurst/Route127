@@ -74,6 +74,9 @@ internal sealed class ConnectionOutbox
     // Belongs to the writer. Created for the first transfer, so an idle connection does not have it.
     private Pick[]? _picks;
 
+    // The queues with unreported deliveries. Belongs to the writer. Created when an observer counts deliveries.
+    private List<TransferQueue>? _unreported;
+
     private PipeWriter? _output;
     private int _maxFrameSize = MinMaxFrameSize;
     private int _queuedBytes;
@@ -565,6 +568,7 @@ internal sealed class ConnectionOutbox
                 if (WriteQueued(output))
                 {
                     Volatile.Write(ref _lastSent, _clock.GetTimestamp());
+                    ReportDeliveries();
                     var flush = await output.FlushAsync().ConfigureAwait(false);
                     if (flush.IsCompleted)
                     {
@@ -620,6 +624,7 @@ internal sealed class ConnectionOutbox
             Payload = transfer.Payload,
             MessageFormat = transfer.MessageFormat,
             Settled = transfer.Settled,
+            MessageCount = transfer.MessageCount,
         };
     }
 
@@ -730,6 +735,11 @@ internal sealed class ConnectionOutbox
             {
                 ref var pick = ref _picks![i];
                 WriteTransfer(output, pick);
+                if (pick.IsFirst && pick.Item.MessageCount > 0 && pick.Queue.Observer is { CountsDeliveries: true })
+                {
+                    CountDeliveries(pick.Queue, pick.Item.MessageCount);
+                }
+
                 written += pick.Count + MaxTransferOverhead;
 
                 // Release the payload.
@@ -743,6 +753,34 @@ internal sealed class ConnectionOutbox
         }
 
         return written > 0;
+    }
+
+    private void CountDeliveries(TransferQueue queue, int count)
+    {
+        if (queue.UnreportedDeliveries == 0)
+        {
+            (_unreported ??= []).Add(queue);
+        }
+
+        queue.UnreportedDeliveries += count;
+    }
+
+    /// <summary>Tells the observers what the next flush sends. Called without the lock.</summary>
+    private void ReportDeliveries()
+    {
+        if (_unreported is not { Count: > 0 } queues)
+        {
+            return;
+        }
+
+        foreach (var queue in queues)
+        {
+            var count = queue.UnreportedDeliveries;
+            queue.UnreportedDeliveries = 0;
+            queue.Observer!.OnDelivered(count);
+        }
+
+        queues.Clear();
     }
 
     /// <summary>Takes the next transfer frames, one for each link in turn.</summary>
@@ -835,6 +873,7 @@ internal sealed class ConnectionOutbox
         queue.IsStarted = remaining > room;
         return new Pick
         {
+            Queue = queue,
             Item = item,
             Channel = session.Channel,
             Handle = queue.Handle,
@@ -1014,6 +1053,8 @@ internal sealed class ConnectionOutbox
     /// <summary>One transfer frame that the writer has taken from a queue.</summary>
     private readonly struct Pick
     {
+        public TransferQueue Queue { get; init; }
+
         public TransferQueue.Item Item { get; init; }
 
         public ushort Channel { get; init; }

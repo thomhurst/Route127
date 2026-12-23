@@ -13,15 +13,18 @@ namespace Route127.Azure;
 internal sealed class AmqpConnectionHandler
 {
     private readonly AmqpConnectionHost _engine;
+    private int _connections;
 
     /// <summary>Creates the AMQP engine and connects it to a broker.</summary>
     /// <param name="broker">Holds the entities that clients can use.</param>
     /// <param name="memory">The memory budget of the broker.</param>
     /// <param name="connectionClock">The connection clock. Never the broker clock.</param>
     /// <param name="loggerFactory">Creates the loggers.</param>
-    public AmqpConnectionHandler(IBroker broker, MemoryBudget memory, TimeProvider connectionClock, ILoggerFactory loggerFactory)
+    /// <param name="metrics">Counts the messages.</param>
+    public AmqpConnectionHandler(
+        IBroker broker, MemoryBudget memory, TimeProvider connectionClock, ILoggerFactory loggerFactory, MessageMetrics metrics)
     {
-        Resolver = new ServiceBusLinkResolver(broker, memory, connectionClock, loggerFactory);
+        Resolver = new ServiceBusLinkResolver(broker, memory, connectionClock, loggerFactory, metrics);
         var version = typeof(AmqpConnectionHandler).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
         _engine = new AmqpConnectionHost(
             new AmqpServerIdentity("Route127.Azure", version), Resolver, new EngineMemory(memory, connectionClock), connectionClock,
@@ -30,6 +33,12 @@ internal sealed class AmqpConnectionHandler
 
     /// <summary>Connects the links to the broker.</summary>
     internal ServiceBusLinkResolver Resolver { get; }
+
+    /// <summary>The number of connections that have not ended.</summary>
+    public int ConnectionCount => Volatile.Read(ref _connections);
+
+    /// <summary>Returns the number of open links in one direction.</summary>
+    public int GetLinkCount(LinkDirection direction) => _engine.GetLinkCount(direction);
 
     /// <summary>Runs one TCP connection. Kestrel closes it when the task ends.</summary>
     public Task RunAsync(ConnectionContext connection)
@@ -44,12 +53,14 @@ internal sealed class AmqpConnectionHandler
     /// <summary>Runs one connection over any transport, which the caller closes when the task ends.</summary>
     public async Task RunAsync(IDuplexPipe transport, ConnectionInfo info, CancellationToken closeRequested)
     {
+        Interlocked.Increment(ref _connections);
         try
         {
             await _engine.RunAsync(transport, info, closeRequested).ConfigureAwait(false);
         }
         finally
         {
+            Interlocked.Decrement(ref _connections);
             Resolver.OnConnectionEnded(info);
         }
     }

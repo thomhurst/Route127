@@ -29,6 +29,9 @@ internal sealed class MessageStore(EntitySize size)
     /// <summary>The number of messages that wait for their scheduled time.</summary>
     public long ScheduledCount { get; private set; }
 
+    /// <summary>The number of deferred messages, without those that are locked at the moment.</summary>
+    public long DeferredCount { get; private set; }
+
     /// <summary>The number of ready messages.</summary>
     public long ReadyCount { get; private set; }
 
@@ -286,6 +289,10 @@ internal sealed class MessageStore(EntitySize size)
         {
             ScheduledCount++;
         }
+        else if (state == StoredState.Deferred)
+        {
+            DeferredCount++;
+        }
     }
 
     private void CountLeft(StoredState state)
@@ -297,6 +304,10 @@ internal sealed class MessageStore(EntitySize size)
         else if (state == StoredState.Scheduled)
         {
             ScheduledCount--;
+        }
+        else if (state == StoredState.Deferred)
+        {
+            DeferredCount--;
         }
     }
 

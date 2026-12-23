@@ -31,6 +31,9 @@ internal readonly ref struct ManagementRequest
     /// <summary>The entity that the request is for.</summary>
     public required IMessageEntity Entity { get; init; }
 
+    /// <summary>Counts the messages of the entity, or null.</summary>
+    public EntityMetrics? Metrics { get; init; }
+
     /// <summary>The values in the body.</summary>
     public ManagementBody Body { get; init; }
 
@@ -77,11 +80,15 @@ internal readonly record struct ManagementResult
     /// <summary>Writes the map in the body, or null for an empty one.</summary>
     public ResponseBodyWriter? WriteBody { get; private init; }
 
+    /// <summary>How many messages the body delivers to the client.</summary>
+    public int DeliveredMessages { get; private init; }
+
     /// <summary>Creates a success that found nothing, with an error condition that says what is missing.</summary>
     public static ManagementResult NothingFoundWith(string condition) => new() { IsNothingFound = true, NothingFoundCondition = condition };
 
-    /// <summary>Creates a success with content. The writer must write a map.</summary>
-    public static ManagementResult Ok(ResponseBodyWriter writeBody) => new() { WriteBody = writeBody };
+    /// <summary>Creates a success with content. The writer must write a map. Peeked messages are not delivered.</summary>
+    public static ManagementResult Ok(ResponseBodyWriter writeBody, int deliveredMessages = 0) =>
+        new() { WriteBody = writeBody, DeliveredMessages = deliveredMessages };
 
     /// <summary>Creates a failure that is about something inside the entity of the request, such as a rule.</summary>
     public static ManagementResult Failed(BrokerError error, string path) => new() { Error = error, ErrorPath = path };

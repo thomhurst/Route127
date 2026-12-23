@@ -3,7 +3,11 @@ using Route127.Amqp.Server;
 namespace Route127.Testing;
 
 /// <summary>A <see cref="LinkTransfer"/> with copies of the spans that the engine would copy.</summary>
-public sealed record RecordedTransfer(byte[] DeliveryTag, uint MessageFormat, bool Settled, byte[] Prefix, ReadOnlyMemory<byte> Payload);
+public sealed record RecordedTransfer(byte[] DeliveryTag, uint MessageFormat, bool Settled, byte[] Prefix, ReadOnlyMemory<byte> Payload)
+{
+    /// <inheritdoc cref="LinkTransfer.MessageCount"/>
+    public int MessageCount { get; init; } = 1;
+}
 
 /// <summary>A <see cref="DeliveryOutcome"/> with copies of its spans.</summary>
 public sealed record RecordedOutcome(OutcomeKind Kind, bool UndeliverableHere, AmqpErrorInfo? Error, byte[] EncodedInfo, byte[] TransactionId)
@@ -88,7 +92,10 @@ public sealed class FakeAmqpLink : IAmqpLink
 
             _credit--;
             _transfers.Add(new RecordedTransfer(
-                transfer.DeliveryTag.ToArray(), transfer.MessageFormat, transfer.Settled, transfer.Prefix.ToArray(), transfer.Payload));
+                transfer.DeliveryTag.ToArray(), transfer.MessageFormat, transfer.Settled, transfer.Prefix.ToArray(), transfer.Payload)
+            {
+                MessageCount = transfer.MessageCount,
+            });
             return true;
         }
     }

@@ -18,7 +18,8 @@ internal sealed partial class OutgoingEntityLink(
     ReceiveMode mode,
     TimeProvider connectionClock,
     ILogger logger,
-    SessionLinks.SessionLink? session = null)
+    SessionLinks.SessionLink? session = null,
+    EntityMetrics? metrics = null)
     : IOutgoingLink, IDeliverySink
 {
     // Enough for the usual message, whose annotations are only those of the broker.
@@ -160,6 +161,10 @@ internal sealed partial class OutgoingEntityLink(
         if (DispositionMapper.TryMap(outcome, out var settlement, out var error))
         {
             error = entity.Settle(lockToken, settlement with { SessionId = session?.Lock.SessionId });
+            if (error.IsSuccess)
+            {
+                metrics?.OnSettled(settlement.Kind, 1);
+            }
         }
 
         return error.IsSuccess ? null : Map(error);

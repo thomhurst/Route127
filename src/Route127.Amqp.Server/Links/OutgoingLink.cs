@@ -96,6 +96,7 @@ internal sealed class OutgoingLink(LinkRegistry registry, uint handle, AttachReq
                     Settled = true,
                     Prefix = transfer.Prefix,
                     Payload = transfer.Payload,
+                    MessageCount = transfer.MessageCount,
                 })
                 : Outbox.TryEnqueue(this, transfer);
             if (isAccepted)

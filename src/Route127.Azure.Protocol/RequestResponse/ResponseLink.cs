@@ -4,6 +4,11 @@ using Route127.Amqp.Server;
 
 namespace Route127.Azure.Protocol.RequestResponse;
 
+/// <summary>An encoded response.</summary>
+/// <param name="Bytes">The whole message.</param>
+/// <param name="DeliveredMessages">How many messages it delivers to the client.</param>
+internal readonly record struct EncodedResponse(ReadOnlyMemory<byte> Bytes, int DeliveredMessages);
+
 /// <summary>Sends the responses of a node to one client link, and keeps them while the link has no credit.</summary>
 internal sealed class ResponseLink : IOutgoingLink
 {
@@ -32,7 +37,7 @@ internal sealed class ResponseLink : IOutgoingLink
 
     // Held while calling the link, so that responses keep their order. The outbox lock inside the link is always the last.
     private readonly Lock _lock = new();
-    private readonly Queue<ReadOnlyMemory<byte>> _responses = new();
+    private readonly Queue<EncodedResponse> _responses = new();
     private int _pending;
     private long _waitingBytes;
     private ulong _lastTag;
@@ -93,7 +98,7 @@ internal sealed class ResponseLink : IOutgoingLink
     /// Sends an encoded message now, or when the client gives credit. Can be called on any thread. Uses the reservation, also
     /// when it throws.
     /// </summary>
-    public void Send(ReadOnlyMemory<byte> response)
+    public void Send(EncodedResponse response)
     {
         lock (_lock)
         {
@@ -110,8 +115,8 @@ internal sealed class ResponseLink : IOutgoingLink
             }
 
             _responses.Enqueue(response);
-            _waitingBytes += response.Length;
-            _connection.Add(response);
+            _waitingBytes += response.Bytes.Length;
+            _connection.Add(response.Bytes);
         }
     }
 
@@ -152,7 +157,7 @@ internal sealed class ResponseLink : IOutgoingLink
             _hasEnded = true;
             while (_responses.TryDequeue(out var response))
             {
-                _connection.Release(response);
+                _connection.Release(response.Bytes);
             }
 
             _waitingBytes = 0;
@@ -167,17 +172,20 @@ internal sealed class ResponseLink : IOutgoingLink
         while (_responses.TryPeek(out var response) && TrySend(response))
         {
             _responses.Dequeue();
-            _waitingBytes -= response.Length;
-            _connection.Release(response);
+            _waitingBytes -= response.Bytes.Length;
+            _connection.Release(response.Bytes);
         }
     }
 
     /// <summary>Passes a response to the link, which ends its reservation. Returns false when the link cannot take it now.</summary>
-    private bool TrySend(ReadOnlyMemory<byte> response)
+    private bool TrySend(in EncodedResponse response)
     {
         Span<byte> tag = stackalloc byte[sizeof(ulong)];
         BinaryPrimitives.WriteUInt64BigEndian(tag, _lastTag + 1);
-        if (!_link.TrySend(new LinkTransfer { DeliveryTag = tag, Settled = _sendsSettled, Payload = response }))
+        if (!_link.TrySend(new LinkTransfer
+            {
+                DeliveryTag = tag, Settled = _sendsSettled, Payload = response.Bytes, MessageCount = response.DeliveredMessages,
+            }))
         {
             return false;
         }

@@ -16,6 +16,10 @@
     <Compile Include="../Route127.Azure.Broker.Tests/RecordingTimers.cs" LinkBase="Broker" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="../Route127.Amqp.Server.Tests/Eventually.cs" LinkBase="Protocol" />
+  </ItemGroup>
+
   <!-- The client of the raw protocol tests. -->
   <ItemGroup>
     <Compile Include="../Route127.Amqp.ProtocolTests/Harness/Frames.cs" LinkBase="Protocol" />

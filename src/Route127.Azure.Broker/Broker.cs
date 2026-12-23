@@ -17,12 +17,14 @@ public sealed class Broker : IBroker
     /// The size limit of one message for entities whose description does not set one, from 1 to 1024.
     /// </param>
     /// <param name="memoryBudgetInBytes">The memory that the entities may hold for clients. The default is no limit.</param>
+    /// <param name="expiryObserver">Learns how many messages expire, or null.</param>
     /// <exception cref="ArgumentOutOfRangeException">
     /// The size limit is not one that a description could have, or the memory budget is not positive.
     /// </exception>
     public Broker(
         BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers, IRuleCompiler ruleCompiler,
-        long maxMessageSizeInKilobytes = 256, long memoryBudgetInBytes = long.MaxValue)
+        long maxMessageSizeInKilobytes = 256, long memoryBudgetInBytes = long.MaxValue,
+        IExpiryObserver? expiryObserver = null)
     {
         ArgumentNullException.ThrowIfNull(clocks);
         ArgumentNullException.ThrowIfNull(rewriter);
@@ -32,7 +34,8 @@ public sealed class Broker : IBroker
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maxMessageSizeInKilobytes, EntityValidation.MaxMessageSizeInKilobytes);
 
         Memory = new MemoryBudget(memoryBudgetInBytes);
-        _namespace = new NamespaceManager(_registry, clocks, rewriter, readers, ruleCompiler, maxMessageSizeInKilobytes, Memory);
+        _namespace = new NamespaceManager(
+            _registry, clocks, rewriter, readers, ruleCompiler, maxMessageSizeInKilobytes, Memory, expiryObserver);
     }
 
     /// <inheritdoc/>
@@ -43,6 +46,29 @@ public sealed class Broker : IBroker
 
     /// <inheritdoc/>
     public ITransactionManager Transactions { get; } = new UnsupportedTransactions();
+
+    /// <summary>
+    /// Counts the messages of every queue, topic and subscription, for metrics. Takes no namespace or entity lock, so the counts
+    /// of one entity can be a little apart while messages move.
+    /// </summary>
+    public IEnumerable<EntityMessageCounts> GetMessageCounts()
+    {
+        foreach (var entity in _registry.Entities)
+        {
+            if (entity is MessageEntity queue)
+            {
+                yield return queue.GetMessageCounts();
+            }
+            else if (entity is TopicEntity topic)
+            {
+                yield return topic.GetMessageCounts();
+                foreach (var subscription in topic.Subscriptions)
+                {
+                    yield return subscription.Entity.GetMessageCounts();
+                }
+            }
+        }
+    }
 
     /// <inheritdoc/>
     public bool TryGetEntity(string path, [NotNullWhen(true)] out IMessageEntity? entity)

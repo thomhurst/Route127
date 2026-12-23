@@ -18,6 +18,9 @@ internal sealed class LinkServer : ILinkEndpointResolver
 
     public bool IgnoresMemoryBudget { get; init; }
 
+    /// <summary>Counts the messages of every link.</summary>
+    public ILinkObserver? Observer { get; init; }
+
     /// <summary>The budget of the server. Two servers with the same one act like two connections of one server.</summary>
     public FakeMemoryBudget Memory { get; init; } = new();
 
@@ -97,7 +100,7 @@ internal sealed class LinkServer : ILinkEndpointResolver
         {
             var feed = new Feed(context.Link);
             Feeds.Enqueue(feed);
-            return new LinkAttachResult { Outgoing = feed };
+            return new LinkAttachResult { Outgoing = feed, Observer = Observer };
         }
 
         if (Credit > 0)
@@ -107,7 +110,10 @@ internal sealed class LinkServer : ILinkEndpointResolver
 
         var inbox = new Inbox(context.Link) { AcceptsAtOnce = AcceptsAtOnce };
         Inboxes.Enqueue(inbox);
-        return new LinkAttachResult { Incoming = inbox, MaxMessageSize = MaxMessageSize, IgnoresMemoryBudget = IgnoresMemoryBudget };
+        return new LinkAttachResult
+        {
+            Incoming = inbox, MaxMessageSize = MaxMessageSize, IgnoresMemoryBudget = IgnoresMemoryBudget, Observer = Observer,
+        };
     }
 
     public ValueTask<LinkAttachResult> AttachAsync(AttachContext context, CancellationToken ct)

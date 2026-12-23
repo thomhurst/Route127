@@ -8,11 +8,11 @@ internal sealed class EntityFixture
 {
     public static readonly TimeSpan LockDuration = TimeSpan.FromMinutes(1);
 
-    public EntityFixture(int maxDeliveryCount = 10, IMessageRewriter? rewriter = null)
+    public EntityFixture(int maxDeliveryCount = 10, IMessageRewriter? rewriter = null, IExpiryObserver? expiryObserver = null)
     {
         Rewriter = new FakeMessageRewriter(Properties);
         Timers = new RecordingTimers(Clock);
-        Entity = CreateQueue(Timers, rewriter ?? Rewriter, maxDeliveryCount);
+        Entity = CreateQueue(Timers, rewriter ?? Rewriter, maxDeliveryCount, expiryObserver);
     }
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
@@ -29,13 +29,15 @@ internal sealed class EntityFixture
     public MessageEntity DeadLetterQueue => Entity.DeadLetterQueue!;
 
     /// <summary>Creates a queue with its dead-letter subqueue, without a broker.</summary>
-    public static MessageEntity CreateQueue(TimeProvider clock, IMessageRewriter rewriter, int maxDeliveryCount = 10)
+    public static MessageEntity CreateQueue(
+        TimeProvider clock, IMessageRewriter rewriter, int maxDeliveryCount = 10, IExpiryObserver? expiryObserver = null)
     {
         var description = new QueueDescription("queue") { LockDuration = LockDuration, MaxDeliveryCount = maxDeliveryCount };
 
         return new MessageEntity(
             id: 1, "queue", EntityKind.Queue, new EntitySettings(EntityDefaults.Fill(description, maxMessageSizeInKilobytes: 256)),
-            new BrokerClocks(clock, new FakeTimeProvider()), rewriter, EntityTimes.GetTicks(clock), TestSize.Create());
+            new BrokerClocks(clock, new FakeTimeProvider()), rewriter, EntityTimes.GetTicks(clock), TestSize.Create(),
+            expiryObserver: expiryObserver);
     }
 
     /// <summary>Changes the settings of the queue.</summary>

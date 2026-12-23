@@ -9,9 +9,11 @@ namespace Route127.Amqp.Server.Tests.Links;
 public class LinkAllocationTests
 {
     [Test]
-    public async Task Sending_and_settling_a_message_does_not_allocate()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Sending_and_settling_a_message_does_not_allocate(bool countsDeliveries)
     {
-        var bench = new Bench(isReceiver: true);
+        var bench = new Bench(isReceiver: true) { CountsDeliveries = countsDeliveries };
         var accepted = AmqpAccepted.Encoded.ToArray();
         var dispositions = Enumerable.Range(0, SteppingWriter.Steps).Select(i => Frames.Disposition((uint)i, null, accepted)).ToArray();
         var next = 0;
@@ -33,6 +35,7 @@ public class LinkAllocationTests
 
         // The last one is not settled.
         await Assert.That(bench.Settled).IsEqualTo(next - 1);
+        await Assert.That(bench.Delivered).IsEqualTo(countsDeliveries ? next : 0);
     }
 
     [Test]
@@ -53,7 +56,7 @@ public class LinkAllocationTests
     }
 
     /// <summary>A link whose read loop and writer both run on the thread of the test.</summary>
-    private sealed class Bench : ILinkEndpointResolver, IIncomingLink, IOutgoingLink
+    private sealed class Bench : ILinkEndpointResolver, IIncomingLink, IOutgoingLink, ILinkObserver
     {
         private readonly AmqpConnection _connection;
 
@@ -80,12 +83,16 @@ public class LinkAllocationTests
 
         public int Settled { get; private set; }
 
+        public bool CountsDeliveries { get; init; }
+
+        public int Delivered { get; private set; }
+
         public ValueTask<LinkAttachResult> AttachAsync(AttachContext context, CancellationToken ct)
         {
             Link = context.Link;
             context.Link.GrantCredit(1000);
             return new(context.Direction == LinkDirection.Outgoing
-                ? new LinkAttachResult { Outgoing = this }
+                ? new LinkAttachResult { Outgoing = this, Observer = this }
                 : new LinkAttachResult { Incoming = this, MaxMessageSize = 100_000 });
         }
 
@@ -107,6 +114,12 @@ public class LinkAllocationTests
         {
             Settled++;
             Link.Settle(deliveryId, outcome);
+        }
+
+        public void OnDelivered(int count) => Delivered += count;
+
+        public void OnRefused(MessageRefusal reason)
+        {
         }
 
         public void OnFlow(uint credit, bool drain)

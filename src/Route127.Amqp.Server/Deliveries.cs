@@ -72,6 +72,17 @@ public readonly ref struct IncomingDelivery
 /// <summary>A message to send to a client. The bytes on the wire are the prefix followed by the payload.</summary>
 public readonly ref struct LinkTransfer
 {
+    /// <summary>Creates a transfer of one message.</summary>
+    public LinkTransfer()
+    {
+    }
+
+    /// <summary>
+    /// How many deliveries <see cref="ILinkObserver.OnDelivered"/> counts for this transfer. A response can carry any number of
+    /// messages, also none.
+    /// </summary>
+    public int MessageCount { get; init; } = 1;
+
     /// <summary>The tag that the client uses to settle the delivery. Copied by the engine.</summary>
     public ReadOnlySpan<byte> DeliveryTag { get; init; }
 

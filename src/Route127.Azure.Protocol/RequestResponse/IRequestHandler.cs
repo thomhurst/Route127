@@ -70,4 +70,7 @@ internal readonly record struct NodeResponse(int StatusCode, string StatusDescri
 
     /// <summary>Writes the value of the body, or null for a null body.</summary>
     public ResponseBodyWriter? WriteBody { get; init; }
+
+    /// <summary>How many messages the body delivers to the client. They count as delivered when the response is sent.</summary>
+    public int DeliveredMessages { get; init; }
 }

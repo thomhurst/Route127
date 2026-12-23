@@ -21,31 +21,35 @@ internal sealed class ScheduleMessageOperation : IManagementOperation
     public string Name => "com.microsoft:schedule-message";
 
     /// <inheritdoc/>
-    public ValueTask<ManagementResult> ExecuteAsync(scoped in ManagementRequest request, CancellationToken ct) => new(Schedule(in request));
-
-    private ManagementResult Schedule(scoped in ManagementRequest request)
+    public ValueTask<ManagementResult> ExecuteAsync(scoped in ManagementRequest request, CancellationToken ct)
     {
+        var result = Schedule(in request, out var count);
+        if (result.Error.IsSuccess)
+        {
+            request.Metrics?.OnReceived(count);
+        }
+        else if (count > 0)
+        {
+            request.Metrics?.OnRejected(result.Error.Code, count);
+        }
+
+        return new(result);
+    }
+
+    /// <summary>Stores the messages. The count is 0 when the request is refused before its messages are counted.</summary>
+    private static ManagementResult Schedule(scoped in ManagementRequest request, out int count)
+    {
+        // Counted first, so that metrics include what an entity refuses that accepts no messages. That refusal still comes first.
+        var error = CountEntries(in request, out var entries, out count);
         var limit = request.Entity.GetSendLimit();
         if (!limit.IsSuccess)
         {
             return limit.Error;
         }
 
-        if (!request.Body.TryFind("messages"u8, out var encoded))
+        if (!error.IsSuccess)
         {
-            return Invalid("The key 'messages' is missing.");
-        }
-
-        var reader = new AmqpReader(encoded);
-        if (reader.PeekType() != AmqpType.List)
-        {
-            return Invalid("The value of 'messages' is not a list.");
-        }
-
-        var entries = reader.ReadList(out var count);
-        if (count == 0)
-        {
-            return Invalid("The list 'messages' is empty.");
+            return error;
         }
 
         if (count > MaxMessages)
@@ -57,7 +61,6 @@ internal sealed class ScheduleMessageOperation : IManagementOperation
 
         var items = ArrayPool<EnqueueItem>.Shared.Rent(count);
         using var batch = new DecodedBatch(items, count);
-        BrokerError error;
         for (var i = 0; i < count; i++)
         {
             error = ReadEntry(entries.ReadEncodedValue(), limit.Value, out items[i]);
@@ -72,6 +75,26 @@ internal sealed class ScheduleMessageOperation : IManagementOperation
         error = request.Entity.EnqueueBatch(batch.Items, sequenceNumbers);
 
         return error.IsSuccess ? ManagementResult.Ok((ref writer) => WriteNumbers(ref writer, sequenceNumbers)) : error;
+    }
+
+    private static BrokerError CountEntries(scoped in ManagementRequest request, out AmqpReader entries, out int count)
+    {
+        entries = default;
+        count = 0;
+        if (!request.Body.TryFind("messages"u8, out var encoded))
+        {
+            return Invalid("The key 'messages' is missing.");
+        }
+
+        var reader = new AmqpReader(encoded);
+        if (reader.PeekType() != AmqpType.List)
+        {
+            return Invalid("The value of 'messages' is not a list.");
+        }
+
+        entries = reader.ReadList(out count);
+
+        return count == 0 ? Invalid("The list 'messages' is empty.") : default;
     }
 
     /// <summary>Reads one message. The other keys of its entry count only for values that the message lacks.</summary>

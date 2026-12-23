@@ -41,16 +41,24 @@ internal sealed class UpdateDispositionOperation : IManagementOperation
         };
 
         // The reply has no place for separate results, so the first failure ends the request. Earlier messages stay settled.
+        var settled = 0;
         foreach (var lockToken in lockTokens)
         {
             error = request.Entity.Settle(lockToken, in settlement);
             if (!error.IsSuccess)
             {
-                return error;
+                break;
             }
+
+            settled++;
         }
 
-        return default;
+        if (settled > 0)
+        {
+            request.Metrics?.OnSettled(kind, settled);
+        }
+
+        return error;
     }
 
     private static bool TryGetKind(string status, out SettlementKind kind, out BrokerError error)

@@ -22,9 +22,11 @@ The contracts are in `Route127.Amqp.Server` and `Route127.Azure.Broker`, with on
 | `IAmqpConnectionHost` | The engine | The host |
 | `IAmqpLink` | The engine | The protocol layer |
 | `IMemoryBudget` | The protocol layer | The engine |
+| `ILinkObserver` | The protocol layer | The engine |
 | `ILinkEndpointResolver`, `IIncomingLink`, `IOutgoingLink` | The protocol layer | The engine |
 | `IDeliverySink` | The protocol layer | The broker |
 | `IBroker`, `IMessageEntity`, `IConsumer`, `ISessionManager`, `ISessionLock`, `ITransactionManager`, `IBrokerTransaction` | The broker | The protocol layer |
+| `IExpiryObserver` | The protocol layer | The broker |
 | `INamespaceManager` | The broker | The management API, the configuration loader and the protocol layer |
 | `IRuleCompiler`, `IRuleEvaluator` | The filter library | The broker |
 | `IMessagePropertyReader`, `IMessagePropertyReaderFactory`, `IMessageRewriter` | The protocol layer | The broker and the filter library |
@@ -200,6 +202,19 @@ Three more things grow with what a client does. All count with `Add`, which neve
 - **No timer when idle.** The release that brings the budget below 25% starts the timer. It does so on another thread, because its caller can hold an entity lock. The timer stops when there is nothing to trim.
 
 A new way to send or deliver messages calls `MemoryBudget.RecordTraffic`.
+
+## Metrics
+
+[Metrics](metrics.md) lists the instruments for users. Each server has one `Meter` named `Route127.Azure`, with a random id in its tag `route127.broker.id`. `ServerMetrics` in `Route127.Azure` creates and disposes it, and has the gauges. `MessageMetrics` in `Route127.Azure.Protocol` has the counters.
+
+- **Never under an entity lock.** The code of a listener runs inside each change of a counter. `TryDeliver` therefore counts nothing.
+- **Deliveries.** The connection writer adds to a plain field for each link, and tells the `ILinkObserver` of the link once before each flush. The client cannot have a message that is not counted yet. A delivery that is dropped before it is written does not count. A reply of `$management` carries its number of received messages in `LinkTransfer.MessageCount`, so it counts in the same way.
+- **Messages from clients and settlements.** The read loop counts them, before the client gets the answer. A batch is one change.
+- **Expiry.** The broker adds up the messages that expire under the entity lock, and tells the `IExpiryObserver` after it.
+- **Refusals in the engine.** The endpoint of a link never sees a message that is too large or finds no memory while it arrives, so the engine reports it to the `ILinkObserver`.
+- **Gauges take no lock.** `Broker.GetMessageCounts` reads the counts of each entity while they change, so those of one entity can be a little apart. A topic only has scheduled messages.
+- **Names.** The tag `entity` has the path of a queue, topic or subscription. Subqueues use the name of their parent. The first 1,000 entities keep their names until the server stops, also when they are deleted, and all others are `$other`, which cannot be the name of an entity.
+- **Without a listener**, each change costs one check. A link looks up the counters of its entity once, and `$management` once for each request. Tag values are created once for each entity, so counting never allocates.
 
 ## Buffer ownership
 

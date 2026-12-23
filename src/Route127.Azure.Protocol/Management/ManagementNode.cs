@@ -23,6 +23,7 @@ internal sealed class ManagementNode : ILinkNode
 
     private readonly IBroker _broker;
     private readonly TimeProvider _connectionClock;
+    private readonly MessageMetrics? _metrics;
     private readonly RequestResponseNode _requests;
 
     /// <summary>Creates the node for the entities of one broker.</summary>
@@ -31,13 +32,16 @@ internal sealed class ManagementNode : ILinkNode
     /// <param name="waitingResponses">Counts the responses that wait.</param>
     /// <param name="connectionClock">The clock for the times in errors. Never the broker clock.</param>
     /// <param name="logger">Gets the refused requests.</param>
+    /// <param name="metrics">Counts the messages of requests, or null.</param>
     public ManagementNode(
-        IBroker broker, ISessionLinkFinder sessionLinks, WaitingResponses waitingResponses, TimeProvider connectionClock, ILogger logger)
+        IBroker broker, ISessionLinkFinder sessionLinks, WaitingResponses waitingResponses, TimeProvider connectionClock, ILogger logger,
+        MessageMetrics? metrics = null)
     {
         _broker = broker;
         _connectionClock = connectionClock;
+        _metrics = metrics;
         var operations = ManagementOperations.CreateAll(broker.Namespace, sessionLinks);
-        var handler = new ManagementRequestHandler(broker, connectionClock, logger, operations);
+        var handler = new ManagementRequestHandler(broker, connectionClock, logger, operations, metrics);
         _requests = new RequestResponseNode(
             handler, new RequestResponseOptions("statusCode", "statusDescription", MaxRequestSize), waitingResponses, connectionClock, logger);
     }
@@ -61,7 +65,7 @@ internal sealed class ManagementNode : ILinkNode
     {
         if (_broker.TryGetEntity(entityPath, out var entity))
         {
-            return _requests.Attach(context, entity.Path);
+            return _requests.Attach(context, entity.Path, _metrics?.Find(entity.Path));
         }
 
         var error = ErrorMapper.Map(

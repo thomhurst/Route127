@@ -28,7 +28,7 @@ internal static partial class ConfigLoader
     /// <summary>Reads the configuration in the options and creates its entities.</summary>
     /// <exception cref="Route127ConfigurationException">The configuration cannot be used.</exception>
     public static async Task<ConfiguredBroker> LoadAsync(
-        EmulatorServerOptions options, ILoggerFactory loggerFactory, CancellationToken cancellationToken)
+        EmulatorServerOptions options, ILoggerFactory loggerFactory, IExpiryObserver expiryObserver, CancellationToken cancellationToken)
     {
         if (options is { ConfigPath: not null, ConfigJson: not null })
         {
@@ -41,7 +41,7 @@ internal static partial class ConfigLoader
         var logger = loggerFactory.CreateLogger(typeof(ConfigLoader));
         var broker = new Broker.Broker(
             clocks, new MessageRewriter(), new MessagePropertyReaderFactory(), ruleCompiler,
-            memoryBudgetInBytes: options.MemoryBudgetInBytes ?? GetDefaultBudget());
+            memoryBudgetInBytes: options.MemoryBudgetInBytes ?? GetDefaultBudget(), expiryObserver: expiryObserver);
         try
         {
             return await LoadAsync(broker, clocks, options, ruleCompiler, logger, cancellationToken).ConfigureAwait(false);

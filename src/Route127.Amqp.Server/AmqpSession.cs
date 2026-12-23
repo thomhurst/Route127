@@ -28,6 +28,9 @@ internal sealed class AmqpSession
 
     public ConnectionInfo Connection => _connection.Info;
 
+    /// <inheritdoc cref="AmqpConnection.Host"/>
+    public AmqpConnectionHost Host => _connection.Host;
+
     /// <inheritdoc cref="AmqpConnection.HostName"/>
     public string? HostName => _connection.HostName;
 
