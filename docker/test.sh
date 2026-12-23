@@ -283,10 +283,40 @@ for ((i = 1; i <= 20; i++)); do
   expect_healthy_body 5300
   address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container")
   docker exec "$probe" nc -z -w 2 "$address" 5672 || fail "cannot connect to the AMQP port after the readiness line, start $i"
+  ! docker exec "$probe" nc -z -w 2 "$address" 5671 || fail "the port for TLS is open although TLS is off"
   docker rm -f "$container" >/dev/null
   unset 'containers[${#containers[@]}-1]'
 done
-pass "clients can connect as soon as the readiness line appears, 20 times"
+pass "clients can connect as soon as the readiness line appears, 20 times, and not to the port for TLS"
+
+start -e ROUTE127_TLS_SELF_SIGNED=true -p 127.0.0.1::5300 -p 127.0.0.1::5671
+wait_healthy
+curl -sS --fail --max-time 5 -o "$files/certificate.pem" "http://127.0.0.1:$(host_port 5300)/.route127/certificate.pem" \
+  || fail "cannot get the generated certificate"
+body=$(curl -sS --fail --max-time 5 --cacert "$files/certificate.pem" "https://localhost:$(host_port 5671)/health") \
+  || fail "GET /health over TLS"
+[[ $body == "$healthy_body" ]] || fail "unexpected /health body over TLS: $body"
+[[ $(docker logs "$container" 2>&1 | grep -c 'SHA-256 fingerprint') == 1 ]] || fail "not one fingerprint in the log"
+expect_clean_stop "docker stop with a self-signed certificate"
+pass "ROUTE127_TLS_SELF_SIGNED=true adds a TLS port, whose certificate clients can get and trust"
+
+# The configuration is read first, so standard output has log lines.
+expect_tls_refused() {
+  local code output
+  code=$(docker wait "$container")
+  [[ $code == 1 ]] || fail "exit code $code instead of 1"
+  output=$(docker logs "$container" 2>&1 >/dev/null)
+  [[ $output == "$1" ]] || fail "unexpected standard error: $output"
+  [[ $(docker logs "$container" 2>&1) != *"$password"* ]] || fail "the output contains the password"
+}
+
+start -e ROUTE127_TLS_CERT_PATH=/missing/tls.pfx -e "ROUTE127_TLS_CERT_PASSWORD=$password"
+expect_tls_refused "ROUTE127_TLS_CERT_PATH is not valid. /missing/tls.pfx cannot be read. The file does not exist."
+start -e "ROUTE127_TLS_CERT_PASSWORD=$password"
+expect_tls_refused "ROUTE127_TLS_CERT_PASSWORD is not valid. A password needs a certificate file, but none is set."
+start -e ROUTE127_TLS_SELF_SIGNED=true -e ROUTE127_TLS_PORT=5300
+expect_refused "ROUTE127_TLS_PORT must be another port than 5300, which Route127 already uses without TLS."
+pass "a TLS setting that cannot be used stops start-up with the name of the variable, and without the password"
 
 write_config invalid.json PT10M
 start -v "$files/invalid.json:$config_path:ro"

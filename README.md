@@ -69,10 +69,11 @@ Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAcce
 |---|---|
 | 5672 | AMQP, and the same HTTP as port 5300. Without TLS |
 | 5300 | HTTP: the management API and `/health`. Set `EMULATOR_HTTP_PORT` to change it |
+| 5671 | The same as port 5672, with TLS. Off by default: see [TLS](#tls) |
 
 #### AMQP over WebSockets
 
-Both ports also accept AMQP over WebSockets, at `/$servicebus/websocket`. There is no TLS yet ([#50](https://github.com/thomhurst/Route127/issues/50)), so the URL starts with `ws://`.
+Every port also accepts AMQP over WebSockets, at `/$servicebus/websocket`. These settings are for a port without TLS, where the URL starts with `ws://`:
 
 | SDK | Settings |
 |---|---|
@@ -80,9 +81,45 @@ Both ports also accept AMQP over WebSockets, at `/$servicebus/websocket`. There 
 | Java | `transportType(AmqpTransportType.AMQP_WEB_SOCKETS)`. Without a port in the connection string, the client uses 5672 |
 | Python | `transport_type=TransportType.AmqpOverWebsocket` and `custom_endpoint_address="sb://localhost:5672"`. The client ignores a port in the connection string and uses 80 |
 | Go | Open the WebSocket in `NewWebSocketConn`, with the URL `ws://localhost:5672/$servicebus/websocket`. The URL that the client passes to it is for TLS |
-| JavaScript | Not possible yet, because the client always uses TLS |
+| JavaScript | Not possible, because the client always uses TLS. Turn on [TLS](#tls) |
 
 .NET is tested on every change, and Python was tried once. The settings of the others come from the source code of the SDKs, and were not run.
+
+#### TLS
+
+Some clients never connect without TLS, even with `UseDevelopmentEmulator=true`: JavaScript over WebSockets, and the administration clients of Java, Python and Go. For them, turn on a port with TLS. It accepts AMQP, AMQP over WebSockets, the management API and `/health`.
+
+The quickest way is a certificate that the server creates when it starts:
+
+```shell
+docker run --rm --name route127 -p 5672:5672 -p 5300:5300 -p 5671:5671 -e ROUTE127_TLS_SELF_SIGNED=true route127-azure:local
+curl -o route127.pem http://localhost:5300/.route127/certificate.pem
+```
+
+Each start creates a new certificate, so get it again after a restart. It is valid for `localhost`, `127.0.0.1`, `::1`, `host.docker.internal`, `servicebus-emulator` and the host name of the container.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ROUTE127_TLS_SELF_SIGNED` | `false` | `true` creates a certificate |
+| `ROUTE127_TLS_SELF_SIGNED_HOSTS` | | More DNS names or IP addresses for that certificate, separated by commas, for example the name of a Compose service |
+| `ROUTE127_TLS_CERT_PATH` | | Your own certificate instead: a PEM file, with any intermediates after the certificate of the server, or a PFX file |
+| `ROUTE127_TLS_KEY_PATH` | | The private key as a PEM file. Without it, the key is in the PEM file of the certificate |
+| `ROUTE127_TLS_CERT_PASSWORD` | | The password of the PFX file or of the encrypted PEM key. It is never logged |
+| `ROUTE127_TLS_PORT` | `5671` | The port inside the container |
+
+User 1654 must be able to read the mounted files. A setting that cannot be used, or that has no effect, stops the server with an error that names the variable. An expired certificate gives only a warning. The server reads the files once, when it starts.
+
+Then make the client trust the certificate, and leave out `UseDevelopmentEmulator=true` where the client would turn TLS off:
+
+| Client | Trust | Address |
+|---|---|---|
+| .NET | `CertificateValidationCallback`. Over WebSockets and for administration the machine must trust the certificate, on Linux for example with `SSL_CERT_FILE` | Port 5671. For another port, or with WebSockets, set `CustomEndpointAddress = new Uri("sb://localhost:5671")`. The administration client uses the port in the connection string |
+| Java | `-Djavax.net.ssl.trustStore` | The administration client always uses port 443, so publish it with `-p 443:5671` |
+| Python | `REQUESTS_CA_BUNDLE` for administration | The administration client uses the port in the connection string |
+| JavaScript | `NODE_EXTRA_CA_CERTS` | The port in the connection string: `Endpoint=sb://localhost:5671;...` |
+| Go | `SSL_CERT_FILE`, on Linux | The port in the connection string |
+
+[`tests/interop/tls`](tests/interop/tls) has a small program for each of these languages, which CI runs. They test .NET and JavaScript over WebSockets, JavaScript over AMQP, and administration with Java, Python and Go. The conformance tests cover the other uses of .NET.
 
 #### Configuration
 

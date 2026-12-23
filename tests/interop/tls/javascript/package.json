@@ -1,0 +1,8 @@
+{
+  "name": "route127-interop-tls",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@azure/service-bus": "7.10.0"
+  }
+}

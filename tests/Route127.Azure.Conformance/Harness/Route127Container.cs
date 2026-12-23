@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using Azure.Messaging.ServiceBus;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Configurations;
@@ -14,6 +15,12 @@ public sealed record Route127ContainerOptions
 
     public IReadOnlyDictionary<string, string> Environment { get; init; } = new Dictionary<string, string>();
 
+    /// <summary>Files to mount, with their path in the container as the key.</summary>
+    public IReadOnlyDictionary<string, byte[]> Files { get; init; } = new Dictionary<string, byte[]>();
+
+    /// <summary>Makes the port for TLS reachable. <see cref="Environment"/> turns TLS on.</summary>
+    public bool PublishTlsPort { get; init; }
+
     public long MemoryLimitInBytes { get; init; } = 512 * 1024 * 1024;
 }
 
@@ -28,11 +35,12 @@ public sealed class Route127Container : IAsyncDisposable
 
     private const int AmqpPort = 5672;
     private const int HttpPort = 5300;
+    private const int TlsPort = 5671;
 
     private static readonly TimeSpan StartLimit = TimeSpan.FromSeconds(30);
 
     private readonly IContainer _container;
-    private readonly DirectoryInfo? _configDirectory;
+    private readonly DirectoryInfo? _fileDirectory;
     private ServerClock _clock = ServerClock.Same;
     private string? _finalLog;
 
@@ -55,10 +63,24 @@ public sealed class Route127Container : IAsyncDisposable
                 request => request.ForPort(HttpPort).ForPath("/health"),
                 wait => wait.WithTimeout(StartLimit).WithInterval(TimeSpan.FromMilliseconds(100))));
 
+        if (options.PublishTlsPort)
+        {
+            builder = builder.WithPortBinding(TlsPort, assignRandomHostPort: true);
+        }
+
+        var files = options.Files.ToDictionary();
         if (options.ConfigJson is not null)
         {
-            _configDirectory = Directory.CreateTempSubdirectory("route127-");
-            builder = builder.WithBindMount(WriteConfig(_configDirectory, options.ConfigJson), ConfigPath, AccessMode.ReadOnly);
+            files.Add(ConfigPath, Encoding.UTF8.GetBytes(options.ConfigJson));
+        }
+
+        if (files.Count > 0)
+        {
+            _fileDirectory = Directory.CreateTempSubdirectory("route127-");
+            foreach (var (path, content) in files)
+            {
+                builder = builder.WithBindMount(WriteFile(_fileDirectory, Path.GetFileName(path), content), path, AccessMode.ReadOnly);
+            }
         }
 
         _container = builder.Build();
@@ -75,6 +97,9 @@ public sealed class Route127Container : IAsyncDisposable
 
     /// <summary>The target of a <see cref="FaultProxy"/>. The port can be another one after a restart.</summary>
     public DnsEndPoint AmqpEndPoint => GetEndPoint(AmqpPort);
+
+    /// <summary>The port for TLS. Only with <see cref="Route127ContainerOptions.PublishTlsPort"/>.</summary>
+    public DnsEndPoint TlsEndPoint => GetEndPoint(TlsPort);
 
     public Uri HttpBaseAddress => new($"http://{_container.Hostname}:{_container.GetMappedPublicPort(HttpPort)}");
 
@@ -147,10 +172,10 @@ public sealed class Route127Container : IAsyncDisposable
         finally
         {
             await _container.DisposeAsync();
-            if (_configDirectory is { Exists: true })
+            if (_fileDirectory is { Exists: true })
             {
-                _configDirectory.Delete(recursive: true);
-                _configDirectory.Refresh();
+                _fileDirectory.Delete(recursive: true);
+                _fileDirectory.Refresh();
             }
         }
     }
@@ -173,10 +198,10 @@ public sealed class Route127Container : IAsyncDisposable
         test.Output.WriteLine($"Log of container {Id[..12]} during this test, including lines from tests that ran at the same time:\n{log}");
     }
 
-    private static string WriteConfig(DirectoryInfo directory, string json)
+    private static string WriteFile(DirectoryInfo directory, string name, byte[] content)
     {
-        var path = Path.Combine(directory.FullName, "Config.json");
-        File.WriteAllText(path, json);
+        var path = Path.Combine(directory.FullName, name);
+        File.WriteAllBytes(path, content);
 
         if (!OperatingSystem.IsWindows())
         {

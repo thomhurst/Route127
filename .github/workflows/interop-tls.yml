@@ -1,0 +1,42 @@
+name: TLS interop
+
+# Tests the port with TLS with the SDKs of five languages.
+on:
+  pull_request:
+    # Drafts skip every job. Marking a PR ready runs them, and converting it back to a draft cancels the run.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    paths:
+      - .github/workflows/interop-tls.yml
+      - docker/**
+      - src/Route127.Azure/**
+      - src/Route127.Azure.Server/**
+      - tests/interop/tls/**
+      # Files that the containers share with other tests.
+      - tests/interop/java/settings.xml
+      - tests/interop/java/smoke/pom.xml
+      - tests/interop/python/requirements-*.txt
+      - Directory.Packages.props
+      - global.json
+
+permissions:
+  contents: read
+
+concurrency:
+  group: interop-tls-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  sdks:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: docker build -f docker/Dockerfile -t route127-azure:local .
+
+      - name: Run the SDKs
+        run: tests/interop/tls/run.sh

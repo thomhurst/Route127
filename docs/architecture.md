@@ -35,8 +35,9 @@ The contracts are in `Route127.Amqp.Server` and `Route127.Azure.Broker`, with on
 
 1. Read `Config.json` once, and check every value. All errors are reported together, in one `ConfigFileException`, before anything is created.
 2. Create the entities, forwarding targets first.
-3. Start both listeners.
-4. Set `ReadinessState` to ready, so that `/health` returns 200.
+3. Read or create the TLS certificate, when TLS is on. A bad option throws `TlsOptionsException`, and the executable translates the option to its variable.
+4. Start the listeners.
+5. Set `ReadinessState` to ready, so that `/health` returns 200.
 
 The executable then writes the readiness line that container tools wait for to standard output.
 
@@ -74,9 +75,15 @@ One lock per entity was chosen over a mailbox or channel per entity because it w
 
 ## Listeners
 
-Kestrel runs two listeners. Both share one HTTP pipeline, so `/health` and AMQP over WebSockets work on each. `ProtocolDetection` is connection middleware on the AMQP port. It looks at the first bytes of a connection, without consuming them, and passes it to the AMQP engine or to the HTTP pipeline.
+Kestrel runs two listeners, and a third one when TLS is on. All share one HTTP pipeline, so `/health` and AMQP over WebSockets work on each. `ProtocolDetection` is connection middleware on the AMQP port and the TLS port. It looks at the first bytes of a connection, without consuming them, and passes it to the AMQP engine or to the HTTP pipeline.
 
-Kestrel stops counting a connection for the limit of its listener when it becomes a WebSocket. A second limit covers the WebSockets of both listeners together.
+Kestrel stops counting a connection for the limit of its listener when it becomes a WebSocket. A second limit covers the WebSockets of all listeners together.
+
+`TlsListener` in `Route127.Azure` puts the TLS middleware of Kestrel before the detection, so everything after it sees a decrypted connection.
+
+- **Reads.** The engine cancels reads to wake its read loop, which here cancels a read of `SslStream`. That loses nothing, because `SslStream` keeps an incomplete record for the next read ([source](https://github.com/dotnet/runtime/blob/v11.0.1/src/libraries/System.Net.Security/src/System/Net/Security/SslStream.IO.cs)). `TlsListenerTests` checks this.
+- **No downloads.** The certificate chain is built only from the files. Kestrel's usual options would look for missing intermediates on the network when the server starts.
+- **Size.** TLS adds about 3.6 MB to the binary, also when it is off. Some of that is an HTTP client, which .NET on Linux includes to download certificates and which cannot be left out.
 
 ## WebSockets
 
@@ -88,7 +95,7 @@ Kestrel stops counting a connection for the limit of its listener when it become
 
 ## HTTP
 
-`HttpEndpoints` in `Route127.Azure` chooses who answers a request that is not for a WebSocket: a preflight request of a browser, `/health`, the paths under `/.route127`, or else the management API. It does not use the routing of ASP.NET Core, because the name of an entity can contain `/` and must be read from the raw target.
+`HttpEndpoints` in `Route127.Azure` chooses who answers a request that is not for a WebSocket: a preflight request of a browser, `/health`, the paths under `/.route127`, which has the generated certificate, or else the management API. It does not use the routing of ASP.NET Core, because the name of an entity can contain `/` and must be read from the raw target.
 
 `ManagementEndpoint` reads the body, up to 1 MB, and passes it to `AdminHandler` in `Route127.Azure.Admin`, which knows nothing about the HTTP server. To add a resource to the management API, implement `IAdminResource` there and add it to the list in `AdminHandler`.
 
