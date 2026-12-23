@@ -9,6 +9,7 @@ public class MessageBenchmarks
 {
     private readonly byte[] _payload = SampleMessage.Encode();
     private readonly byte[] _payloadWithoutId = SampleMessage.Encode(hasId: false);
+    private readonly byte[] _receivedPayload = SampleMessage.Encode(wasReceived: true);
     private readonly byte[] _buffer = new byte[1_024];
     private OutgoingDelivery _delivery;
 
@@ -34,6 +35,10 @@ public class MessageBenchmarks
     /// <summary>Like <see cref="Decode()"/>, for a message that gets a new id.</summary>
     [Benchmark]
     public EnqueueItem DecodeWithoutId() => Decode(_payloadWithoutId);
+
+    /// <summary>Like <see cref="Decode()"/>, for a message that was received and is sent again. The broker drops its own annotations.</summary>
+    [Benchmark]
+    public EnqueueItem DecodeReceived() => Decode(_receivedPayload);
 
     [Benchmark]
     public int EncodePrefix() => MessageEncoder.WritePrefix(_delivery, _buffer);

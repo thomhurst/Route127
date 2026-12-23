@@ -26,7 +26,7 @@ public class DuplicateDetectionBenchmarks
     private IMessageEntity _entity = null!;
     private int _next;
 
-    [GlobalSetup(Target = nameof(SendToQueue))]
+    [GlobalSetup(Targets = [nameof(SendToQueue), nameof(SendDuplicateToQueue), nameof(SendBatchToQueue)])]
     public void OpenQueue()
     {
         var broker = CreateBroker();
@@ -65,15 +65,25 @@ public class DuplicateDetectionBenchmarks
     public void SendToTopicAfterLargeBatch() => SendNext();
 
     [Benchmark]
-    public void SendDuplicateToTopic()
+    public void SendDuplicateToQueue() => SendLast();
+
+    [Benchmark]
+    public void SendDuplicateToTopic() => SendLast();
+
+    [Benchmark(OperationsPerInvoke = BatchSize)]
+    public void SendBatchToQueue() => SendBatch();
+
+    [Benchmark(OperationsPerInvoke = BatchSize)]
+    public void SendBatchToTopic() => SendBatch();
+
+    private void SendLast()
     {
         // The last id that was sent. It stays known, because the clock does not move here.
         ref readonly var item = ref _items[(_next + _items.Length - 1) % _items.Length];
         Check(_entity.Enqueue(item.Message, item.Options).Error);
     }
 
-    [Benchmark(OperationsPerInvoke = BatchSize)]
-    public void SendBatchToTopic()
+    private void SendBatch()
     {
         _next -= _next % BatchSize;
         _clock.Advance(BatchSize);
