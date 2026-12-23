@@ -238,8 +238,8 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     /// <param name="transfer">The message.</param>
     /// <param name="memoryVersion">The value of <see cref="MemoryWaiters.Version"/> before the attempt.</param>
     /// <param name="isMemoryUsed">
-    /// Whether usage was above the limit. If not, the message alone needs more than there is above the limit. Only the timer then tries
-    /// again: the attempt itself can go above the limit and back, and would otherwise wake this forwarder without end.
+    /// Whether usage was above the limit. If not, another forward was above it for a moment. Only the timer then tries again: two
+    /// attempts can each go above the limit and back, and would otherwise wake each other without end.
     /// </param>
     private void WaitAndRetry(in ClaimedMessage transfer, int memoryVersion, bool isMemoryUsed)
     {

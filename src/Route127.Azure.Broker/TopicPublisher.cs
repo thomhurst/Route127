@@ -170,7 +170,7 @@ internal sealed partial class TopicPublisher(
                 error = Store(items, isDuplicate, sentAt, sequenceNumbers, forwarded, lists, ref reservation);
             }
 
-            if (error.Code is not (BrokerErrorCode.QuotaExceeded or BrokerErrorCode.ServerBusy))
+            if (error.Code is not (BrokerErrorCode.QuotaExceeded or BrokerErrorCode.ServerBusy or BrokerErrorCode.MessageSizeExceeded))
             {
                 return error;
             }

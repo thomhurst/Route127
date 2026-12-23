@@ -66,7 +66,8 @@ internal sealed class Forwarding
 
     /// <summary>
     /// Sends a message to its destination, as a client would. The error is <see cref="BrokerErrorCode.ServerBusy"/> when it can
-    /// succeed later. For every other one, <paramref name="failure"/> says what becomes of the message. Called without a lock.
+    /// succeed later, so not for a message that needs more than the whole memory budget. For every other one,
+    /// <paramref name="failure"/> says what becomes of the message. Called without a lock.
     /// </summary>
     /// <param name="transfer">The message.</param>
     /// <param name="source">The path of the entity that the message leaves, for the log.</param>

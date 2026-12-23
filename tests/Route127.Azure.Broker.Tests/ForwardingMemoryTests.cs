@@ -229,22 +229,157 @@ public class ForwardingMemoryTests
         await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
     }
 
-    // Some copies fit above the limit and the last does not. Giving the others back must not count as freed memory.
+    // Each of the five subscriptions gets a changed copy, so together they need more than the limit, however much is free.
     [Test]
-    public async Task Message_that_needs_too_much_memory_waits_for_the_timer()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Message_that_can_never_fit_does_not_block_its_source(bool isMemoryUsed)
     {
-        // Together, the copies need more than the limit, so they never fit.
         var fixture = CreateChanging(subscriptions: 5, budget: Limit);
         var source = fixture.CreateQueue("source", "topic");
         SendLarge(source, count: 1, size: 240_000);
-        fixture.Broker.Memory.Add(Limit - fixture.Broker.Memory.UsedInBytes - 10_000);
-        var used = fixture.Broker.Memory.UsedInBytes;
+        SendLarge(source, count: 1, size: 100);
+        var others = isMemoryUsed ? Limit - fixture.Broker.Memory.UsedInBytes - 10_000 : 0;
+        fixture.Broker.Memory.Add(others);
+
+        fixture.Forward();
+
+        await AssertTooLargeAsync(fixture, "source");
+        await Assert.That(ForwardingFixture.Peek(source)).IsEmpty();
+        await Assert.That(fixture.Broker.ConnectionTimers.Created.Any(timer => timer.IsSet)).IsFalse();
+
+        // The message is not a sign that the budget is used, so clients can go on.
+        await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(0);
+        for (var i = 0; i < 5; i++)
+        {
+            await Assert.That(Drain(fixture.Get($"topic/Subscriptions/sub-{i}"))).IsEqualTo(2);
+        }
+
+        await Assert.That(Drain(fixture.GetFailed("source"))).IsEqualTo(1);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(others);
+    }
+
+    // Until then, nobody can tell how much the message needs.
+    [Test]
+    public async Task Message_that_can_never_fit_waits_while_others_use_more_than_the_budget()
+    {
+        var fixture = CreateChanging(subscriptions: 5, budget: Limit);
+        var source = fixture.CreateQueue("source", "topic");
+        SendLarge(source, count: 1, size: 240_000);
+        fixture.Broker.Memory.Add(2 * Limit);
+
+        fixture.Forward();
+        await Assert.That(ForwardingFixture.Peek(source).Length).IsEqualTo(1);
+
+        fixture.Broker.Memory.Release(2 * Limit);
+        fixture.Forward();
+
+        await AssertTooLargeAsync(fixture, "source");
+        await Assert.That(ForwardingFixture.Peek(source)).IsEmpty();
+    }
+
+    [Test]
+    public async Task Message_that_can_never_fit_does_not_block_the_transfers_of_an_entity()
+    {
+        var fixture = CreateChanging(subscriptions: 5, budget: Limit);
+        var via = fixture.CreateQueue("via");
+        BrokerFixture.Require(via.AddTransfer("topic", new EncodedMessage(new byte[240_000], default), default));
+        BrokerFixture.Require(via.AddTransfer("topic", new EncodedMessage(new byte[100], default), default));
+
+        fixture.Forward();
+
+        await AssertTooLargeAsync(fixture, "via");
+        await Assert.That(fixture.GetInfo("via").TransferMessageCount).IsEqualTo(0);
+        await Assert.That(Drain(fixture.Get("topic/Subscriptions/sub-0"))).IsEqualTo(2);
+    }
+
+    // The id arrives on another connection while the rules are evaluated, so the message needs no room after all.
+    [Test]
+    public async Task Message_that_can_never_fit_and_became_a_duplicate_is_forwarded()
+    {
+        ForwardingFixture? fixture = null;
+        var isSent = false;
+        fixture = CreateChanging(subscriptions: 5, budget: Limit, requiresDuplicateDetection: true, onEvaluate: () =>
+        {
+            if (!isSent)
+            {
+                isSent = true;
+                fixture!.Send("topic", "original", messageId: "1");
+            }
+        });
+        var source = fixture.CreateQueue("source", "topic");
+        BrokerFixture.Require(source.Enqueue(CreateLarge(fixture, messageId: "1"), new SendOptions { MessageId = "1" }).Error);
+
+        fixture.Forward();
+
+        await Assert.That(isSent).IsTrue();
+        await Assert.That(ForwardingFixture.Peek(source)).IsEmpty();
+        await Assert.That(fixture.GetInfo("source").TransferDeadLetterMessageCount).IsEqualTo(0);
+        await Assert.That(Drain(fixture.Get("topic/Subscriptions/sub-0"))).IsEqualTo(2);
+    }
+
+    // Each subscription needs more than the limit for as long as the other one holds the message, and nobody can receive it from them.
+    [Test]
+    public async Task Sources_that_share_a_message_do_not_wait_for_each_other()
+    {
+        var fixture = CreateChanging(subscriptions: 4, budget: Limit);
+        fixture.Subscribe("shared", "first", "topic");
+        fixture.Subscribe("shared", "second", "topic");
+        BrokerFixture.Require(
+            fixture.Broker.GetEntity("shared").Enqueue(new EncodedMessage(new byte[240_000], default), default).Error);
+
+        var received = 0;
+        for (var round = 0; round < 2; round++)
+        {
+            fixture.Forward();
+            for (var i = 0; i < 4; i++)
+            {
+                received += Drain(fixture.Get($"topic/Subscriptions/sub-{i}"));
+            }
+        }
+
+        await Assert.That(received).IsEqualTo(16);
+        foreach (var name in (string[])["first", "second"])
+        {
+            await Assert.That(fixture.GetInfo($"shared/Subscriptions/{name}").TransferDeadLetterMessageCount).IsEqualTo(0);
+        }
+
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
+    }
+
+    // Another forward goes above the limit and back during the attempt. Trying again at once could make the two wake each other forever.
+    [Test]
+    public async Task Message_that_met_another_forward_waits_for_the_timer()
+    {
+        ForwardingFixture? fixture = null;
+        var isOtherActive = false;
+        fixture = CreateChanging(subscriptions: 1, budget: Limit, onEvaluate: () =>
+        {
+            if (!isOtherActive)
+            {
+                isOtherActive = true;
+                fixture!.Broker.Memory.Add(2 * Limit);
+
+                // Read once, for the log, when the topic counts the refusal.
+                fixture.Broker.ConnectionTimers.OnGetTimestamp = () =>
+                {
+                    fixture.Broker.ConnectionTimers.OnGetTimestamp = null;
+                    fixture.Broker.Memory.Release(2 * Limit);
+                };
+            }
+        });
+        var source = fixture.CreateQueue("source", "topic");
+        SendLarge(source, count: 1, size: 1_000);
 
         await Assert.That(fixture.Forward()).IsEqualTo(1);
 
-        await Assert.That(fixture.Broker.ConnectionTimers.Created.Single().Wait).IsEqualTo(TimeSpan.FromSeconds(1));
-        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(used);
         await Assert.That(ForwardingFixture.Peek(source).Length).IsEqualTo(1);
+        await Assert.That(fixture.Broker.ConnectionTimers.Created.Single().Wait).IsEqualTo(TimeSpan.FromSeconds(1));
+
+        fixture.Broker.ConnectionClock.Advance(TimeSpan.FromSeconds(1));
+        fixture.Forward();
+
+        await Assert.That(ForwardingFixture.Peek(source)).IsEmpty();
     }
 
     [Test]
@@ -402,12 +537,25 @@ public class ForwardingMemoryTests
     }
 
     /// <summary>Creates a topic whose subscriptions each have the default rule and one that changes the message.</summary>
-    private static ForwardingFixture CreateChanging(int subscriptions, long budget)
+    private static ForwardingFixture CreateChanging(
+        int subscriptions, long budget, bool requiresDuplicateDetection = false, Action? onEvaluate = null)
     {
         var rules = 0;
         var fixture = new ForwardingFixture(
-            ruleCompiler: new FakeRuleCompiler(_ => new BrokerResult<IRuleEvaluator>(default, TopicFixture.Set("Rule", $"{rules++}"))),
+            ruleCompiler: new FakeRuleCompiler(_ =>
+            {
+                var rule = TopicFixture.Set("Rule", $"{rules++}");
+
+                return new BrokerResult<IRuleEvaluator>(default, new FakeRuleEvaluator(message =>
+                {
+                    onEvaluate?.Invoke();
+
+                    return rule.Evaluate(message);
+                }));
+            }),
             memoryBudgetInBytes: budget);
+        BrokerFixture.Require(fixture.Namespace.CreateTopic(
+            new TopicDescription("topic") { RequiresDuplicateDetection = requiresDuplicateDetection }));
         for (var i = 0; i < subscriptions; i++)
         {
             fixture.Subscribe("topic", $"sub-{i}");
@@ -415,6 +563,20 @@ public class ForwardingMemoryTests
         }
 
         return fixture;
+    }
+
+    private static EncodedMessage CreateLarge(ForwardingFixture fixture, string messageId) => fixture.Broker.Properties.SetProperties(
+        new EncodedMessage(new byte[240_000], default),
+        new FakeMessagePropertyReader(system: new Dictionary<string, PropertyValue> { ["MessageId"] = PropertyValue.FromString(messageId) }));
+
+    /// <summary>Checks that the only message that failed is the large one, with a reason that names the budget.</summary>
+    private static async Task AssertTooLargeAsync(ForwardingFixture fixture, string source)
+    {
+        var failed = ForwardingFixture.Peek(fixture.GetFailed(source)).Single();
+        await Assert.That(failed.Message.Bytes.Length).IsGreaterThanOrEqualTo(240_000);
+        await Assert.That(fixture.GetReason(failed)).IsEqualTo((
+            "MessageSizeExceeded",
+            "The destination needs more memory for the message and its copies than the whole memory budget of 1000000 bytes."));
     }
 
     private static void SendLarge(MessageEntity source, int count, int size)

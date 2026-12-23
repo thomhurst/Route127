@@ -229,7 +229,7 @@ internal sealed class DuplicateDetector
                 case DedupResult.NoRoom:
                     // Forgetting an older id instead would let its duplicate through without anyone noticing.
                     _ids.Undo(position);
-                    return _memory.Refusal;
+                    return _memory.GetRefusal(DedupIndex.ChargeOf(id), credit);
             }
         }
 

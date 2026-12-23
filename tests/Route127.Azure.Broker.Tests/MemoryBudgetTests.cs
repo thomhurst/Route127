@@ -65,6 +65,40 @@ public class MemoryBudgetTests
         await Assert.That(budget.TryReserve(500, new ForwardingCredit(0))).IsTrue();
     }
 
+    // The answer must not depend on what is in use, or a message would be forwarded or not by chance.
+    [Test]
+    [Arguments(0, 0)]
+    [Arguments(0, 200)]
+    [Arguments(1000, 0)]
+    [Arguments(1000, 200)]
+    public async Task Forward_that_adds_more_than_the_limit_is_too_large(long used, long shared)
+    {
+        var budget = new MemoryBudget(1000);
+        budget.Add(used);
+        var credit = new ForwardingCredit(Returned: 300, Reserved: 0, shared);
+        var most = 1300 + shared;
+
+        await Assert.That(budget.TryReserve(most + 1, credit)).IsFalse();
+        await Assert.That(budget.GetRefusal(most + 1, credit).Code).IsEqualTo(BrokerErrorCode.MessageSizeExceeded);
+        await Assert.That(budget.GetRefusal(most, credit)).IsEqualTo(budget.Refusal);
+        await Assert.That(budget.GetRefusal(most + 1, credit: null)).IsEqualTo(budget.Refusal);
+        await Assert.That(budget.TryReserve(most, credit)).IsTrue();
+    }
+
+    [Test]
+    public async Task Id_that_makes_a_forward_too_large_is_refused_as_such()
+    {
+        var charge = DedupIndex.ChargeOf("1");
+        var budget = new MemoryBudget(1000);
+        var ids = new DuplicateDetector(TimeSpan.FromMinutes(1), TimeProvider.System, new Lock(), budget);
+        EnqueueItem[] items = [new(Create(), new SendOptions { MessageId = "1" })];
+
+        var error = ids.Add(items, new bool[1], now: 0, new ForwardingCredit(0, Reserved: 1001 - charge), isReserved: false, out _);
+
+        await Assert.That(error.Code).IsEqualTo(BrokerErrorCode.MessageSizeExceeded);
+        await Assert.That(budget.UsedInBytes).IsEqualTo(0);
+    }
+
     [Test]
     public async Task Reservations_of_one_forward_are_judged_together()
     {
