@@ -1,12 +1,15 @@
-using System.Buffers;
+using System.Runtime.CompilerServices;
 using Route127.Amqp;
 using Route127.Azure.Broker;
 
 namespace Route127.Azure.Protocol;
 
 /// <summary>Collects changes of system properties, and writes them to the sections where <see cref="MessagePropertyReader"/> reads them.</summary>
-/// <remarks>A section without changes is returned as it was. Null clears a field and removes an annotation.</remarks>
-internal sealed class SystemChanges
+/// <remarks>
+/// Null clears a field and removes an annotation. A mutable value on the stack, because each changed message needs one: always pass
+/// it by reference.
+/// </remarks>
+internal struct SystemChanges
 {
     // The positions of the fields in their lists (AMQP 1.0, part 3, sections 3.2.1 and 3.2.4).
     private const int TimeToLiveField = 2;
@@ -21,8 +24,8 @@ internal sealed class SystemChanges
     private const int ReplyToGroupIdField = 12;
 
     // The new values by the position of the field. Null means that there is no change.
-    private readonly PropertyValue?[] _header = new PropertyValue?[TimeToLiveField + 1];
-    private readonly PropertyValue?[] _properties = new PropertyValue?[ReplyToGroupIdField + 1];
+    private HeaderFields _header;
+    private PropertiesFields _properties;
     private PropertyValue? _partitionKey;
     private PropertyValue? _scheduledEnqueueTime;
 
@@ -69,76 +72,92 @@ internal sealed class SystemChanges
         }
     }
 
-    /// <summary>Returns the header with the changes.</summary>
-    public ReadOnlySpan<byte> RewriteHeader(ReadOnlySpan<byte> section) => RewriteList(section, AmqpDescriptor.Header, _header);
+    /// <summary>Writes the header with the changes.</summary>
+    /// <returns>Where the new header is in the output, or null when the old one stays.</returns>
+    public readonly SectionRange? WriteHeader(ref AmqpWriter writer, ReadOnlySpan<byte> section) =>
+        WriteList(ref writer, section, AmqpDescriptor.Header, _header);
 
-    /// <summary>Returns the properties with the changes.</summary>
-    public ReadOnlySpan<byte> RewriteProperties(ReadOnlySpan<byte> section) =>
-        RewriteList(section, AmqpDescriptor.Properties, _properties);
+    /// <summary>Writes the properties with the changes.</summary>
+    /// <returns>Where the new properties are in the output, or null when the old ones stay.</returns>
+    public readonly SectionRange? WriteProperties(ref AmqpWriter writer, ReadOnlySpan<byte> section) =>
+        WriteList(ref writer, section, AmqpDescriptor.Properties, _properties);
 
-    /// <summary>Returns the message annotations with the changes, or empty when none are left.</summary>
-    public ReadOnlySpan<byte> RewriteAnnotations(ReadOnlySpan<byte> section)
+    /// <summary>Writes the message annotations with the changes, or nothing when none are left.</summary>
+    /// <returns>Where the new annotations are in the output, or null when the old ones stay.</returns>
+    public readonly SectionRange? WriteAnnotations(ref AmqpWriter writer, ReadOnlySpan<byte> section)
     {
         if (_partitionKey is null && _scheduledEnqueueTime is null)
         {
-            return section;
+            return null;
         }
 
-        var output = new ArrayBufferWriter<byte>(section.Length + 128);
-        var writer = new AmqpWriter(output);
-        try
+        // The count comes first, because an empty map must not be written.
+        var count = CountValue(_partitionKey) + CountValue(_scheduledEnqueueTime);
+        var annotations = new AmqpMapReader(section);
+        while (annotations.MoveNext())
         {
-            writer.WriteDescriptor(AmqpDescriptor.MessageAnnotations);
-            var map = writer.BeginMap();
-            var count = 0;
-            var annotations = new AmqpMapReader(section);
-            while (annotations.MoveNext())
-            {
-                if ((_partitionKey is not null && annotations.KeyEquals(MessageAnnotationNames.PartitionKey))
-                    || (_scheduledEnqueueTime is not null && annotations.KeyEquals(MessageAnnotationNames.ScheduledEnqueueTime)))
-                {
-                    continue;
-                }
+            count += IsReplaced(annotations) ? 0 : 1;
+        }
 
+        var start = (int)writer.BytesWritten;
+        if (count == 0)
+        {
+            return new SectionRange(start, 0);
+        }
+
+        writer.WriteDescriptor(AmqpDescriptor.MessageAnnotations);
+        var map = writer.BeginMap();
+        annotations = new AmqpMapReader(section);
+        while (annotations.MoveNext())
+        {
+            if (!IsReplaced(annotations))
+            {
                 writer.WriteEncoded(annotations.Key);
                 writer.WriteEncoded(annotations.Value);
-                count++;
             }
-
-            count += WriteAnnotation(ref writer, MessageAnnotationNames.PartitionKey, _partitionKey);
-            count += WriteAnnotation(ref writer, MessageAnnotationNames.ScheduledEnqueueTime, _scheduledEnqueueTime);
-            writer.EndMap(map, count);
-            writer.Flush();
-
-            return count == 0 ? default : output.WrittenSpan;
         }
-        finally
-        {
-            writer.Dispose();
-        }
+
+        WriteAnnotation(ref writer, MessageAnnotationNames.PartitionKey, _partitionKey);
+        WriteAnnotation(ref writer, MessageAnnotationNames.ScheduledEnqueueTime, _scheduledEnqueueTime);
+        writer.EndMap(map, count);
+
+        return new SectionRange(start, (int)writer.BytesWritten - start);
     }
 
-    private static int WriteAnnotation(ref AmqpWriter writer, ReadOnlySpan<byte> key, PropertyValue? value)
+    private readonly bool IsReplaced(in AmqpMapReader annotation) =>
+        (_partitionKey is not null && annotation.KeyEquals(MessageAnnotationNames.PartitionKey))
+        || (_scheduledEnqueueTime is not null && annotation.KeyEquals(MessageAnnotationNames.ScheduledEnqueueTime));
+
+    private static int CountValue(PropertyValue? value) => value is { Kind: not PropertyValueKind.Null } ? 1 : 0;
+
+    private static void WriteAnnotation(ref AmqpWriter writer, ReadOnlySpan<byte> key, PropertyValue? value)
     {
-        if (value is not { Kind: not PropertyValueKind.Null } present)
+        if (value is { Kind: not PropertyValueKind.Null } present)
         {
-            return 0;
+            writer.WriteSymbol(key);
+            PropertyValueCodec.Write(ref writer, present);
         }
-
-        writer.WriteSymbol(key);
-        PropertyValueCodec.Write(ref writer, present);
-
-        return 1;
     }
 
     /// <summary>Replaces fields of a composite type, and copies the others in their encoded form.</summary>
-    private static ReadOnlySpan<byte> RewriteList(ReadOnlySpan<byte> section, ulong descriptor, PropertyValue?[] changes)
+    private static SectionRange? WriteList(
+        ref AmqpWriter writer, ReadOnlySpan<byte> section, ulong descriptor, scoped ReadOnlySpan<PropertyValue?> changes)
     {
         // The list needs a field only up to the last one that gets a value. Clearing a field that is not there changes nothing.
-        var last = Array.FindLastIndex(changes, change => change is { Kind: not PropertyValueKind.Null });
-        if (last < 0 && (section.IsEmpty || !Array.Exists(changes, change => change is not null)))
+        var last = -1;
+        var hasChanges = false;
+        for (var i = 0; i < changes.Length; i++)
         {
-            return section;
+            if (changes[i] is { } change)
+            {
+                hasChanges = true;
+                last = change.Kind == PropertyValueKind.Null ? last : i;
+            }
+        }
+
+        if (last < 0 && (section.IsEmpty || !hasChanges))
+        {
+            return null;
         }
 
         AmqpReader fields = default;
@@ -150,39 +169,30 @@ internal sealed class SystemChanges
             fields = reader.ReadList(out existing);
         }
 
+        var start = (int)writer.BytesWritten;
         var count = Math.Max(existing, last + 1);
-        var output = new ArrayBufferWriter<byte>(section.Length + 128);
-        var writer = new AmqpWriter(output);
-        try
+        writer.WriteDescriptor(descriptor);
+        var list = writer.BeginList();
+        for (var i = 0; i < count; i++)
         {
-            writer.WriteDescriptor(descriptor);
-            var list = writer.BeginList();
-            for (var i = 0; i < count; i++)
+            var old = i < existing ? fields.ReadEncodedValue() : default;
+            if (i < changes.Length && changes[i] is { } value)
             {
-                var old = i < existing ? fields.ReadEncodedValue() : default;
-                if (i < changes.Length && changes[i] is { } value)
-                {
-                    WriteField(ref writer, descriptor, i, value);
-                }
-                else if (old.IsEmpty)
-                {
-                    writer.WriteNull();
-                }
-                else
-                {
-                    writer.WriteEncoded(old);
-                }
+                WriteField(ref writer, descriptor, i, value);
             }
-
-            writer.EndList(list, count);
-            writer.Flush();
-
-            return output.WrittenSpan;
+            else if (old.IsEmpty)
+            {
+                writer.WriteNull();
+            }
+            else
+            {
+                writer.WriteEncoded(old);
+            }
         }
-        finally
-        {
-            writer.Dispose();
-        }
+
+        writer.EndList(list, count);
+
+        return new SectionRange(start, (int)writer.BytesWritten - start);
     }
 
     private static void WriteField(ref AmqpWriter writer, ulong descriptor, int field, PropertyValue value)
@@ -235,5 +245,17 @@ internal sealed class SystemChanges
         {
             throw new ArgumentException($"The value of the system property '{name}' has the wrong type.", nameof(value));
         }
+    }
+
+    [InlineArray(TimeToLiveField + 1)]
+    private struct HeaderFields
+    {
+        private PropertyValue? _first;
+    }
+
+    [InlineArray(ReplyToGroupIdField + 1)]
+    private struct PropertiesFields
+    {
+        private PropertyValue? _first;
     }
 }

@@ -25,6 +25,9 @@ public sealed class MessageRewriter : IMessageRewriter
     /// <summary>The most message annotations that the action of a rule adds: the partition key and the scheduled time.</summary>
     public const int MaxAddedAnnotations = 2;
 
+    /// <summary>The room for changes in the first buffer. A larger change makes the buffer grow.</summary>
+    private const int SpareCapacity = 256;
+
     /// <inheritdoc/>
     /// <remarks>
     /// Names are compared without regard to case, and a property that exists keeps its spelling. When several names differ
@@ -39,106 +42,162 @@ public sealed class MessageRewriter : IMessageRewriter
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(changes);
 
-        SystemChanges? system = null;
-        var hasUserChanges = false;
-        foreach (var change in changes)
+        var system = new SystemChanges();
+        var hasSystemChanges = false;
+        var userChanges = 0;
+
+        // Enumerating the interface would allocate.
+        for (var i = 0; i < changes.Count; i++)
         {
+            var change = changes[i];
             if (change.IsSystem)
             {
-                (system ??= new SystemChanges()).Add(change);
+                system.Add(change);
+                hasSystemChanges = true;
             }
             else
             {
-                hasUserChanges = true;
+                userChanges++;
             }
         }
 
-        if (system is null && !hasUserChanges)
+        if (!hasSystemChanges && userChanges == 0)
         {
             return new BrokerResult<EncodedMessage>(default, message);
         }
 
         var sections = message.Sections;
-        var header = message.GetSection(sections.Header);
-        var annotations = message.GetSection(sections.MessageAnnotations);
-        var properties = message.GetSection(sections.Properties);
-        var applicationProperties = message.GetSection(sections.ApplicationProperties);
-        if (system is not null)
-        {
-            header = system.RewriteHeader(header);
-            annotations = system.RewriteAnnotations(annotations);
-            properties = system.RewriteProperties(properties);
-        }
+        SectionRange? header = null;
+        SectionRange? annotations = null;
+        SectionRange? properties = null;
+        SectionRange? applicationProperties = null;
 
-        if (hasUserChanges)
+        // The changed sections are collected first, because the size of the new message depends on them.
+        using var output = new PooledBuffer(
+            sections.Header.Length + sections.MessageAnnotations.Length + sections.Properties.Length + sections.ApplicationProperties.Length
+            + SpareCapacity);
+        var writer = new AmqpWriter(output);
+        try
         {
-            var changed = ChangeApplicationProperties(applicationProperties, changes);
+            if (hasSystemChanges)
+            {
+                header = system.WriteHeader(ref writer, message.GetSection(sections.Header));
+                annotations = system.WriteAnnotations(ref writer, message.GetSection(sections.MessageAnnotations));
+                properties = system.WriteProperties(ref writer, message.GetSection(sections.Properties));
+            }
 
             // The decoder leaves room for one action and for dead-lettering. A client that changes properties, or the actions of
             // several topics in a chain, can still add too many. Nobody could read such a message again.
-            if (changed.Count > MessageLimits.MaxPairs)
+            if (userChanges > 0
+                && !TryWriteApplicationProperties(
+                    ref writer, message.GetSection(sections.ApplicationProperties), changes, userChanges, out applicationProperties))
             {
                 return new BrokerResult<EncodedMessage>(
                     new BrokerError(BrokerErrorCode.InvalidArgument, "The message would have too many application properties."), null);
             }
 
-            applicationProperties = Encode(applicationProperties, changed);
+            writer.Flush();
         }
-
-        return new BrokerResult<EncodedMessage>(default, Join(message, header, annotations, properties, applicationProperties));
-    }
-
-    private static List<Property> ChangeApplicationProperties(ReadOnlySpan<byte> section, IReadOnlyList<PropertyChange> changes)
-    {
-        var properties = ReadProperties(section);
-        foreach (var change in changes)
+        finally
         {
-            if (!change.IsSystem)
-            {
-                Apply(change, section, properties);
-            }
+            writer.Dispose();
         }
 
-        return properties;
+        var changed = output.WrittenSpan;
+        return new BrokerResult<EncodedMessage>(default, Join(
+            message,
+            GetSection(message, sections.Header, changed, header),
+            GetSection(message, sections.MessageAnnotations, changed, annotations),
+            GetSection(message, sections.Properties, changed, properties),
+            GetSection(message, sections.ApplicationProperties, changed, applicationProperties)));
     }
 
-    private static List<Property> ReadProperties(ReadOnlySpan<byte> section)
+    /// <summary>Returns the new form of a section, or the one of the message when it did not change.</summary>
+    private static ReadOnlySpan<byte> GetSection(
+        EncodedMessage message, SectionRange original, ReadOnlySpan<byte> changed, SectionRange? range) =>
+        range is { } present ? changed.Slice(present.Offset, present.Length) : message.GetSection(original);
+
+    /// <summary>Writes the application properties with the changes. Writes nothing when none are left.</summary>
+    /// <returns>False when there would be too many.</returns>
+    private static bool TryWriteApplicationProperties(
+        ref AmqpWriter writer, ReadOnlySpan<byte> section, IReadOnlyList<PropertyChange> changes, int userChanges, out SectionRange? range)
     {
-        var properties = new List<Property>();
+        // Each change adds at most one property, so the array never has to grow.
+        var existing = new AmqpMapReader(section).Count;
+        var rented = ArrayPool<Property>.Shared.Rent(existing + userChanges);
+        try
+        {
+            var count = ReadProperties(section, rented);
+            for (var i = 0; i < changes.Count; i++)
+            {
+                if (!changes[i].IsSystem)
+                {
+                    Apply(changes, i, section, rented, ref count);
+                }
+            }
+
+            range = null;
+            if (count > MessageLimits.MaxPairs)
+            {
+                return false;
+            }
+
+            var start = (int)writer.BytesWritten;
+            if (count > 0)
+            {
+                Write(ref writer, section, changes, rented.AsSpan(0, count));
+            }
+
+            range = new SectionRange(start, (int)writer.BytesWritten - start);
+            return true;
+        }
+        finally
+        {
+            ArrayPool<Property>.Shared.Return(rented);
+        }
+    }
+
+    private static int ReadProperties(ReadOnlySpan<byte> section, Span<Property> properties)
+    {
         if (section.IsEmpty)
         {
-            return properties;
+            return 0;
         }
 
         var reader = new AmqpReader(section);
         reader.ReadDescriptor();
         var pairs = reader.ReadMap(out _);
         var start = section.Length - pairs.Remaining.Length;
+        var count = 0;
         while (!pairs.AtEnd)
         {
             var key = start + pairs.Consumed;
             pairs.Skip();
             var value = start + pairs.Consumed;
             pairs.Skip();
-            properties.Add(new Property { Key = key..value, Value = value..(start + pairs.Consumed) });
+            properties[count++] = new Property(key, value, start + pairs.Consumed);
         }
 
-        return properties;
+        return count;
     }
 
-    private static void Apply(in PropertyChange change, ReadOnlySpan<byte> section, List<Property> properties)
+    private static void Apply(
+        IReadOnlyList<PropertyChange> changes, int index, ReadOnlySpan<byte> section, Span<Property> properties, ref int count)
     {
+        var change = changes[index];
         var found = -1;
-        for (var i = 0; i < properties.Count; i++)
+        for (var i = 0; i < count; i++)
         {
-            if (!Matches(properties[i], section, change.Name, out var isExact))
+            if (!Matches(properties[i], section, changes, change.Name, out var isExact))
             {
                 continue;
             }
 
             if (change.IsRemoval)
             {
-                properties.RemoveAt(i--);
+                properties[(i + 1)..count].CopyTo(properties[i..]);
+                count--;
+                i--;
                 continue;
             }
 
@@ -161,62 +220,47 @@ public sealed class MessageRewriter : IMessageRewriter
 
         if (found < 0)
         {
-            properties.Add(new Property { NewName = change.Name, NewValue = change.Value });
+            properties[count++] = new Property(0, 0, 0, NameChange: index, ValueChange: index);
         }
         else
         {
-            properties[found] = properties[found] with { NewValue = change.Value };
+            properties[found] = properties[found] with { ValueChange = index };
         }
     }
 
-    private static bool Matches(in Property property, ReadOnlySpan<byte> section, string name, out bool isExact) =>
-        property.NewName is { } newName
-            ? PropertyName.Matches(newName, name, out isExact)
-            : PropertyName.Matches(section[property.Key], name, out isExact);
+    private static bool Matches(
+        in Property property, ReadOnlySpan<byte> section, IReadOnlyList<PropertyChange> changes, string name, out bool isExact) =>
+        property.NameChange >= 0
+            ? PropertyName.Matches(changes[property.NameChange].Name, name, out isExact)
+            : PropertyName.Matches(section[property.Key..property.Value], name, out isExact);
 
-    /// <summary>Returns the new section, or empty when there are no properties.</summary>
-    private static ReadOnlySpan<byte> Encode(ReadOnlySpan<byte> section, List<Property> properties)
+    private static void Write(
+        ref AmqpWriter writer, ReadOnlySpan<byte> section, IReadOnlyList<PropertyChange> changes, ReadOnlySpan<Property> properties)
     {
-        if (properties.Count == 0)
+        writer.WriteDescriptor(AmqpDescriptor.ApplicationProperties);
+        var map = writer.BeginMap();
+        foreach (ref readonly var property in properties)
         {
-            return default;
-        }
-
-        var output = new ArrayBufferWriter<byte>(section.Length + 256);
-        var writer = new AmqpWriter(output);
-        try
-        {
-            writer.WriteDescriptor(AmqpDescriptor.ApplicationProperties);
-            var map = writer.BeginMap();
-            foreach (var property in properties)
+            if (property.NameChange >= 0)
             {
-                if (property.NewName is { } name)
-                {
-                    writer.WriteString(name);
-                }
-                else
-                {
-                    writer.WriteEncoded(section[property.Key]);
-                }
-
-                if (property.NewValue is { } value)
-                {
-                    PropertyValueCodec.Write(ref writer, value);
-                }
-                else
-                {
-                    writer.WriteEncoded(section[property.Value]);
-                }
+                writer.WriteString(changes[property.NameChange].Name);
+            }
+            else
+            {
+                writer.WriteEncoded(section[property.Key..property.Value]);
             }
 
-            writer.EndMap(map, properties.Count);
-            writer.Flush();
-            return output.WrittenSpan;
+            if (property.ValueChange >= 0)
+            {
+                PropertyValueCodec.Write(ref writer, changes[property.ValueChange].Value);
+            }
+            else
+            {
+                writer.WriteEncoded(section[property.Value..property.End]);
+            }
         }
-        finally
-        {
-            writer.Dispose();
-        }
+
+        writer.EndMap(map, properties.Length);
     }
 
     /// <summary>Puts new sections before the body and footer of a message.</summary>
@@ -259,17 +303,11 @@ public sealed class MessageRewriter : IMessageRewriter
         return range;
     }
 
-    /// <summary>One property. Ranges are positions in the section that the message had before.</summary>
-    private readonly record struct Property
-    {
-        public Range Key { get; init; }
-
-        public Range Value { get; init; }
-
-        /// <summary>The name of a property that the message did not have, or null.</summary>
-        public string? NewName { get; init; }
-
-        /// <summary>The value that replaces the one at <see cref="Value"/>, or null.</summary>
-        public PropertyValue? NewValue { get; init; }
-    }
+    /// <summary>One property. Has no references, so that a pooled array keeps nothing alive.</summary>
+    /// <param name="Key">The position of the key in the section that the message had before. The value follows it.</param>
+    /// <param name="Value">The position of the value.</param>
+    /// <param name="End">The position after the value.</param>
+    /// <param name="NameChange">The change that added the property and names it, or -1 when the message had it.</param>
+    /// <param name="ValueChange">The change with its new value, or -1.</param>
+    private readonly record struct Property(int Key, int Value, int End, int NameChange = -1, int ValueChange = -1);
 }
