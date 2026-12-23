@@ -6,9 +6,6 @@ namespace Route127.Azure.PackageConsumer;
 /// <summary>What is in the package. The tests in <c>Examples</c> use it.</summary>
 public class PackageTests
 {
-    /// <summary>In milliseconds. Only stops a test that hangs.</summary>
-    internal const int HangLimit = 60_000;
-
     internal static readonly string PackageDirectory = GetMetadata("PackageDirectory");
 
     /// <summary>Returns a value that the project file adds to the assembly.</summary>
