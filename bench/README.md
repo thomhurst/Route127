@@ -52,7 +52,7 @@ When you add, rename or remove a benchmark, or allocate less, write the new valu
 
 ### Adding a benchmark
 
-To add a benchmark, create a class in the folder of its component, for example `Micro/Codec/FrameDecodeBenchmarks.cs`. Benchmark only code that exists.
+To add a benchmark, create a class in the folder of its component, for example `Micro/Codec/FrameDecodeBenchmarks.cs`. Benchmark only code that exists. Each benchmark adds about 40 seconds to the [nightly run](#every-night), because it runs on both runtimes. The step `Micro benchmarks` in [`bench.yml`](../.github/workflows/bench.yml) has a limit that ends a hang, so raise it before the benchmarks need more than half of it.
 
 ## Load
 
