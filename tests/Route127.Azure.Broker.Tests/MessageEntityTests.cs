@@ -236,7 +236,7 @@ public class MessageEntityTests
             entity.EnqueueTransfer("other", message, default, transaction).Error.Code,
             entity.CancelScheduled([1], transaction).Code,
             entity.Settle(Guid.NewGuid(), new Settlement(SettlementKind.Complete), transaction).Code,
-            entity.DeleteMessages(1, DateTimeOffset.MaxValue, null).Error.Code,
+            entity.DeleteMessages(1, DateTimeOffset.MaxValue, "session").Error.Code,
         ];
 
         await Assert.That(codes.Distinct()).IsEquivalentTo([BrokerErrorCode.NotSupported]);

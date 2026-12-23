@@ -590,8 +590,46 @@ internal sealed class MessageEntity : IMessageEntity
         return new BrokerResult<int>(error, error.IsSuccess ? sequenceNumbers.Length : 0);
     }
 
-    public BrokerResult<int> DeleteMessages(int maxCount, DateTimeOffset enqueuedBefore, string? sessionId) =>
-        new(RefuseUnsupported("Deleting messages"), 0);
+    public BrokerResult<int> DeleteMessages(int maxCount, DateTimeOffset enqueuedBefore, string? sessionId)
+    {
+        if (sessionId is not null)
+        {
+            // https://github.com/thomhurst/Route127/issues/49
+            return new BrokerResult<int>(RefuseUnsupported("Deleting the messages of one session"), 0);
+        }
+
+        // A message that is due must reach the dead-letter subqueue if the entity asks for that.
+        ExpireBeforeReceive();
+        var before = EntityTimes.ToMilliseconds(enqueuedBefore.UtcTicks);
+        var error = default(BrokerError);
+        var count = 0;
+        bool hasMore;
+        do
+        {
+            var now = GetNow();
+            var followUp = default(FollowUp);
+            lock (_lock)
+            {
+                // A lock that is over returns its message first, so the result does not depend on the timer.
+                hasMore = EndLocks(now, ref followUp);
+                if (!hasMore)
+                {
+                    error = StartReceive(now);
+                    count = error.IsSuccess ? BatchDeletion.Remove(this, _store, maxCount, before) : 0;
+                }
+            }
+
+            Finish(followUp);
+        }
+        while (hasMore);
+
+        if (count > 0)
+        {
+            _size.Memory.RecordTraffic();
+        }
+
+        return new BrokerResult<int>(error, count);
+    }
 
     /// <summary>
     /// Replaces the settings of a queue or subscription. Messages, their locks and consumers stay, except that the consumers are
@@ -864,7 +902,8 @@ internal sealed class MessageEntity : IMessageEntity
     internal BrokerError CheckCanReceive() => CheckState(_parent is not null || _settings.CanReceive);
 
     /// <summary>
-    /// Checks that a session can be accepted or messages received by number, and counts it as an access. Called under the lock.
+    /// Checks that a session can be accepted, or messages received by number or deleted, and counts it as an access. Called under
+    /// the lock.
     /// </summary>
     internal BrokerError StartReceive(long now)
     {
@@ -894,8 +933,8 @@ internal sealed class MessageEntity : IMessageEntity
     }
 
     /// <summary>
-    /// Expires what is due before a client receives by number or accepts a session. Does nothing when the status does not let it
-    /// receive. Called without a lock.
+    /// Expires what is due before a client receives by number, accepts a session or deletes messages. Does nothing when the status
+    /// does not let it receive. Called without a lock.
     /// </summary>
     internal void ExpireBeforeReceive()
     {
@@ -1526,7 +1565,7 @@ internal sealed class MessageEntity : IMessageEntity
         DeadLetter(number, message, DeadLettering.HeaderSizeExceeded, DeadLettering.HeaderSizeExceededDescription);
 
     /// <summary>Removes a message in any state. Called under the lock.</summary>
-    private void RemoveMessage(long number)
+    internal void RemoveMessage(long number)
     {
         var expiryTicks = GetExpiryTicks(number);
         _store.Remove(number);

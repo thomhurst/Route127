@@ -263,6 +263,7 @@ public class TopicPublishTests
             fixture.Topic.RenewLock(Guid.NewGuid()).Error.Code,
             fixture.Topic.Peek(0, null, destination).Error.Code,
             fixture.Topic.ReceiveBySequenceNumber([1], ReceiveMode.PeekLock, null, destination).Error.Code,
+            fixture.Topic.DeleteMessages(1, DateTimeOffset.MaxValue, null).Error.Code,
         ];
         BrokerErrorCode[] onSubscription =
         [
