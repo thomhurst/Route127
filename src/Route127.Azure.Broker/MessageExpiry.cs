@@ -1,5 +1,3 @@
-using Microsoft.Extensions.Logging;
-
 namespace Route127.Azure.Broker;
 
 /// <summary>A message that expired and is on its way to the dead-letter subqueue. No consumer can receive it meanwhile.</summary>
@@ -39,11 +37,11 @@ internal sealed class MessageExpiry
     // sees it, and any other thread has nothing to do.
     private volatile bool _hasFollowUp;
 
-    public MessageExpiry(MessageEntity entity, MessageStore store, TimeProvider clock, IExpiryObserver? observer, ILogger logger)
+    public MessageExpiry(MessageEntity entity, MessageStore store, TimeProvider clock, IExpiryObserver? observer, TimerRetries retries)
     {
         _entity = entity;
         _observer = observer;
-        _timer = new LockTimer(clock, OnRing, logger);
+        _timer = new LockTimer(clock, OnRing, retries);
         _deadlines = new MessageDeadlines(store);
     }
 

@@ -13,6 +13,15 @@ internal sealed class RecordingTimers(TimeProvider clock) : TimeProvider
         get { lock (_lock) { return [.. _timers]; } }
     }
 
+    /// <summary>Leaves the timers that exist now out of <see cref="Created"/>. A broker has one from the start.</summary>
+    public void ForgetCreated()
+    {
+        lock (_lock)
+        {
+            _timers.Clear();
+        }
+    }
+
     /// <summary>Called when an entity creates its timer, which it does without a lock.</summary>
     public Action OnCreate { get; set; } = () => { };
 

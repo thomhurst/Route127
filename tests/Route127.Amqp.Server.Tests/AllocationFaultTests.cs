@@ -259,7 +259,9 @@ public class AllocationFaultTests
     }
 
     [Test]
-    public async Task Connections_that_could_not_be_woken_are_woken_by_the_next_release()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Connections_that_could_not_be_woken_are_woken_by_the_next_release_or_timer(bool isTimer)
     {
         var hasMemory = false;
         var queued = new Queue<IThreadPoolWorkItem>();
@@ -290,8 +292,18 @@ public class AllocationFaultTests
 
         // This one does not cross the limit, which only the first did.
         hasMemory = true;
-        shared.Release(1);
-        shared.Release(1);
+        for (var i = 0; i < 2; i++)
+        {
+            if (isTimer)
+            {
+                shared.RetryLostWake();
+            }
+            else
+            {
+                shared.Release(1);
+            }
+        }
+
         queued.Dequeue().Execute();
 
         await Assert.That(queued).IsEmpty();

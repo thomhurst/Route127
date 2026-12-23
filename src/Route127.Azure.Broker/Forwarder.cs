@@ -42,7 +42,7 @@ internal abstract class Forwarder : IThreadPoolWorkItem
         _sourcePath = sourcePath;
         _reasonLog = reasonLog;
         _lock = sourceLock;
-        _retryTimer = new LockTimer(forwarding.RetryClock, Retry, forwarding.Logger);
+        _retryTimer = new LockTimer(forwarding.RetryClock, Retry, forwarding.TimerRetries);
     }
 
     private enum ForwarderState : byte
@@ -233,14 +233,16 @@ internal abstract class Forwarder : IThreadPoolWorkItem
             return false;
         }
 
-        // From here on, trying again could deliver the message twice.
-        claim.IsHeld = false;
+        // Trying again could deliver the message twice, unless the destination refused it. Then it goes back when there is no memory to
+        // dead-letter it.
+        claim.IsHeld = !error.IsSuccess && !failure.IsPartlySent;
         if (!error.IsSuccess
             && Fail(transfer, Forwarding.AddReason(transfer.Message, failure, _reasonLog), failure.IsUndeliverable))
         {
             BrokerLog.ForwardingFailed(Forwarding.Logger, transfer.Number, _sourcePath, transfer.Destination, failure.Reason);
         }
 
+        claim.IsHeld = false;
         lock (_lock)
         {
             _nextRetry = FirstRetry;

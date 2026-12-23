@@ -111,7 +111,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
 
         if (settings.DuplicateDetectionWindow is { } window)
         {
-            Duplicates = new DuplicateDetector(window, _clock, _lock, size.Memory, _logger);
+            Duplicates = new DuplicateDetector(window, _clock, _lock, size.Memory, forwarding.TimerRetries);
         }
 
         if (kind is not (EntityKind.Queue or EntityKind.Subscription))
@@ -144,7 +144,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         _rewriter = rewriter;
         _forwarding = forwarding;
         _parent = parent;
-        _locks = new LockTracker(_clock, ExpireLocks, logger);
+        _locks = new LockTracker(_clock, ExpireLocks, forwarding.TimerRetries);
         _times = new EntityTimes(createdTicks);
         _lastActivity = createdTicks;
         if (kind == EntityKind.Subscription)
@@ -1002,13 +1002,20 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     }
 
     /// <summary>
-    /// Makes a claimed message ready again. Returns false when the entity was deleted. Called under the lock.
+    /// Makes a claimed message ready again, unless it has left the entity. Returns false when the entity was deleted. Called under
+    /// the lock.
     /// </summary>
     internal bool ReturnTransfer(long number, long now)
     {
         if (_isDeleted)
         {
             return false;
+        }
+
+        // The run can have failed after the message moved to a subqueue.
+        if (!_store.TryGetState(number, out var state) || state != StoredState.Transferring)
+        {
+            return true;
         }
 
         // The entity can have consumers again, when it no longer forwards.
@@ -1976,7 +1983,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         }
 
         _sessions?.AddScheduled(number, options.SessionId!);
-        _schedule ??= new ScheduleTracker(_clock, ActivateScheduled, IsScheduled, _logger);
+        _schedule ??= new ScheduleTracker(_clock, ActivateScheduled, IsScheduled, _forwarding.TimerRetries);
         _schedule.Add(number, options.ScheduledEnqueueTime.GetValueOrDefault().UtcTicks);
 
         return number;
@@ -2007,7 +2014,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     {
         if (expiryTicks != ExpiryTime.Never)
         {
-            _expiry ??= new MessageExpiry(this, _store, _clock, _expiryObserver, _logger);
+            _expiry ??= new MessageExpiry(this, _store, _clock, _expiryObserver, _forwarding.TimerRetries);
             _expiry.Add(number, expiryTicks, isOfEntity);
         }
     }

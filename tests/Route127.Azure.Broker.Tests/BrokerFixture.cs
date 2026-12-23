@@ -28,6 +28,7 @@ internal sealed class BrokerFixture
             new BrokerClocks(Timers, ConnectionTimers), rewriter ?? new FakeMessageRewriter(Properties), Properties,
             ruleCompiler ?? CreateRuleCompiler(), maxMessageSizeInKilobytes: 256, memoryBudgetInBytes, expiryObserver, logger,
             runForwarders ? null : Queue, forwardingPercentage);
+        ConnectionTimers.ForgetCreated();
     }
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));

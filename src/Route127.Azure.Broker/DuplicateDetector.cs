@@ -1,5 +1,3 @@
-using Microsoft.Extensions.Logging;
-
 namespace Route127.Azure.Broker;
 
 /// <summary>
@@ -36,14 +34,14 @@ internal sealed class DuplicateDetector
     /// <param name="clock">The broker clock.</param>
     /// <param name="entityLock">The lock of the entity.</param>
     /// <param name="memory">The memory budget of the broker, which the ids are charged to.</param>
-    /// <param name="logger">Learns when the timer has no memory. Must not throw.</param>
-    public DuplicateDetector(TimeSpan window, TimeProvider clock, Lock entityLock, MemoryBudget memory, ILogger? logger = null)
+    /// <param name="retries">Tries again when there is no memory for the timer. Null is only for tests.</param>
+    public DuplicateDetector(TimeSpan window, TimeProvider clock, Lock entityLock, MemoryBudget memory, TimerRetries? retries = null)
     {
         _window = window;
         _clock = clock;
         _lock = entityLock;
         _memory = memory;
-        _timer = new LockTimer(clock, RemoveExpired, logger);
+        _timer = new LockTimer(clock, RemoveExpired, retries);
         _ids = new DedupIndex(window, memory);
     }
 

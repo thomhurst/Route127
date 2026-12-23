@@ -33,7 +33,7 @@ internal sealed class SharedConnectionMemory(IMemoryBudget budget, Func<IThreadP
     private int _waitingCount;
     private int _hasWaiting;
 
-    // Whether the connections could not be woken. The next release then tries it again.
+    // Whether the connections could not be woken. The next release or timer of a connection then tries it again.
     private volatile bool _isWakeLost;
     private long _bytes;
 
@@ -82,14 +82,21 @@ internal sealed class SharedConnectionMemory(IMemoryBudget budget, Func<IThreadP
     {
         budget.Release(bytes);
         var left = Interlocked.Add(ref _bytes, -bytes);
-        if (left < MaxBytes && (left + bytes >= MaxBytes || _isWakeLost) && Volatile.Read(ref _hasWaiting) != 0)
+        if (left < MaxBytes && (left + bytes >= MaxBytes || _isWakeLost))
         {
-            // The caller can hold the lock of an outbox.
-            _isWakeLost = false;
-            if (!_queue(this))
-            {
-                _isWakeLost = true;
-            }
+            WakeWaiting();
+        }
+    }
+
+    /// <summary>
+    /// Wakes the waiting connections when there was no memory for that before. The timer of each connection calls it, because there
+    /// may be no other release.
+    /// </summary>
+    public void RetryLostWake()
+    {
+        if (_isWakeLost && !IsFull)
+        {
+            WakeWaiting();
         }
     }
 
@@ -164,6 +171,19 @@ internal sealed class SharedConnectionMemory(IMemoryBudget budget, Func<IThreadP
             }
 
             outbox.OnOthersMadeRoom();
+        }
+    }
+
+    private void WakeWaiting()
+    {
+        if (Volatile.Read(ref _hasWaiting) != 0)
+        {
+            // The caller can hold the lock of an outbox.
+            _isWakeLost = false;
+            if (!_queue(this))
+            {
+                _isWakeLost = true;
+            }
         }
     }
 

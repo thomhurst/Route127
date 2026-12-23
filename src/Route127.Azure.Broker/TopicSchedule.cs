@@ -1,5 +1,3 @@
-using Microsoft.Extensions.Logging;
-
 using System.Runtime.InteropServices;
 
 namespace Route127.Azure.Broker;
@@ -30,11 +28,11 @@ internal sealed class TopicSchedule
     /// <param name="clock">The broker clock.</param>
     /// <param name="size">Counts the messages. Whoever adds one has reserved its size.</param>
     /// <param name="onDue">Called without a lock when a message may be due. It takes messages until there are none.</param>
-    /// <param name="logger">Learns when the timer has no memory. Must not throw.</param>
-    public TopicSchedule(TimeProvider clock, EntitySize size, Action onDue, ILogger? logger = null)
+    /// <param name="retries">Tries again when there is no memory for the timer. Null is only for tests.</param>
+    public TopicSchedule(TimeProvider clock, EntitySize size, Action onDue, TimerRetries? retries = null)
     {
         _size = size;
-        _times = new ScheduleTracker(clock, onDue, _messages.ContainsKey, logger);
+        _times = new ScheduleTracker(clock, onDue, _messages.ContainsKey, retries);
     }
 
     /// <summary>The number of messages. Can be read without the lock, unlike that of the dictionary.</summary>

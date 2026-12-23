@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Route127.Azure.Broker;
@@ -12,7 +11,8 @@ namespace Route127.Azure.Broker;
 /// The time is requested under the entity lock, and <see cref="Apply"/> passes it to the timer after the lock is released. A
 /// clock that a test controls can run callbacks inside any of its calls, so none is made under the lock.
 /// <para>
-/// A callback that runs out of memory would end the process, and all messages would be lost. The timer rings again instead.
+/// A callback that runs out of memory would end the process, and all messages would be lost. The timer rings again instead. When
+/// there is no memory for the timer itself, <see cref="TimerRetries"/> tries again.
 /// </para>
 /// </remarks>
 internal sealed class LockTimer
@@ -31,7 +31,7 @@ internal sealed class LockTimer
 
     private readonly TimeProvider _clock;
     private readonly Action _ring;
-    private readonly ILogger _logger;
+    private readonly TimerRetries? _retries;
 
     // Created when it is first needed, because most entities never need it. Only the thread that sets it uses it.
     private ITimer? _timer;
@@ -39,16 +39,26 @@ internal sealed class LockTimer
     private bool _isStale;
     private int _calls;
 
+    // When to ring again after the callback had no memory, in UTC ticks. Until then it replaces the requested time, which can be the
+    // one that has just passed, or a later one that does not cover what the callback left.
+    private long _retryTicks = Never;
+
     /// <summary>Creates a timer that is off.</summary>
     /// <param name="clock">The clock.</param>
     /// <param name="ring">The callback. It can ring early, and has to request the next time.</param>
-    /// <param name="logger">Learns when there is no memory. Must not throw. Null logs nothing.</param>
-    public LockTimer(TimeProvider clock, Action ring, ILogger? logger = null)
+    /// <param name="retries">Tries again when there is no memory for the timer. Null leaves that to the next call, for tests.</param>
+    public LockTimer(TimeProvider clock, Action ring, TimerRetries? retries = null)
     {
         _clock = clock;
         _ring = ring;
-        _logger = logger ?? NullLogger.Instance;
+        _retries = retries;
     }
+
+    /// <summary>The next one in the chain of <see cref="TimerRetries"/>, which alone uses this and the next member.</summary>
+    internal LockTimer? NextInRetries { get; set; }
+
+    /// <summary>Whether the timer is in that chain.</summary>
+    internal bool IsInRetries { get; set; }
 
     /// <summary>The requested time in UTC ticks, or <see cref="Never"/>. Read under the entity lock.</summary>
     public long RequestedTicks => _requestedTicks;
@@ -63,7 +73,7 @@ internal sealed class LockTimer
 
     /// <summary>
     /// Sets the timer to the requested time. Does nothing when it is already set, so every call to the entity can end with it.
-    /// Called without a lock. When there is no memory for the timer, the next call tries again.
+    /// Called without a lock. When there is no memory for the timer, <see cref="TimerRetries"/> calls this again.
     /// </summary>
     public void Apply()
     {
@@ -81,7 +91,9 @@ internal sealed class LockTimer
 
             // Clear first: a request that comes after the read below then marks the timer as stale again.
             Interlocked.Exchange(ref _isStale, false);
-            SetTimer(Volatile.Read(ref _requestedTicks));
+            var ticks = Volatile.Read(ref _requestedTicks);
+            var retryTicks = Volatile.Read(ref _retryTicks);
+            SetTimer(retryTicks == Never ? ticks : retryTicks);
         }
         while (Interlocked.Add(ref _calls, -calls) != 0);
     }
@@ -103,7 +115,8 @@ internal sealed class LockTimer
             catch (OutOfMemoryException exception)
             {
                 Volatile.Write(ref _isStale, true);
-                BrokerLog.TimerFailed(_logger, exception);
+                LogFailure(exception);
+                _retries?.Add(this);
                 return;
             }
         }
@@ -135,19 +148,24 @@ internal sealed class LockTimer
 
     private void Ring()
     {
+        // First, because this call does what the failed one left, unless it fails too.
+        Volatile.Write(ref _retryTicks, Never);
         try
         {
             _ring();
         }
         catch (OutOfMemoryException exception)
         {
-            BrokerLog.TimerFailed(_logger, exception);
+            LogFailure(exception);
 
-            // Not a request, which needs the lock. If another thread sets the timer at this moment, either time is fine: the callback
-            // can ring early, and a requested time is never later than the first thing to do.
-            _timer!.Change(RetryDelay, Timeout.InfiniteTimeSpan);
+            // Not a request, which needs the lock, and which another thread could replace with a later time.
+            Volatile.Write(ref _retryTicks, _clock.GetUtcNow().UtcTicks + RetryDelay.Ticks);
+            Volatile.Write(ref _isStale, true);
+            Apply();
         }
     }
+
+    private void LogFailure(OutOfMemoryException exception) => BrokerLog.TimerFailed(_retries?.Logger ?? NullLogger.Instance, exception);
 
     private static TimeSpan Max(TimeSpan first, TimeSpan second) => first > second ? first : second;
 

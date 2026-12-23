@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Route127.Testing;
 using TUnit.Assertions.Enums;
 
@@ -27,7 +28,7 @@ public class OutOfMemoryTests
                     throw new OutOfMemoryException();
                 }
             },
-            logger);
+            new TimerRetries(fixture.Clock, logger));
         timer.Request(fixture.Clock.GetUtcNow().UtcTicks + TimeSpan.TicksPerMinute);
         timer.Apply();
 
@@ -76,6 +77,99 @@ public class OutOfMemoryTests
         fixture.Clock.Advance(TimeSpan.FromMinutes(1));
 
         await Assert.That(rings).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Timers_that_cannot_be_created_are_created_without_another_call()
+    {
+        var fixture = new EntityFixture();
+        var connectionClock = new FakeTimeProvider();
+        var logger = new RecordingLogger();
+        var retries = new TimerRetries(connectionClock, logger);
+        var rings = new int[3];
+        var timers = Enumerable.Range(0, rings.Length).Select(i => new LockTimer(fixture.Timers, () => rings[i]++, retries)).ToArray();
+        fixture.Timers.OnCreate = () => throw new OutOfMemoryException();
+        foreach (var timer in timers)
+        {
+            timer.Request(fixture.Clock.GetUtcNow().UtcTicks + TimeSpan.TicksPerMinute);
+            timer.Apply();
+            timer.Apply();
+        }
+
+        // Still no memory at the first retry.
+        connectionClock.Advance(Retry);
+        await Assert.That(logger.GetTexts(LogLevel.Error).Length).IsEqualTo(9);
+
+        fixture.Timers.OnCreate = () => { };
+        connectionClock.Advance(Retry);
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+
+        await Assert.That(rings).IsEquivalentTo([1, 1, 1]);
+        connectionClock.Advance(TimeSpan.FromDays(1));
+        await Assert.That(logger.GetTexts(LogLevel.Error).Length).IsEqualTo(9);
+    }
+
+    [Test]
+    public async Task Lock_whose_timer_cannot_be_created_ends_without_another_call()
+    {
+        var fixture = new BrokerFixture();
+        fixture.CreateQueue();
+        var entity = (MessageEntity)fixture.GetEntity();
+        BrokerFixture.Require(BrokerFixture.Send(entity));
+        fixture.Timers.OnCreate = () => throw new OutOfMemoryException();
+        BrokerFixture.Receive(entity, credit: 1, ReceiveMode.PeekLock).Consumer.Close();
+        fixture.Timers.OnCreate = () => { };
+        await Assert.That(entity.LockCounts.Locks).IsEqualTo(1);
+
+        fixture.ConnectionClock.Advance(Retry);
+        fixture.Clock.Advance(TimeSpan.FromMinutes(5));
+
+        await Assert.That(entity.LockCounts.Locks).IsEqualTo(0);
+    }
+
+    // What the callback did not finish is still to do, whatever another thread requests before the retry.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Retry_of_a_callback_survives_a_later_request(bool isDuringCallback)
+    {
+        var fixture = new EntityFixture();
+        var rings = 0;
+        LockTimer? timer = null;
+        timer = new LockTimer(fixture.Timers, () =>
+        {
+            if (++rings == 1)
+            {
+                if (isDuringCallback)
+                {
+                    RequestNever();
+                }
+
+                throw new OutOfMemoryException();
+            }
+        });
+        timer.Request(fixture.Clock.GetUtcNow().UtcTicks + TimeSpan.TicksPerMinute);
+        timer.Apply();
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+        fixture.Clock.Advance(Retry / 2);
+        if (!isDuringCallback)
+        {
+            RequestNever();
+        }
+
+        fixture.Clock.Advance(Retry / 2);
+        await Assert.That(rings).IsEqualTo(2);
+
+        // The second call did it, so nothing is left.
+        RequestNever();
+        fixture.Clock.Advance(TimeSpan.FromDays(1));
+        await Assert.That(rings).IsEqualTo(2);
+
+        void RequestNever()
+        {
+            timer!.Request(LockTimer.Never);
+            timer.Apply();
+        }
     }
 
     [Test]
@@ -209,6 +303,29 @@ public class OutOfMemoryTests
 
         await Assert.That(ForwardingFixture.PeekBodies(target)).IsEquivalentTo(["1", "2"], CollectionOrdering.Matching);
         await Assert.That(ForwardingFixture.Peek(source)).IsEmpty();
+    }
+
+    // The destination refused it, so nobody has a copy. The clock is read for the move to the subqueue.
+    [Test]
+    public async Task Refused_message_goes_back_and_is_dead_lettered_later_when_there_is_no_memory_for_that()
+    {
+        var fixture = new ForwardingFixture();
+        fixture.CreateQueue(new QueueDescription("target") { MaxMessageSizeInKilobytes = 1 });
+        var source = fixture.CreateQueue("source", "target");
+        var body = new string('a', 2_000);
+        fixture.Send("source", body);
+        fixture.Broker.Properties.Creating = () => fixture.Broker.Timers.OnNextRead = () => throw new OutOfMemoryException();
+
+        fixture.Forward();
+        fixture.Broker.Properties.Creating = null;
+        await Assert.That(ForwardingFixture.PeekBodies(source)).IsEquivalentTo([body]);
+        await Assert.That(ForwardingFixture.Peek(fixture.GetFailed("source"))).IsEmpty();
+
+        fixture.Broker.ConnectionClock.Advance(Retry);
+        fixture.Forward();
+
+        await Assert.That(ForwardingFixture.Peek(source)).IsEmpty();
+        await Assert.That(ForwardingFixture.PeekBodies(fixture.GetFailed("source"))).IsEquivalentTo([body]);
     }
 
     [Test]

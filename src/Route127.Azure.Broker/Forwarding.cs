@@ -42,6 +42,7 @@ internal sealed class Forwarding
         _queue = queue ?? (static item => ThreadPool.UnsafeQueueUserWorkItem(item, preferLocal: false));
         Memory = memory;
         Logger = logger;
+        TimerRetries = new TimerRetries(clocks.Connection, logger);
         MemoryWaiters = new MemoryWaiters(TryQueue);
         memory.RoomReturned = MemoryWaiters.OnRoomReturned;
     }
@@ -54,6 +55,9 @@ internal sealed class Forwarding
 
     /// <summary>Gets the events of the forwarders. Must not throw.</summary>
     public ILogger Logger { get; }
+
+    /// <summary>Creates timers later that had no memory. For every timer of the broker, not only those of the forwarders.</summary>
+    public TimerRetries TimerRetries { get; }
 
     /// <summary>The forwarders that wait for memory.</summary>
     public MemoryWaiters MemoryWaiters { get; }
@@ -100,6 +104,7 @@ internal sealed class Forwarding
 
         BrokerError error;
         var isSending = false;
+        var isPartlySent = false;
         try
         {
             var hop = transfer.Values.HopCount + 1;
@@ -124,11 +129,12 @@ internal sealed class Forwarding
             // some subscriptions can have their copy already, so this does not try again.
             BrokerLog.ForwardingThrew(Logger, exception, transfer.Number, source, transfer.Destination);
             error = new BrokerError(BrokerErrorCode.InternalError, exception.Message);
+            isPartlySent = isSending;
         }
 
         if (!error.IsSuccess)
         {
-            failure = new TransferFailure(error.Code.ToString(), error.Detail, IsUndeliverable: false);
+            failure = new TransferFailure(error.Code.ToString(), error.Detail, IsUndeliverable: false, isPartlySent);
         }
 
         return error;

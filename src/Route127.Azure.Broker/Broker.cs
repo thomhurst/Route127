@@ -52,8 +52,8 @@ public sealed class Broker : IBroker
         {
             Logger = logger, ConnectionClock = clocks.Connection,
         };
-        _transactions = new TransactionManager(clocks.Broker, logger);
         var forwarding = new Forwarding(_registry, readers, rewriter, clocks, Memory, logger, queue);
+        _transactions = new TransactionManager(clocks.Broker, forwarding.TimerRetries);
         _namespace = new NamespaceManager(
             _registry, clocks, rewriter, readers, ruleCompiler, forwarding, maxMessageSizeInKilobytes, Memory, expiryObserver, logger);
     }

@@ -88,13 +88,13 @@ internal static class DeadLettering
     public static EncodedMessage AddReason(
         EncodedMessage message, string? reason, string? description, IMessageRewriter rewriter, ReasonLog log)
     {
-        if (GetChanges(null, reason, description) is not { } changes)
-        {
-            return message;
-        }
-
         try
         {
+            if (GetChanges(null, reason, description) is not { } changes)
+            {
+                return message;
+            }
+
             var result = rewriter.Apply(message, changes);
 
             if (result.IsSuccess)

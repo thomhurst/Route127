@@ -42,4 +42,5 @@ internal readonly record struct ClaimedMessage(
 /// Whether the message itself is the problem, and not its destination. It then belongs in the dead-letter subqueue of the source,
 /// and otherwise in the subqueue for transfers.
 /// </param>
-internal readonly record struct TransferFailure(string Reason, string? Description, bool IsUndeliverable);
+/// <param name="IsPartlySent">Whether the destination can have the message, or some of its subscriptions, because sending threw.</param>
+internal readonly record struct TransferFailure(string Reason, string? Description, bool IsUndeliverable, bool IsPartlySent = false);

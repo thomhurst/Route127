@@ -24,6 +24,7 @@ internal sealed class SessionFixture
             id: 1, "queue", EntityKind.Queue, new EntitySettings(EntityDefaults.Fill(description, maxMessageSizeInKilobytes: 256)),
             clocks, rewriter ?? new FakeMessageRewriter(Properties), EntityFixture.CreateForwarding(clocks), EntityTimes.GetTicks(Timers),
             TestSize.Create());
+        ConnectionTimers.ForgetCreated();
     }
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));

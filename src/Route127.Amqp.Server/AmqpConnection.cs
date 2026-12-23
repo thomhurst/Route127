@@ -1149,6 +1149,7 @@ internal sealed partial class AmqpConnection
             Outbox.Abort();
         }
 
+        Host.SharedMemory.RetryLostWake();
         if (isLimitReached || _isWakeLost)
         {
             // Not earlier, because what is above can run out of memory too. The next call then still knows it.
