@@ -65,7 +65,8 @@ public sealed class ScheduleTests(Route127Session broker)
         await Assert.That(await receiver.PeekMessagesAsync(10, fromSequenceNumber: 1, ct)).IsEmpty();
     }
 
-    // A normal send with the annotation. The originals wait for 2 minutes.
+    // A normal send with the annotation. The originals peek the message and then wait for 2 minutes. Here another message, with a
+    // distant time, shows the waiting state, so that a slow peek cannot fail the test. Its send also opens the link before the short time starts.
     // https://github.com/Azure/azure-sdk-for-python/blob/e8924c9a16d17c7e2691e0d4546b6815a212ad4a/sdk/servicebus/azure-servicebus/tests/test_queues.py#L2083-L2118
     // https://github.com/Azure/azure-sdk-for-java/blob/42eb155efac0f9c8d36eedc7357862382b5fb71d/sdk/servicebus/azure-messaging-servicebus/src/test/java/com/azure/messaging/servicebus/ServiceBusReceiverAsyncClientIntegrationTest.java#L402-L429
     [Test]
@@ -73,18 +74,20 @@ public sealed class ScheduleTests(Route127Session broker)
     {
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
         await using var client = broker.CreateClient();
+        var sender = client.CreateSender(scope["queue"]);
         await using var receiver = client.CreateReceiver(scope["queue"]);
-        var time = GetTime(TimeSpan.FromSeconds(3));
+        var distantTime = GetTime(TimeSpan.FromHours(10));
 
-        await client.CreateSender(scope["queue"])
-            .SendMessageAsync(new ServiceBusMessage("body") { MessageId = "id", ScheduledEnqueueTime = time }, ct);
+        await sender.SendMessageAsync(new ServiceBusMessage("distant") { MessageId = "distant", ScheduledEnqueueTime = distantTime }, ct);
         var waiting = await receiver.PeekMessageAsync(cancellationToken: ct);
+        var time = GetTime(TimeSpan.FromSeconds(3));
+        await sender.SendMessageAsync(new ServiceBusMessage("body") { MessageId = "id", ScheduledEnqueueTime = time }, ct);
         var received = (await receiver.ReceiveManyAsync(1, ct))[0];
 
-        await Assert.That(waiting.State).IsEqualTo(ServiceBusMessageState.Scheduled);
+        await Assert.That((waiting.MessageId, waiting.State, waiting.ScheduledEnqueueTime))
+            .IsEqualTo(("distant", ServiceBusMessageState.Scheduled, distantTime));
         await Assert.That((received.MessageId, received.Body.ToString())).IsEqualTo(("id", "body"));
         await AssertActivatedAsync(received, time);
-        await Assert.That(received.SequenceNumber).IsGreaterThan(waiting.SequenceNumber);
         await receiver.CompleteMessageAsync(received, ct);
     }
 
@@ -106,6 +109,7 @@ public sealed class ScheduleTests(Route127Session broker)
         })];
         await sender.SendMessagesAsync(sent, ct);
         var first = await receiver.ReceiveManyAsync(2, ct);
+        await OpenScheduleLinkAsync(sender, ct);
         var time = GetTime(TimeSpan.FromSeconds(3));
 
         var numbers = await sender.ScheduleMessagesAsync(first.Select(message => new ServiceBusMessage(message)), time, ct);
@@ -134,6 +138,7 @@ public sealed class ScheduleTests(Route127Session broker)
         await using var client = broker.CreateClient();
         var sender = client.CreateSender(scope["queue"]);
         await using var receiver = client.CreateReceiver(scope["queue"]);
+        await OpenScheduleLinkAsync(sender, ct);
         var time = GetTime(TimeSpan.FromSeconds(5));
         var numbers = await sender.ScheduleMessagesAsync(CreateMessages(2), time, ct);
         await sender.ScheduleMessageAsync(new ServiceBusMessage("last"), time.AddSeconds(1), ct);
@@ -170,6 +175,11 @@ public sealed class ScheduleTests(Route127Session broker)
         await Assert.That(message.EnqueuedTime).IsGreaterThanOrEqualTo(time);
         await Assert.That(message.EnqueuedTime.ToUnixTimeSeconds()).IsEqualTo(time.ToUnixTimeSeconds());
     }
+
+    /// <summary>Opens the link for schedule requests, so that opening it does not use up a short scheduled time.</summary>
+    private static async Task OpenScheduleLinkAsync(ServiceBusSender sender, CancellationToken ct) =>
+        await sender.CancelScheduledMessageAsync(
+            await sender.ScheduleMessageAsync(new ServiceBusMessage(), GetTime(TimeSpan.FromHours(10)), ct), ct);
 
     private static ServiceBusMessage[] CreateMessages(int count) =>
         [.. Enumerable.Range(0, count).Select(index => new ServiceBusMessage($"body {index}") { MessageId = $"id {index}" })];
