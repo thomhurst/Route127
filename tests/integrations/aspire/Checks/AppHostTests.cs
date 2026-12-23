@@ -18,7 +18,7 @@ public sealed class AppHostTests
         await using var app = await builder.BuildAsync(ct);
         var started = Stopwatch.GetTimestamp();
         await app.StartAsync(ct);
-        await app.ResourceNotifications.WaitForResourceHealthyAsync("messaging", ct);
+        var healthy = await app.ResourceNotifications.WaitForResourceHealthyAsync("messaging", ct);
         Console.WriteLine($"ready in {Stopwatch.GetElapsedTime(started).TotalMilliseconds:0} ms, with SQL Server");
 
         var connectionString = await app.GetConnectionStringAsync("messaging", ct);
@@ -40,6 +40,16 @@ public sealed class AppHostTests
         await administration.CreateQueueAsync("created", ct);
         await administration.DeleteQueueAsync("created", ct);
         await Assert.That((await administration.QueueExistsAsync("created", ct)).Value).IsFalse();
+
+        // Docker stops the server, because Aspire takes seconds to report that a container has stopped.
+        var id = (string)healthy.Snapshot.Properties.Single(property => property.Name == "container.id").Value!;
+        started = Stopwatch.GetTimestamp();
+        using var docker = Process.Start("docker", ["stop", id]);
+        await docker.WaitForExitAsync(ct);
+        var elapsed = Stopwatch.GetElapsedTime(started);
+        Console.WriteLine($"stopped in {elapsed.TotalMilliseconds:0} ms");
+        await Assert.That(docker.ExitCode).IsEqualTo(0);
+        await Assert.That(elapsed).IsLessThan(TimeSpan.FromSeconds(2));
 
         await app.StopAsync(ct);
     }

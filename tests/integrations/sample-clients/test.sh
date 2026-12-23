@@ -28,6 +28,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+now_ms() {
+  perl -MTime::HiRes=time -e 'printf "%d", time * 1000'
+}
+
 git init -q "$work/installer"
 git -C "$work/installer" fetch -q --depth 1 https://github.com/Azure/azure-service-bus-emulator-installer.git "$commit"
 git -C "$work/installer" checkout -q FETCH_HEAD
@@ -60,3 +64,12 @@ if ((${#failed[@]})); then
   compose logs emulator >&2
   exit 1
 fi
+
+started=$(now_ms)
+compose stop emulator
+elapsed=$(($(now_ms) - started))
+((elapsed < 2000)) || { echo "FAILED: the emulator took $elapsed ms to stop" >&2; exit 1; }
+compose down --volumes
+left=$(compose ps -aq)
+[[ -z $left ]] || { echo "FAILED: Compose left containers behind: $left" >&2; exit 1; }
+echo "stopped in $elapsed ms"

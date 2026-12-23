@@ -39,7 +39,7 @@ public class DispositionTests
         await server.SendAsync(Frames.Disposition(0, null, AcceptedState));
 
         var frame = await server.Received.ReadAsync(AmqpDescriptor.Disposition);
-        // A list of 11 bytes with 6 fields: role, first, last, settled, state and batchable.
+        // A list of 10 bytes with 6 fields: role, first, last, settled, state and batchable.
         await Assert.That(Convert.ToHexString(frame.Body)).IsEqualTo($"005315C00A0642434341{Accepted}42");
     }
 
