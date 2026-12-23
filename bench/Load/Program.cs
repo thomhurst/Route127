@@ -2,6 +2,7 @@ using System.CommandLine;
 using System.Globalization;
 using System.Text.Json;
 using Route127.Bench.Common;
+using Route127.Bench.Load.Mixed;
 using Route127.Bench.Load.Raw;
 
 namespace Route127.Bench.Load;
@@ -17,8 +18,10 @@ internal static class Program
             CreateRunCommand(LoadMode.Throughput, "Closed loop: keeps a fixed number of operations in flight and reports messages per second."),
             CreateRunCommand(LoadMode.Latency, "Open loop: sends at a fixed rate and reports latency percentiles."),
             CreateRunCommand(LoadMode.Soak, "A long closed loop that samples memory every 10 seconds."),
+            CreateMixedSoakCommand(),
             CreateCompareCommand(),
             CreateClientCommand(),
+            CreateMixedSoakClientCommand(),
         };
 
         try
@@ -162,6 +165,49 @@ internal static class Program
         return command;
     }
 
+    private static Command CreateMixedSoakCommand()
+    {
+        var image = new Option<string>("--image") { Description = "The server image.", Required = true };
+        var duration = CreateNumber("--duration", "Seconds to measure.", 3_600.0, 10.0);
+        var rate = new Option<double?>("--rate") { Description = "Messages per second, instead of a part of the peak." };
+        rate.Validators.Add(result =>
+        {
+            if (result.GetValueOrDefault<double?>() <= 0)
+            {
+                result.AddError("--rate must be above 0.");
+            }
+        });
+        var load = CreateNumber("--load", "The part of the peak to use. The run measures the peak first.", 0.5, 0.01);
+        var memoryChange = CreateNumber("--memory-change", "How many percent the average memory of the last quarter can differ from that of the second quarter.", 5.0, 0.0);
+        var output = new Option<string>("--output") { Description = "Where to write the JSON result.", Required = true };
+        var server = new ServerContainerOptions();
+        var command = new Command("mixed-soak", "Uses queues, a topic, sessions, dead-lettering and expiring locks together, and checks for lost messages and leaks. Needs --server-config bench/Soak.json.")
+        {
+            image, duration, rate, load, memoryChange, output,
+        };
+        server.AddTo(command);
+        command.SetAction(async (arguments, cancellationToken) =>
+        {
+            var time = TimeSpan.FromSeconds(arguments.GetValue(duration));
+            var defaults = new MixedSoakOptions();
+            var options = defaults with
+            {
+                Duration = time,
+                Rate = arguments.GetValue(rate),
+                Load = arguments.GetValue(load),
+                MemoryChangePercent = arguments.GetValue(memoryChange),
+                // A quarter of the run needs several samples.
+                SampleInterval = TimeSpan.FromSeconds(Math.Min(defaults.SampleInterval.TotalSeconds, time.TotalSeconds / 12)),
+            };
+            var result = await ContainerSetup.RunMixedSoakAsync(
+                await server.ReadAsync(arguments, arguments.GetValue(image)!, cancellationToken), options, cancellationToken);
+            result.Write(arguments.GetValue(output)!);
+            Console.Write(ResultTable.Format(result));
+            return result.Failure is null ? 0 : FailedExitCode;
+        });
+        return command;
+    }
+
     private static Command CreateCompareCommand()
     {
         var baseRuns = new Argument<string>("base") { Description = "A result file, or a directory with the result files of several runs." };
@@ -196,20 +242,26 @@ internal static class Program
     }
 
     /// <summary>Runs in the client container that --image starts.</summary>
-    private static Command CreateClientCommand()
+    private static Command CreateClientCommand() => CreateClientCommand("client", (host, serverMode, options, facts, cancellationToken) =>
+        ContainerSetup.RunClientAsync(host, serverMode, JsonSerializer.Deserialize(options, LoadJson.Default.LoadOptions)!, facts, cancellationToken));
+
+    private static Command CreateMixedSoakClientCommand() => CreateClientCommand("mixed-client", (host, serverMode, options, facts, cancellationToken) =>
+        ContainerSetup.RunMixedSoakClientAsync(host, serverMode, JsonSerializer.Deserialize(options, MixedSoakJson.Default.MixedSoakOptions)!, facts, cancellationToken));
+
+    private static Command CreateClientCommand(string name, Func<string, string, string, EnvironmentFacts, CancellationToken, Task<BenchResult>> run)
     {
         var host = new Option<string>("--host") { Required = true };
         var serverMode = new Option<string>("--server-mode") { Required = true };
         var options = new Option<string>("--options") { Required = true };
         var facts = new Option<string>("--facts") { Required = true };
-        var command = new Command("client", "Used by the tool itself.") { host, serverMode, options, facts };
+        var command = new Command(name, "Used by the tool itself.") { host, serverMode, options, facts };
         command.Hidden = true;
         command.SetAction(async (arguments, cancellationToken) =>
         {
-            var result = await ContainerSetup.RunClientAsync(
+            var result = await run(
                 arguments.GetValue(host)!,
                 arguments.GetValue(serverMode)!,
-                JsonSerializer.Deserialize(arguments.GetValue(options)!, LoadJson.Default.LoadOptions)!,
+                arguments.GetValue(options)!,
                 JsonSerializer.Deserialize(arguments.GetValue(facts)!, BenchJson.Default.EnvironmentFacts)!,
                 cancellationToken);
             Console.WriteLine(JsonSerializer.Serialize(result, BenchJson.Default.BenchResult));

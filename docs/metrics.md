@@ -3,7 +3,7 @@ title: Metrics
 description: The metrics of Route127.Azure, and how to read them from a container.
 ---
 
-Route127.Azure counts messages, connections, links and memory with [.NET metrics](https://learn.microsoft.com/en-us/dotnet/core/diagnostics/metrics). They are always available and cost almost nothing until a tool listens. There is no OpenTelemetry exporter or Prometheus endpoint.
+Route127.Azure counts messages, connections, AMQP sessions, links and memory with [.NET metrics](https://learn.microsoft.com/en-us/dotnet/core/diagnostics/metrics). They are always available and cost almost nothing until a tool listens. There is no OpenTelemetry exporter or Prometheus endpoint.
 
 ## Instruments
 
@@ -17,6 +17,7 @@ All of them belong to the meter `Route127.Azure`.
 | `route127.messages.expired` | Counter | `{message}` | `entity` | Messages whose time-to-live ended, also when they are dead-lettered |
 | `route127.messages.rejected` | Counter | `{message}` | `entity`, `reason` | Messages that clients sent and the server refused |
 | `route127.connections.active` | Gauge | `{connection}` | | AMQP connections, also over WebSockets |
+| `route127.amqp_sessions.active` | Gauge | `{session}` | | Open AMQP sessions, which carry the links. They are not the [sessions of messages](https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-sessions) |
 | `route127.links.active` | Gauge | `{link}` | `role` | Open AMQP links, also those that the SDKs open to `$cbs` and `$management` |
 | `route127.entity.messages` | Gauge | `{message}` | `entity`, `state` | Messages that an entity holds |
 | `route127.memory.used` | Gauge | `By` | | Memory that is held for clients |

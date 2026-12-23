@@ -40,13 +40,17 @@ public enum Better
 /// <summary>One measured number. A value that could not be measured is null, and <paramref name="Note"/> says why.</summary>
 public sealed record Metric(string Name, string Unit, double? Value, Better Better, string? Note = null);
 
-/// <summary>One reading of a value that changes during a run.</summary>
+/// <summary>One reading of the values that change during a run. Only the mixed soak run reads the last four.</summary>
 public sealed record MemorySample(
     double ElapsedSeconds,
     long Messages,
     long ToolWorkingSetBytes,
     long? ServerRssBytes,
-    long? ServerCgroupBytes);
+    long? ServerCgroupBytes,
+    long? ServerConnections = null,
+    long? ServerLinks = null,
+    long? ServerMessages = null,
+    long? ServerCountedBytes = null);
 
 /// <summary>The result of one run of one tool.</summary>
 public sealed record BenchResult

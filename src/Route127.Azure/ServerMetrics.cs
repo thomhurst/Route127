@@ -38,6 +38,8 @@ internal sealed class ServerMetrics : IDisposable
         Meter.CreateObservableGauge(
             "route127.connections.active", () => (long)amqp.ConnectionCount, "{connection}", "AMQP connections, also over WebSockets.");
         Meter.CreateObservableGauge(
+            "route127.amqp_sessions.active", () => (long)amqp.SessionCount, "{session}", "Open AMQP sessions, which are not the sessions of messages.");
+        Meter.CreateObservableGauge(
             "route127.links.active",
             () => new Measurement<long>[]
             {

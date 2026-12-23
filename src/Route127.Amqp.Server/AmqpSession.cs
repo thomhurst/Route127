@@ -24,6 +24,7 @@ internal sealed class AmqpSession
         HandleMax = Math.Min(begin.HandleMax, MaxHandle);
         Window = new SessionWindow(channel, begin.NextOutgoingId, begin.IncomingWindow, connection.Memory.UnsettledOutgoing);
         _handler = connection.Host.CreateHandler(this);
+        Host.OnSessionBegun();
     }
 
     public ConnectionInfo Connection => _connection.Info;
@@ -80,6 +81,7 @@ internal sealed class AmqpSession
         }
 
         IsEnded = true;
+        Host.OnSessionEnded();
         Outbox.StopSession(Window);
         _connection.OnSessionEnded(Window.Channel, error);
         if (_links is { } links)

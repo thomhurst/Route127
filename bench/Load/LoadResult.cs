@@ -1,5 +1,6 @@
 using System.Globalization;
 using Route127.Bench.Common;
+using Route127.Bench.Load.Mixed;
 
 namespace Route127.Bench.Load;
 
@@ -28,6 +29,35 @@ internal static class LoadResult
             Failure = outcome.Failure,
             Environment = environment,
             Parameters = CreateParameters(target, options),
+            Metrics = outcome.Metrics,
+            MemorySamples = outcome.MemorySamples,
+        };
+    }
+
+    /// <summary>Runs the mixed soak and describes it as a result.</summary>
+    public static async Task<BenchResult> RunMixedSoakAsync(
+        MixedSoak soak, MixedSoakOptions options, string serverMode, EnvironmentFacts hostFacts, CancellationToken cancellationToken)
+    {
+        var startedAt = TimeProvider.System.GetUtcNow();
+        var environment = hostFacts.Or(EnvironmentFacts.ReadLocal());
+        var outcome = await soak.RunAsync(cancellationToken);
+        return new BenchResult
+        {
+            SchemaVersion = BenchResult.CurrentSchemaVersion,
+            Tool = "load",
+            Scenario = "mixed-soak",
+            ServerMode = serverMode,
+            StartedAt = startedAt,
+            Failure = outcome.Failure,
+            Environment = environment,
+            Parameters = new(StringComparer.Ordinal)
+            {
+                ["client"] = ClientTypes.Sdk,
+                ["clients"] = Format(options.Clients),
+                ["durationSeconds"] = Format(options.Duration.TotalSeconds),
+                ["messageBytes"] = Format(options.MessageBytes),
+                [options.Rate is null ? "partOfPeak" : "rate"] = Format(options.Rate ?? options.Load),
+            },
             Metrics = outcome.Metrics,
             MemorySamples = outcome.MemorySamples,
         };

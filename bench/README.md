@@ -88,6 +88,40 @@ dotnet run --project bench/Load -c Release -- soak --image route127-azure:local 
 
 With 64 clients and large messages, lower `--in-flight`. Up to twice `clients × in-flight` messages can wait in the server, and its memory limit is 512 MB.
 
+### Mixed soak run
+
+`mixed-soak` shows that the server neither grows nor loses messages. It uses these at the same time through the .NET SDK, with the entities in [`Soak.json`](Soak.json):
+
+| Part of the messages | Where | What happens to them |
+|---:|---|---|
+| 50% | A queue, half of them in batches | Completed. 1 of 50 is dead-lettered by the receiver, and 1 of 50 abandoned once |
+| 20% | A topic with 3 subscriptions, half of them in batches | Completed at each subscription |
+| 29% | A queue with sessions | Completed. A session gets 100 messages and a state that is removed again, and is never used again |
+| 1% | A queue with a lock of 5 seconds | Left until the lock expires, once or until the server dead-letters them |
+
+A quarter of the senders open a new connection for every 100 messages, receive up to 3 messages on it and close it.
+
+```shell
+dotnet run --project bench/Load -c Release -- mixed-soak --image route127-azure:local --server-config bench/Soak.json --output results/mixed-soak.json
+```
+
+The run first measures the peak of this mix for 30 seconds, and then sends at half of it for an hour. The exit code is 1, and the result has a `failure`, when one of these is not true:
+
+- **Every accepted message is settled everywhere**, and arrives again only for a reason: it was abandoned, dead-lettered or its lock expired. The tool compares the times of the locks, so a message that comes back too early fails too.
+- **Memory levels off.** The average resident memory of the last quarter is within 5% of the average of the second quarter. For an hour, these are the last 15 minutes, and minutes 15 to 30.
+- **Nothing is left.** When all clients are gone, the numbers of connections, AMQP sessions, links and messages, and the counted memory, are what they were before the run. The tool reads the [metrics](../docs/metrics.md) of the server through its diagnostic socket.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--duration` | 3600 seconds | The time after the peak. A short run says nothing about memory, so raise `--memory-change` for it |
+| `--load` | 0.5 | The part of the peak to use |
+| `--rate` | | Messages per second. The peak is then not measured |
+| `--memory-change` | 5 | How many percent memory can change, up or down |
+
+`memorySamples` in the result file has the memory and the counts every 10 seconds. `unseen-deliveries` counts messages that a client had in its buffer when it closed. They come back when their lock expires, and are not a failure.
+
+CI runs a short version for each pull request, and the tests of the tool run one in their own process. [Start the full run](#soak-run) by hand.
+
 ### Clients
 
 `--client` chooses what sends and receives. The result file has it as the parameter `client`, and `compare` never compares results of different clients.
@@ -315,3 +349,11 @@ gh workflow run bench.yml -f baseline-rounds='[1,2,3,4,5]'
 ```
 
 Hosted runners are shared, so do not trust their absolute numbers. The results are labelled with the runner.
+
+### Soak run
+
+This starts the [mixed soak run](#mixed-soak-run) for an hour on amd64 and on arm64. The job fails when a check fails, and its summary has the table:
+
+```shell
+gh workflow run bench.yml -f soak-minutes=60
+```
