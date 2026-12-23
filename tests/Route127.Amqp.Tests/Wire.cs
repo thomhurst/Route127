@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 
 namespace Route127.Amqp.Tests;
@@ -17,10 +18,18 @@ public static class Wire
     /// <summary>Writes into a span and returns the result in hexadecimal.</summary>
     public static string Write(WriteAction write)
     {
-        var buffer = new byte[256 * 1024];
-        var writer = new AmqpWriter(buffer);
-        write(ref writer);
-        return Hex(buffer.AsSpan(0, (int)writer.BytesWritten));
+        // A new array of this size would go to the large object heap. Tests that write often would then cause full collections.
+        var buffer = ArrayPool<byte>.Shared.Rent(256 * 1024);
+        try
+        {
+            var writer = new AmqpWriter(buffer);
+            write(ref writer);
+            return Hex(buffer.AsSpan(0, (int)writer.BytesWritten));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     /// <summary>Runs a read over a whole buffer and returns the reason of the decode error, or null when there is none.</summary>

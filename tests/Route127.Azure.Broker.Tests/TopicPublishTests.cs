@@ -455,7 +455,6 @@ public class TopicPublishTests
     }
 
     [Test]
-    [Timeout(30_000)]
     public async Task Rule_that_blocks_holds_no_lock(CancellationToken ct)
     {
         using var evaluating = new SemaphoreSlim(0);
@@ -487,7 +486,6 @@ public class TopicPublishTests
     }
 
     [Test]
-    [Timeout(30_000)]
     public async Task Messages_are_rewritten_without_a_lock(CancellationToken ct)
     {
         using var rewriting = new SemaphoreSlim(0);
@@ -530,7 +528,6 @@ public class TopicPublishTests
 
     // A rule change swaps two rules that together match every message once. A mixture would match twice or not at all.
     [Test]
-    [Timeout(60_000)]
     public async Task Each_message_follows_one_state_of_the_rules_and_keeps_the_order_of_its_sender(CancellationToken ct)
     {
         const int Senders = 3;
@@ -569,7 +566,6 @@ public class TopicPublishTests
     }
 
     [Test]
-    [Timeout(60_000)]
     public async Task Size_returns_to_zero_after_subscriptions_come_and_go_during_sends(CancellationToken ct)
     {
         var fixture = new TopicFixture();

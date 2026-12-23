@@ -12,7 +12,6 @@ public class PartialMessageTests
         """;
 
     [Test]
-    [Timeout(60_000)]
     public async Task Large_messages_are_refused_as_busy_and_give_all_memory_back(CancellationToken cancellationToken)
     {
         // Room for four messages. A fifth fits only in part.

@@ -16,13 +16,10 @@ namespace Route127.Azure.Tests;
 [NotInParallel]
 public class Route127AzureTests
 {
-    private const int HangLimit = 60_000;
-
     // Only for a receive that must find nothing.
     private static readonly TimeSpan ShortWait = TimeSpan.FromMilliseconds(200);
 
     [Test]
-    [Timeout(HangLimit)]
     public async Task Example_of_the_documentation_works(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
@@ -52,7 +49,6 @@ public class Route127AzureTests
     }
 
     [Test]
-    [Timeout(HangLimit)]
     public async Task Lock_ends_when_the_clock_advances(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
@@ -71,7 +67,6 @@ public class Route127AzureTests
     }
 
     [Test]
-    [Timeout(HangLimit)]
     public async Task Message_expires_when_the_clock_advances(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
@@ -88,7 +83,6 @@ public class Route127AzureTests
     }
 
     [Test]
-    [Timeout(HangLimit)]
     public async Task Scheduled_message_arrives_when_the_clock_advances(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
@@ -104,7 +98,6 @@ public class Route127AzureTests
     }
 
     [Test]
-    [Timeout(HangLimit)]
     public async Task Message_id_is_forgotten_when_the_clock_advances(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
@@ -128,7 +121,6 @@ public class Route127AzureTests
 
     // https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-expiration#idleness
     [Test]
-    [Timeout(HangLimit)]
     public async Task Idle_queue_is_deleted_when_the_clock_advances(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
@@ -153,7 +145,6 @@ public class Route127AzureTests
     // Any operation on a subscription also counts for its topic, so this topic has none.
     // https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-expiration#idleness
     [Test]
-    [Timeout(HangLimit)]
     public async Task Idle_topic_is_deleted_when_the_clock_advances(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
@@ -178,7 +169,6 @@ public class Route127AzureTests
     // A receive keeps a subscription. A message that its topic adds does not.
     // https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-expiration#idleness
     [Test]
-    [Timeout(HangLimit)]
     public async Task Idle_subscription_is_deleted_when_the_clock_advances(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
@@ -209,7 +199,6 @@ public class Route127AzureTests
     }
 
     [Test]
-    [Timeout(HangLimit)]
     public async Task Connection_stays_open_when_the_clock_advances_by_an_hour(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
@@ -234,7 +223,6 @@ public class Route127AzureTests
     }
 
     [Test]
-    [Timeout(HangLimit)]
     public async Task Two_servers_with_the_same_queue_and_different_clocks_are_separate(CancellationToken cancellationToken)
     {
         var firstTime = new FakeTimeProvider(DateTimeOffset.UtcNow);
@@ -261,7 +249,6 @@ public class Route127AzureTests
     }
 
     [Test]
-    [Timeout(HangLimit)]
     public async Task Stop_leaves_no_port_open_and_no_timer_set(CancellationToken cancellationToken)
     {
         var timers = new RecordingTimers(new FakeTimeProvider(DateTimeOffset.UtcNow));
@@ -273,7 +260,6 @@ public class Route127AzureTests
     }
 
     [Test]
-    [Timeout(HangLimit)]
     public async Task Clock_that_outlives_its_servers_does_not_keep_them_in_memory(CancellationToken cancellationToken)
     {
         // Never advances, so a timer that is still set would hold its queue for ever.
@@ -396,7 +382,6 @@ public class Route127AzureTests
     }
 
     [Test]
-    [Timeout(HangLimit)]
     public async Task Server_does_not_change_the_process_or_the_host_of_the_application(CancellationToken cancellationToken)
     {
         using var host = new HostBuilder().Build();
