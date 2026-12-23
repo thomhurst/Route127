@@ -14,7 +14,7 @@ internal sealed class UnsettledTotal(SharedConnectionMemory shared)
 
     /// <summary>
     /// The lowest value of <see cref="Max"/>. A link of the client that has too many is detached, so this is more than the credit
-    /// that one link gets. A connection can also keep this many when <see cref="SharedConnectionMemory"/> is full.
+    /// that one link gets. The client can also have this many to settle when <see cref="SharedConnectionMemory"/> is full.
     /// </summary>
     public const int LowestMax = 1024;
 
@@ -53,10 +53,15 @@ internal sealed class UnsettledTotal(SharedConnectionMemory shared)
     public int SparseCapacity { get; set; }
 
     /// <summary>
-    /// Whether the connection may have no more unsettled deliveries in this direction, because of its own limit or of what all
-    /// connections keep together.
+    /// Whether the connection has as many unsettled deliveries in this direction as it may have on its own.
     /// </summary>
-    public bool IsFull => Count >= Max || (Count >= LowestMax && shared.IsFull);
+    public bool IsFull => Count >= Max;
+
+    /// <summary>
+    /// The same, or whether it has to wait because of what all connections keep together. Only for deliveries to the client,
+    /// because they can wait. A client that sends would lose its link because of the others.
+    /// </summary>
+    public bool IsFullOrMustWait => IsFull || (Count >= LowestMax && shared.IsFull);
 
     /// <inheritdoc cref="SharedConnectionMemory.AddWaiting"/>
     public void AddWaiting(ConnectionOutbox outbox) => shared.AddWaiting(outbox);

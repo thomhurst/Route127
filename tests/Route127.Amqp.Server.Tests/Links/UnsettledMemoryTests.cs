@@ -219,6 +219,74 @@ public class UnsettledMemoryTests
         await Assert.That(shared.IsFull).IsTrue();
     }
 
+    [Test]
+    public async Task Client_that_sends_keeps_its_link_while_others_use_the_limit_for_all()
+    {
+        var memory = new FakeMemoryBudget { Limit = 64 * 1024 * 1024 };
+        var server = await new LinkServer { AcceptsAtOnce = false, Memory = memory }.BeginAsync();
+        var inbox = await server.OpenSenderAsync(0);
+        var total = server.Sessions.Single().Memory.UnsettledIncoming;
+        lock (server.Sessions.Single().Outbox.Lock)
+        {
+            total.Change(UnsettledTotal.LowestMax);
+        }
+
+        var shared = server.Connection.Host.SharedMemory;
+        shared.Add(shared.MaxBytes);
+
+        await server.SendAsync(Frames.Transfer(0, 0, "t", [1]));
+
+        await server.ExpectNothingElseAsync();
+        await Assert.That(inbox.Messages.Count).IsEqualTo(1);
+    }
+
+    // All connections share the lock of the list, so refused deliveries must not take it again and again.
+    [Test]
+    public async Task Connection_that_waits_for_others_is_added_once_until_it_is_woken()
+    {
+        var (shared, outbox, session) = CreateFullOutbox(() => { });
+        var queues = Enumerable.Range(0, 3).Select(_ => new Queue(session)).ToArray();
+        await Assert.That(TryEnqueue(outbox, queues[0])).IsFalse();
+        await Assert.That(shared.WaitingCount).IsEqualTo(1);
+
+        // Only a second call could add it again.
+        shared.RemoveWaiting(outbox);
+        await Assert.That(TryEnqueue(outbox, queues[1])).IsFalse();
+        outbox.NotifyWritable();
+        await Assert.That(shared.WaitingCount).IsEqualTo(0);
+
+        outbox.OnOthersMadeRoom();
+        await Assert.That(TryEnqueue(outbox, queues[2])).IsFalse();
+        await Assert.That(shared.WaitingCount).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Connection_is_woken_when_others_make_room_while_it_starts_to_wait()
+    {
+        for (var i = 0; i < 2_000; i++)
+        {
+            var woken = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var (shared, outbox, session) = CreateFullOutbox(() => woken.TrySetResult());
+            using var start = new Barrier(2);
+            var release = Task.Factory.StartNew(
+                () =>
+                {
+                    start.SignalAndWait();
+                    shared.Release(shared.MaxBytes);
+                },
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            start.SignalAndWait();
+            var isAccepted = TryEnqueue(outbox, new Queue(session));
+            await release;
+
+            if (!isAccepted)
+            {
+                // The limit only ends a test that would hang.
+                await woken.Task.WaitAsync(TimeSpan.FromMinutes(2));
+            }
+        }
+    }
+
     // 153 MB is 40% of what .NET gives the server in a container of 512 MB. One full session must fit there.
     [Test]
     [Arguments(1L, 1_024)]
@@ -327,6 +395,20 @@ public class UnsettledMemoryTests
         shared.Add(shared.MaxBytes);
         return (server, feed, shared);
     }
+
+    /// <summary>Creates an outbox that has the small amount already, when other connections use the limit for all.</summary>
+    private static (SharedConnectionMemory Shared, ConnectionOutbox Outbox, SessionWindow Session) CreateFullOutbox(Action wakeReadLoop)
+    {
+        var memory = new FakeMemoryBudget { Limit = 64 * 1024 * 1024 };
+        var shared = new SharedConnectionMemory(memory);
+        var total = new UnsettledTotal(shared);
+        total.Change(UnsettledTotal.LowestMax);
+        shared.Add(shared.MaxBytes);
+        var outbox = new ConnectionOutbox(TimeProvider.System, memory, wakeReadLoop, NullLogger.Instance, "c1");
+        return (shared, outbox, new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: 1000, total));
+    }
+
+    private static bool TryEnqueue(ConnectionOutbox outbox, Queue queue) => outbox.TryEnqueue(queue, new LinkTransfer { DeliveryTag = "t"u8 });
 
     // Leaves room for one delivery.
     private static void Fill(LinkServer server, UnsettledTotal total)

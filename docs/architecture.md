@@ -242,12 +242,13 @@ A client can open several connections, so the limits above do not protect the bu
 
 | Total | Counts | What a connection can still keep when it is used |
 |---|---|---|
-| `SharedConnectionMemory` | Unsettled deliveries in both directions, and partly received messages | 1,024 unsettled deliveries in each direction, and 2 MiB of partly received messages |
+| `SharedConnectionMemory` | Unsettled deliveries in both directions, and partly received messages | 1,024 unsettled deliveries to the client, and 2 MiB of partly received messages |
 | `WaitingResponses` | Waiting responses | 256 KiB, and the response that reaches this |
 
 - **Why something is left for each.** Without it, a few clients that keep too much would stop all others. A client that settles and reads as usual needs little: it goes on, but with a large prefetch count it gets fewer messages in advance.
 - **What the totals do not prevent.** The small amounts add up. With 77 MiB, each further connection can use up to about 2.5 MiB, and more with one large response, so a client with many connections can still fill the budget. A total without exceptions would need to refuse usual clients, because the server cannot tell them apart before they keep something. The outbox is not in a total either: its own marks limit it.
-- **Waking.** Deliveries to a client that wait because of the total have to go on when other connections make room, also when their own client sends nothing. `SharedConnectionMemory` has a list of the outboxes that wait, and wakes them from the thread pool. An outbox adds itself before it checks the total for the last time, so it cannot miss the change. Requests and partly received messages do not wait, because they are refused.
+- **Waking.** Deliveries to a client that wait because of the total have to go on when other connections make room, also when their own client sends nothing. `SharedConnectionMemory` has a list of the outboxes that wait, and wakes them from the thread pool. An outbox adds itself before it checks the total for the last time, so it cannot miss the change. It adds itself once for each wait, because all connections share the lock of that list. Requests and partly received messages do not wait, because they are refused. That includes the next frame of a message that has started, when its connection keeps more than 2 MiB. Otherwise messages that have started could grow without regard to the total.
+- **Messages from a client.** Those without an outcome count in the total, but only the limit of their own connection applies to them. They cannot wait, so the client would lose its link because of what others keep. Little is lost: our endpoints give the outcome before the next message is read.
 - **Checked by** `ConnectionMemoryTests`, where several connections keep as much as they can. Another client then sends a quarter of the budget, and peeks, receives and completes messages. Before the totals, its sends were refused as `server-busy` in each case:
 
 | Budget | Connections | Keep | Held before | Held now |

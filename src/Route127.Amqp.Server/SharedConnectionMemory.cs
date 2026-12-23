@@ -117,7 +117,7 @@ internal sealed class SharedConnectionMemory(IMemoryBudget budget) : IMemoryBudg
 
         foreach (var outbox in woken)
         {
-            outbox.WakeRefused();
+            outbox.OnOthersMadeRoom();
         }
     }
 }
