@@ -50,6 +50,36 @@ public class SlowReaderTests
         await Assert.That(second.All(deliveryCount => deliveryCount == 1)).IsTrue();
     }
 
+    // The queue no longer has these messages, so without the count of the engine nothing would see them.
+    [Test]
+    public async Task Messages_that_a_stopped_client_receives_and_deletes_still_count()
+    {
+        const int Size = 1_000;
+        const int Count = 1_500;
+        var harness = new ManagementHarness();
+        var stopped = new Reader((await harness.ConnectAsync()).Protocol);
+        await stopped.AttachAsync(AmqpSenderSettleMode.Settled);
+        await stopped.Protocol.SendAsync(Frames.LinkFlow(ReceiveHandle, credit: 50_000, echo: true, incomingWindow: 100_000));
+        await stopped.Protocol.SkipToAsync<Flow>();
+        harness.Broker.TryGetEntity("orders", out var queue);
+        for (var i = 0; i < Count; i++)
+        {
+            await Assert.That(queue!.Enqueue(TestMessages.Create(body: Frames.Message(new byte[Size])), default).Error.Code).IsEqualTo(BrokerErrorCode.None);
+        }
+
+        // The writer stops at some point. More than half of the mark is left then, because the outbox is filled again at half.
+        var memory = harness.Server.Memory;
+        using var limit = new CancellationTokenSource(ProtocolClient.Limit);
+        while (memory.Used < OutboxBytes / 2)
+        {
+            await Task.Delay(1, limit.Token);
+        }
+
+        await stopped.DrainAsync();
+
+        await Assert.That(memory.Used).IsEqualTo(0);
+    }
+
     private sealed class Reader(ProtocolClient protocol)
     {
         private uint _received;

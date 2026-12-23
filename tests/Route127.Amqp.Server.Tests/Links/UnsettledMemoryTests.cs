@@ -90,7 +90,7 @@ public class UnsettledMemoryTests
     public async Task Queued_deliveries_count_until_they_are_dropped(string end)
     {
         var memory = new FakeMemoryBudget();
-        var outbox = new ConnectionOutbox(TimeProvider.System, () => { });
+        var outbox = new ConnectionOutbox(TimeProvider.System, memory, () => { });
         var session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: 1000, new UnsettledTotal(memory));
         var queue = new Queue(session);
         for (var i = 0; i < Count; i++)

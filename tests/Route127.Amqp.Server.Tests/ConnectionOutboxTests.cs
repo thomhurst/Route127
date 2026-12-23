@@ -496,6 +496,102 @@ public class ConnectionOutboxTests
         await Assert.That(errors).IsEmpty();
     }
 
+    // The broker lets go of a message that it sends settled, so only the outbox can count it.
+    [Test]
+    [Arguments("written")]
+    [Arguments("discard")]
+    [Arguments("end")]
+    [Arguments("stop")]
+    [Arguments("complete")]
+    public async Task Settled_deliveries_count_until_they_are_written_or_dropped(string end)
+    {
+        const int Count = 50;
+        const int Length = 1000;
+        const long Cost = Count * (Length + ConnectionOutbox.SettledDeliveryCost);
+        var test = new OutboxTest();
+        var link = test.CreateLink(0);
+        for (var i = 0; i < Count; i++)
+        {
+            test.Outbox.TryEnqueue(link, new LinkTransfer { Settled = true, Payload = new byte[Length] });
+        }
+
+        await Assert.That(test.Memory.Used).IsEqualTo(Cost / ConnectionOutbox.SettledBlockSize * ConnectionOutbox.SettledBlockSize);
+
+        switch (end)
+        {
+            case "written":
+                test.Start();
+                await test.ReadCodesAsync(Count);
+                break;
+            case "discard":
+                test.Outbox.Discard(link);
+                break;
+            case "end":
+                test.Outbox.StopSession(test.Session);
+                break;
+            case "stop":
+                test.Outbox.Stop();
+                break;
+            case "complete":
+                test.Outbox.Complete();
+                break;
+        }
+
+        await Assert.That(test.Memory.Used).IsEqualTo(0);
+
+        // The links and sessions of a closed connection end after its outbox, and must not give the bytes back again.
+        test.Outbox.Discard(link);
+        test.Outbox.StopSession(test.Session);
+        await Assert.That(test.Memory.Used).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task A_settled_delivery_counts_completely_until_its_last_frame_was_taken()
+    {
+        const int Length = 100_000;
+        const long Charge = (Length + ConnectionOutbox.SettledDeliveryCost) / ConnectionOutbox.SettledBlockSize * ConnectionOutbox.SettledBlockSize;
+        var test = new OutboxTest(window: 1);
+        var link = test.CreateLink(0);
+        test.Outbox.TryEnqueue(link, new LinkTransfer { Settled = true, Payload = new byte[Length] });
+        test.Start();
+        await test.Received.ReadAsync(AmqpDescriptor.Transfer);
+        await Assert.That(test.Memory.Used).IsEqualTo(Charge);
+
+        test.Outbox.Discard(link);
+
+        await Assert.That(test.Memory.Used).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Unsettled_deliveries_do_not_count_twice()
+    {
+        var test = new OutboxTest();
+        test.Outbox.TryEnqueue(test.CreateLink(0), new LinkTransfer { DeliveryTag = "a"u8, Payload = new byte[100_000] });
+
+        await Assert.That(test.Memory.Calls).IsEqualTo(0);
+    }
+
+    // The broker has let go of the message object too, so it is part of what the outbox keeps.
+    [Test]
+    public async Task Counted_bytes_are_close_to_the_memory_of_the_settled_deliveries()
+    {
+        const int Count = 200;
+        var test = new OutboxTest();
+        var link = test.CreateLink(0);
+        var tag = new byte[16];
+        var prefix = new byte[60];
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < Count; i++)
+        {
+            test.Outbox.TryEnqueue(link, new LinkTransfer { Settled = true, DeliveryTag = tag, Prefix = prefix, Payload = new byte[1024] });
+        }
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        TestContext.Current!.Output.WriteLine($"{test.Memory.Used} bytes counted, {allocated} allocated");
+        await Assert.That((double)test.Memory.Used / allocated).IsBetween(0.75, 1.25);
+    }
+
     private sealed class TestQueue(SessionWindow session, uint handle) : TransferQueue(session, handle)
     {
         public int Writable { get; private set; }
@@ -515,11 +611,13 @@ public class ConnectionOutboxTests
 
         public OutboxTest(uint maxFrameSize = 65_536, uint window = 5000)
         {
-            Outbox = new ConnectionOutbox(new FakeTimeProvider(), () => Interlocked.Increment(ref _wakes));
+            Outbox = new ConnectionOutbox(new FakeTimeProvider(), Memory, () => Interlocked.Increment(ref _wakes));
             Outbox.SetMaxFrameSize(maxFrameSize);
             Session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: window, new UnsettledTotal(new FakeMemoryBudget()));
             Received = new FrameStream(_pipe.Reader);
         }
+
+        public FakeMemoryBudget Memory { get; } = new();
 
         public ConnectionOutbox Outbox { get; }
 

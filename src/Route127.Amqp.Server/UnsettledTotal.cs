@@ -5,8 +5,7 @@ namespace Route127.Amqp.Server;
 /// the budget of the server.
 /// </summary>
 /// <remarks>
-/// All members need the outbox lock. The budget is told about whole blocks only, because all connections share its counter. It is
-/// therefore wrong by less than one block, and exact when no delivery is left.
+/// All members need the outbox lock. The budget is told about whole blocks only, as <see cref="BlockCharge"/> explains.
 /// </remarks>
 internal sealed class UnsettledTotal(IMemoryBudget budget)
 {
@@ -22,7 +21,7 @@ internal sealed class UnsettledTotal(IMemoryBudget budget)
     /// <summary>The number of deliveries that are counted together.</summary>
     public const int BlockSize = 64;
 
-    private int _charged;
+    private readonly BlockCharge _charge = new(budget, BlockSize * DeliveryCost);
 
     public int Count { get; private set; }
 
@@ -33,22 +32,6 @@ internal sealed class UnsettledTotal(IMemoryBudget budget)
     public void Change(int deliveries)
     {
         Count += deliveries;
-        if (Math.Abs(Count - _charged) < BlockSize)
-        {
-            return;
-        }
-
-        var charge = Count / BlockSize * BlockSize;
-        var bytes = (long)(charge - _charged) * DeliveryCost;
-        _charged = charge;
-        if (bytes > 0)
-        {
-            // Never refused: receiving and settling is how a client frees memory.
-            budget.Add(bytes);
-        }
-        else
-        {
-            budget.Release(-bytes);
-        }
+        _charge.Change((long)deliveries * DeliveryCost);
     }
 }
