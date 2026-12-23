@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO.Pipelines;
 using Microsoft.Extensions.Logging;
 using Route127.Amqp.Server.Links;
@@ -118,6 +119,12 @@ public sealed class AmqpConnectionHost : IAmqpConnectionHost
 
     /// <summary>The encoded map of properties for the open frame.</summary>
     internal ReadOnlySpan<byte> OpenProperties => _openProperties;
+
+    /// <summary>
+    /// Rents the array for a frame that is not in one piece. The caller returns it to the shared pool. A property only so that tests
+    /// can make it fail.
+    /// </summary>
+    internal Func<int, byte[]> RentFrame { get; set; } = static size => ArrayPool<byte>.Shared.Rent(size);
 
     internal ISessionHandler CreateHandler(AmqpSession session) => _createHandler(session);
 

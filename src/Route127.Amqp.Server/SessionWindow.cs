@@ -66,8 +66,9 @@ internal sealed class SessionWindow
         get => _queuedUnsettled;
         set
         {
-            _total.Change(value - _queuedUnsettled);
+            var change = value - _queuedUnsettled;
             _queuedUnsettled = value;
+            _total.Change(change);
         }
     }
 
@@ -99,8 +100,9 @@ internal sealed class SessionWindow
         }
 
         // Whatever the reason is, because it can be another one by the time that this session has room.
-        outbox.IsWaitingForOthers = true;
+        // First the list, which can need memory. Whoever wakes this outbox needs its lock, so the order makes no other difference.
         _total.AddWaiting(outbox);
+        outbox.IsWaitingForOthers = true;
         return IsUnsettledFull;
     }
 

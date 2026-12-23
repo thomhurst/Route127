@@ -376,4 +376,10 @@ Expected refusals are values: `BrokerError`, `BrokerResult<T>` or `LinkAttachRes
 - **One table.** `ErrorMapper` in `Route127.Azure.Protocol` has the condition, status code and text for each code. No other code in that project names a condition. Errors that the AMQP engine finds itself, such as a message above the size limit of its link, have their conditions in `Route127.Amqp.Server`.
 - **Permanent failures.** Never give them `amqp:internal-error` or a condition that is not in the table. The .NET SDK tries again after both.
 - **Tracking id.** Each text from the table ends with a new id, and the log entry about the failure contains the same text. Most of these entries have the level `Debug`.
+- **No memory.** When the heap is full, any allocation can throw an `OutOfMemoryException`. If that happens in the code of an endpoint, its link ends. Anywhere else in a frame of a session, or in work that waited for the read loop, the session ends with `amqp:internal-error`, because its window, its deliveries or its links can be wrong. The other sessions do not use those, so they and the connection stay. A session that cannot be created is refused in the same way. The connection closes in these cases:
+    - The frame was `open`, `begin`, `end` or `close`, and more than the creation of a session failed. The client could otherwise wait for an answer for ever.
+    - The session had ended already, or could not be ended.
+    - The failure was in what all sessions share: the read loop, the writer, or the list of links that wait to send again.
+    - It was any other exception. That is an error in the server, and nobody knows what it left behind.
+- **Ending without memory.** The code that ends a session or a link must give back everything that is counted for the connection and the server, also when an allocation in it fails. In `ConnectionOutbox`, allocate before you change something that sessions share.
 - **Senders.** A failed send leaves the link open, unless the entity was deleted or disabled. The link then ends, because it would otherwise stay connected to an entity that is gone, also after a new one with the same name exists.
