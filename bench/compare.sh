@@ -82,12 +82,12 @@ case "${GROUP:-main}" in
       "latency peek-lock-complete --client raw --clients 1 --rate 500"
     )
     ;;
-  # The memory of idle connections. 5,000 is the most that a listener keeps.
+  # The memory of idle connections. 5,000 is the most that a listener keeps, and over TLS only with 2 GB of memory.
   tls-connections)
     candidate_options=(--tls)
     scenarios=(
       "footprint --connections 1000"
-      "footprint --connections 5000"
+      "footprint --connections 5000 --server-memory 2g"
     )
     ;;
   *)

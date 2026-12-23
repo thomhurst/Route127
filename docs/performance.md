@@ -243,9 +243,32 @@ Resident memory in MB, from the same run, with 5 rounds and one link for each co
 | 5,000 | amd64 | 121.2 (121.0 to 121.4) | 408.7 (407.9 to 409.8) |
 | | arm64 | 124.9 (124.9 to 126.3) | 462.9 (461.6 to 463.0) |
 
+That run was before the limit below, with 512 MB for the server. `bench/compare.sh` now gives it 2 GB for 5,000 connections.
+
 An idle connection needs about 18 to 20 KB over TCP. Over TLS it needs about 75 KB on amd64 and 86 KB on arm64.
 
-A listener accepts at most 5,000 connections. That many fit in the 512 MB of the container (536.9 MB in the units of the table), but not together with a full message budget. [#298](https://github.com/thomhurst/Route127/issues/298) covers that.
+Most of the difference is memory of OpenSSL. A small C program with OpenSSL 3.5.5 on arm64 counted 64 KB for each idle server connection with TLS 1.3, and 31 KB with `SSL_MODE_RELEASE_BUFFERS`, which gives the two record buffers back. .NET does not set that mode and has no option for it, so the server cannot release them.
+
+### The limit for TLS connections
+
+The memory of OpenSSL is not part of the .NET heap, which can use 75% of the container by default. Garbage can fill the heap to that limit while the message budget is full, so the TLS connections have to fit in the rest. The server therefore accepts as many as fit in that rest, with 80 KB for each and 24 MB for everything else, but at least 100 and at most 5,000 (sizes in units of 1,024):
+
+| Memory of the container | 256 MB | 512 MB | 1 GB | 2 GB |
+|---|---:|---:|---:|---:|
+| TLS connections | 512 | 1,331 | 2,969 | 5,000 |
+
+The table is for the default heap limit. With another one, such as from `DOTNET_GCHeapHardLimit`, the server uses the memory that this leaves. Without a memory limit for the container, it allows for a quarter of the memory of the machine.
+
+One run for each row on an arm64 laptop, with 4 CPUs for the server. The connections were idle, while 8 clients sent batches of 1 KB messages over TCP for 25 seconds and one received, so that the budget stayed full. A hit is an attempt to use more than the container has, which makes the kernel take memory back or stop the server.
+
+| Container | TLS connections | Peak memory of the container, MB | Hits of the limit |
+|---|---:|---:|---:|
+| 256 MB (268.4 MB in these units), with this limit | 512 | 252.3 | 0 |
+| The same, before | 1,500 | 268.9 | 883 |
+| 512 MB (536.9 MB in these units), with this limit | 1,331 | 505.0 | 0 |
+| The same, before | 5,000 | 537.4 | 1,878 |
+
+No server was stopped in these runs. `MemoryLimitTests` repeats the first row in CI.
 
 ## Measurements
 

@@ -40,6 +40,12 @@ internal sealed class EmulatorServerOptions
     public int MaxWebSocketConnections { get; init; } = 5_000;
 
     /// <summary>
+    /// The most connections with TLS, also counting those that became WebSockets. It closes further connections at once. Null means
+    /// as many as fit in memory beside a full .NET heap, and at most <see cref="MaxConnectionsPerListener"/>.
+    /// </summary>
+    public int? MaxTlsConnections { get; init; }
+
+    /// <summary>
     /// The broker clock, for everything that happens to messages and entities, such as locks and expiry. A test can control it.
     /// </summary>
     public TimeProvider BrokerTime { get; init; } = TimeProvider.System;
