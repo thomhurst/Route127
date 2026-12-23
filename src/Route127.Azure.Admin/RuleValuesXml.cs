@@ -157,8 +157,8 @@ internal static class RuleValuesXml
         PropertyValueKind.DateTime => ("dateTime", AtomWriter.FormatExact(new DateTimeOffset(value.Bits, TimeSpan.Zero))),
         PropertyValueKind.TimeSpan => ("duration", XmlConvert.ToString(new TimeSpan(value.Bits))),
 
-        // The other types can only come from a rule that was added over AMQP. The SDKs know no type for them. An unknown one
-        // makes JavaScript and Go fail for the whole list, and a value without a type does so for .NET. All of them read text.
+        // The other types can only come from a rule that was added over AMQP or in code. The SDKs know no type for them. An unknown
+        // one makes JavaScript and Go fail for the whole list, and a value without a type does so for .NET. All of them read text.
         PropertyValueKind.Binary or PropertyValueKind.Encoded => ("string", Convert.ToBase64String((byte[])value.Reference!)),
         _ => ("string", (string?)value.Reference ?? ""),
     };
