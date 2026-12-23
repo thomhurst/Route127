@@ -40,7 +40,7 @@ WORKDIR /app
 COPY --from=build /publish/route127-azure ./
 COPY --from=build /config /
 
-# Limits glibc to one memory pool. bench/Footprint shows the effect on idle memory.
+# Limits glibc to one memory pool. Saves 19 to 31 MB when idle on arm64, and has no effect on amd64. See docs/performance.md.
 ENV GLIBC_TUNABLES=glibc.malloc.arena_max=1
 
 # Facts for the result files of bench/, which cannot be read from a Native AOT executable.

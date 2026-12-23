@@ -17,7 +17,7 @@ const sidebars = {
       type: 'category',
       label: 'Contributing',
       collapsed: false,
-      items: ['architecture'],
+      items: ['architecture', 'performance'],
     },
   ],
 };

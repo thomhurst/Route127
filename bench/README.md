@@ -84,6 +84,7 @@ dotnet run --project bench/Load -c Release -- soak --image route127-azure:local 
 | `--clients` | 1 | Connections. The standard numbers are 1, 8 and 64 |
 | `--in-flight` | 16 | Operations in flight for each client |
 | `--duration`, `--messages` | 30 seconds | When the measurement ends |
+| `--held` | 0 | Messages that wait in `bench-held-queue` during the run, so that the server has a large heap |
 | `--warm-up` | 5 seconds | Time before the measurement, which is not in the results |
 | `--target` | | A connection string, instead of `--image`, for a server that is running already |
 
@@ -183,11 +184,12 @@ dotnet build bench/Load -c Release
 dotnet build bench/Footprint -c Release
 bench/collector.sh build
 bench/collector.sh load 4 5 results/collector-load
+bench/collector.sh backlog 4 5 results/collector-backlog
 bench/collector.sh memory 4 5 results/collector-memory
 bench/collector.sh summary results/collector-load
 ```
 
-`load` uses the raw client and takes about 7 minutes for each round. `memory` runs `Footprint`, which uses the .NET SDK, and takes about 10 minutes for each round. `summary` needs `jq`. The [performance page](../docs/performance.md) has the results and the decision.
+`load` uses the raw client and takes about 7 minutes for each round. `backlog` measures latency while the server holds 100,000 messages. `memory` runs `Footprint`, which uses the .NET SDK, and takes about 10 minutes for each round. `summary` needs `jq`. The [performance page](../docs/performance.md) has the results and the decision.
 
 ## In CI
 
@@ -202,5 +204,7 @@ To compare the garbage collector settings instead, give the number of rounds:
 ```shell
 gh workflow run bench.yml -f collector-rounds=5
 ```
+
+`collector-kinds` and `collector-settings` limit what is measured and compared.
 
 Hosted runners are shared, so do not trust their absolute numbers. The results are labelled with the runner.
