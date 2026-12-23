@@ -202,6 +202,33 @@ bench/compare.sh route127-azure:base route127-azure:candidate results/comparison
 
 It runs three throughput presets and one latency preset with the raw client, in 5 rounds, and applies the limit of 10%. This takes about 12 minutes. `ROUNDS`, `DURATION` and `LIMIT` change it.
 
+## Budgets
+
+`baseline.sh` measures everything that the [performance page](../docs/performance.md) has a budget for, except the micro benchmarks: throughput for each size, number of clients and client, latency at a low rate and at 30%, 60% and 90% of the peak, and the footprint. Give it an image, the number of the round and a directory. `summary` needs `jq`:
+
+```shell
+dotnet build bench/Load -c Release
+dotnet build bench/Footprint -c Release
+bench/baseline.sh measure route127-azure:local 1 results
+bench/baseline.sh summary results
+```
+
+A round takes about 25 minutes. For a quick look, limit it, for example with `SIZES=1024 CLIENTS=8 DURATION=5`. The sizes must include 1024 and the clients 8, because the latency rates come from that run.
+
+With 64 clients, batches and messages of 64 KB or more use 2 operations in flight instead of 16. Otherwise the waiting messages could fill the memory of the server.
+
+## Profiles
+
+`profile.sh` builds the image with symbols and shows which methods use the CPU time of the server, on Native AOT:
+
+```shell
+bench/profile.sh results/profile
+```
+
+It writes `self.txt`, `inclusive.txt` and `callers.txt`. Options after the directory go to the load tool, instead of the default load. It starts a privileged container that sees all processes of the machine, or of the virtual machine of Docker Desktop. Where that virtual machine has more CPUs than the server may use, idle threads can spin more than on a real Linux host.
+
+Native AOT has no allocation profile. Publish the server with `-p:PublishAot=false`, run it on the normal runtime, and record it with `dotnet-trace collect --profile gc-verbose` while `Load` runs with `--target`. PerfView opens the file. To get bytes for each message, let the trace cover a whole run with `--messages`, because tracing makes the server slower.
+
 ## Garbage collector settings
 
 `collector.sh` compares five collector settings, and the image without the glibc arena limit. Native AOT fixes the collector when it links, so `build` makes an image for each setting. The arguments of the others are the CPUs of the server, the number of rounds and a directory for the results. Every round measures each setting once:
@@ -252,5 +279,11 @@ gh workflow run bench.yml -f collector-rounds=5
 ```
 
 `collector-kinds` and `collector-settings` limit what is measured and compared.
+
+To measure everything that has a budget, and take a CPU profile, give the numbers of the rounds. Each round has a machine of its own:
+
+```shell
+gh workflow run bench.yml -f baseline-rounds='[1,2,3,4,5]'
+```
 
 Hosted runners are shared, so do not trust their absolute numbers. The results are labelled with the runner.
