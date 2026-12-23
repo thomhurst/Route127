@@ -6,7 +6,7 @@ Tools that measure the speed, start time, memory and size of Route127. They meas
 |---|---|
 | `Micro` | BenchmarkDotNet benchmarks for small pieces of code, on the normal runtime and on Native AOT |
 | `Load` | Throughput, latency and long runs through the .NET SDK or a small AMQP client. Also compares result files |
-| `Footprint` | Binary size, image size, start time and memory |
+| `Footprint` | Binary size, image size, start time and memory, also with a full memory budget |
 | `Common` | The result format, the comparison and the Docker code that the tools share |
 
 You need the .NET SDK from `global.json`. `Load --image` and `Footprint` also need Docker, on Linux or macOS. Run every command from the repository root. Build the server image first:
@@ -209,6 +209,34 @@ dotnet run --project bench/Footprint -c Release -- pause --image route127-azure:
 | `memory-after-*` | At the end |
 
 The collection comes 10 to 20 seconds after the last message, and only when less than 25% of the peak is left.
+
+### Full memory budget
+
+`full-budget` measures the most memory that a server needs while clients keep its memory budget full:
+
+```shell
+dotnet run --project bench/Footprint -c Release -- full-budget --image route127-azure:local --server-config bench/Config.json --server-memory 256m --load small --output results/full-budget.json
+```
+
+8 clients send through the .NET SDK until the server refuses a message, and then for another minute (`--duration`). They never wait after a refusal. Each refusal lets the receivers complete 15% of the messages, so that the budget fills again and again. `--load` chooses the messages:
+
+| Load | Messages |
+|---|---|
+| `tiny` | 100 bytes, in batches of 100 |
+| `small`, the default | 1 KB, in batches of 100 |
+| `large` | 250 KB |
+| `mixed` | Those of `small` and `large` in turns |
+| `topic` | Those of `small`, to a topic with 10 subscriptions |
+
+`peak-rss` and `peak-cgroup` are the peaks that the kernel recorded for the process and for its container. `limit-hits` counts how often the container reached its limit. The exit code is 1, and the result has a `failure`, when a client gets another error than a refusal. That happens when the server runs out of memory.
+
+`full-budget.sh` runs all loads with 256 MB and 512 MB, in about 12 minutes. `PERCENTAGES` compares other budgets, in percent of the memory that .NET gives the server, and `CPUS` sets the processors of the server. Give more than 4 when the machine has them, because the server then needs more memory:
+
+```shell
+dotnet build bench/Footprint -c Release
+PERCENTAGES="default 50 60" CPUS=10 bench/full-budget.sh route127-azure:local 1 results/full-budget
+bench/baseline.sh summary results/full-budget
+```
 
 ### Stored values
 
@@ -464,6 +492,14 @@ gh workflow run bench.yml -f limits-rounds='[1,2,3,4,5]'
 ```
 
 Hosted runners are shared, so do not trust small differences in their absolute numbers. The results are labelled with the runner.
+
+### Peak memory
+
+This runs [`full-budget.sh`](#full-memory-budget) on amd64 and arm64. Each round and each memory limit has a machine of its own. A job fails when a server runs out of memory:
+
+```shell
+gh workflow run bench.yml -f full-budget-rounds='[1,2,3]' -f full-budget-percentages='default 50 60'
+```
 
 ### Soak run
 

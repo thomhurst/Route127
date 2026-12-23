@@ -151,11 +151,11 @@ public class ConfigurationTests
         var budget = ((Broker.Broker)standard.Broker).Memory.LimitInBytes;
         var available = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
         await Assert.That(((Broker.Broker)custom.Broker).Memory.LimitInBytes).IsEqualTo(5 * 1024 * 1024);
-        await Assert.That(budget / (double)available).IsBetween(0.599, 0.601);
+        await Assert.That(budget / (double)available).IsBetween(0.399, 0.401);
         await Assert.That(loggerFactory.Entries.Count(entry => entry.EndsWith(
             "Messages can use 5 MB of memory, from the settings.", StringComparison.Ordinal))).IsEqualTo(1);
         await Assert.That(loggerFactory.Entries.Count(entry => entry.EndsWith(
-            $"Messages can use {budget / (1024 * 1024)} MB of memory, from 60% of the available memory.", StringComparison.Ordinal))).IsEqualTo(1);
+            $"Messages can use {budget / (1024 * 1024)} MB of memory, from 40% of the available memory.", StringComparison.Ordinal))).IsEqualTo(1);
     }
 
     [Test]

@@ -231,12 +231,12 @@ start -e ROUTE127_LOG_LEVEL=verbose
 expect_refused "ROUTE127_LOG_LEVEL must be one of Trace, Debug, Information, Warning, Error, None, but it is 'verbose'."
 pass "an unknown ROUTE127_LOG_LEVEL stops start-up with the allowed values"
 
-# .NET lets the heap use 75% of the limit of the container, and the default budget is 60% of that.
+# .NET lets the heap use 75% of the limit of the container, and the default budget is 40% of that.
 start -m 512m -p 127.0.0.1::5300
 wait_healthy
-[[ $(docker logs "$container" 2>/dev/null) == *" Messages can use 230 MB of memory, from 60% of the available memory."* ]] \
+[[ $(docker logs "$container" 2>/dev/null) == *" Messages can use 153 MB of memory, from 40% of the available memory."* ]] \
   || fail "a container with 512 MB has another memory budget"
-pass "a container with 512 MB has a memory budget of 230 MB"
+pass "a container with 512 MB has a memory budget of 153 MB"
 
 start -m 512m -e ROUTE127_MEMORY_BUDGET_MB=385
 expect_refused "ROUTE127_MEMORY_BUDGET_MB must be a whole number from 1 to 384, the available memory in MB, but it is '385'."

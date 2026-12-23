@@ -255,6 +255,29 @@ internal static class FootprintRun
         CancellationToken cancellationToken,
         Func<string, Task>? measured = null)
     {
+        var output = await RunProbeAsync(
+            server,
+            "memory",
+            ["--phase", phase.ToString(), "--options", JsonSerializer.Serialize(options, FootprintJson.Default.FootprintOptions)],
+            cancellationToken,
+            measured);
+        return JsonSerializer.Deserialize(output, FootprintJson.Default.ListMemoryRow)!;
+    }
+
+    /// <summary>Starts a server, and returns the output of a probe in a container that shares its process and network namespaces.</summary>
+    /// <param name="server">The server to start.</param>
+    /// <param name="command">The probe to run.</param>
+    /// <param name="arguments">The arguments of the probe.</param>
+    /// <param name="cancellationToken">Stops the measurement.</param>
+    /// <param name="measured">Gets the name of the server container before it is removed.</param>
+    /// <exception cref="InvalidOperationException">The probe failed. The message has the state of the server.</exception>
+    internal static async Task<string> RunProbeAsync(
+        ServerContainer server,
+        string command,
+        string[] arguments,
+        CancellationToken cancellationToken,
+        Func<string, Task>? measured = null)
+    {
         var name = Docker.NewName("server");
         var probe = Docker.NewName("probe");
         try
@@ -263,8 +286,7 @@ internal static class FootprintRun
             var output = await Docker.RunAsync(
                 [
                     "run", "--rm", "--name", probe, "--label", Docker.Label, "--pid", $"container:{name}", "--network", $"container:{name}", "--cgroupns", "host",
-                    .. Docker.MountTool(), Docker.ToolImage,
-                    .. ToolCommand("memory", "--phase", phase.ToString(), "--options", JsonSerializer.Serialize(options, FootprintJson.Default.FootprintOptions)),
+                    .. Docker.MountTool(), Docker.ToolImage, .. ToolCommand(command, arguments),
                 ],
                 cancellationToken);
             if (measured is not null)
@@ -272,7 +294,7 @@ internal static class FootprintRun
                 await measured(name);
             }
 
-            return JsonSerializer.Deserialize(output, FootprintJson.Default.ListMemoryRow)!;
+            return output;
         }
         catch (DockerException exception)
         {

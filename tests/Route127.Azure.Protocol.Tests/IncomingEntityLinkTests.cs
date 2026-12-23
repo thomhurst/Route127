@@ -136,7 +136,6 @@ public class IncomingEntityLinkTests
             .IsEqualTo(2);
     }
 
-    // Until https://github.com/thomhurst/Route127/issues/28, the broker refuses a time in the future.
     [Test]
     public async Task The_scheduled_time_reaches_the_broker()
     {

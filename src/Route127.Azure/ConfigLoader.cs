@@ -20,10 +20,10 @@ internal static partial class ConfigLoader
     private const string DefaultNamespaceName = "sbemulatorns";
 
     /// <summary>
-    /// The part of the available memory that is the default budget. The rest is for garbage, buffers and native memory.
-    /// Provisional, until https://github.com/thomhurst/Route127/issues/25 has measured the broker.
+    /// The part of the available memory that is the default budget. The rest is for garbage and buffers: with more, the server
+    /// ran out of memory more often while clients kept the budget full. docs/performance.md has the measurements.
     /// </summary>
-    private const int DefaultBudgetPercentage = 60;
+    private const int DefaultBudgetPercentage = 40;
 
     /// <summary>Reads the configuration in the options and creates its entities.</summary>
     /// <exception cref="Route127ConfigurationException">The configuration cannot be used.</exception>
