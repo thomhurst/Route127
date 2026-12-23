@@ -321,10 +321,11 @@ public class LargeMessageTests
         {
             run.Fixture.CreateQueue();
             run.Subscribe("changed", "set a");
+            IMessageEntity[] entities = [run.Get(Queue), run.Get(Topic)];
             var message = run.Create();
-            foreach (var path in (string[])[Queue, Topic])
+            foreach (var entity in entities)
             {
-                BrokerFixture.Require(run.Get(path).EnqueueBatch(
+                BrokerFixture.Require(entity.EnqueueBatch(
                     [new EnqueueItem(message, default), new EnqueueItem(message, default)], new long[2]));
             }
 
@@ -761,6 +762,9 @@ public class LargeMessageTests
 
         public DateTimeOffset Now => Fixture.Broker.Clock.GetUtcNow();
 
+        /// <summary>
+        /// Creates a message to send. Get the entity first, because <see cref="Get"/> ends the hold of a message that has arrived.
+        /// </summary>
         public EncodedMessage Create()
         {
             var head = new byte[HeadLength];
@@ -796,6 +800,7 @@ public class LargeMessageTests
 
         public void Send(string path, SendOptions options = default, IBrokerTransaction? transaction = null)
         {
+            var entity = Get(path);
             var message = Create();
             if (options.MessageId is { } id)
             {
@@ -804,7 +809,7 @@ public class LargeMessageTests
                     system: new Dictionary<string, PropertyValue> { ["MessageId"] = PropertyValue.FromString(id) }));
             }
 
-            BrokerFixture.Require(Get(path).Enqueue(message, options, transaction).Error);
+            BrokerFixture.Require(entity.Enqueue(message, options, transaction).Error);
         }
 
         /// <summary>Starts a transaction. Each can have only one queue or topic.</summary>
