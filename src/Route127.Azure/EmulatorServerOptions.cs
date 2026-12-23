@@ -39,6 +39,11 @@ internal sealed class EmulatorServerOptions
     /// </summary>
     public int MaxWebSocketConnections { get; init; } = 5_000;
 
+    /// <summary>
+    /// The broker clock, for everything that happens to messages and entities, such as locks and expiry. A test can control it.
+    /// </summary>
+    public TimeProvider BrokerTime { get; init; } = TimeProvider.System;
+
     /// <summary>The connection clock, for time limits on connections. Never the broker clock.</summary>
     public TimeProvider ConnectionTime { get; init; } = TimeProvider.System;
 
@@ -50,6 +55,9 @@ internal sealed class EmulatorServerOptions
 
     /// <summary>The text of a <c>Config.json</c>, instead of <see cref="ConfigPath"/>.</summary>
     public string? ConfigJson { get; init; }
+
+    /// <summary>Entities to create after those of the configuration.</summary>
+    public CodeEntities Entities { get; init; } = CodeEntities.None;
 
     /// <summary>
     /// The memory that messages and other data of clients may use. At the limit, the server refuses to store more until clients

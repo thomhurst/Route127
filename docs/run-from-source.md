@@ -107,6 +107,31 @@ On x64 the image needs a CPU that supports x86-64-v2, which .NET 11 requires.
 
 [`tests/integrations`](https://github.com/thomhurst/Route127/tree/main/tests/integrations) has tested examples for Docker Compose, Aspire, and Testcontainers for .NET, Java, Go, Node.js and Python. Use the ones without SQL Server where you can: Route127.Azure never connects to it.
 
+## In a .NET process
+
+`Route127.Azure` can also run inside a .NET 10 or .NET 11 application, without Docker. There is no package yet ([#234](https://github.com/thomhurst/Route127/issues/234)), so add a project reference to `src/Route127.Azure/Route127.Azure.csproj`. Each test can then have a server of its own, and control its clock:
+
+```csharp
+var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+
+await using var bus = await Route127Azure.StartAsync(options =>
+{
+    options.TimeProvider = time;
+    options.AddQueue("orders", q => q.LockDuration = TimeSpan.FromMinutes(1));
+});
+
+await using var client = new ServiceBusClient(bus.ConnectionString);
+var admin = new ServiceBusAdministrationClient(bus.AdministrationConnectionString);
+
+// Ends every message lock that started before now.
+time.Advance(TimeSpan.FromMinutes(1));
+```
+
+- **Ports:** the server listens only on the loopback interface, on free ports. Set `AmqpPort` and `HttpPort` for fixed ones.
+- **Entities:** add them in code, or set `ConfigPath` or `ConfigJson` to a `Config.json`. You can use both.
+- **Clock:** it controls locks, time-to-live, scheduled messages and duplicate detection. Connections, receive time-outs and retries use the system clock, so start the clock at the current time.
+- **Processors:** `ServiceBusProcessor` renews locks by the system clock. Tests that advance the clock are most predictable with `ServiceBusReceiver`.
+
 ## Build and test
 
 You need the .NET SDK version in [`global.json`](https://github.com/thomhurst/Route127/blob/main/global.json) and the .NET 10 runtimes. From the repository root:

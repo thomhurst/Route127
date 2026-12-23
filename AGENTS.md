@@ -98,6 +98,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 - Native AOT cannot cross-compile between operating systems. Replace `linux-x64` with the identifier of your own system, for example `osx-arm64`.
 - Warnings are errors, including trimming and AOT warnings.
 - The `aot` job in `ci.yml` also publishes and runs test projects with Native AOT. After changing one of those, publish it locally too, because a normal build does not report every trimming warning. TUnit's `IsEquivalentTo` is one cause.
+- The build fails when the public API of `Route127.Azure` changes without its `PublicAPI.Unshipped.txt`. Update that file with the change.
 - Package versions live only in `Directory.Packages.props`.
 - Shared settings live in the `Directory.Build.props` files in the root, `src/` and `tests/`. Do not repeat them in project files.
 - `website/` is the Docusaurus site. Its pages are the Markdown files in `docs/`, so do not copy them into `website/`. Add a new page to `website/sidebars.js`.

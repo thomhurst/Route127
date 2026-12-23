@@ -6,6 +6,7 @@ namespace Route127.Azure.Broker;
 public sealed class Broker : IBroker
 {
     private readonly EntityRegistry _registry = new();
+    private readonly NamespaceManager _namespace;
 
     /// <summary>Creates a broker without entities.</summary>
     /// <param name="clocks">The clocks.</param>
@@ -31,11 +32,11 @@ public sealed class Broker : IBroker
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maxMessageSizeInKilobytes, EntityValidation.MaxMessageSizeInKilobytes);
 
         Memory = new MemoryBudget(memoryBudgetInBytes);
-        Namespace = new NamespaceManager(_registry, clocks, rewriter, readers, ruleCompiler, maxMessageSizeInKilobytes, Memory);
+        _namespace = new NamespaceManager(_registry, clocks, rewriter, readers, ruleCompiler, maxMessageSizeInKilobytes, Memory);
     }
 
     /// <inheritdoc/>
-    public INamespaceManager Namespace { get; }
+    public INamespaceManager Namespace => _namespace;
 
     /// <summary>The memory that the entities hold for clients.</summary>
     public MemoryBudget Memory { get; }
@@ -50,4 +51,10 @@ public sealed class Broker : IBroker
 
         return _registry.TryGetEntity(path, out entity);
     }
+
+    /// <summary>
+    /// Deletes every entity and refuses new ones. Afterwards no timer of the broker is set, so its clock no longer keeps it in
+    /// memory. Called on any thread, without any broker lock, after the connections have ended. It can be called twice.
+    /// </summary>
+    public void Close() => _namespace.Close();
 }

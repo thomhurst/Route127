@@ -24,6 +24,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
 {
     private readonly WebApplication _app;
     private readonly ServerCertificate? _certificate;
+    private readonly Broker.Broker _broker;
     private readonly ILogger _logger;
     private readonly Lock _stopLock = new();
     private Task? _stopTask;
@@ -36,7 +37,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         _certificate = certificate;
         Amqp = amqp;
         _logger = logger;
-        Broker = configured.Broker;
+        _broker = configured.Broker;
         Trimmer = trimmer;
         NamespaceName = configured.NamespaceName;
         Readiness = readiness;
@@ -57,7 +58,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
     public ReadinessState Readiness { get; }
 
     /// <summary>Holds the entities. Those of the configuration exist before a listener opens.</summary>
-    public IBroker Broker { get; }
+    public IBroker Broker => _broker;
 
     /// <summary>The name of the namespace in the configuration.</summary>
     public string NamespaceName { get; }
@@ -75,8 +76,8 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
     /// Creates the entities of the configuration, starts a server and returns it when it is ready. Throws, and releases all
     /// ports, when it cannot start.
     /// </summary>
-    /// <exception cref="ConfigFileException">The configuration cannot be used.</exception>
     /// <exception cref="TlsOptionsException">A TLS option cannot be used.</exception>
+    /// <exception cref="Route127ConfigurationException">The configuration cannot be used.</exception>
     public static async Task<EmulatorServer> StartAsync(EmulatorServerOptions options, CancellationToken cancellationToken = default)
     {
         var server = await StartListenersAsync(options, cancellationToken).ConfigureAwait(false);
@@ -90,17 +91,21 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         var loggerFactory = options.LoggerFactory ?? NullLoggerFactory.Instance;
         // First, so that no client can connect before all entities exist.
         var configured = await ConfigLoader.LoadAsync(options, loggerFactory, cancellationToken).ConfigureAwait(false);
-        var certificate = options.Tls is null
-            ? null
-            : await ServerCertificateLoader.LoadAsync(
-                options.Tls, configured.Clocks.Connection, loggerFactory.CreateLogger(typeof(ServerCertificateLoader)), cancellationToken).ConfigureAwait(false);
+        ServerCertificate? certificate = null;
         try
         {
+            if (options.Tls is { } tls)
+            {
+                certificate = await ServerCertificateLoader.LoadAsync(
+                    tls, configured.Clocks.Connection, loggerFactory.CreateLogger(typeof(ServerCertificateLoader)), cancellationToken).ConfigureAwait(false);
+            }
+
             return await OpenListenersAsync(options, loggerFactory, configured, certificate, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
             certificate?.Dispose();
+            configured.Broker.Close();
             throw;
         }
     }
@@ -242,6 +247,9 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
             await _app.DisposeAsync().ConfigureAwait(false);
             Trimmer?.Dispose();
             _certificate?.Dispose();
+            // After the connections, so that a client is told that the server stops and not that its queue is gone. The clock can
+            // belong to a test that keeps it, and a timer that is still set would keep the broker in memory.
+            _broker.Close();
         }
     }
 
