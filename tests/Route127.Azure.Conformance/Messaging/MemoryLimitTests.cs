@@ -15,6 +15,7 @@ namespace Route127.Azure.Conformance.Messaging;
 /// <remarks>Each test has its own container, and one after the other, because they need much memory and CPU time.</remarks>
 [Category("Container")]
 [NotInParallel("Memory")]
+[Timeout(HangLimit)]
 public sealed class MemoryLimitTests
 {
     private const string QueueName = "queue";
@@ -25,6 +26,10 @@ public sealed class MemoryLimitTests
 
     private const int SmallBatch = 100;
 
+    /// <summary>In milliseconds. Only for a test that hangs: the slowest one sends for a minute, and then receives.</summary>
+    private const int HangLimit = 10 * 60_000;
+
+    /// <summary>How long one receive call waits. No result depends on it.</summary>
     private static readonly TimeSpan ReceiveWait = TimeSpan.FromSeconds(5);
 
     // The reasons: https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/AmqpExceptionHelper.cs#L129-L132
@@ -56,13 +61,13 @@ public sealed class MemoryLimitTests
             await receiver.RenewMessageLockAsync(first, ct);
             await receiver.CompleteMessageAsync(first, ct);
             await Assert.That(accepted).Contains(first.MessageId);
-            var rest = await DrainAsync(second, ct);
+            var rest = await DrainAsync(container, second, ct);
             await AssertReceivedAsync(container, accepted, [.. rest, first.MessageId], refusals: Senders, ct);
         }
 
         await using var sender = second.CreateSender(QueueName);
         await sender.SendMessageAsync(new ServiceBusMessage("after") { MessageId = "after" }, ct);
-        await Assert.That(await DrainAsync(second, ct)).IsEquivalentTo(["after"]);
+        await Assert.That(await DrainAsync(container, second, ct)).IsEquivalentTo(["after"]);
     }
 
     // The reason: https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/AmqpExceptionHelper.cs#L164-L167
@@ -105,7 +110,7 @@ public sealed class MemoryLimitTests
         await Assert.That(refusals).IsPositive();
         TestContext.Current!.Output.WriteLine($"{accepted.Count} messages accepted, {refusals} sends refused");
         await using var client = CreateClient(container);
-        var received = await DrainAsync(client, ct);
+        var received = await DrainAsync(container, client, ct);
         await AssertReceivedAsync(container, accepted, received, refusals, ct);
 
         async Task FloodAsync()
@@ -152,7 +157,7 @@ public sealed class MemoryLimitTests
             await Task.WhenAll(Enumerable.Range(0, Senders).Select(_ => Task.Run(FloodAsync, ct)));
 
             await using var client = CreateClient(container);
-            var received = await DrainAsync(client, ct);
+            var received = await DrainAsync(container, client, ct);
             await AssertReceivedAsync(container, accepted, received, Senders * RefusalsPerSender, ct);
         }
         finally
@@ -294,16 +299,37 @@ public sealed class MemoryLimitTests
     }
 
     /// <summary>Receives and removes everything, and returns the ids.</summary>
-    private static async Task<IReadOnlyList<string>> DrainAsync(ServiceBusClient client, CancellationToken ct)
+    /// <remarks>
+    /// The server says when the queue is empty, because a pause of the machine can make any receive call return nothing. It counts a
+    /// message until the client has received and completed it, so none is still on its way at the end. A message that the server lost is
+    /// not in the count, so nothing waits for it.
+    /// </remarks>
+    private static async Task<IReadOnlyList<string>> DrainAsync(Route127Container container, ServiceBusClient client, CancellationToken ct)
     {
-        await using var receiver = client.CreateReceiver(
-            QueueName, new ServiceBusReceiverOptions { ReceiveMode = ServiceBusReceiveMode.ReceiveAndDelete });
+        var administration = new ServiceBusAdministrationClient(container.AdministrationConnectionString);
+        await using var receiver = client.CreateReceiver(QueueName);
         var ids = new List<string>();
-        while (await receiver.ReceiveMessagesAsync(1000, ReceiveWait, ct) is { Count: > 0 } messages)
+        while ((await administration.GetQueueRuntimePropertiesAsync(QueueName, ct)).Value.ActiveMessageCount > 0)
         {
-            ids.AddRange(messages.Select(message => message.MessageId));
+            var messages = await receiver.ReceiveMessagesAsync(1000, ReceiveWait, ct);
+            var completed = await Task.WhenAll(messages.Select(message => TryCompleteAsync(receiver, message, ct)));
+            ids.AddRange(messages.Where((_, i) => completed[i]).Select(message => message.MessageId));
         }
 
         return ids;
+    }
+
+    /// <summary>Returns false when the lock expired during a pause. The message is then in the queue again.</summary>
+    private static async Task<bool> TryCompleteAsync(ServiceBusReceiver receiver, ServiceBusReceivedMessage message, CancellationToken ct)
+    {
+        try
+        {
+            await receiver.CompleteMessageAsync(message, ct);
+            return true;
+        }
+        catch (ServiceBusException exception) when (exception.Reason == ServiceBusFailureReason.MessageLockLost)
+        {
+            return false;
+        }
     }
 }
