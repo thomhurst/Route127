@@ -121,7 +121,7 @@ public final class Messages {
             var receiver = builder.receiver().queueName("queue.1").disableAutoComplete().buildClient()) {
             sender.sendMessage(new ServiceBusMessage("Hello from Java"));
 
-            for (var message : receiver.receiveMessages(1, Duration.ofSeconds(30))) {
+            for (var message : receiver.receiveMessages(1, Duration.ofMinutes(5))) {
                 System.out.println("Received: " + message.getBody());
                 receiver.complete(message);
             }
@@ -192,7 +192,7 @@ with ServiceBusClient.from_connection_string(CONNECTION_STRING) as client:
         sender.send_messages(ServiceBusMessage("Hello from Python"))
 
     with client.get_queue_receiver("queue.1") as receiver:
-        for message in receiver.receive_messages(max_message_count=1, max_wait_time=30):
+        for message in receiver.receive_messages(max_message_count=1, max_wait_time=300):
             print(f"Received: {message}")
             receiver.complete_message(message)
 ```
@@ -251,7 +251,7 @@ const client = new ServiceBusClient(connectionString);
 await client.createSender("queue.1").sendMessages({ body: "Hello from JavaScript" });
 
 const receiver = client.createReceiver("queue.1");
-for (const message of await receiver.receiveMessages(1, { maxWaitTimeInMs: 30_000 })) {
+for (const message of await receiver.receiveMessages(1, { maxWaitTimeInMs: 300_000 })) {
   console.log(`Received: ${message.body}`);
   await receiver.completeMessage(message);
 }

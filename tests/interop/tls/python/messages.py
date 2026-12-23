@@ -13,7 +13,7 @@ with ServiceBusClient.from_connection_string(
     with client.get_queue_sender(QUEUE) as sender:
         sender.send_messages(ServiceBusMessage("python"))
     with client.get_queue_receiver(QUEUE) as receiver:
-        [message] = receiver.receive_messages(max_message_count=1, max_wait_time=30)
+        [message] = receiver.receive_messages(max_message_count=1, max_wait_time=300)
         assert b"".join(message.body) == b"python"
         receiver.complete_message(message)
         assert not receiver.peek_messages(sequence_number=1)

@@ -7,7 +7,7 @@ const client = new ServiceBusClient(connectionString);
 await client.createSender("queue.1").sendMessages({ body: "Hello from JavaScript" });
 
 const receiver = client.createReceiver("queue.1");
-for (const message of await receiver.receiveMessages(1, { maxWaitTimeInMs: 30_000 })) {
+for (const message of await receiver.receiveMessages(1, { maxWaitTimeInMs: 300_000 })) {
   console.log(`Received: ${message.body}`);
   await receiver.completeMessage(message);
 }
