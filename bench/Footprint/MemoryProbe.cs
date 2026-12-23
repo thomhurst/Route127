@@ -6,6 +6,7 @@ namespace Route127.Bench.Footprint;
 
 internal enum MemoryPhase
 {
+    Idle,
     Connections,
     Messages,
 }
@@ -23,6 +24,8 @@ internal sealed partial class FootprintJson : JsonSerializerContext;
 /// </summary>
 internal static class MemoryProbe
 {
+    public const string IdleRow = "memory-idle";
+
     /// <summary>The first process of a container has this number in the container's own namespace.</summary>
     private const int ServerProcessId = 1;
 
@@ -35,24 +38,21 @@ internal static class MemoryProbe
     {
         HealthProbe.WaitUntilReady(Host, HealthProbe.DefaultPort, TimeSpan.FromSeconds(30), cancellationToken);
 
-        var rows = new List<MemoryRow>();
-        if (phase == MemoryPhase.Connections)
+        if (phase == MemoryPhase.Idle)
         {
-            rows.Add(await ReadAsync("memory-idle", options.Settle, cancellationToken));
+            return [await ReadAsync(IdleRow, options.Settle, cancellationToken)];
         }
 
         string[] amqpRows = phase == MemoryPhase.Connections ? ["memory-connections"] : ["memory-messages", "memory-drained"];
         if (await AmqpCheck.FindMissingFeatureAsync(Host, AmqpPort, options.Queue, cancellationToken) is { } note)
         {
-            rows.AddRange(amqpRows.Select(row => new MemoryRow(row, null, null, note)));
-            return rows;
+            return [.. amqpRows.Select(row => new MemoryRow(row, null, null, note))];
         }
 
         // From here on the server has the feature, so an error is a defect and ends the run.
-        rows.AddRange(phase == MemoryPhase.Connections
+        return phase == MemoryPhase.Connections
             ? [await MeasureConnectionsAsync(options, cancellationToken)]
-            : await MeasureMessagesAsync(options, cancellationToken));
-        return rows;
+            : await MeasureMessagesAsync(options, cancellationToken);
     }
 
     private static async Task<MemoryRow> ReadAsync(string name, TimeSpan settle, CancellationToken cancellationToken)

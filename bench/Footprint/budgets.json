@@ -1,0 +1,14 @@
+{
+  "arm64": {
+    "binarySize": 11923272,
+    "imageSizeCompressed": 11723396,
+    "memoryIdle": 22962176,
+    "transparentHugePages": "madvise"
+  },
+  "x64": {
+    "binarySize": 11689768,
+    "imageSizeCompressed": 12627173,
+    "memoryIdle": 20987904,
+    "transparentHugePages": "madvise"
+  }
+}

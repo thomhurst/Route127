@@ -155,7 +155,7 @@ jobs:
       - name: Test the image
         run: docker/test.sh route127-azure:local
 
-      # Shared runners are noisy, so no measurement fails the build. Only a tool or a server that does not work does.
+      # Shared runners are noisy, so no time fails the build. The next step checks the sizes and the idle memory.
       - name: Measure the image
         run: |
           set -o pipefail
@@ -173,8 +173,13 @@ jobs:
             echo
             echo "### Without GLIBC_TUNABLES"
             echo
-            measure --server-env GLIBC_TUNABLES= --output results/footprint-without-tunables.json
+            measure --server-env GLIBC_TUNABLES= --idle-runs 1 --output results/footprint-without-tunables.json
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Compare the sizes and the idle memory with the stored values
+        run: |
+          set -o pipefail
+          dotnet run --project bench/Footprint -c Release --no-build -- check --result results/footprint.json | tee -a "$GITHUB_STEP_SUMMARY"
 
   conformance:
     if: github.event.pull_request.draft == false

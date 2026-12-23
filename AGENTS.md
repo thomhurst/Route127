@@ -81,6 +81,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Test the Docker image | `docker/test.sh` |
 | Check the allocations of the micro benchmarks | `dotnet run --project bench/Micro -c Release -- allocations` |
 | Measure the Docker image | `dotnet run --project bench/Footprint -c Release -- measure --image route127-azure:local --output results/footprint.json` |
+| Check the sizes and the idle memory of that result | `dotnet run --project bench/Footprint -c Release -- check --result results/footprint.json` |
 | Run the conformance tests, after building the image | `dotnet run --project tests/Route127.Azure.Conformance -c Release` |
 | Run the Java smoke test, after building the image | `tests/interop/java/smoke/run.sh` |
 | Build the documentation site, with Node.js 24 | `npm --prefix website ci`, then `npm --prefix website run build` |

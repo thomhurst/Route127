@@ -140,7 +140,7 @@ dotnet run --project bench/Footprint -c Release -- measure --image route127-azur
 | `image-size-*` | The layers in the image manifest, compressed and uncompressed. When Docker stores images uncompressed, the compressed size is that of the layers after gzip, and the result says so |
 | `process-start-*` | From the start of the executable to the first `200` from `/health`, 30 times. The start is known to within 1 ms. A start that the probe saw later than that is discarded and repeated |
 | `container-start-*` | From `docker run` to the first `200` through a published port, 12 times |
-| `memory-idle-*` | 10 seconds after the server is ready |
+| `memory-idle-*` | 10 seconds after the server is ready. The median of 5 servers |
 | `memory-connections-*` | With 1,000 idle connections, each with one link |
 | `memory-messages-*` | Holding 100,000 messages of 1 KB |
 | `memory-drained-*` | 30 seconds after the last message is settled |
@@ -148,6 +148,26 @@ dotnet run --project bench/Footprint -c Release -- measure --image route127-azur
 `-rss` is `VmRSS` of the process. `-cgroup` is `memory.current` of its cgroup. A value that needs a feature the server lacks is `null`, and its note names the reason. Any other error ends the run.
 
 Start time is measured to `/health`. The parameter `ready` in the result says which was used.
+
+### Stored values
+
+CI fails when the image is larger, or needs more memory when idle, than [`Footprint/budgets.json`](Footprint/budgets.json) allows for its architecture:
+
+| Metric | Fails when |
+|---|---|
+| `binary-size`, `image-size-compressed` | More than 2% larger |
+| `memory-idle-rss` | More than 10% larger |
+
+It also fails when a value was not measured. Run the same check on a result file with:
+
+```shell
+dotnet run --project bench/Footprint -c Release -- check --result results/footprint.json
+```
+
+- **To change a value:** copy the measured values that the `image` job prints when it fails, once for each architecture, and explain in the pull request why the server needs more. Do not use values from your own machine. `check --update` writes the values of a result file, for example one that CI measured.
+- **Earlier growth counts:** each pull request is compared with the stored value and not with `main`, so several small increases can add up until one of them fails. Raise the value then too, and say so.
+- **Base image:** its size counts, because users download it. If `image-size-compressed` fails and the binary did not grow, look for a new version of the base image. Raise the value when there is one.
+- **Huge pages:** idle memory is compared only when `transparentHugePages` is the same as in the file. Otherwise the check says that it did not compare it, and the job shows a warning. Store new values when GitHub changes the setting of its runners.
 
 ## Results
 
