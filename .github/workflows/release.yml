@@ -1,0 +1,359 @@
+name: Release
+
+# Publishes the Docker image. docs/releasing.md describes the steps and the settings that this needs.
+on:
+  push:
+    tags: ['v*']
+  # A dry run: it builds, pushes without a tag, and tests, but publishes nothing.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version for the dry run, such as 1.2.3-rc.1
+        required: true
+
+permissions:
+  contents: read
+
+# Two releases at once could move `latest` to the older one.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  IMAGE: ghcr.io/thomhurst/route127-azure
+  # The Docker Hub account has no second `h`.
+  DOCKER_HUB_IMAGE: docker.io/tomhurst/route127-azure
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      image: ${{ env.IMAGE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test the release scripts
+        run: |
+          python3 -B -m unittest discover -s scripts/workflows -p 'Release*Tests.py'
+          docker/test-publish.sh
+
+      - name: Read the version
+        id: version
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || format('v{0}', inputs.version) }}
+        run: |
+          version=$(python3 scripts/workflows/ReleaseTags.py validate "$TAG")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Require a commit on main
+        if: github.event_name == 'push'
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::The tag is not on main."; exit 1; }
+
+      # GitHub creates a missing environment without protection, so the release would not wait for an approval.
+      - name: Require an environment that needs an approval
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/environments/release" --jq '.protection_rules[].type' | grep -qx required_reviewers \
+            || { echo "::error::The environment release has no required reviewers. See docs/releasing.md."; exit 1; }
+
+  # CI has never seen this commit, because a squash merge creates a new one.
+  build-test:
+    needs: validate
+    uses: ./.github/workflows/build-test.yml
+
+  build:
+    needs: [validate, build-test]
+    # Native AOT does not cross-compile between architectures here, so each one builds on its own runner.
+    strategy:
+      matrix:
+        include:
+          - architecture: amd64
+            runner: ubuntu-24.04
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    # Each job of the matrix sets one of them.
+    outputs:
+      amd64: ${{ steps.build.outputs.amd64 }}
+      arm64: ${{ steps.build.outputs.arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The default builder cannot push by digest.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build the image and push it without a tag
+        id: build
+        env:
+          SERVER_VERSION: ${{ needs.validate.outputs.version }}
+          ARCHITECTURE: ${{ matrix.architecture }}
+        run: |
+          docker/build.sh --push-by-digest "$IMAGE" "release/$ARCHITECTURE"
+          echo "$ARCHITECTURE=$(< "release/$ARCHITECTURE/digest")" >> "$GITHUB_OUTPUT"
+
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        id: syft
+
+      - name: List the software in the image
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+          ARCHITECTURE: ${{ matrix.architecture }}
+        run: |
+          "$SYFT" scan "registry:$IMAGE@$(< "release/$ARCHITECTURE/digest")" -o "cyclonedx-json=release/$ARCHITECTURE/sbom.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.architecture }}
+          path: release
+          if-no-files-found: error
+
+  test:
+    needs: [validate, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: amd64
+            runner: ubuntu-24.04
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # The tools use this name. The image is still the one with the digest.
+      - name: Pull the image by its digest
+        env:
+          DIGEST: ${{ needs.build.outputs[matrix.architecture] }}
+        run: |
+          docker pull "$IMAGE@${DIGEST:?}"
+          docker tag "$IMAGE@$DIGEST" route127-azure:local
+
+      - name: Test the image
+        run: docker/test.sh route127-azure:local
+
+      - name: Run the conformance tests
+        run: dotnet run --project tests/Route127.Azure.Conformance -c Release
+
+      - name: Measure the image, and compare the sizes and the idle memory with the budgets
+        run: |
+          set -o pipefail
+          dotnet build bench/Footprint -c Release
+          {
+            dotnet run --project bench/Footprint -c Release --no-build -- measure \
+              --image route127-azure:local --server-config bench/Config.json --output results/footprint.json
+            dotnet run --project bench/Footprint -c Release --no-build -- check --result results/footprint.json
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  integrations:
+    needs: [validate, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: amd64
+            runner: ubuntu-24.04
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/integrations.yml
+    with:
+      runner: ${{ matrix.runner }}
+      image: ${{ needs.validate.outputs.image }}@${{ needs.build.outputs[matrix.architecture] }}
+
+  publish:
+    if: github.event_name == 'push'
+    needs: [validate, build, test, integrations]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # A maintainer approves this job.
+    environment: release
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+      packages: write
+    outputs:
+      digest: ${{ steps.join.outputs.digest }}
+      tags: ${{ steps.tags.outputs.tags }}
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: release
+          merge-multiple: true
+
+      # Fails when the version exists with other images. When it has these, an earlier attempt of this run published it.
+      - name: Publish the version
+        id: join
+        env:
+          AMD64: ${{ needs.build.outputs.amd64 }}
+          ARM64: ${{ needs.build.outputs.arm64 }}
+        run: |
+          digest=$(docker/publish.sh join "$IMAGE" "$VERSION" "${AMD64:?}" "${ARM64:?}")
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Choose the other tags
+        id: tags
+        run: |
+          set -o pipefail
+          gh api --paginate "users/$GITHUB_REPOSITORY_OWNER/packages/container/${IMAGE##*/}/versions" \
+            --jq '.[].metadata.container.tags[]' > existing-tags
+          tags=$(python3 scripts/workflows/ReleaseTags.py select "$VERSION" --resume < existing-tags | xargs)
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+
+      - name: Join the lists of software
+        env:
+          DIGEST: ${{ steps.join.outputs.digest }}
+        run: python3 scripts/workflows/ReleaseSbom.py "$IMAGE" "$VERSION" "$DIGEST" release/amd64 release/arm64 > sbom.cdx.json
+
+      - name: Sign where the image comes from
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.join.outputs.digest }}
+
+      - name: Sign the list of software
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.join.outputs.digest }}
+          sbom-path: sbom.cdx.json
+
+      - name: Verify the signatures
+        env:
+          DIGEST: ${{ steps.join.outputs.digest }}
+        run: |
+          for type in https://slsa.dev/provenance/v1 https://cyclonedx.org/bom; do
+            gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY" --predicate-type "$type"
+          done
+
+      - name: Move the other tags
+        env:
+          DIGEST: ${{ steps.join.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          read -ra tags <<< "$TAGS"
+          docker/publish.sh move "$IMAGE" "$DIGEST" "${tags[@]}"
+
+      - name: Create the GitHub release
+        env:
+          DIGEST: ${{ steps.join.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            echo "The release exists already."
+            exit
+          fi
+          cat > notes.md <<EOF
+          \`\`\`bash
+          docker pull $IMAGE:$VERSION
+          \`\`\`
+
+          The same image is on Docker Hub, as \`${DOCKER_HUB_IMAGE#docker.io/}:$VERSION\`. It runs on \`linux/amd64\` and \`linux/arm64\`. On amd64, .NET 11 needs a CPU with \`x86-64-v2\`.
+
+          Digest: \`$DIGEST\`
+
+          Check that this repository built it:
+
+          \`\`\`bash
+          gh attestation verify oci://$IMAGE:$VERSION --owner $GITHUB_REPOSITORY_OWNER
+          \`\`\`
+
+          \`sbom.cdx.json\` lists the software in the image, including the packages that are compiled into the server.
+          EOF
+          options=(--latest=false)
+          [[ " $TAGS " != *" latest "* ]] || options=(--latest)
+          [[ $VERSION != *-* ]] || options+=(--prerelease)
+          gh release create "v$VERSION" sbom.cdx.json --repo "$GITHUB_REPOSITORY" --verify-tag --title "v$VERSION" \
+            --notes-file notes.md --generate-notes "${options[@]}"
+
+  # A job of its own, because it is the only one that can read the token of Docker Hub.
+  docker-hub:
+    needs: [validate, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: docker-hub
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Copy the image to Docker Hub
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          TAGS: ${{ needs.publish.outputs.tags }}
+        run: |
+          docker/publish.sh copy "$IMAGE@$DIGEST" "$DOCKER_HUB_IMAGE" "$VERSION"
+          read -ra tags <<< "$TAGS"
+          docker/publish.sh move "$DOCKER_HUB_IMAGE" "$DIGEST" "${tags[@]}"

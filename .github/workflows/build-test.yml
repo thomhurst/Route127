@@ -1,0 +1,106 @@
+name: Build and test
+
+# The jobs that a release also runs. ci.yml calls this for pull requests, and release.yml for the tagged commit.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  # Where the fuzz tests save an input that fails.
+  ROUTE127_FUZZ_FAILURES: ${{ github.workspace }}/artifacts/fuzz-failures
+
+jobs:
+  build-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          # Provides the runtimes for the net10.0 tests.
+          dotnet-version: 10.0.x
+
+      - run: dotnet restore Route127.slnx
+
+      - run: dotnet build Route127.slnx -c Release --no-restore
+
+      - run: dotnet test --solution Route127.slnx -c Release --no-build
+
+      - name: Upload the fuzz inputs that failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-failures-build-test
+          path: artifacts/fuzz-failures
+          if-no-files-found: ignore
+
+  aot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Publish the server
+        run: dotnet publish src/Route127.Azure.Server -c Release -r linux-x64 -o artifacts/server
+
+      - name: Start, check and stop the server
+        run: |
+          sudo install -D -m 644 docker/Config.json /ServiceBus_Emulator/ConfigFiles/Config.json
+          ./artifacts/server/route127-azure &
+          server=$!
+          timeout 30 sh -c 'until ./artifacts/server/route127-azure healthcheck; do sleep 0.1; done'
+          kill -TERM "$server"
+          wait "$server"
+
+      # TrimmerSingleWarn=false reports each trimming warning, instead of one for each assembly.
+      - name: Publish the AMQP tests
+        run: dotnet publish tests/Route127.Amqp.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true -p:TrimmerSingleWarn=false -o artifacts/amqp-tests
+
+      - name: Run the AMQP tests
+        run: ./artifacts/amqp-tests/Route127.Amqp.Tests
+
+      - name: Publish the AMQP engine tests
+        run: dotnet publish tests/Route127.Amqp.Server.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true -p:TrimmerSingleWarn=false -o artifacts/amqp-server-tests
+
+      - name: Run the AMQP engine tests
+        run: ./artifacts/amqp-server-tests/Route127.Amqp.Server.Tests
+
+      - name: Publish the raw protocol tests
+        run: dotnet publish tests/Route127.Amqp.ProtocolTests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true -p:TrimmerSingleWarn=false -o artifacts/protocol-tests
+
+      - name: Run the raw protocol tests
+        run: ./artifacts/protocol-tests/Route127.Amqp.ProtocolTests
+
+      - name: Publish the filter tests
+        run: dotnet publish tests/Route127.Azure.Filters.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true -p:TrimmerSingleWarn=false -o artifacts/filter-tests
+
+      - name: Run the filter tests
+        run: ./artifacts/filter-tests/Route127.Azure.Filters.Tests
+
+      - name: Publish the Admin tests
+        run: dotnet publish tests/Route127.Azure.Admin.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true -p:TrimmerSingleWarn=false -o artifacts/admin-tests
+
+      - name: Run the Admin tests
+        run: ./artifacts/admin-tests/Route127.Azure.Admin.Tests
+
+      - name: Upload the fuzz inputs that failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-failures-aot
+          path: artifacts/fuzz-failures
+          if-no-files-found: ignore

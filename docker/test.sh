@@ -157,6 +157,22 @@ expect_entities "sbemulatorns with 1 queues, 1 topics and 4 subscriptions"
 pass "the default file has the entities of Microsoft's emulator"
 expect_log_format
 pass "each event is one line with its time, level and category"
+# Only a release has these labels.
+label() {
+  docker inspect -f "{{index .Config.Labels \"org.opencontainers.image.$1\"}}" "$container"
+}
+version_line="This is Route127.Azure "
+if [[ -n $(label version) ]]; then
+  version_line="This is Route127.Azure $(label version), commit $(label revision)."
+fi
+[[ $(docker logs "$container" 2>&1) == *"$version_line"* ]] || fail "the log does not have: $version_line"
+pass "the log has the version"
+# User 1654 must be able to open the directory, so this looks at the modes.
+modes=$(docker export "$container" | tar -tvf - | awk '$NF ~ /^licenses\// { print $1, $NF }' | sort)
+[[ $modes == "-rw-r--r-- licenses/LICENSE
+-rw-r--r-- licenses/THIRD-PARTY-NOTICES.md
+drwxr-xr-x licenses/" ]] || fail "unexpected licences: $modes"
+pass "every user can read the licences"
 # This file sets Logging.Type to File, which a read-only file system does not allow.
 [[ $(docker logs "$container" 2>&1 | grep -cF "$no_file_warning$log_directory") == 1 ]] || fail "not one warning about the log file"
 pass "a log file that cannot be written gives one warning"
