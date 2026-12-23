@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Measures everything that docs/performance.md has a budget for, except the micro benchmarks. See bench/README.md.
+# Measures everything that docs/performance.md has a budget for, except allocations. See bench/README.md.
 # Usage: bench/baseline.sh measure <image> <round> <output directory>
 #        bench/baseline.sh summary <output directory>
 # A round takes about 25 minutes. DURATION sets the seconds of each load run. SIZES and CLIENTS limit the matrix.

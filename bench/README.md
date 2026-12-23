@@ -204,7 +204,7 @@ It runs three throughput presets and one latency preset with the raw client, in 
 
 ## Budgets
 
-`baseline.sh` measures everything that the [performance page](../docs/performance.md) has a budget for, except the micro benchmarks: throughput for each size, number of clients and client, latency at a low rate and at 30%, 60% and 90% of the peak, and the footprint. Give it an image, the number of the round and a directory. `summary` needs `jq`:
+`baseline.sh` measures everything that the [performance page](../docs/performance.md) has a budget for, except allocations: throughput for each size, number of clients and client, latency at a low rate and at 30%, 60% and 90% of the peak, and the footprint. Give it an image, the number of the round and a directory. `summary` needs `jq`:
 
 ```shell
 dotnet build bench/Load -c Release
@@ -212,6 +212,8 @@ dotnet build bench/Footprint -c Release
 bench/baseline.sh measure route127-azure:local 1 results
 bench/baseline.sh summary results
 ```
+
+The budgets come from 5 rounds on GitHub-hosted runners, so results of another machine do not compare with them. [In CI](#in-ci) has the command.
 
 A round takes about 25 minutes. For a quick look, limit it, for example with `SIZES=1024 CLIENTS=8 DURATION=5`. The sizes must include 1024 and the clients 8, because the latency rates come from that run.
 
