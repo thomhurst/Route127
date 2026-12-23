@@ -65,7 +65,7 @@ jobs:
     # A scheduled run has no inputs, so the event decides.
     if: github.event_name == 'schedule' || (inputs.collector-rounds == '0' && inputs.baseline-rounds == '[]' && inputs.limits-rounds == '[]' && inputs.compare-base == '' && inputs.soak-minutes == 0 && inputs.full-budget-rounds == '[]')
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 100
     strategy:
       # One architecture is still useful when the other fails.
       fail-fast: false
@@ -98,9 +98,9 @@ jobs:
         # A benchmark process that hangs must not cost the results of the later steps, or use a processor while they
         # measure. A step limit leaves it running until the job ends, so `timeout` kills the whole process group. That
         # needs GNU timeout, which ubuntu-24.04 has. The one in Ubuntu 26.04 left the benchmark running in a test.
-        # The limit is only for a hang. In December 2026, the 68 benchmarks needed an estimated 23 minutes. Raise it, and
-        # the limit of the job, before they need more than half of it.
-        run: timeout --signal=KILL 50m dotnet run --project bench/Micro -c Release --no-build -- --filter '*' --artifacts results/micro
+        # The limit is only for a hang. In December 2026, a benchmark needed about 20 seconds, so all 84 need an estimated 28
+        # minutes. Raise it, and the limit of the job, before they need more than half of it.
+        run: timeout --signal=KILL 60m dotnet run --project bench/Micro -c Release --no-build -- --filter '*' --artifacts results/micro
 
       - name: Footprint
         if: ${{ !cancelled() }}

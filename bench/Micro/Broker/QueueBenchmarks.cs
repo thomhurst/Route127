@@ -15,7 +15,7 @@ public class QueueBenchmarks
     private const int Messages = 16;
 
     private readonly EncodedMessage _message = new(SampleMessage.Encode(), default);
-    private readonly LockTokenSink _sink = new();
+    private readonly LockTokenSink _sink = new(Messages);
     private IMessageEntity _queue = null!;
     private IConsumer _consumer = null!;
 
@@ -94,28 +94,6 @@ public class QueueBenchmarks
         if (!error.IsSuccess)
         {
             throw new InvalidOperationException($"The broker refused an operation: {error}");
-        }
-    }
-
-    /// <summary>Keeps the lock tokens of the last deliveries, and allocates nothing.</summary>
-    private sealed class LockTokenSink : IDeliverySink
-    {
-        public Guid[] Tokens { get; } = new Guid[Messages];
-
-        public int Count { get; set; }
-
-        public bool TryDeliver(in OutgoingDelivery delivery)
-        {
-            Tokens[Count++] = delivery.LockToken;
-            return true;
-        }
-
-        public void OnDrained()
-        {
-        }
-
-        public void OnClosed(BrokerError reason)
-        {
         }
     }
 }
