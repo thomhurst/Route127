@@ -35,13 +35,16 @@ internal static class MemoryProbe
     public const string Host = "127.0.0.1";
     public const int AmqpPort = 5672;
 
+    /// <summary>How long the next messages may take. Only to end a run that hangs, because a busy machine can be slow.</summary>
+    private static readonly TimeSpan ReceiveLimit = TimeSpan.FromMinutes(5);
+
     private static ServiceBusClient CreateClient(FootprintOptions options) => options.Tls
         ? AmqpCheck.CreateTlsClient(Host, ServerContainer.TlsPort)
         : new ServiceBusClient(AmqpCheck.ConnectionString(Host, AmqpPort));
 
     public static async Task<List<MemoryRow>> RunAsync(MemoryPhase phase, FootprintOptions options, CancellationToken cancellationToken)
     {
-        HealthProbe.WaitUntilReady(Host, HealthProbe.DefaultPort, TimeSpan.FromSeconds(30), cancellationToken);
+        HealthProbe.WaitUntilReady(Host, HealthProbe.DefaultPort, HealthProbe.ReadyLimit, cancellationToken);
 
         if (phase == MemoryPhase.Idle)
         {
@@ -130,7 +133,7 @@ internal static class MemoryProbe
         var settled = 0;
         while (settled < count)
         {
-            var messages = await receiver.ReceiveMessagesAsync(Math.Min(100, count - settled), TimeSpan.FromSeconds(10), cancellationToken);
+            var messages = await receiver.ReceiveMessagesAsync(Math.Min(100, count - settled), ReceiveLimit, cancellationToken);
             if (messages.Count == 0)
             {
                 throw new InvalidOperationException($"The server returned only {settled} of {count} messages.");

@@ -5,7 +5,8 @@ namespace Route127.Bench.Common;
 /// <summary>Tells a server without AMQP from one that has it and fails.</summary>
 public static class AmqpHeader
 {
-    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
+    /// <summary>Only to end a run that hangs, because a busy machine can be slow.</summary>
+    private static readonly TimeSpan Limit = TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// Sends the protocol header for SASL. An AMQP server answers with a header of its own, also when it refuses this

@@ -125,7 +125,7 @@ internal static class ContainerSetup
 
     private static async Task WaitUntilReadyAsync(string host, string load, CancellationToken cancellationToken)
     {
-        HealthProbe.WaitUntilReady(host, HealthProbe.DefaultPort, TimeSpan.FromSeconds(30), cancellationToken);
+        HealthProbe.WaitUntilReady(host, HealthProbe.DefaultPort, HealthProbe.ReadyLimit, cancellationToken);
         if (!await AmqpHeader.IsAnsweredAsync(host, AmqpPort, cancellationToken))
         {
             throw new UnsupportedTargetException($"The server does not support {load}: nothing speaks AMQP on port {AmqpPort}.");

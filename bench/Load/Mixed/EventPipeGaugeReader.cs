@@ -14,8 +14,8 @@ internal sealed class EventPipeGaugeReader : IServerGaugeReader
     private const string Provider = "System.Diagnostics.Metrics";
     private const long TimeSeriesValues = 0x2;
 
-    /// <summary>The server measures every second.</summary>
-    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
+    /// <summary>The server measures every second. Only to end a run that hangs, because a busy machine can be slow.</summary>
+    private static readonly TimeSpan Limit = TimeSpan.FromMinutes(5);
 
     private readonly EventPipeSession _session;
     private readonly EventPipeEventSource _source;
