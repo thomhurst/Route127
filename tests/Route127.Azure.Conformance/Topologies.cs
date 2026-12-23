@@ -137,4 +137,52 @@ public static class Topologies
     {
         Queues = [new("queue") { LockDuration = TimeSpan.FromSeconds(30) }],
     };
+
+    /// <summary>A queue that forwards to another one, whose dead letters are forwarded to a third.</summary>
+    public static Topology ForwardingQueues { get; } = new()
+    {
+        Queues =
+        [
+            new("source") { ForwardTo = "target" },
+            new("target") { ForwardDeadLetteredMessagesTo = "dead-letters" },
+            new("dead-letters"),
+        ],
+    };
+
+    /// <summary>A subscription that forwards to a queue that requires sessions.</summary>
+    public static Topology ForwardingToSessions { get; } = new()
+    {
+        Queues = [new("queue") { RequiresSession = true }],
+        Topics = [new("topic") { Subscriptions = [new("sub") { ForwardTo = "queue" }] }],
+    };
+
+    /// <summary>A queue that forwards to a topic, which has a subscription that wants every message and one that wants none.</summary>
+    public static Topology ForwardingToTopic { get; } = new()
+    {
+        Queues = [new("source") { ForwardTo = "topic" }],
+        Topics =
+        [
+            new("topic") { Subscriptions = [new("all"), new("none") { Rules = [new("BooleanFilter", new FalseRuleFilter())] }] },
+        ],
+    };
+
+    /// <summary>Six queues, each of which forwards to the next. A message can only reach the fifth.</summary>
+    public static Topology ForwardingChain { get; } = new()
+    {
+        Queues =
+        [
+            new("a") { ForwardTo = "b" },
+            new("b") { ForwardTo = "c" },
+            new("c") { ForwardTo = "d" },
+            new("d") { ForwardTo = "e" },
+            new("e") { ForwardTo = "f" },
+            new("f"),
+        ],
+    };
+
+    /// <summary>Two queues that do not forward yet.</summary>
+    public static Topology TwoQueues { get; } = new()
+    {
+        Queues = [new("source"), new("target")],
+    };
 }

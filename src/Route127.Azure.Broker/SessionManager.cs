@@ -349,7 +349,9 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
         }
     }
 
-    /// <summary>Makes sure that nobody receives a message that is about to leave the entity. Called under the lock.</summary>
+    /// <summary>
+    /// Takes a message away from receivers, without forgetting it. <see cref="MakeReady"/> returns it. Called under the lock.
+    /// </summary>
     public void SetAside(long number) => _table.SetAside(number);
 
     /// <summary>Forgets a message that leaves the entity. Called under the lock.</summary>
@@ -428,7 +430,10 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
         var message = _table.Find(sessionId) is { } session ? _table.FindMessage(session, fromSequenceNumber) : null;
         for (; message is not null && count < limit; message = message.Next)
         {
-            destination[count++] = PeekScan.Read(store, message.Number);
+            if (PeekScan.TryRead(store, message.Number, out destination[count]))
+            {
+                count++;
+            }
         }
 
         return count;

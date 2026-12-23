@@ -7,7 +7,9 @@ namespace Route127.Azure.Broker;
 /// <param name="Entity">The entity.</param>
 /// <param name="Consumers">The consumers that it had.</param>
 /// <param name="DeadLetterConsumers">The consumers that its dead-letter subqueue had.</param>
-internal readonly record struct DeletedEntity(MessageEntity Entity, ClosedConsumers Consumers, ClosedConsumers DeadLetterConsumers)
+/// <param name="TransferDeadLetterConsumers">The consumers that its subqueue for failed transfers had.</param>
+internal readonly record struct DeletedEntity(
+    MessageEntity Entity, ClosedConsumers Consumers, ClosedConsumers DeadLetterConsumers, ClosedConsumers TransferDeadLetterConsumers)
 {
     /// <summary>Stops the timers, so that the clock lets go of the entity, and tells the consumers. Called without any broker lock.</summary>
     public void Finish()
@@ -15,6 +17,7 @@ internal readonly record struct DeletedEntity(MessageEntity Entity, ClosedConsum
         Entity.UpdateTimers();
         Consumers.Notify();
         DeadLetterConsumers.Notify();
+        TransferDeadLetterConsumers.Notify();
     }
 }
 
@@ -23,13 +26,15 @@ internal readonly record struct DeletedEntity(MessageEntity Entity, ClosedConsum
 /// every lock.
 /// </summary>
 /// <param name="Topic">The topic, when it was deleted.</param>
+/// <param name="TopicConsumers">The consumers that the subqueue of the topic for failed transfers had.</param>
 /// <param name="Entities">The queue, or the subscriptions.</param>
-internal readonly record struct DeletedEntities(TopicEntity? Topic, DeletedEntity[] Entities)
+internal readonly record struct DeletedEntities(TopicEntity? Topic, ClosedConsumers TopicConsumers, DeletedEntity[] Entities)
 {
     /// <inheritdoc cref="DeletedEntity.Finish"/>
     public void Finish()
     {
         Topic?.UpdateTimer();
+        TopicConsumers.Notify();
         foreach (var entity in Entities)
         {
             entity.Finish();

@@ -97,7 +97,9 @@ internal sealed class SessionTable(EntitySize size)
         return message.Session;
     }
 
-    /// <summary>Takes a message out of those that can be delivered. It stays in the session until <see cref="Remove"/>.</summary>
+    /// <summary>
+    /// Takes a message out of those that can be delivered. It then is in no group, and stays in the session until <see cref="Remove"/>.
+    /// </summary>
     public void SetAside(long number)
     {
         var message = _messages[number];

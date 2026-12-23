@@ -26,7 +26,8 @@ internal sealed class EntitySize(MemoryBudget memory)
     /// <param name="bytes">The encoded size. Negative when a message that is already counted becomes smaller.</param>
     /// <param name="overhead">The bytes of <see cref="MemoryOverhead"/>.</param>
     /// <param name="limit">The size limit of the entity.</param>
-    public BrokerError TryReserve(long bytes, long overhead, long limit)
+    /// <param name="credit">See <see cref="MemoryBudget.TryReserve"/>. Does not count for the limit of the entity.</param>
+    public BrokerError TryReserve(long bytes, long overhead, long limit, long? credit = null)
     {
         // Overhead alone, or fewer bytes, always fit in the entity, also when it is over its limit.
         if (bytes > 0)
@@ -49,7 +50,7 @@ internal sealed class EntitySize(MemoryBudget memory)
             return default;
         }
 
-        if (Memory.TryReserve(bytes + overhead))
+        if (Memory.TryReserve(bytes + overhead, credit))
         {
             return default;
         }
@@ -97,11 +98,14 @@ internal sealed class EntitySize(MemoryBudget memory)
 /// time. The price is that a send can be refused because of the space of another one that is refused later.
 /// Scheduled messages that become active were accepted before, so nothing is refused for them. See <see cref="ForAccepted"/>.
 /// </remarks>
-internal struct TopicReservation(EntitySize size, long limit)
+internal struct TopicReservation(EntitySize size, long limit, long? credit = null)
 {
     private long _bytes;
     private long _overhead;
     private long _recordOverhead;
+
+    /// <summary>What is left of <see cref="ForwardedValues.Credit"/>, or null when the message was not forwarded.</summary>
+    public readonly long? Credit => ForwardedValues.Use(credit, _bytes + _overhead);
 
     // What the accepted messages are still counted for, and their copies have not used yet.
     private long _heldBytes;
@@ -129,7 +133,7 @@ internal struct TopicReservation(EntitySize size, long limit)
         }
         else
         {
-            Error = size.TryReserve(bytes, overhead, limit);
+            Error = size.TryReserve(bytes, overhead, limit, Credit);
             if (!Error.IsSuccess)
             {
                 return false;
@@ -204,6 +208,9 @@ internal sealed class TopicPayload(EntitySize size, EncodedMessage message)
     private int _holders;
 
     public EncodedMessage Message { get; } = message;
+
+    /// <summary>What goes back to the memory budget when the only record is gone. Zero while several hold it.</summary>
+    public long ReleasedBytes => Volatile.Read(ref _holders) == 1 ? Message.Bytes.Length + MemoryOverhead.Payload : 0;
 
     /// <summary>Adds a record. Once the payload is stored, only a caller whose own record holds it can do this.</summary>
     public TopicPayload Hold()

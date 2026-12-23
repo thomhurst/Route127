@@ -25,6 +25,14 @@ public sealed class Broker : IBroker
         BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers, IRuleCompiler ruleCompiler,
         long maxMessageSizeInKilobytes = 256, long memoryBudgetInBytes = long.MaxValue,
         IExpiryObserver? expiryObserver = null)
+        : this(clocks, rewriter, readers, ruleCompiler, maxMessageSizeInKilobytes, memoryBudgetInBytes, expiryObserver, queue: null)
+    {
+    }
+
+    /// <summary>Creates a broker whose forwarders run when a test wants them to.</summary>
+    internal Broker(
+        BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers, IRuleCompiler ruleCompiler,
+        long maxMessageSizeInKilobytes, long memoryBudgetInBytes, IExpiryObserver? expiryObserver, Action<IThreadPoolWorkItem>? queue)
     {
         ArgumentNullException.ThrowIfNull(clocks);
         ArgumentNullException.ThrowIfNull(rewriter);
@@ -34,8 +42,9 @@ public sealed class Broker : IBroker
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maxMessageSizeInKilobytes, EntityValidation.MaxMessageSizeInKilobytes);
 
         Memory = new MemoryBudget(memoryBudgetInBytes);
+        var forwarding = new Forwarding(_registry, readers, rewriter, clocks, Memory, queue);
         _namespace = new NamespaceManager(
-            _registry, clocks, rewriter, readers, ruleCompiler, maxMessageSizeInKilobytes, Memory, expiryObserver);
+            _registry, clocks, rewriter, readers, ruleCompiler, forwarding, maxMessageSizeInKilobytes, Memory, expiryObserver);
     }
 
     /// <inheritdoc/>

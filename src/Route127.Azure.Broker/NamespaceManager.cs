@@ -10,7 +10,7 @@ namespace Route127.Azure.Broker;
 /// </remarks>
 internal sealed class NamespaceManager(
     EntityRegistry registry, BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers,
-    IRuleCompiler ruleCompiler, long maxMessageSizeInKilobytes, MemoryBudget memory,
+    IRuleCompiler ruleCompiler, Forwarding forwarding, long maxMessageSizeInKilobytes, MemoryBudget memory,
     IExpiryObserver? expiryObserver) : INamespaceManager
 {
     private const string DefaultRuleName = "$Default";
@@ -86,7 +86,7 @@ internal sealed class NamespaceManager(
         }
 
         QueueDescription updated;
-        ClosedConsumers closed;
+        UpdatedEntity change;
         var now = GetNow();
         lock (_lock)
         {
@@ -97,13 +97,12 @@ internal sealed class NamespaceManager(
             }
 
             updated = EntityUpdates.Merge(queue, (QueueDescription)entity.Description);
-            closed = entity.Update(new EntitySettings(updated), now);
+            change = entity.Update(new EntitySettings(updated), now);
             _idle.Watch(entity, now);
         }
 
         _idle.UpdateTimer();
-        entity.UpdateTimers();
-        closed.Notify();
+        change.Finish();
 
         return new BrokerResult<QueueDescription>(default, updated);
     }
@@ -132,7 +131,9 @@ internal sealed class NamespaceManager(
                 return new BrokerResult<TopicDescription>(error, null);
             }
 
-            var entity = new TopicEntity(++_lastId, new EntitySettings(created), clocks, rewriter, readers, now, memory);
+            // Its subqueue gets the id after its own.
+            var entity = new TopicEntity(_lastId + 1, new EntitySettings(created), clocks, rewriter, readers, forwarding, now, memory);
+            _lastId += 2;
             registry.Add(entity);
             _idle.Watch(entity, now);
         }
@@ -252,7 +253,7 @@ internal sealed class NamespaceManager(
         }
 
         SubscriptionDescription updated;
-        ClosedConsumers closed;
+        UpdatedEntity change;
         var now = GetNow();
         lock (_lock)
         {
@@ -263,13 +264,12 @@ internal sealed class NamespaceManager(
             }
 
             updated = EntityUpdates.Merge(subscription, existing.Description);
-            closed = existing.Entity.Update(new EntitySettings(updated), now);
+            change = existing.Entity.Update(new EntitySettings(updated), now);
             _idle.Watch(existing.Entity, now);
         }
 
         _idle.UpdateTimer();
-        existing.Entity.UpdateTimers();
-        closed.Notify();
+        change.Finish();
 
         return new BrokerResult<SubscriptionDescription>(default, updated);
     }
@@ -554,13 +554,13 @@ internal sealed class NamespaceManager(
     private MessageEntity CreateEntity(
         string path, EntityKind kind, ReceivableDescription description, long nowTicks, TopicEntity? topic = null)
     {
-        // The subqueue gets the id after that of its parent.
+        // The two subqueues get the ids after that of their parent.
         var id = _lastId + 1;
-        _lastId += 2;
+        _lastId += 3;
 
         return new MessageEntity(
-            id, path, kind, new EntitySettings(description), clocks, rewriter, nowTicks, topic?.Size ?? new EntitySize(memory), topic,
-            expiryObserver);
+            id, path, kind, new EntitySettings(description), clocks, rewriter, forwarding, nowTicks, topic?.Size ?? new EntitySize(memory),
+            topic, expiryObserver);
     }
 
     /// <summary>
@@ -589,8 +589,8 @@ internal sealed class NamespaceManager(
 
     /// <summary>
     /// Checks that the forwarding targets in a request exist. A queue can forward to itself: a recorded update shows that the
-    /// service accepts it. Chains and circles of several entities are not checked here: that belongs to
-    /// https://github.com/thomhurst/Route127/issues/33. Called under the lock.
+    /// service accepts it. Chains and circles of several entities are accepted too, and end at <see cref="Forwarding.MaxHops"/>.
+    /// Called under the lock.
     /// </summary>
     private BrokerError CheckForwardingTargets(ReceivableDescription entity)
     {

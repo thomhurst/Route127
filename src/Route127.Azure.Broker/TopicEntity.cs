@@ -6,8 +6,9 @@ namespace Route127.Azure.Broker;
 /// <summary>A topic with its subscriptions, which store its messages. <see cref="TopicPublisher"/> distributes them.</summary>
 internal sealed class TopicEntity : IMessageEntity, IIdleEntity
 {
-    // Guards the times, the counts, the sequence numbers, the scheduled messages and the known message ids. The same rules apply as for the lock of a
-    // MessageEntity. Neither is taken while the other is held, except by IdleDeletion, which takes this one first.
+    // Guards the times, the counts, the sequence numbers, the scheduled messages and the known message ids. The same rules apply as
+    // for the lock of a MessageEntity. The lock of one is never held while the other is taken, except for the subqueue of the topic,
+    // which has the higher id, and by IdleDeletion, which takes this one first.
     private readonly Lock _lock = new();
 
     // Changes under the namespace lock, so one internal lock is enough. Lookups take none.
@@ -16,7 +17,15 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
 
     private readonly SortedSnapshot<Subscription> _sorted;
     private readonly TopicPublisher _publisher;
-    private readonly TimeProvider _clock;
+    private readonly BrokerClocks _clocks;
+    private readonly IMessageRewriter _rewriter;
+    private readonly Forwarding _forwarding;
+
+    // Null until a transaction sends a message via this topic.
+    private TransferList? _transfers;
+
+    // Created when a message or a client first needs it. Set once, under the lock.
+    private volatile MessageEntity? _transferDeadLetterQueue;
 
     // Null until the first message is scheduled. Set once, under the lock. UpdateTimer reads it after the lock, as in a
     // MessageEntity.
@@ -34,22 +43,25 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
     private int _correlationFilterCount;
 
     /// <summary>Creates a topic without subscriptions.</summary>
-    /// <param name="id">The internal id, which gives the order of locks.</param>
+    /// <param name="id">The internal id, which gives the order of locks. The subqueue gets the next one.</param>
     /// <param name="settings">The settings.</param>
     /// <param name="clocks">The clocks of the broker.</param>
     /// <param name="rewriter">Changes the properties of messages.</param>
     /// <param name="readers">Creates the readers with which rules look at a message.</param>
+    /// <param name="forwarding">Delivers messages to other entities.</param>
     /// <param name="createdTicks">The time of creation, from <see cref="EntityTimes.GetTicks"/>. Passed in, because the caller holds a lock.</param>
     /// <param name="memory">The memory budget of the broker.</param>
     public TopicEntity(
         long id, EntitySettings settings, BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers,
-        long createdTicks, MemoryBudget memory)
+        Forwarding forwarding, long createdTicks, MemoryBudget memory)
     {
         Id = id;
         Path = settings.Description.Name;
         Size = new EntitySize(memory);
         _settings = settings;
-        _clock = clocks.Broker;
+        _clocks = clocks;
+        _rewriter = rewriter;
+        _forwarding = forwarding;
         _sorted = new SortedSnapshot<Subscription>(_subscriptions);
         _publisher = new TopicPublisher(this, clocks.Broker, rewriter, readers);
         _times = new EntityTimes(createdTicks);
@@ -87,7 +99,7 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
     /// <summary>The longest time-to-live of a message at this moment, also in the subscriptions.</summary>
     public TimeSpan DefaultMessageTimeToLive => _settings.DefaultMessageTimeToLive;
 
-    /// <summary>The size of the scheduled messages and of what the subscriptions hold.</summary>
+    /// <summary>The size of the scheduled messages, and of what the subscriptions and the subqueue hold.</summary>
     public EntitySize Size { get; }
 
     /// <summary>Null when the topic does not look for duplicates. Whether it does never changes.</summary>
@@ -115,8 +127,18 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
     {
         ArgumentNullException.ThrowIfNull(message);
 
+        return Enqueue(message, options, default, transaction);
+    }
+
+    /// <summary>Publishes a message that another entity forwards, under the same conditions as one from a client.</summary>
+    internal BrokerError EnqueueForwarded(EncodedMessage message, in SendOptions options, in ForwardedValues forwarded) =>
+        Enqueue(message, options, forwarded, transaction: null).Error;
+
+    private SendResult Enqueue(
+        EncodedMessage message, in SendOptions options, in ForwardedValues forwarded, IBrokerTransaction? transaction)
+    {
         long number = 0;
-        var error = _publisher.Publish([new EnqueueItem(message, options)], new Span<long>(ref number), transaction);
+        var error = _publisher.Publish([new EnqueueItem(message, options)], new Span<long>(ref number), forwarded, transaction);
 
         return new SendResult(error, number);
     }
@@ -129,7 +151,7 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
             ArgumentNullException.ThrowIfNull(item.Message, nameof(items));
         }
 
-        return _publisher.Publish(items, sequenceNumbers, transaction);
+        return _publisher.Publish(items, sequenceNumbers, default, transaction);
     }
 
     public BrokerError CancelScheduled(ReadOnlySpan<long> sequenceNumbers, IBrokerTransaction? transaction = null)
@@ -202,8 +224,12 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
     /// </param>
     /// <param name="sentAt">The time in UTC ticks that decides which messages are scheduled. See <see cref="TopicPublisher.IsHeld"/>.</param>
     /// <param name="now">The time in UTC ticks. Passed in, because the clock must not be read under the lock.</param>
+    /// <param name="forwarded">What the messages bring from another entity.</param>
+    /// <param name="credit">What is left of the credit of a forwarded message: see <see cref="ForwardedValues.Credit"/>. Otherwise null.</param>
     /// <param name="firstNumber">The number of the first message. The others follow it.</param>
-    public BrokerError Accept(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long sentAt, long now, out long firstNumber)
+    public BrokerError Accept(
+        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long sentAt, long now, in ForwardedValues forwarded, long? credit,
+        out long firstNumber)
     {
         lock (_lock)
         {
@@ -211,7 +237,7 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
             var error = CheckCanSend();
             if (error.IsSuccess && Duplicates is not null)
             {
-                error = Duplicates.Add(items, isDuplicate, now);
+                error = Duplicates.Add(items, isDuplicate, now, credit);
             }
 
             firstNumber = _lastSequenceNumber + 1;
@@ -221,8 +247,8 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
                 {
                     if (!isDuplicate[i] && TopicPublisher.IsHeld(items[i], sentAt))
                     {
-                        _schedule ??= new TopicSchedule(_clock, Size, ActivateScheduled);
-                        _schedule.Add(firstNumber + i, items[i]);
+                        _schedule ??= new TopicSchedule(_clocks.Broker, Size, ActivateScheduled);
+                        _schedule.Add(firstNumber + i, items[i], forwarded.HopCount);
                     }
                 }
 
@@ -261,6 +287,44 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
     {
         Duplicates?.UpdateTimer();
         _schedule?.UpdateTimer();
+        _transfers?.UpdateTimer();
+        _transferDeadLetterQueue?.UpdateTimers();
+    }
+
+    /// <summary>
+    /// Returns the subqueue for messages that could not be sent via this topic, and creates it when it is first needed. Null when
+    /// the topic was deleted. Called without a lock.
+    /// </summary>
+    public MessageEntity? GetTransferDeadLetterQueue()
+    {
+        if (_transferDeadLetterQueue is { } existing)
+        {
+            return existing;
+        }
+
+        lock (_lock)
+        {
+            return _isDeleted
+                ? null
+                : _transferDeadLetterQueue ??= MessageEntity.CreateTransferDeadLetterQueue(
+                    this, _clocks, _rewriter, _forwarding, _times.CreatedAt.UtcTicks);
+        }
+    }
+
+    /// <inheritdoc cref="MessageEntity.AddTransfer"/>
+    public BrokerError AddTransfer(string destination, EncodedMessage message, in SendOptions options)
+    {
+        lock (_lock)
+        {
+            var error = CheckCanSend();
+            if (error.IsSuccess)
+            {
+                _transfers ??= new TransferList(_forwarding, _lock, GetTransferDeadLetterQueue);
+                _transfers.Add(destination, message, options);
+            }
+
+            return error;
+        }
     }
 
     /// <summary>
@@ -354,7 +418,7 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
             }
         }
 
-        return new DeletedEntities(null, [deleted]);
+        return new DeletedEntities(null, ClosedConsumers.None, [deleted]);
     }
 
     /// <summary>Counts the filter of a changed rule in one step. Called under the namespace lock.</summary>
@@ -388,7 +452,8 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
     /// Makes every later operation fail. The subscriptions are deleted one by one. Called under the namespace lock, and followed
     /// by <see cref="UpdateTimer"/>.
     /// </summary>
-    public void Delete()
+    /// <returns>The consumers that its subqueue had.</returns>
+    public ClosedConsumers Delete()
     {
         // Under the lock, so that no message is accepted afterwards.
         lock (_lock)
@@ -396,7 +461,10 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
             _isDeleted = true;
             Duplicates?.Clear();
             _schedule?.Clear();
+            _transfers?.Clear();
         }
+
+        return _transferDeadLetterQueue?.Clear() ?? ClosedConsumers.None;
     }
 
     /// <summary>Returns the counts and times, or null when the topic was deleted.</summary>
@@ -404,13 +472,22 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
     {
         lock (_lock)
         {
+            if (_isDeleted)
+            {
+                return null;
+            }
+
             // Its subscriptions count the messages, except the scheduled ones:
-            // https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-counters
-            return _isDeleted
-                ? null
-                : new EntityRuntimeInfo(
-                    0, 0, _schedule?.Count ?? 0, 0, 0, Size.Bytes, _subscriptionCount, _times.CreatedAt, _times.UpdatedAt, _times.AccessedAt,
-                    _sqlFilterCount, _correlationFilterCount);
+            // https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-counters.
+            // Those that are sent via the topic belong to no subscription.
+            var (waitingCount, waitingSize) = _transfers?.Waiting ?? default;
+
+            // Its size is part of that of the topic already.
+            var (failedCount, _) = _transferDeadLetterQueue?.GetContent() ?? default;
+
+            return new EntityRuntimeInfo(
+                0, 0, _schedule?.Count ?? 0, waitingCount, failedCount, Size.Bytes + waitingSize, _subscriptionCount, _times.CreatedAt,
+                _times.UpdatedAt, _times.AccessedAt, _sqlFilterCount, _correlationFilterCount);
         }
     }
 
@@ -480,7 +557,7 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
     /// </summary>
     private bool TakeDue(DueMessages due)
     {
-        var now = _clock.GetUtcNow().UtcTicks;
+        var now = _clocks.Broker.GetUtcNow().UtcTicks;
         lock (_lock)
         {
             _isActivating = _schedule!.TakeDue(now, due);

@@ -25,14 +25,15 @@ internal sealed class EntityRegistry
     /// <summary>The queues and topics at this moment, sorted by name.</summary>
     public IReadOnlyList<IMessageEntity> Entities => _sorted.Get();
 
-    /// <summary>Finds the entity that a path names. Takes no lock and does not allocate.</summary>
+    /// <summary>
+    /// Finds the entity that a path names. Takes no lock and does not allocate, except the first time that a subqueue for transfers
+    /// is needed. Not called under a lock.
+    /// </summary>
     public bool TryGetEntity(ReadOnlySpan<char> path, [NotNullWhen(true)] out IMessageEntity? entity)
     {
         entity = null;
 
-        // The subqueues for transfers come with https://github.com/thomhurst/Route127/issues/33.
         if (!EntityPath.TryParse(path, out var parts)
-            || parts.Kind is EntityKind.TransferDeadLetterQueue
             || !_entities.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(parts.Name, out var main))
         {
             return false;
@@ -46,7 +47,13 @@ internal sealed class EntityRegistry
         }
 
         // A topic has no dead-letter subqueue.
-        entity = parts.Kind is EntityKind.DeadLetterQueue ? (main as MessageEntity)?.DeadLetterQueue : main;
+        entity = parts.Kind switch
+        {
+            EntityKind.DeadLetterQueue => (main as MessageEntity)?.DeadLetterQueue,
+            EntityKind.TransferDeadLetterQueue =>
+                main is TopicEntity viaTopic ? viaTopic.GetTransferDeadLetterQueue() : (main as MessageEntity)?.GetTransferDeadLetterQueue(),
+            _ => main,
+        };
 
         return entity is not null;
     }
@@ -97,16 +104,16 @@ internal sealed class EntityRegistry
     {
         Remove(queue);
 
-        return new DeletedEntities(null, [queue.Delete()]);
+        return new DeletedEntities(null, ClosedConsumers.None, [queue.Delete()]);
     }
 
     /// <summary>Removes a topic, and deletes it with its subscriptions. Called under the namespace lock.</summary>
     public DeletedEntities DeleteTopic(TopicEntity topic)
     {
         Remove(topic);
-        topic.Delete();
+        var consumers = topic.Delete();
 
-        return new DeletedEntities(topic, [.. topic.Subscriptions.Select(subscription => subscription.Entity.Delete())]);
+        return new DeletedEntities(topic, consumers, [.. topic.Subscriptions.Select(subscription => subscription.Entity.Delete())]);
     }
 
     private void Remove(IMessageEntity entity)

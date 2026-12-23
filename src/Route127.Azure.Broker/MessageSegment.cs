@@ -8,7 +8,7 @@ namespace Route127.Azure.Broker;
 /// <remarks>
 /// One old message can keep a segment alive for a long time. The slots are therefore in blocks of <see cref="BlockSize"/>,
 /// each allocated when it gets its first message and freed after its last. A segment with one message then costs about
-/// 2.8 KB instead of 33 KB.
+/// 2.9 KB instead of 33 KB.
 /// </remarks>
 internal sealed class MessageSegment
 {
@@ -16,7 +16,7 @@ internal sealed class MessageSegment
     public const int BlockSize = 64;
 
     private const int BlockCount = SlotCount / BlockSize;
-    private const int StateCount = 4;
+    private const int StateCount = 5;
 
     private readonly StoredMessage[]?[] _blocks = new StoredMessage[BlockCount][];
 
@@ -182,7 +182,8 @@ internal sealed class MessageSegment
     private ulong ReadyWord(int block) => _bits[((int)StoredState.Ready * BlockCount) + block];
 
     private ulong OccupiedWord(int block) =>
-        _bits[block] | _bits[BlockCount + block] | _bits[(2 * BlockCount) + block] | _bits[(3 * BlockCount) + block];
+        _bits[block] | _bits[BlockCount + block] | _bits[(2 * BlockCount) + block] | _bits[(3 * BlockCount) + block]
+        | _bits[(4 * BlockCount) + block];
 
     private void SetBit(int slot, StoredState state)
     {

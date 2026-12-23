@@ -15,6 +15,8 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     // How many locks that ended are handled before other threads get a turn.
     private const int ExpiryGroupSize = 64;
 
+    private const string TransferDeadLetterSuffix = "/$Transfer/$DeadLetterQueue";
+
     // A larger batch gets an array for its duplicates.
     private const int StackedFlags = 256;
 
@@ -50,8 +52,19 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     // Null when the entity does not require sessions. Whether it does never changes.
     private readonly SessionManager? _sessions;
 
+    private readonly BrokerClocks _clocks;
     private readonly TimeProvider _clock;
     private readonly IMessageRewriter _rewriter;
+    private readonly Forwarding _forwarding;
+
+    // Null until the settings name a destination for the messages of this entity, and kept when they no longer do.
+    private EntityForwarder? _forwarder;
+
+    // Null until a transaction sends a message via this entity.
+    private TransferList? _transfers;
+
+    // Created when a message or a client first needs it. Set once, under the lock.
+    private volatile MessageEntity? _transferDeadLetterQueue;
 
     // Null in a subqueue, where nothing expires.
     private readonly IExpiryObserver? _expiryObserver;
@@ -68,20 +81,21 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     private bool _isDeleted;
 
     /// <summary>Creates an empty queue or subscription, with its dead-letter subqueue.</summary>
-    /// <param name="id">The internal id, which gives the order of locks. The subqueue gets the next one.</param>
+    /// <param name="id">The internal id, which gives the order of locks. The two subqueues get the next ones.</param>
     /// <param name="path">The path.</param>
     /// <param name="kind">Queue or subscription.</param>
     /// <param name="settings">The settings.</param>
     /// <param name="clocks">The clocks of the broker.</param>
     /// <param name="rewriter">Changes the properties of messages.</param>
+    /// <param name="forwarding">Delivers messages to other entities.</param>
     /// <param name="createdTicks">The time of creation, from <see cref="EntityTimes.GetTicks"/>. Passed in, because the caller holds a lock.</param>
     /// <param name="size">Counts what the entity holds. A subscription shares that of its topic.</param>
     /// <param name="topic">For a subscription: its topic.</param>
     /// <param name="expiryObserver">Learns how many messages expire, or null.</param>
     public MessageEntity(
-        long id, string path, EntityKind kind, EntitySettings settings, BrokerClocks clocks, IMessageRewriter rewriter, long createdTicks,
-        EntitySize size, TopicEntity? topic = null, IExpiryObserver? expiryObserver = null)
-        : this(id, path, kind, settings, clocks, rewriter, createdTicks, size, parent: null)
+        long id, string path, EntityKind kind, EntitySettings settings, BrokerClocks clocks, IMessageRewriter rewriter, Forwarding forwarding,
+        long createdTicks, EntitySize size, TopicEntity? topic = null, IExpiryObserver? expiryObserver = null)
+        : this(id, path, kind, settings, clocks, rewriter, forwarding, createdTicks, size, parent: null)
     {
         Topic = topic;
         _expiryObserver = expiryObserver;
@@ -102,21 +116,26 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         }
 
         DeadLetterQueue = new MessageEntity(
-            id + 1, path + "/$DeadLetterQueue", EntityKind.DeadLetterQueue, settings, clocks, rewriter, createdTicks, size, parent: this);
+            id + 1, path + "/$DeadLetterQueue", EntityKind.DeadLetterQueue, settings, clocks, rewriter, forwarding, createdTicks, size,
+            parent: this);
+        StartForwarding();
+        DeadLetterQueue.StartForwarding();
     }
 
     private MessageEntity(
-        long id, string path, EntityKind kind, EntitySettings settings, BrokerClocks clocks, IMessageRewriter rewriter, long createdTicks,
-        EntitySize size, MessageEntity? parent)
+        long id, string path, EntityKind kind, EntitySettings settings, BrokerClocks clocks, IMessageRewriter rewriter, Forwarding forwarding,
+        long createdTicks, EntitySize size, MessageEntity? parent)
     {
         _size = size;
         _store = new MessageStore(size);
         Id = id;
         Path = path;
         Kind = kind;
+        _clocks = clocks;
         _clock = clocks.Broker;
         _settings = settings;
         _rewriter = rewriter;
+        _forwarding = forwarding;
         _parent = parent;
         _locks = new LockTracker(_clock, ExpireLocks);
         _times = new EntityTimes(createdTicks);
@@ -154,6 +173,20 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     {
         get { lock (_lock) { return _store.SizeInBytes; } }
     }
+
+    /// <summary>The name of the queue or topic that gets the messages of this entity, or null.</summary>
+    private string? ForwardingTarget => Kind switch
+    {
+        EntityKind.DeadLetterQueue => _parent!._settings.ForwardDeadLetteredMessagesTo,
+        EntityKind.TransferDeadLetterQueue => null,
+        _ => _settings.ForwardTo,
+    };
+
+    /// <summary>
+    /// Where ready messages go now, or null when they stay. A status that stops receivers stops them too. For a subqueue, the parent
+    /// can change this at any time, because it does not hold the lock of the subqueue. So read it once for each decision.
+    /// </summary>
+    private string? CurrentDestination => _parent is not null || _settings.CanReceive ? ForwardingTarget : null;
 
     // A new lock duration applies to locks that are taken or renewed later, and a new maximum delivery count to the next failed
     // delivery. A subqueue has no settings of its own.
@@ -244,10 +277,21 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     public SendResult Enqueue(EncodedMessage message, in SendOptions options, IBrokerTransaction? transaction = null)
     {
         ArgumentNullException.ThrowIfNull(message);
+
+        return Enqueue(message, options, default, transaction);
+    }
+
+    /// <summary>Stores a message that another entity forwards, under the same conditions as one from a client.</summary>
+    internal BrokerError EnqueueForwarded(EncodedMessage message, in SendOptions options, in ForwardedValues forwarded) =>
+        Enqueue(message, options, forwarded, transaction: null).Error;
+
+    private SendResult Enqueue(
+        EncodedMessage message, in SendOptions options, in ForwardedValues forwarded, IBrokerTransaction? transaction)
+    {
         if (Duplicates is not null)
         {
             long sequenceNumber = 0;
-            var result = EnqueueBatch([new EnqueueItem(message, options)], new Span<long>(ref sequenceNumber), transaction);
+            var result = EnqueueBatch([new EnqueueItem(message, options)], new Span<long>(ref sequenceNumber), forwarded, transaction);
 
             return new SendResult(result, sequenceNumber);
         }
@@ -256,7 +300,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         var error = CheckSend(options, transaction);
         var isDeadLetteredAtOnce = IsDeadLetteredAtOnce(message, options, now);
         var overhead = GetOverhead(options, isDeadLetteredAtOnce);
-        var isReserved = TryReserve(message.Bytes.Length, overhead, ref error);
+        var isReserved = TryReserve(message.Bytes.Length, overhead, forwarded.Credit, ref error);
         long number = 0;
         lock (_lock)
         {
@@ -265,7 +309,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
             error = stateError.IsSuccess ? error : stateError;
             if (error.IsSuccess)
             {
-                number = AddSent(message, options, isDeadLetteredAtOnce, now);
+                number = AddSent(message, options, forwarded, isDeadLetteredAtOnce, now);
                 DispatchSent(now);
             }
         }
@@ -291,7 +335,11 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         return new SendResult(default, number);
     }
 
-    public BrokerError EnqueueBatch(ReadOnlySpan<EnqueueItem> items, Span<long> sequenceNumbers, IBrokerTransaction? transaction = null)
+    public BrokerError EnqueueBatch(ReadOnlySpan<EnqueueItem> items, Span<long> sequenceNumbers, IBrokerTransaction? transaction = null) =>
+        EnqueueBatch(items, sequenceNumbers, default, transaction);
+
+    private BrokerError EnqueueBatch(
+        ReadOnlySpan<EnqueueItem> items, Span<long> sequenceNumbers, in ForwardedValues forwarded, IBrokerTransaction? transaction)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(sequenceNumbers.Length, items.Length);
 
@@ -321,7 +369,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
                 FindDuplicates(items, isDuplicate, now);
             }
 
-            error = StoreUnique(items, isDuplicate, sequenceNumbers, now);
+            error = StoreUnique(items, isDuplicate, sequenceNumbers, forwarded, now);
         }
         else
         {
@@ -356,12 +404,13 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     /// Stores the messages of a batch that are not duplicates. When they or their ids do not fit, it looks for messages that became
     /// duplicates meanwhile, and tries again without them. Each try has fewer messages, so it ends.
     /// </summary>
-    private BrokerError StoreUnique(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Span<long> sequenceNumbers, long now)
+    private BrokerError StoreUnique(
+        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Span<long> sequenceNumbers, in ForwardedValues forwarded, long now)
     {
         while (true)
         {
             var duplicates = isDuplicate.Count(true);
-            var error = Store(items, isDuplicate, sequenceNumbers, now);
+            var error = Store(items, isDuplicate, sequenceNumbers, forwarded, now);
             if (error.Code is not (BrokerErrorCode.QuotaExceeded or BrokerErrorCode.ServerBusy))
             {
                 return error;
@@ -388,18 +437,19 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     }
 
     /// <summary>Reserves room for the messages that are not duplicates and stores them, or changes nothing when it returns an error.</summary>
-    private BrokerError Store(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Span<long> sequenceNumbers, long now)
+    private BrokerError Store(
+        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Span<long> sequenceNumbers, in ForwardedValues forwarded, long now)
     {
         var error = default(BrokerError);
         var (bytes, overhead) = GetCharge(items, isDuplicate, now);
-        var isReserved = TryReserve(bytes, overhead, ref error);
+        var isReserved = TryReserve(bytes, overhead, forwarded.Credit, ref error);
         lock (_lock)
         {
             var stateError = CheckCanSend();
             error = stateError.IsSuccess ? error : stateError;
             if (error.IsSuccess && Duplicates is not null)
             {
-                error = Duplicates.Add(items, isDuplicate, now);
+                error = Duplicates.Add(items, isDuplicate, now, ForwardedValues.Use(forwarded.Credit, bytes + overhead));
             }
 
             if (error.IsSuccess)
@@ -409,7 +459,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
                     ref readonly var item = ref items[i];
                     sequenceNumbers[i] = !isDuplicate.IsEmpty && isDuplicate[i]
                         ? _store.SkipNumber()
-                        : AddSent(item.Message, item.Options, IsDeadLetteredAtOnce(item.Message, item.Options, now), now);
+                        : AddSent(item.Message, item.Options, forwarded, IsDeadLetteredAtOnce(item.Message, item.Options, now), now);
                 }
 
                 DispatchSent(now);
@@ -439,7 +489,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         BrokerError error;
         lock (_lock)
         {
-            error = CheckCanReceive();
+            error = CheckCanAddReceiver();
             if (error.IsSuccess)
             {
                 error = _sessions is not null
@@ -654,11 +704,12 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
 
     /// <summary>
     /// Replaces the settings of a queue or subscription. Messages, their locks and consumers stay, except that the consumers are
-    /// removed when the new status does not let them receive. Those of the subqueue always stay. Called under the namespace
-    /// lock, so the caller reads the clock before it.
+    /// removed when the new status does not let them receive or when the messages now go to another entity. The status does not
+    /// apply to the subqueues. Called under the namespace lock, so the caller reads the clock before it.
     /// </summary>
-    internal ClosedConsumers Update(EntitySettings settings, long nowTicks)
+    internal UpdatedEntity Update(EntitySettings settings, long nowTicks)
     {
+        ClosedConsumers closed;
         lock (_lock)
         {
             _settings = settings;
@@ -669,16 +720,13 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
                 Duplicates?.SetWindow(window, nowTicks);
             }
 
-            if (settings.CanReceive)
-            {
-                return new ClosedConsumers([], default);
-            }
+            closed = OnSettingsChanged();
+        }
 
-            // Session locks stay, as those of messages do.
-            var reason = EntityErrors.Disabled(Path);
-            _sessions?.EndWaits(reason);
-
-            return RemoveConsumers(reason);
+        // On its own: a consumer that is added in between sees the new settings.
+        lock (DeadLetterQueue!._lock)
+        {
+            return new UpdatedEntity(this, closed, DeadLetterQueue.OnSettingsChanged());
         }
     }
 
@@ -690,8 +738,10 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     {
         // The parent first: afterwards, no message can move to the subqueue.
         var consumers = Clear();
+        var deadLetterConsumers = DeadLetterQueue!.Clear();
 
-        return new DeletedEntity(this, consumers, DeadLetterQueue!.Clear());
+        return new DeletedEntity(
+            this, consumers, deadLetterConsumers, _transferDeadLetterQueue?.Clear() ?? ClosedConsumers.None);
     }
 
     /// <summary>
@@ -699,7 +749,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     /// receiver keeps an entity in use for as long as it can receive a message.
     /// </summary>
     /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-expiration#idleness</remarks>
-    public long GetLastActivity(long now) => _settings.IsForwarding
+    public long GetLastActivity(long now) => _settings.ForwardTo is not null
         ? now
         : Math.Max(GetOwnActivity(now), DeadLetterQueue!.GetOwnActivity(now));
 
@@ -734,12 +784,167 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     }
 
     /// <summary>
+    /// Returns the subqueue for messages that could not be forwarded, and creates it when it is first needed. For a subqueue: that
+    /// of its parent. Null when the entity was deleted. Called without a lock.
+    /// </summary>
+    internal MessageEntity? GetTransferDeadLetterQueue()
+    {
+        if (_parent is not null)
+        {
+            return _parent.GetTransferDeadLetterQueue();
+        }
+
+        if (_transferDeadLetterQueue is { } existing)
+        {
+            return existing;
+        }
+
+        lock (_lock)
+        {
+            return _isDeleted
+                ? null
+                : _transferDeadLetterQueue ??= new MessageEntity(
+                    Id + 2, Path + TransferDeadLetterSuffix, EntityKind.TransferDeadLetterQueue, _settings, _clocks, _rewriter, _forwarding,
+                    _times.CreatedAt.UtcTicks, _size, parent: this);
+        }
+    }
+
+    /// <summary>
     /// Records that a client uses the entity, which postpones its deletion by <see cref="IdleDeletion"/>. Called under the lock.
     /// </summary>
     internal void RecordActivity(long now) => _lastActivity = Math.Max(_lastActivity, now);
 
     /// <summary>
-    /// Finishes what expiry left for after the lock, and passes changes to the timers of this entity and its subqueue. Every
+    /// Creates the subqueue of a topic for messages that could not be sent via it. A topic has no settings for receivers, so the
+    /// defaults of a queue apply.
+    /// </summary>
+    internal static MessageEntity CreateTransferDeadLetterQueue(
+        TopicEntity topic, BrokerClocks clocks, IMessageRewriter rewriter, Forwarding forwarding, long createdTicks) =>
+        new(
+            topic.Id + 1, topic.Path + TransferDeadLetterSuffix, EntityKind.TransferDeadLetterQueue,
+            new EntitySettings(EntityDefaults.Fill(new QueueDescription(topic.Path), EntityValidation.MaxMessageSizeInKilobytes)),
+            clocks, rewriter, forwarding, createdTicks, topic.Size, parent: null);
+
+    /// <summary>
+    /// Adds a message that goes to another entity via this queue. The caller has checked that the destination exists. Can also
+    /// be called while the lock of the entity is held, so that it is part of a larger change.
+    /// </summary>
+    internal BrokerError AddTransfer(string destination, EncodedMessage message, in SendOptions options)
+    {
+        lock (_lock)
+        {
+            var error = CheckCanSend();
+            if (error.IsSuccess)
+            {
+                _transfers ??= new TransferList(_forwarding, _lock, GetTransferDeadLetterQueue);
+                _transfers.Add(destination, message, options);
+            }
+
+            return error;
+        }
+    }
+
+    /// <summary>Adds a message that could not be sent via the entity of this subqueue. Takes the lock of the subqueue.</summary>
+    internal void AddFailedTransfer(EncodedMessage message, in ForwardedValues values, long now)
+    {
+        lock (_lock)
+        {
+            if (!_isDeleted)
+            {
+                _size.Add(message.Bytes.Length, StoredMessage.OwnedOverhead);
+                _store.Add(CreateRecord(message, values, now), StoredState.Ready);
+                DispatchAndMarkAccessed(now);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Claims the first ready message for its <see cref="EntityForwarder"/>. Returns false when there is none, or when messages no
+    /// longer leave. Called under the lock.
+    /// </summary>
+    internal bool TryClaimTransfer(out ClaimedMessage transfer)
+    {
+        transfer = default;
+        if (CurrentDestination is not { } destination || !_store.TryFindReady(out var number))
+        {
+            return false;
+        }
+
+        _store.SetState(number, StoredState.Transferring);
+        _sessions?.SetAside(number);
+        ref readonly var stored = ref _store[number];
+        var credit = stored.ReleasedBytes + (_sessions is null ? 0 : MemoryOverhead.SessionMessage);
+        var values = stored.Forwarded with { Credit = credit };
+        if (values.EnqueuedSequenceNumber == 0)
+        {
+            values = values with { EnqueuedSequenceNumber = number };
+        }
+
+        if (Kind == EntityKind.DeadLetterQueue)
+        {
+            values = values with { DeadLetterSource = _parent!.Path };
+        }
+
+        transfer = new ClaimedMessage(number, stored.Message, destination, values, Options: null);
+
+        return true;
+    }
+
+    /// <summary>Removes a claimed message that its destination has. Called under the lock.</summary>
+    internal void RemoveTransferred(long number)
+    {
+        if (!_isDeleted)
+        {
+            RemoveMessage(number);
+        }
+    }
+
+    /// <summary>
+    /// Makes a claimed message ready again. Returns false when the entity was deleted. Called under the lock.
+    /// </summary>
+    internal bool ReturnTransfer(long number, long now)
+    {
+        if (_isDeleted)
+        {
+            return false;
+        }
+
+        // The entity can have consumers again, when it no longer forwards.
+        MakeReady(number, now);
+        DispatchAndMarkAccessed(now);
+
+        return true;
+    }
+
+    /// <summary>
+    /// Moves a claimed message to a subqueue. This is the only place that chooses which one. Called without a lock.
+    /// </summary>
+    /// <remarks>
+    /// Unconfirmed, see docs/compatibility.md: https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-dead-letter-queues
+    /// names both subqueues. A message in the dead-letter subqueue can only go to the other one.
+    /// </remarks>
+    /// <param name="number">The number of the message.</param>
+    /// <param name="message">The message with the reason.</param>
+    /// <param name="isUndeliverable">The value of <see cref="TransferFailure.IsUndeliverable"/>.</param>
+    /// <param name="now">The time in UTC ticks.</param>
+    internal void FailTransfer(long number, EncodedMessage message, bool isUndeliverable, long now)
+    {
+        var target = isUndeliverable && DeadLetterQueue is not null ? DeadLetterQueue : GetTransferDeadLetterQueue();
+        lock (_lock)
+        {
+            if (_isDeleted || target is null)
+            {
+                return;
+            }
+
+            MoveToSubqueue(target, number, message, now);
+        }
+
+        target.UpdateTimers();
+    }
+
+    /// <summary>
+    /// Finishes what expiry left for after the lock, and passes changes to the timers of this entity and its subqueues. Every
     /// operation that can dispatch or change a timer ends with it. Called without any broker lock.
     /// </summary>
     internal void UpdateTimers()
@@ -749,7 +954,10 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         _locks.UpdateTimer();
         Duplicates?.UpdateTimer();
         _schedule?.UpdateTimer();
-        DeadLetterQueue?._locks.UpdateTimer();
+        _forwarder?.UpdateTimer();
+        _transfers?.UpdateTimer();
+        DeadLetterQueue?.UpdateTimers();
+        _transferDeadLetterQueue?.UpdateTimers();
     }
 
     /// <summary>
@@ -764,27 +972,40 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
                 return null;
             }
 
-            // Under both locks, so that a message on its way to the subqueue is counted once.
-            long deadLetterCount;
-            long deadLetterSize;
+            // Under the locks of all three, so that a message on its way from one to another is counted once.
+            (long Count, long SizeInBytes) deadLetters;
+            (long Count, long SizeInBytes) failed;
             lock (DeadLetterQueue!._lock)
             {
-                deadLetterCount = DeadLetterQueue._store.Count;
-                deadLetterSize = DeadLetterQueue._store.SizeInBytes;
+                deadLetters = DeadLetterQueue.GetContent();
+                failed = _transferDeadLetterQueue?.GetContent() ?? default;
             }
 
-            // The counts for transfers come with https://github.com/thomhurst/Route127/issues/33.
+            var (viaCount, viaSize) = _transfers?.Waiting ?? default;
+
+            // Messages that nobody can receive, because they only wait to leave, are not active.
+            var leaving = _store.TransferringCount + (ForwardingTarget is null ? 0 : _store.ReadyCount);
+
             return new EntityRuntimeInfo(
-                ActiveMessageCount: _store.Count - _store.ScheduledCount,
-                deadLetterCount,
+                ActiveMessageCount: _store.Count - _store.ScheduledCount - leaving,
+                deadLetters.Count,
                 ScheduledMessageCount: _store.ScheduledCount,
-                TransferMessageCount: 0,
-                TransferDeadLetterMessageCount: 0,
-                _store.SizeInBytes + deadLetterSize,
+                TransferMessageCount: leaving + viaCount,
+                TransferDeadLetterMessageCount: failed.Count,
+                _store.SizeInBytes + deadLetters.SizeInBytes + failed.SizeInBytes + viaSize,
                 SubscriptionCount: 0,
                 _times.CreatedAt,
                 _times.UpdatedAt,
                 _times.AccessedAt);
+        }
+    }
+
+    /// <summary>The number of messages and their encoded size. Takes the lock.</summary>
+    internal (long Count, long SizeInBytes) GetContent()
+    {
+        lock (_lock)
+        {
+            return (_store.Count, _store.SizeInBytes);
         }
     }
 
@@ -809,9 +1030,12 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     /// <remarks>Called without a lock. Takes the lock of the subscription and then, on its own, that of the subqueue.</remarks>
     /// <param name="copies">The copies. Does not keep the span.</param>
     /// <param name="firstNumber">The number in the topic of the first message of the batch.</param>
+    /// <param name="forwarded">What the messages brought from another entity.</param>
     /// <param name="now">When the topic accepted the messages, or when they became active, in UTC ticks.</param>
-    /// <param name="enqueuedTicks">The enqueued time of each message of the batch when they were scheduled. Otherwise empty.</param>
-    internal void AddCopies(ReadOnlySpan<TopicCopy> copies, long firstNumber, long now, ReadOnlySpan<long> enqueuedTicks = default)
+    /// <param name="activated">The values of each message of the batch when they were scheduled. Otherwise empty.</param>
+    internal void AddCopies(
+        ReadOnlySpan<TopicCopy> copies, long firstNumber, in ForwardedValues forwarded, long now,
+        ReadOnlySpan<ActivatedValues> activated = default)
     {
         var hasDeadLettered = false;
         bool isCollecting;
@@ -828,7 +1052,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
                         continue;
                     }
 
-                    var record = CreateRecord(copy, firstNumber, now, enqueuedTicks);
+                    var record = CreateRecord(copy, firstNumber, forwarded, now, activated);
                     AddReady(record, copy.TimeToLive, copy.SessionId, now);
                 }
 
@@ -849,7 +1073,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         UpdateTimers();
         if (hasDeadLettered)
         {
-            DeadLetterQueue!.AddDeadLetteredCopies(copies, firstNumber, now, enqueuedTicks);
+            DeadLetterQueue!.AddDeadLetteredCopies(copies, firstNumber, forwarded, now, activated);
         }
     }
 
@@ -872,7 +1096,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
             }
 
             Debug.Assert(_store.TryGetState(sequenceNumber, out var state) && state == StoredState.Locked, "The message is not reserved.");
-            MoveToDeadLetterQueue(sequenceNumber, message, now);
+            MoveToSubqueue(DeadLetterQueue!, sequenceNumber, message, now);
         }
 
         // Not all timers, because expiry itself calls this method.
@@ -993,12 +1217,30 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     internal BrokerError CheckCanReceive() => CheckState(_parent is not null || _settings.CanReceive);
 
     /// <summary>
+    /// Checks that clients can receive. Nobody can from an entity that forwards its messages, but they can be peeked. Called under
+    /// the lock.
+    /// </summary>
+    /// <remarks>
+    /// The code is unconfirmed, see docs/compatibility.md. https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-auto-forwarding
+    /// says only that it fails.
+    /// </remarks>
+    private BrokerError CheckCanAddReceiver()
+    {
+        var error = CheckCanReceive();
+
+        return error.IsSuccess && ForwardingTarget is { } target
+            ? new BrokerError(
+                BrokerErrorCode.NotAllowed, $"Messages cannot be received from '{Path}', because it forwards them to '{target}'.")
+            : error;
+    }
+
+    /// <summary>
     /// Checks that a session can be accepted, or messages received by number or deleted, and counts it as an access. The caller
     /// then reports the result to <see cref="RecordReceive"/>. Called under the lock.
     /// </summary>
     internal BrokerError StartReceive(long now)
     {
-        var error = CheckCanReceive();
+        var error = CheckCanAddReceiver();
         if (error.IsSuccess)
         {
             _times.MarkAccessed(EntityTimes.ToMilliseconds(now));
@@ -1107,6 +1349,9 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
 
         _store.SetState(number, StoredState.Ready);
         _sessions?.MakeReady(number, now);
+
+        // Not every caller dispatches, because the end of a session lock gives a consumer nothing to do.
+        WakeForwarder();
     }
 
     /// <summary>
@@ -1213,17 +1458,17 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     /// Reserves room for messages, unless there is an error already. Called without a lock, so whoever then finds that they cannot
     /// be stored gives it back.
     /// </summary>
-    private bool TryReserve(long bytes, long overhead, ref BrokerError error)
+    private bool TryReserve(long bytes, long overhead, long? credit, ref BrokerError error)
     {
         if (!error.IsSuccess)
         {
             return false;
         }
 
-        error = _size.TryReserve(bytes, overhead, MaxSizeInBytes);
+        error = _size.TryReserve(bytes, overhead, MaxSizeInBytes, credit);
         if (!error.IsSuccess && RemoveExpired())
         {
-            error = _size.TryReserve(bytes, overhead, MaxSizeInBytes);
+            error = _size.TryReserve(bytes, overhead, MaxSizeInBytes, credit);
         }
 
         return error.IsSuccess;
@@ -1307,8 +1552,51 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     private BrokerError CheckState(bool isEnabled) =>
         _isDeleted ? EntityErrors.NotFound(Path) : isEnabled ? default : EntityErrors.Disabled(Path);
 
-    /// <summary>Removes everything from an entity that is being deleted.</summary>
-    private ClosedConsumers Clear()
+    /// <summary>
+    /// Follows new settings of this entity or of its parent: removes the consumers that it can no longer have, and forwards its
+    /// messages if it has to. Called under the lock.
+    /// </summary>
+    private ClosedConsumers OnSettingsChanged()
+    {
+        StartForwarding();
+        var reason = CheckCanAddReceiver();
+        if (reason.IsSuccess)
+        {
+            return ClosedConsumers.None;
+        }
+
+        // Session locks stay, as those of messages do.
+        _sessions?.EndWaits(reason);
+
+        return RemoveConsumers(reason);
+    }
+
+    /// <summary>
+    /// Creates the forwarder when the settings need one, and lets it handle the messages that are there. A forwarder that has no
+    /// destination any more stays, but no longer waits for the old one. Called under the lock.
+    /// </summary>
+    private void StartForwarding()
+    {
+        if (ForwardingTarget is not null)
+        {
+            _forwarder ??= new EntityForwarder(_forwarding, this);
+        }
+
+        _forwarder?.OnSettingsChanged();
+        WakeForwarder();
+    }
+
+    /// <summary>Lets the forwarder run when there is a message for it. Costs one check without one. Called under the lock.</summary>
+    private void WakeForwarder()
+    {
+        if (_forwarder is not null && _store.ReadyCount > 0 && CurrentDestination is not null)
+        {
+            _forwarder.Wake();
+        }
+    }
+
+    /// <summary>Removes everything from a deleted entity. Called without its lock.</summary>
+    internal ClosedConsumers Clear()
     {
         MessageStore removed;
         ClosedConsumers closed;
@@ -1323,6 +1611,8 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
             Duplicates?.Clear();
             _schedule?.Clear();
             _expiry?.Clear();
+            _forwarder?.Stop();
+            _transfers?.Clear();
             var reason = EntityErrors.NotFound(Path);
             _sessions?.Clear(reason);
             closed = RemoveConsumers(reason);
@@ -1428,7 +1718,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
                 break;
 
             case SettlementKind.DeadLetter:
-                MoveToDeadLetterQueue(number, changed ?? _store[number].Message, now);
+                MoveToSubqueue(DeadLetterQueue!, number, changed ?? _store[number].Message, now);
                 break;
 
             case SettlementKind.Release:
@@ -1463,17 +1753,24 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         }
     }
 
-    private static StoredMessage CreateRecord(EncodedMessage message, long now) =>
-        new(message) { EnqueuedTicks = EntityTimes.ToMilliseconds(now) };
+    private static StoredMessage CreateRecord(EncodedMessage message, in ForwardedValues forwarded, long now) =>
+        new(message) { EnqueuedTicks = EntityTimes.ToMilliseconds(now), Forwarded = forwarded };
 
-    private static StoredMessage CreateRecord(in TopicCopy copy, long firstNumber, long now, ReadOnlySpan<long> enqueuedTicks) => new(copy.Payload)
+    private static StoredMessage CreateRecord(
+        in TopicCopy copy, long firstNumber, in ForwardedValues forwarded, long now, ReadOnlySpan<ActivatedValues> activated)
     {
-        EnqueuedTicks = enqueuedTicks.IsEmpty ? EntityTimes.ToMilliseconds(now) : enqueuedTicks[copy.Index],
-        EnqueuedSequenceNumber = firstNumber + copy.Index,
-    };
+        var values = activated.IsEmpty ? forwarded : forwarded with { HopCount = activated[copy.Index].HopCount };
+
+        return new StoredMessage(copy.Payload)
+        {
+            EnqueuedTicks = activated.IsEmpty ? EntityTimes.ToMilliseconds(now) : activated[copy.Index].EnqueuedTicks,
+            Forwarded = values.EnqueuedSequenceNumber == 0 ? values with { EnqueuedSequenceNumber = firstNumber + copy.Index } : values,
+        };
+    }
 
     /// <summary>Stores the copies of a topic that go straight to this dead-letter subqueue. Called without a lock.</summary>
-    private void AddDeadLetteredCopies(ReadOnlySpan<TopicCopy> copies, long firstNumber, long now, ReadOnlySpan<long> enqueuedTicks)
+    private void AddDeadLetteredCopies(
+        ReadOnlySpan<TopicCopy> copies, long firstNumber, in ForwardedValues forwarded, long now, ReadOnlySpan<ActivatedValues> activated)
     {
         lock (_lock)
         {
@@ -1490,7 +1787,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
                     continue;
                 }
 
-                _store.Add(CreateRecord(copy, firstNumber, now, enqueuedTicks), StoredState.Ready);
+                _store.Add(CreateRecord(copy, firstNumber, forwarded, now, activated), StoredState.Ready);
             }
 
             DispatchAndMarkAccessed(now);
@@ -1504,14 +1801,15 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     /// Nobody can receive one that <see cref="IsDeadLetteredAtOnce"/>, and the caller dead-letters it after the lock. The caller
     /// also dispatches, and updates the timers. Called under the lock.
     /// </summary>
-    private long AddSent(EncodedMessage message, in SendOptions options, bool isDeadLetteredAtOnce, long now)
+    private long AddSent(
+        EncodedMessage message, in SendOptions options, in ForwardedValues forwarded, bool isDeadLetteredAtOnce, long now)
     {
         if (isDeadLetteredAtOnce)
         {
-            return _store.Add(CreateRecord(message, now), StoredState.Locked);
+            return _store.Add(CreateRecord(message, forwarded, now), StoredState.Locked);
         }
 
-        var record = CreateRecord(message, now);
+        var record = CreateRecord(message, forwarded, now);
         if (!IsInFuture(options.ScheduledEnqueueTime, now))
         {
             return AddReady(record, options.TimeToLive, options.SessionId, now);
@@ -1692,12 +1990,11 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     }
 
     /// <summary>
-    /// Moves a message under both locks, so that it is always in exactly one of the two entities. Called under the lock of the
-    /// parent, which comes before that of its subqueue. The caller updates the timer of the subqueue.
+    /// Moves a message under both locks, so that it is always in exactly one of the two entities. Called under the lock
+    /// of this entity, which comes before that of the subqueue. The caller updates the timer of the subqueue.
     /// </summary>
-    private void MoveToDeadLetterQueue(long number, EncodedMessage message, long now)
+    private void MoveToSubqueue(MessageEntity target, long number, EncodedMessage message, long now)
     {
-        var target = DeadLetterQueue!;
         var moved = _store[number].CopyWith(message, _size);
         moved.IsDeferred = false;
         moved.HasOwnTimeToLive = false;
@@ -1843,6 +2140,8 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     /// <returns>Whether a consumer received a message.</returns>
     private bool Dispatch(long now)
     {
+        // An entity that forwards has no consumers.
+        WakeForwarder();
         var isDelivered = false;
         var expired = 0;
         while (_waiting.First is { } consumer)

@@ -35,7 +35,6 @@ public class EntityLookupTests
         await Assert.That(fixture.Namespace.GetRuntimeInfo(subqueue.Path)).IsNull();
     }
 
-    // The path for transfers changes with https://github.com/thomhurst/Route127/issues/33.
     [Test]
     [Arguments("")]
     [Arguments("queue")]
@@ -49,7 +48,9 @@ public class EntityLookupTests
     [Arguments("queue/one/Subscriptions/sub/$DeadLetterQueue")]
     [Arguments("topic/Subscriptions/other/$DeadLetterQueue")]
     [Arguments("queue/one/$DeadLetterQueue/$DeadLetterQueue")]
-    [Arguments("queue/one/$Transfer/$DeadLetterQueue")]
+    [Arguments("queue/$Transfer/$DeadLetterQueue")]
+    [Arguments("topic/Subscriptions/other/$Transfer/$DeadLetterQueue")]
+    [Arguments("queue/one/$Transfer")]
     public async Task Path_without_an_entity_is_not_found(string path)
     {
         var fixture = CreateEntities();
