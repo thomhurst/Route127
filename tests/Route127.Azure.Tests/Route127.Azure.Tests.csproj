@@ -11,6 +11,11 @@
     <ProjectReference Include="../Route127.Testing/Route127.Testing.csproj" />
   </ItemGroup>
 
+  <!-- Records the timers of a broker clock. -->
+  <ItemGroup>
+    <Compile Include="../Route127.Azure.Broker.Tests/RecordingTimers.cs" LinkBase="Broker" />
+  </ItemGroup>
+
   <!-- The client of the raw protocol tests. -->
   <ItemGroup>
     <Compile Include="../Route127.Amqp.ProtocolTests/Harness/Frames.cs" LinkBase="Protocol" />

@@ -5,7 +5,7 @@ namespace Route127.Azure;
 /// <summary>
 /// A <c>Config.json</c> cannot be used. The message is for people: it names the file and has one line for each error.
 /// </summary>
-internal sealed class ConfigFileException : Exception
+internal sealed class ConfigFileException : Route127ConfigurationException
 {
     /// <summary>The file has errors.</summary>
     /// <param name="path">The path of the file, or null when the caller gave its text.</param>

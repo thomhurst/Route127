@@ -17,6 +17,8 @@
     <PackageVersion Include="Microsoft.Azure.Amqp" Version="2.7.0" />
     <!-- For the Aspire check only. Aspire 17.0.2 brings in a version with a known vulnerability. -->
     <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
+    <!-- For the build only: it fails when the public API of Route127.Azure changes and its PublicAPI files do not. -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0" />
     <!-- The lowest version that supports every target framework, so that an embedding application can use its own. -->
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />

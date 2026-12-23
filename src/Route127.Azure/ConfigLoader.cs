@@ -6,12 +6,12 @@ using Route127.Azure.Protocol;
 
 namespace Route127.Azure;
 
-/// <summary>A broker with the entities of a <c>Config.json</c>.</summary>
-/// <param name="Broker">The broker.</param>
+/// <summary>A broker with the entities of the options.</summary>
+/// <param name="Broker">The broker. Whoever stops the server closes it.</param>
 /// <param name="Memory">The memory budget of the broker.</param>
 /// <param name="Clocks">The clocks of the broker.</param>
 /// <param name="NamespaceName">The name of the namespace.</param>
-internal sealed record ConfiguredBroker(IBroker Broker, MemoryBudget Memory, BrokerClocks Clocks, string NamespaceName);
+internal sealed record ConfiguredBroker(Broker.Broker Broker, MemoryBudget Memory, BrokerClocks Clocks, string NamespaceName);
 
 /// <summary>Creates a broker from the configuration in the options.</summary>
 internal static partial class ConfigLoader
@@ -26,7 +26,7 @@ internal static partial class ConfigLoader
     private const int DefaultBudgetPercentage = 60;
 
     /// <summary>Reads the configuration in the options and creates its entities.</summary>
-    /// <exception cref="ConfigFileException">The configuration cannot be used.</exception>
+    /// <exception cref="Route127ConfigurationException">The configuration cannot be used.</exception>
     public static async Task<ConfiguredBroker> LoadAsync(
         EmulatorServerOptions options, ILoggerFactory loggerFactory, CancellationToken cancellationToken)
     {
@@ -37,16 +37,32 @@ internal static partial class ConfigLoader
         }
 
         var ruleCompiler = new RuleCompiler();
-        var clocks = new BrokerClocks(TimeProvider.System, options.ConnectionTime);
+        var clocks = new BrokerClocks(options.BrokerTime, options.ConnectionTime);
         var logger = loggerFactory.CreateLogger(typeof(ConfigLoader));
         var broker = new Broker.Broker(
             clocks, new MessageRewriter(), new MessagePropertyReaderFactory(), ruleCompiler,
             memoryBudgetInBytes: options.MemoryBudgetInBytes ?? GetDefaultBudget());
+        try
+        {
+            return await LoadAsync(broker, clocks, options, ruleCompiler, logger, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            broker.Close();
+            throw;
+        }
+    }
+
+    private static async Task<ConfiguredBroker> LoadAsync(
+        Broker.Broker broker, BrokerClocks clocks, EmulatorServerOptions options, RuleCompiler ruleCompiler, ILogger logger,
+        CancellationToken cancellationToken)
+    {
         var json = options.ConfigPath is { } path
             ? await ReadFileAsync(path, cancellationToken).ConfigureAwait(false)
             : options.ConfigJson;
         if (json is null)
         {
+            options.Entities.CreateIn(broker.Namespace);
             LogMemoryBudget(logger, broker.Memory, options);
             return new ConfiguredBroker(broker, broker.Memory, clocks, DefaultNamespaceName);
         }
@@ -75,6 +91,8 @@ internal static partial class ConfigLoader
             throw new ConfigFileException(options.ConfigPath, [error]);
         }
 
+        // After those of the file, so that they can forward to them.
+        options.Entities.CreateIn(broker.Namespace);
         LogLoaded(logger, file.NamespaceName, file.Queues.Count, file.Topics.Count, file.Subscriptions.Count);
         LogMemoryBudget(logger, broker.Memory, options);
 

@@ -150,6 +150,14 @@ Everything that reads the time takes a `TimeProvider`. The `Now`, `UtcNow` and `
 
 A test can inject and advance the broker clock. If both were one clock, moving it by an hour would also pass the idle time-out and drop every connection. `Route127.Amqp.Server` only ever gets the connection clock. In the container, both are the system clock.
 
+The clock of a test can outlive the server, and a timer that is still set keeps its entity in memory. So `EmulatorServer` calls `Broker.Close` when it stops, after the connections have ended. That deletes every entity, which stops its timers, and refuses new ones. A new timer on the broker clock must stop there too.
+
+## Public API
+
+Applications start a server with `Route127Azure.StartAsync` in `Route127.Azure`, which wraps the internal `EmulatorServer`. The executable uses `EmulatorServer` itself, because it needs settings that do not belong in an application, such as listening on all interfaces and trimming memory.
+
+The public API of `Route127.Azure` is listed in [`PublicAPI.Unshipped.txt`](https://github.com/thomhurst/Route127/blob/main/src/Route127.Azure/PublicAPI.Unshipped.txt). The build fails when a public member is missing there or has no XML documentation, so every change of the API shows in review. The types of the other assemblies are not a supported API, also when they are `public`.
+
 ## State and process access
 
 Libraries keep no mutable static state, so several brokers can run in one process. That includes a `static readonly` collection whose contents can change. Counters, caches, ids and meters belong to a broker instance. Libraries do not use `Console`, read environment variables, handle process signals, exit the process or configure logging. Those belong in `Route127.Azure.Server`.

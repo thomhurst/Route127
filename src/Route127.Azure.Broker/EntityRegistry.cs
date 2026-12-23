@@ -14,6 +14,9 @@ internal sealed class EntityRegistry
 
     private readonly SortedSnapshot<IMessageEntity> _sorted;
 
+    // Guarded by the namespace lock.
+    private bool _isClosed;
+
     public EntityRegistry() => _sorted = new SortedSnapshot<IMessageEntity>(_entities);
 
     /// <summary>The queues and topics at this moment, sorted by name.</summary>
@@ -51,6 +54,11 @@ internal sealed class EntityRegistry
     /// <summary>Checks that the name of a new queue or topic is free and that there is room for it. Called under the namespace lock.</summary>
     public BrokerError CheckCanAdd(string name)
     {
+        if (_isClosed)
+        {
+            return new BrokerError(BrokerErrorCode.ServerBusy, "The server is stopping.");
+        }
+
         if (Contains(name))
         {
             return EntityErrors.AlreadyExists(name);
@@ -77,6 +85,9 @@ internal sealed class EntityRegistry
         _entities[entity.Path] = entity;
         _sorted.Invalidate();
     }
+
+    /// <summary>Refuses new queues and topics from now on. Called under the namespace lock.</summary>
+    public void Close() => _isClosed = true;
 
     /// <summary>Removes a queue or topic. Called under the namespace lock.</summary>
     public void Remove(IMessageEntity entity)

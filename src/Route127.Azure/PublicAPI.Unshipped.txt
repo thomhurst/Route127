@@ -1,0 +1,105 @@
+#nullable enable
+Route127.Azure.CorrelationRuleOptions
+Route127.Azure.CorrelationRuleOptions.ApplicationProperties.get -> System.Collections.Generic.IDictionary<string!, object!>!
+Route127.Azure.CorrelationRuleOptions.ContentType.get -> string?
+Route127.Azure.CorrelationRuleOptions.ContentType.set -> void
+Route127.Azure.CorrelationRuleOptions.CorrelationId.get -> string?
+Route127.Azure.CorrelationRuleOptions.CorrelationId.set -> void
+Route127.Azure.CorrelationRuleOptions.MessageId.get -> string?
+Route127.Azure.CorrelationRuleOptions.MessageId.set -> void
+Route127.Azure.CorrelationRuleOptions.ReplyTo.get -> string?
+Route127.Azure.CorrelationRuleOptions.ReplyTo.set -> void
+Route127.Azure.CorrelationRuleOptions.ReplyToSessionId.get -> string?
+Route127.Azure.CorrelationRuleOptions.ReplyToSessionId.set -> void
+Route127.Azure.CorrelationRuleOptions.SessionId.get -> string?
+Route127.Azure.CorrelationRuleOptions.SessionId.set -> void
+Route127.Azure.CorrelationRuleOptions.Subject.get -> string?
+Route127.Azure.CorrelationRuleOptions.Subject.set -> void
+Route127.Azure.CorrelationRuleOptions.To.get -> string?
+Route127.Azure.CorrelationRuleOptions.To.set -> void
+Route127.Azure.QueueOptions
+Route127.Azure.QueueOptions.AutoDeleteOnIdle.get -> System.TimeSpan?
+Route127.Azure.QueueOptions.AutoDeleteOnIdle.set -> void
+Route127.Azure.QueueOptions.DeadLetteringOnMessageExpiration.get -> bool
+Route127.Azure.QueueOptions.DeadLetteringOnMessageExpiration.set -> void
+Route127.Azure.QueueOptions.DefaultMessageTimeToLive.get -> System.TimeSpan?
+Route127.Azure.QueueOptions.DefaultMessageTimeToLive.set -> void
+Route127.Azure.QueueOptions.DuplicateDetectionHistoryTimeWindow.get -> System.TimeSpan?
+Route127.Azure.QueueOptions.DuplicateDetectionHistoryTimeWindow.set -> void
+Route127.Azure.QueueOptions.ForwardDeadLetteredMessagesTo.get -> string?
+Route127.Azure.QueueOptions.ForwardDeadLetteredMessagesTo.set -> void
+Route127.Azure.QueueOptions.ForwardTo.get -> string?
+Route127.Azure.QueueOptions.ForwardTo.set -> void
+Route127.Azure.QueueOptions.LockDuration.get -> System.TimeSpan?
+Route127.Azure.QueueOptions.LockDuration.set -> void
+Route127.Azure.QueueOptions.MaxDeliveryCount.get -> int?
+Route127.Azure.QueueOptions.MaxDeliveryCount.set -> void
+Route127.Azure.QueueOptions.MaxMessageSizeInKilobytes.get -> long?
+Route127.Azure.QueueOptions.MaxMessageSizeInKilobytes.set -> void
+Route127.Azure.QueueOptions.MaxSizeInMegabytes.get -> long?
+Route127.Azure.QueueOptions.MaxSizeInMegabytes.set -> void
+Route127.Azure.QueueOptions.RequiresDuplicateDetection.get -> bool
+Route127.Azure.QueueOptions.RequiresDuplicateDetection.set -> void
+Route127.Azure.QueueOptions.RequiresSession.get -> bool
+Route127.Azure.QueueOptions.RequiresSession.set -> void
+Route127.Azure.Route127Azure
+Route127.Azure.Route127ConfigurationException
+Route127.Azure.Route127Options
+Route127.Azure.Route127Options.AddQueue(string! name, System.Action<Route127.Azure.QueueOptions!>? configure = null) -> Route127.Azure.Route127Options!
+Route127.Azure.Route127Options.AddTopic(string! name, System.Action<Route127.Azure.TopicOptions!>? configure = null) -> Route127.Azure.Route127Options!
+Route127.Azure.Route127Options.AmqpPort.get -> int
+Route127.Azure.Route127Options.AmqpPort.set -> void
+Route127.Azure.Route127Options.ConfigJson.get -> string?
+Route127.Azure.Route127Options.ConfigJson.set -> void
+Route127.Azure.Route127Options.ConfigPath.get -> string?
+Route127.Azure.Route127Options.ConfigPath.set -> void
+Route127.Azure.Route127Options.HttpPort.get -> int
+Route127.Azure.Route127Options.HttpPort.set -> void
+Route127.Azure.Route127Options.LoggerFactory.get -> Microsoft.Extensions.Logging.ILoggerFactory?
+Route127.Azure.Route127Options.LoggerFactory.set -> void
+Route127.Azure.Route127Options.MemoryBudgetInBytes.get -> long?
+Route127.Azure.Route127Options.MemoryBudgetInBytes.set -> void
+Route127.Azure.Route127Options.TimeProvider.get -> System.TimeProvider!
+Route127.Azure.Route127Options.TimeProvider.set -> void
+Route127.Azure.Route127Server
+Route127.Azure.Route127Server.AdministrationConnectionString.get -> string!
+Route127.Azure.Route127Server.AmqpPort.get -> int
+Route127.Azure.Route127Server.ConnectionString.get -> string!
+Route127.Azure.Route127Server.DisposeAsync() -> System.Threading.Tasks.ValueTask
+Route127.Azure.Route127Server.HttpPort.get -> int
+Route127.Azure.SubscriptionOptions
+Route127.Azure.SubscriptionOptions.AddCorrelationRule(string! name, System.Action<Route127.Azure.CorrelationRuleOptions!>! configure, string? action = null) -> Route127.Azure.SubscriptionOptions!
+Route127.Azure.SubscriptionOptions.AddSqlRule(string! name, string! filter, string? action = null) -> Route127.Azure.SubscriptionOptions!
+Route127.Azure.SubscriptionOptions.AutoDeleteOnIdle.get -> System.TimeSpan?
+Route127.Azure.SubscriptionOptions.AutoDeleteOnIdle.set -> void
+Route127.Azure.SubscriptionOptions.DeadLetteringOnFilterEvaluationExceptions.get -> bool
+Route127.Azure.SubscriptionOptions.DeadLetteringOnFilterEvaluationExceptions.set -> void
+Route127.Azure.SubscriptionOptions.DeadLetteringOnMessageExpiration.get -> bool
+Route127.Azure.SubscriptionOptions.DeadLetteringOnMessageExpiration.set -> void
+Route127.Azure.SubscriptionOptions.DefaultMessageTimeToLive.get -> System.TimeSpan?
+Route127.Azure.SubscriptionOptions.DefaultMessageTimeToLive.set -> void
+Route127.Azure.SubscriptionOptions.ForwardDeadLetteredMessagesTo.get -> string?
+Route127.Azure.SubscriptionOptions.ForwardDeadLetteredMessagesTo.set -> void
+Route127.Azure.SubscriptionOptions.ForwardTo.get -> string?
+Route127.Azure.SubscriptionOptions.ForwardTo.set -> void
+Route127.Azure.SubscriptionOptions.LockDuration.get -> System.TimeSpan?
+Route127.Azure.SubscriptionOptions.LockDuration.set -> void
+Route127.Azure.SubscriptionOptions.MaxDeliveryCount.get -> int?
+Route127.Azure.SubscriptionOptions.MaxDeliveryCount.set -> void
+Route127.Azure.SubscriptionOptions.RequiresSession.get -> bool
+Route127.Azure.SubscriptionOptions.RequiresSession.set -> void
+Route127.Azure.TopicOptions
+Route127.Azure.TopicOptions.AddSubscription(string! name, System.Action<Route127.Azure.SubscriptionOptions!>? configure = null) -> Route127.Azure.TopicOptions!
+Route127.Azure.TopicOptions.AutoDeleteOnIdle.get -> System.TimeSpan?
+Route127.Azure.TopicOptions.AutoDeleteOnIdle.set -> void
+Route127.Azure.TopicOptions.DefaultMessageTimeToLive.get -> System.TimeSpan?
+Route127.Azure.TopicOptions.DefaultMessageTimeToLive.set -> void
+Route127.Azure.TopicOptions.DuplicateDetectionHistoryTimeWindow.get -> System.TimeSpan?
+Route127.Azure.TopicOptions.DuplicateDetectionHistoryTimeWindow.set -> void
+Route127.Azure.TopicOptions.MaxMessageSizeInKilobytes.get -> long?
+Route127.Azure.TopicOptions.MaxMessageSizeInKilobytes.set -> void
+Route127.Azure.TopicOptions.MaxSizeInMegabytes.get -> long?
+Route127.Azure.TopicOptions.MaxSizeInMegabytes.set -> void
+Route127.Azure.TopicOptions.RequiresDuplicateDetection.get -> bool
+Route127.Azure.TopicOptions.RequiresDuplicateDetection.set -> void
+static Route127.Azure.Route127Azure.StartAsync(System.Action<Route127.Azure.Route127Options!>? configure = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Route127.Azure.Route127Server!>!

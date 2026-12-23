@@ -335,8 +335,7 @@ internal sealed class NamespaceManager(
                 return EntityErrors.NotFound(name);
             }
 
-            registry.Remove(queue);
-            deleted = queue.Delete();
+            deleted = Remove(queue);
         }
 
         deleted.Finish();
@@ -346,8 +345,8 @@ internal sealed class NamespaceManager(
 
     public BrokerError DeleteTopic(string name)
     {
-        List<DeletedEntity> deleted = [];
         TopicEntity? topic;
+        List<DeletedEntity> deleted;
         lock (_lock)
         {
             if (!registry.TryGet(name, out topic))
@@ -355,21 +354,47 @@ internal sealed class NamespaceManager(
                 return EntityErrors.NotFound(name);
             }
 
-            registry.Remove(topic);
-            topic.Delete();
-            foreach (var subscription in topic.Subscriptions)
+            deleted = Remove(topic);
+        }
+
+        Finish(topic, deleted);
+
+        return default;
+    }
+
+    /// <summary>
+    /// Deletes every entity and refuses new ones, so that the broker clock holds no timer and lets go of the broker. Called
+    /// without any broker lock. A second call does nothing.
+    /// </summary>
+    public void Close()
+    {
+        List<DeletedEntity> queues = [];
+        List<(TopicEntity Topic, List<DeletedEntity> Subscriptions)> topics = [];
+        lock (_lock)
+        {
+            registry.Close();
+            foreach (var entity in registry.Entities)
             {
-                deleted.Add(subscription.Entity.Delete());
+                if (entity is TopicEntity topic)
+                {
+                    topics.Add((topic, Remove(topic)));
+                }
+                else
+                {
+                    queues.Add(Remove((MessageEntity)entity));
+                }
             }
         }
 
-        topic.UpdateTimer();
-        foreach (var entity in deleted)
+        foreach (var queue in queues)
         {
-            entity.Finish();
+            queue.Finish();
         }
 
-        return default;
+        foreach (var (topic, subscriptions) in topics)
+        {
+            Finish(topic, subscriptions);
+        }
     }
 
     public BrokerError DeleteSubscription(string topic, string subscription)
@@ -468,6 +493,33 @@ internal sealed class NamespaceManager(
             MessageEntity { Kind: EntityKind.Queue or EntityKind.Subscription } queue => queue.GetRuntimeInfo(),
             _ => null,
         };
+    }
+
+    /// <summary>Removes a queue and its messages. Called under the lock, and followed by <see cref="DeletedEntity.Finish"/>.</summary>
+    private DeletedEntity Remove(MessageEntity queue)
+    {
+        registry.Remove(queue);
+
+        return queue.Delete();
+    }
+
+    /// <summary>Removes a topic and its subscriptions. Called under the lock, and followed by <see cref="Finish"/>.</summary>
+    private List<DeletedEntity> Remove(TopicEntity topic)
+    {
+        registry.Remove(topic);
+        topic.Delete();
+
+        return [.. topic.Subscriptions.Select(subscription => subscription.Entity.Delete())];
+    }
+
+    /// <summary>Does what is left for a deleted topic. Called without any broker lock.</summary>
+    private static void Finish(TopicEntity topic, List<DeletedEntity> subscriptions)
+    {
+        topic.UpdateTimer();
+        foreach (var subscription in subscriptions)
+        {
+            subscription.Finish();
+        }
     }
 
     private static string GetPath(string topic, string subscription) => $"{topic}/Subscriptions/{subscription}";
