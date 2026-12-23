@@ -44,10 +44,10 @@ public sealed class Route127Container : IServerUnderTest
     private const int HttpPort = 5300;
     private const int TlsPort = 5671;
 
-    private static readonly TimeSpan StartLimit = TimeSpan.FromSeconds(30);
+    // The container that holds the network only sleeps.
+    private const long NetworkMemoryLimitInBytes = 16 * 1024 * 1024;
 
-    // Has a sleep command, which the image of the server does not have.
-    private const string NetworkImage = "busybox:1.37.0";
+    private static readonly TimeSpan StartLimit = TimeSpan.FromSeconds(30);
 
     private readonly IContainer _container;
     private readonly IContainer? _network;
@@ -78,7 +78,17 @@ public sealed class Route127Container : IServerUnderTest
 
         if (options.CanRestart)
         {
-            _network = PublishPorts(new ContainerBuilder(NetworkImage).WithCommand("sleep", "infinity"), options).Build();
+            _network = PublishPorts(
+                new ContainerBuilder(ToolsImage.Name)
+                    .WithImagePullPolicy(PullPolicy.Never)
+                    .WithCommand("sleep", "infinity")
+                    .WithCreateParameterModifier(parameters =>
+                    {
+                        var host = parameters.HostConfig!;
+                        host.ReadonlyRootfs = true;
+                        host.Memory = NetworkMemoryLimitInBytes;
+                    }),
+                options).Build();
         }
         else
         {
@@ -213,16 +223,27 @@ public sealed class Route127Container : IServerUnderTest
         }
         finally
         {
-            await _container.DisposeAsync();
-            if (_network is not null)
+            try
             {
-                await _network.DisposeAsync();
+                await _container.DisposeAsync();
             }
-
-            if (_fileDirectory is { Exists: true })
+            finally
             {
-                _fileDirectory.Delete(recursive: true);
-                _fileDirectory.Refresh();
+                try
+                {
+                    if (_network is not null)
+                    {
+                        await _network.DisposeAsync();
+                    }
+                }
+                finally
+                {
+                    if (_fileDirectory is { Exists: true })
+                    {
+                        _fileDirectory.Delete(recursive: true);
+                        _fileDirectory.Refresh();
+                    }
+                }
             }
         }
     }

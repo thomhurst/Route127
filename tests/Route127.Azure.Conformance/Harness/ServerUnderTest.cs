@@ -4,8 +4,11 @@ namespace Route127.Azure.Conformance.Harness;
 internal static class ServerUnderTest
 {
     /// <summary>Fails when no server can start, before the first test.</summary>
-    public static Task CheckAsync(CancellationToken cancellationToken) =>
-        Route127Image.RequireAsync(Route127Image.Name, cancellationToken);
+    public static async Task CheckAsync(CancellationToken cancellationToken)
+    {
+        await Route127Image.RequireAsync(Route127Image.Name, cancellationToken);
+        await ToolsImage.FetchAsync(cancellationToken);
+    }
 
     public static async Task<IServerUnderTest> StartAsync() => await Route127Container.StartSharedAsync(new());
 }

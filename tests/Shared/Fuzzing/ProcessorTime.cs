@@ -22,7 +22,9 @@ internal static class ProcessorTime
             }
 
             // CLOCK_THREAD_CPUTIME_ID in time.h of each system. The two fields of timespec have 64 bits on every platform here.
-            var clock = OperatingSystem.IsMacOS() ? 16 : 3;
+            var clock = OperatingSystem.IsMacOS() ? 16
+                : OperatingSystem.IsLinux() ? 3
+                : throw new PlatformNotSupportedException("The clock of a thread is known only for Linux, macOS and Windows.");
             return clock_gettime(clock, out var time) == 0
                 ? TimeSpan.FromSeconds(time.Seconds) + TimeSpan.FromTicks(time.Nanoseconds / TimeSpan.NanosecondsPerTick)
                 : throw new InvalidOperationException("clock_gettime failed.");

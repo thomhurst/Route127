@@ -6,6 +6,7 @@ using Docker.DotNet.Models;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Configurations;
 using DotNet.Testcontainers.Containers;
+using DotNet.Testcontainers.Images;
 using Route127.Azure.Conformance.Harness;
 
 namespace Route127.Azure.Conformance.HarnessTests;
@@ -13,9 +14,6 @@ namespace Route127.Azure.Conformance.HarnessTests;
 [Category("Container")]
 public sealed class Route127ContainerTests
 {
-    // The Route127 image has no shell or tools that could read a file.
-    private const string ToolsImage = "busybox:1.37.0";
-
     [Test]
     public async Task It_starts_with_both_ports_and_the_documented_limits(CancellationToken ct)
     {
@@ -43,7 +41,8 @@ public sealed class Route127ContainerTests
         await using var server = await Route127Container.StartAsync(new() { ConfigJson = json }, ct);
 
         // Reads the mount of the server itself, as the user that the image sets.
-        await using var reader = new ContainerBuilder(ToolsImage)
+        await using var reader = new ContainerBuilder(ToolsImage.Name)
+            .WithImagePullPolicy(PullPolicy.Never)
             .WithCommand("cat", Route127Container.ConfigPath)
             .WithCreateParameterModifier(parameters =>
             {
