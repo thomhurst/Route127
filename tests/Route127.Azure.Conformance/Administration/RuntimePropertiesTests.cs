@@ -12,8 +12,8 @@ namespace Route127.Azure.Conformance.Administration;
 
 /// <summary>Counts and timestamps through <see cref="ServiceBusAdministrationClient"/>.</summary>
 /// <remarks>
-/// These tests list all the queues or topics. The originals also have a scheduled message, which needs
-/// https://github.com/thomhurst/Route127/issues/28. Counts of transfers need https://github.com/thomhurst/Route127/issues/33.
+/// These tests list all the queues or topics. The original of the subscription test also schedules a message on the topic, which
+/// needs https://github.com/thomhurst/Route127/issues/172. Counts of transfers need https://github.com/thomhurst/Route127/issues/33.
 /// </remarks>
 [NotInParallel(Route127Session.Exclusive)]
 [ClassDataSource<Route127Session>(Shared = SharedType.Keyed, Key = Route127Session.Exclusive)]
@@ -31,12 +31,14 @@ public sealed class RuntimePropertiesTests(Route127Session broker)
         queue.AutoDeleteOnIdle = TimeSpan.FromMinutes(100);
         await admin.UpdateQueueAsync(queue, ct);
 
-        await SendTwoAndDeadLetterOneAsync(client.CreateSender(name), client.CreateReceiver(name), ct);
+        var sender = client.CreateSender(name);
+        await sender.SendMessageAsync(new ServiceBusMessage { MessageId = "3", ScheduledEnqueueTime = DateTimeOffset.UtcNow.AddDays(1) }, ct);
+        await SendTwoAndDeadLetterOneAsync(sender, client.CreateReceiver(name), ct);
 
         var listed = (await admin.GetQueuesRuntimePropertiesAsync(ct).ToListAsync(ct)).Single(runtime => runtime.Name == name);
         await Assert.That(listed.CreatedAt).IsLessThan(listed.UpdatedAt);
         await Assert.That(listed.UpdatedAt).IsLessThan(listed.AccessedAt);
-        await Assert.That(Describe(listed)).IsEqualTo((1, 1, 0, 2));
+        await Assert.That(Describe(listed)).IsEqualTo((1, 1, 1, 3));
         await Assert.That(listed.SizeInBytes).IsGreaterThan(0);
 
         QueueRuntimeProperties single = await admin.GetQueueRuntimePropertiesAsync(name, ct);
