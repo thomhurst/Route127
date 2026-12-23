@@ -30,17 +30,14 @@ internal static class DispositionMapper
                 settlement = new Settlement(SettlementKind.Release);
                 return true;
 
-            case OutcomeKind.Modified when outcome.UndeliverableHere:
-                // https://github.com/thomhurst/Route127/issues/29
-                settlement = default;
-                error = new BrokerError(BrokerErrorCode.NotSupported, "Deferring messages is not supported yet.");
-                return false;
-
             case OutcomeKind.Modified:
-                // The field delivery-failed does not matter: .NET and Java leave it out, Go sends false and Python true, and all
-                // of them mean the same.
+                // The field undeliverable-here is what tells deferring from abandoning. The field delivery-failed does not matter:
+                // .NET and Java leave it out, Go sends false and Python true, and all of them mean the same.
                 var isRead = TryReadChanges(outcome.EncodedInfo, out var changes, out error);
-                settlement = new Settlement(SettlementKind.Abandon) { PropertiesToModify = changes };
+                settlement = new Settlement(outcome.UndeliverableHere ? SettlementKind.Defer : SettlementKind.Abandon)
+                {
+                    PropertiesToModify = changes,
+                };
                 return isRead;
 
             case OutcomeKind.Rejected:

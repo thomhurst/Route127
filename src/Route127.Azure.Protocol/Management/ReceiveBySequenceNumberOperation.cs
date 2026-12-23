@@ -8,7 +8,10 @@ namespace Route127.Azure.Protocol.Management;
 /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-deferral</remarks>
 internal sealed class ReceiveBySequenceNumberOperation : IManagementOperation
 {
-    /// <summary>The most sequence numbers in one request. Our own choice, because Azure documents no limit.</summary>
+    /// <summary>
+    /// The most sequence numbers in one request. Our own choice, because Azure documents no limit. The entity is locked during the
+    /// receive, which <c>DeferredReceiveBenchmarks</c> measures for this many numbers.
+    /// </summary>
     internal const int MaxSequenceNumbers = 10_000;
 
     /// <summary>

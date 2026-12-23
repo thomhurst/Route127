@@ -68,10 +68,9 @@ internal sealed class UpdateDispositionOperation : IManagementOperation
                 kind = SettlementKind.DeadLetter;
                 return true;
             case "defered":
-                // The protocol spells it like this. https://github.com/thomhurst/Route127/issues/29
+                // The protocol spells it like this.
                 kind = SettlementKind.Defer;
-                error = new BrokerError(BrokerErrorCode.NotSupported, "Deferring messages is not supported yet.");
-                return false;
+                return true;
             default:
                 kind = default;
                 error = new BrokerError(

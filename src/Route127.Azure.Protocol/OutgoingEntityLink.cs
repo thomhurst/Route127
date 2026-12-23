@@ -92,7 +92,7 @@ internal sealed partial class OutgoingEntityLink(
 
         if (Settle(deliveryTag, outcome) is not { } error)
         {
-            _link.Settle(deliveryId, new DeliveryOutcome { Kind = outcome.Kind });
+            _link.Settle(deliveryId, new DeliveryOutcome { Kind = outcome.Kind, UndeliverableHere = outcome.UndeliverableHere });
             return;
         }
 

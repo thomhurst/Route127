@@ -71,6 +71,7 @@ public class ManagementOperationTests
         yield return (Settle, "disposition-status", null, "The key 'disposition-status' is missing.");
         yield return (Settle, "disposition-status", "54 01", "'disposition-status' is not a string");
         yield return (Settle, "disposition-status", Text("Completed"), "The value 'Completed' of 'disposition-status' is not supported.");
+        yield return (Settle, "disposition-status", Text("deferred"), "The value 'deferred' of 'disposition-status' is not supported.");
         yield return (Settle, "deadletter-reason", "54 01", "'deadletter-reason' is not a string");
         yield return (Settle, "deadletter-description", "54 01", "'deadletter-description' is not a string");
         yield return (Settle, "session-id", "54 01", "'session-id' is not a string");
@@ -109,6 +110,7 @@ public class ManagementOperationTests
     [Arguments("completed", SettlementKind.Complete)]
     [Arguments("abandoned", SettlementKind.Abandon)]
     [Arguments("suspended", SettlementKind.DeadLetter)]
+    [Arguments("defered", SettlementKind.Defer)]
     public async Task Each_status_settles_in_its_own_way(string status, SettlementKind kind)
     {
         var response = _fixture.Send(
@@ -117,15 +119,6 @@ public class ManagementOperationTests
         await Assert.That(response).IsEqualTo(new TestResponse(null, "53 01", Ok, EmptyMap));
         await Assert.That(_fixture.Entity.Settlements.Single())
             .IsEqualTo(new RecordedMessageSettlement(Token, new Settlement(kind) { SessionId = "s" }, null));
-    }
-
-    [Test]
-    public async Task Deferral_is_not_implemented_yet()
-    {
-        var response = _fixture.Send(Settle, ("lock-tokens", EncodedToken), ("disposition-status", Text("defered")));
-
-        await AssertFailure(response, 501, "amqp:not-implemented", "Deferring messages");
-        await Assert.That(_fixture.Entity.Settlements).IsEmpty();
     }
 
     [Test]

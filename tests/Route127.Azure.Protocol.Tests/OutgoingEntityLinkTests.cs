@@ -129,7 +129,22 @@ public class OutgoingEntityLinkTests
     }
 
     [Test]
-    public async Task The_annotations_of_a_modified_outcome_change_application_properties()
+    public async Task Modified_outcome_that_is_undeliverable_here_defers_the_message_and_is_repeated()
+    {
+        var receiver = _fixture.OpenReceiver();
+
+        Dispose(receiver, new DeliveryOutcome { Kind = OutcomeKind.Modified, UndeliverableHere = true });
+
+        await Assert.That(_fixture.Queue.Settlements.Single())
+            .IsEqualTo(new RecordedMessageSettlement(LockToken, new Settlement(SettlementKind.Defer), null));
+        var answer = receiver.Link.Settlements.Single().Outcome;
+        await Assert.That($"{answer.Kind} {answer.UndeliverableHere} {answer.Error?.Condition}").IsEqualTo("Modified True ");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task The_annotations_of_a_modified_outcome_change_application_properties(bool undeliverableHere)
     {
         var receiver = _fixture.OpenReceiver();
 
@@ -137,6 +152,7 @@ public class OutgoingEntityLinkTests
         Dispose(receiver, new DeliveryOutcome
         {
             Kind = OutcomeKind.Modified,
+            UndeliverableHere = undeliverableHere,
             EncodedInfo = EntityLinkFixture.Map(("a", "71 00 00 00 05"), ("b", "61 00 05"), ("c", "40")),
         });
 
@@ -186,7 +202,6 @@ public class OutgoingEntityLinkTests
     {
         var receiver = _fixture.OpenReceiver();
 
-        Dispose(receiver, new DeliveryOutcome { Kind = OutcomeKind.Modified, UndeliverableHere = true });
         Dispose(receiver, new DeliveryOutcome { Kind = OutcomeKind.Accepted, TransactionId = [1] });
         Dispose(receiver, new DeliveryOutcome { Kind = OutcomeKind.Modified, EncodedInfo = [0xc1, 0x03, 0x02, 0xa3, 0xff] });
         _fixture.Queue.Error = new BrokerError(BrokerErrorCode.MessageLockLost);
@@ -194,13 +209,12 @@ public class OutgoingEntityLinkTests
 
         await Assert.That(receiver.Link.Settlements.Select(item => $"{item.Outcome.Kind} {item.Outcome.Error?.Condition}")).IsEquivalentTo(
         [
-            "Rejected amqp:not-implemented", "Rejected amqp:not-implemented", "Rejected com.microsoft:argument-error",
-            "Rejected com.microsoft:message-lock-lost",
+            "Rejected amqp:not-implemented", "Rejected com.microsoft:argument-error", "Rejected com.microsoft:message-lock-lost",
         ]);
         await Assert.That(_fixture.Queue.Settlements).IsEmpty();
         await Assert.That(receiver.Link.IsDetached).IsFalse();
         var entries = _fixture.Logger.GetTexts(LogLevel.Debug);
-        await Assert.That(entries.Length).IsEqualTo(4);
+        await Assert.That(entries.Length).IsEqualTo(3);
         for (var i = 0; i < entries.Length; i++)
         {
             var description = receiver.Link.Settlements[i].Outcome.Error?.Description;

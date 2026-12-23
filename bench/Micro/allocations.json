@@ -1,5 +1,7 @@
 {
   "in-process-jit": {
+    "DeferredReceiveBenchmarks.ReceiveBySequenceNumber[Mode=PeekLock]": 195,
+    "DeferredReceiveBenchmarks.ReceiveBySequenceNumber[Mode=ReceiveAndDelete]": 0,
     "DuplicateDetectionBenchmarks.SendBatchToTopic": 72,
     "DuplicateDetectionBenchmarks.SendDuplicateToTopic": 0,
     "DuplicateDetectionBenchmarks.SendToQueue": 0,
@@ -23,6 +25,8 @@
     "TopicPublishBenchmarks.Publish[Subscriptions=100, SqlFilter=True]": 3264
   },
   "in-process-native-aot": {
+    "DeferredReceiveBenchmarks.ReceiveBySequenceNumber[Mode=PeekLock]": 195,
+    "DeferredReceiveBenchmarks.ReceiveBySequenceNumber[Mode=ReceiveAndDelete]": 0,
     "DuplicateDetectionBenchmarks.SendBatchToTopic": 72,
     "DuplicateDetectionBenchmarks.SendDuplicateToTopic": 0,
     "DuplicateDetectionBenchmarks.SendToQueue": 0,
