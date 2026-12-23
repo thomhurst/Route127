@@ -82,6 +82,12 @@ public sealed class AttachContext
     public ReceiverSettleMode ReceiverSettleMode { get; init; }
 
     /// <summary>
+    /// The largest message in bytes that the client accepts on the link, or null when it set no limit. Never zero. The engine
+    /// does not enforce it.
+    /// </summary>
+    public ulong? MaxMessageSize { get; init; }
+
+    /// <summary>
     /// The filter of the source as an encoded AMQP map, or empty when absent. It stays encoded because some clients need
     /// it back in the form in which they sent it. The memory stays valid.
     /// </summary>

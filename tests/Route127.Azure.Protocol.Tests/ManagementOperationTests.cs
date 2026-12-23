@@ -305,6 +305,58 @@ public class ManagementOperationTests
     }
 
     [Test]
+    [Arguments(1000)]
+    [Arguments(5000)]
+    [Arguments(100_000)]
+    public async Task Peek_stops_at_a_lower_limit_of_the_link_and_continues(int limit)
+    {
+        const int Total = 30;
+        const int BodySize = 300;
+        _fixture.Entity.StoredMessages = [.. Enumerable.Range(1, Total).Select(number => CreateDelivery(number, CreateBody(BodySize)))];
+        _fixture.LimitReplies(limit);
+
+        var numbers = new List<long>();
+        while (numbers.Count < Total)
+        {
+            _fixture.Send(Peek, ("from-sequence-number", Number(numbers.Count + 1)), ("message-count", "71 00 00 00 fa"));
+            var found = ReadMessages(_fixture.LastReply);
+            numbers.AddRange(found.Select(ReadNumber));
+
+            await Assert.That(found.Count).IsGreaterThan(0);
+            await Assert.That(_fixture.LastReply.Length).IsLessThanOrEqualTo(limit);
+
+            // The limit is used: another message would not have fitted, unless there was none.
+            await Assert.That(numbers.Count == Total || _fixture.LastReply.Length + BodySize + 200 > limit).IsTrue();
+        }
+
+        await Assert.That(numbers.SequenceEqual(Enumerable.Range(1, Total).Select(number => (long)number))).IsTrue();
+    }
+
+    [Test]
+    [Arguments(1)]
+    [Arguments(1000)]
+    public async Task Peek_returns_a_single_message_above_the_limit_of_the_link(int limit)
+    {
+        _fixture.Entity.StoredMessages = [CreateDelivery(1, CreateBody(2000)), CreateDelivery(2, CreateBody(1))];
+        _fixture.LimitReplies(limit);
+
+        _fixture.Send(Peek, ("from-sequence-number", "55 01"), ("message-count", "54 02"));
+
+        await Assert.That(ReadMessages(_fixture.LastReply).Select(ReadNumber)).IsEquivalentTo([1L]);
+    }
+
+    [Test]
+    public async Task Peek_stops_at_1_MiB_when_the_limit_of_the_link_is_higher()
+    {
+        _fixture.Entity.StoredMessages = [.. Enumerable.Range(1, 5).Select(number => CreateDelivery(number, CreateBody(300_000)))];
+        _fixture.LimitReplies(int.MaxValue);
+
+        _fixture.Send(Peek, ("from-sequence-number", "55 01"), ("message-count", "54 05"));
+
+        await Assert.That(ReadMessages(_fixture.LastReply).Count).IsEqualTo(3);
+    }
+
+    [Test]
     public async Task Peek_copes_with_a_message_whose_annotations_are_large()
     {
         var annotations = Annotations(("x-custom", Text(new string('a', 5000))));

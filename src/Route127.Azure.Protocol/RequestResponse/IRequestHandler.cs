@@ -32,6 +32,18 @@ internal readonly ref struct NodeRequest
     /// <summary>The path that the node passed to <see cref="RequestResponseNode.Attach"/>.</summary>
     public required string EntityPath { get; init; }
 
+    /// <summary>
+    /// The largest response in bytes that the client accepts, or <see cref="long.MaxValue"/> when it set no limit. The node does
+    /// not enforce it, because only the handler knows what it can leave out or refuse.
+    /// </summary>
+    public required long MaxReplySize { get; init; }
+
+    /// <summary>
+    /// The size in bytes that the value of the body can have in a response of <see cref="MaxReplySize"/>, if the status text is
+    /// "OK" and there are no further application properties. Negative when not even the rest fits.
+    /// </summary>
+    public required long MaxBodySize { get; init; }
+
     /// <summary>The transaction that the request belongs to, or empty.</summary>
     public ReadOnlySpan<byte> TransactionId { get; init; }
 

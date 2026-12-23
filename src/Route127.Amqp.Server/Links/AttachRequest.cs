@@ -16,12 +16,16 @@ internal sealed class AttachRequest
     private readonly bool _isCoordinator;
     private readonly AmqpSenderSettleMode _senderSettleMode;
     private readonly AmqpReceiverSettleMode _receiverSettleMode;
+    private readonly ulong? _maxMessageSize;
 
     public AttachRequest(in AmqpAttach attach)
     {
         _name = attach.Name.ToArray();
         _senderSettleMode = attach.SenderSettleMode;
         _receiverSettleMode = attach.ReceiverSettleMode;
+
+        // Zero means no limit, like an absent value (part 2, section 2.7.3).
+        _maxMessageSize = attach.MaxMessageSize is 0 ? null : attach.MaxMessageSize;
         _properties = attach.Properties.ToArray();
         Name = Encoding.UTF8.GetString(_name);
         Direction = attach.IsReceiver ? LinkDirection.Outgoing : LinkDirection.Incoming;
@@ -89,6 +93,7 @@ internal sealed class AttachRequest
         IsCoordinator = _isCoordinator && !IsOutgoing,
         SenderSettleMode = (SenderSettleMode)_senderSettleMode,
         ReceiverSettleMode = (ReceiverSettleMode)_receiverSettleMode,
+        MaxMessageSize = _maxMessageSize,
         EncodedFilter = _filter,
         EncodedProperties = _properties,
     };

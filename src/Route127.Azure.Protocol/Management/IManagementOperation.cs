@@ -34,6 +34,15 @@ internal readonly ref struct ManagementRequest
     /// <summary>The values in the body.</summary>
     public ManagementBody Body { get; init; }
 
+    /// <summary>
+    /// The largest reply in bytes that the client accepts, or <see cref="long.MaxValue"/> when it set no limit. An operation whose
+    /// reply can have several entries must respect it.
+    /// </summary>
+    public required long MaxReplySize { get; init; }
+
+    /// <summary>The size in bytes that the map in the body can have in a reply of <see cref="MaxReplySize"/>. Can be negative.</summary>
+    public required long MaxBodySize { get; init; }
+
     /// <summary>How long the client waits for the reply, or null when it did not say.</summary>
     public TimeSpan? Timeout { get; init; }
 

@@ -60,7 +60,8 @@ internal sealed class ManagementHarness
 
         /// <summary>Attaches the two links to a management address, and gives credit for the replies.</summary>
         public async Task AttachAsync(
-            string address = "orders/$management", string requestName = "request", string replyName = "reply", string? replyTo = "reply-to")
+            string address = "orders/$management", string requestName = "request", string replyName = "reply", string? replyTo = "reply-to",
+            ulong? maxReplySize = null)
         {
             await Protocol.AttachSenderAsync(attach: AttachRequestLink(address, requestName));
             await Protocol.AttachReceiverAsync(attach: Frames.Encode(new AmqpAttach
@@ -71,6 +72,7 @@ internal sealed class ManagementHarness
                 SenderSettleMode = AmqpSenderSettleMode.Settled,
                 Source = Frames.Source(address),
                 Target = replyTo is null ? default : Frames.Target(replyTo),
+                MaxMessageSize = maxReplySize,
             }));
             await Protocol.SendAsync(Frames.LinkFlow(ReplyHandle, credit: 1_000, incomingWindow: 100_000));
         }

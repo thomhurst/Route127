@@ -12,7 +12,7 @@ internal sealed class EnumerateRulesOperation(INamespaceManager namespaceManager
 {
     /// <summary>
     /// The largest size in bytes of the map in a reply. Our own choice. It has room for the 100 rules that .NET asks for, even
-    /// if each has the largest values that the broker accepts, which are 64 KB.
+    /// if each has the largest values that the broker accepts, which are 64 KB. The limit of the client counts when it is lower.
     /// </summary>
     internal const int MaxReplySize = 16 * 1024 * 1024;
 
@@ -40,13 +40,13 @@ internal sealed class EnumerateRulesOperation(INamespaceManager namespaceManager
         }
 
         // Encoded now, because the status depends on the size. A shorter page is not an option: clients take it for the last one.
-        if (!TryEncode(rules, out var encoded))
+        if (!TryEncode(rules, Math.Min(MaxReplySize, request.MaxBodySize), out var encoded))
         {
             return new BrokerError(
                 BrokerErrorCode.MessageSizeExceeded,
                 string.Create(
                     CultureInfo.InvariantCulture,
-                    $"The rules do not fit into one reply of at most {MaxReplySize} bytes. Ask for fewer rules with 'top'."));
+                    $"The rules do not fit into one reply of at most {Math.Min(MaxReplySize, request.MaxReplySize)} bytes. Ask for fewer rules with 'top'."));
         }
 
         return ManagementResult.Ok((ref writer) => writer.WriteEncoded(encoded.Span));
@@ -72,7 +72,7 @@ internal sealed class EnumerateRulesOperation(INamespaceManager namespaceManager
     }
 
     /// <summary>Encodes the map of the reply. Returns false when it would be too large.</summary>
-    private static bool TryEncode(IReadOnlyList<RuleDescription> rules, out ReadOnlyMemory<byte> encoded)
+    private static bool TryEncode(IReadOnlyList<RuleDescription> rules, long maxSize, out ReadOnlyMemory<byte> encoded)
     {
         encoded = default;
         var output = new ArrayBufferWriter<byte>();
@@ -88,7 +88,7 @@ internal sealed class EnumerateRulesOperation(INamespaceManager namespaceManager
                 writer.WriteString("rule-description"u8);
                 RuleDescriptionWriter.Write(ref writer, rule);
                 writer.EndMap(entry, 1);
-                if (writer.BytesWritten > MaxReplySize)
+                if (writer.BytesWritten > maxSize)
                 {
                     return false;
                 }
@@ -96,6 +96,13 @@ internal sealed class EnumerateRulesOperation(INamespaceManager namespaceManager
 
             writer.EndList(list, rules.Count);
             writer.EndMap(map, 1);
+
+            // The list and the map grow when they end.
+            if (writer.BytesWritten > maxSize)
+            {
+                return false;
+            }
+
             writer.Flush();
         }
         finally

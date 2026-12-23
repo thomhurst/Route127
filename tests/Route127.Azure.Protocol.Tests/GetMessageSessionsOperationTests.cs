@@ -167,6 +167,20 @@ public class GetMessageSessionsOperationTests
     }
 
     [Test]
+    public async Task Page_above_the_limit_of_the_link_is_refused_and_a_smaller_one_is_returned()
+    {
+        const int Limit = 1000;
+
+        // Two bytes each in UTF-8.
+        _sessions.ListedSessions = [.. Enumerable.Range(0, 10).Select(i => $"{i}{new string('é', 50)}")];
+        _fixture.LimitReplies(Limit);
+
+        await AssertFailure(Send(Time), 403, "amqp:link:message-size-exceeded", $"at most {Limit} bytes");
+        await Assert.That(Send(Time, top: 7).Properties).IsEqualTo(Ok);
+        await Assert.That(_fixture.LastReply.Length).IsLessThanOrEqualTo(Limit);
+    }
+
+    [Test]
     public async Task Error_of_the_broker_is_returned()
     {
         _sessions.ListError = new BrokerError(BrokerErrorCode.EntityDisabled);

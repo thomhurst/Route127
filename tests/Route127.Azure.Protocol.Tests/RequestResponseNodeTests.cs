@@ -67,6 +67,41 @@ public class RequestResponseNodeTests
     }
 
     [Test]
+    public async Task Handler_receives_the_limit_of_the_link_that_gets_the_response()
+    {
+        var sender = _client.OpenSender(_session, address: Path);
+        _client.OpenReceiver(_session, "limited", Path, "a", maxMessageSize: 5000);
+        _client.OpenReceiver(_session, "huge", Path, "b", maxMessageSize: ulong.MaxValue);
+        _client.OpenReceiver(_session, "unlimited", Path, "c");
+
+        sender.Send(Request("53 01", replyTo: "a"));
+        await Assert.That(_handler.MaxReplySize).IsEqualTo(5000);
+
+        sender.Send(Request("53 01", replyTo: "b"));
+        await Assert.That(_handler.MaxReplySize).IsEqualTo(long.MaxValue);
+
+        sender.Send(Request("53 01"));
+        await Assert.That(_handler.MaxReplySize).IsEqualTo(long.MaxValue);
+    }
+
+    [Test]
+    [Arguments(1, 1)]
+    [Arguments(300, 1)]
+    [Arguments(1, 300)]
+    [Arguments(300, 300)]
+    public async Task Response_with_the_largest_body_fits_into_the_limit(int idLength, int replyToLength)
+    {
+        const int Limit = 5000;
+        _handler.Answer = _ => new(LargeResponse((int)_handler.MaxBodySize - 5));
+        var sender = _client.OpenSender(_session, address: Path);
+        var receiver = _client.OpenReceiver(_session, address: Path, maxMessageSize: Limit);
+
+        sender.Send(Request(Text(new string('i', idLength)), replyTo: new string('r', replyToLength)));
+
+        await Assert.That(receiver.Link.Transfers.Single().Payload.Length).IsBetween(Limit - 100, Limit);
+    }
+
+    [Test]
     public async Task Pairs_by_target_address_before_name_before_the_newest()
     {
         var byName = _client.OpenReceiver(_session, "x", Path, "other");
@@ -600,10 +635,16 @@ public class RequestResponseNodeTests
 
         public object? SessionKey { get; private set; }
 
+        public long MaxReplySize { get; private set; }
+
+        public long MaxBodySize { get; private set; }
+
         public ValueTask<NodeResponse> HandleAsync(scoped in NodeRequest request, CancellationToken ct)
         {
             Connection = request.Connection;
             SessionKey = request.SessionKey;
+            MaxReplySize = request.MaxReplySize;
+            MaxBodySize = request.MaxBodySize;
             Requests.Add(
                 $"{request.EntityPath} {Wire.Hex(request.TransactionId)} {Pairs(request.ApplicationProperties)} body={Wire.Hex(request.Body)}");
             return Answer?.Invoke(ct) ?? new(new NodeResponse(200, "OK"));

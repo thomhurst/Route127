@@ -220,6 +220,8 @@ Only links to the same node count. When several links match a rule, the most rec
 
 `ManagementNode` accepts the links to `<entity>/$management` for every kind of entity, and `ManagementRequestHandler` answers their requests. Each operation is a class that implements `IManagementOperation`, with one line in `ManagementOperations`. An operation gets the bytes of the request in a `ref struct`, so the compiler stops it from keeping them after it returns. It answers with a `BrokerError` or a writer for the body, and the handler writes the status and the error conditions. The session operations ask an `ISessionLinkFinder` for the lock of the link that a request names, so that a receiver without its session cannot change the session of the next one.
 
+A client can limit the size of a message on its response link. `NodeRequest` and `ManagementRequest` carry the limit of the link that gets the reply, and the room that it leaves for the body. Nothing enforces it later, so an operation whose reply can have several entries must stop or refuse before it changes anything. An entry that the client cannot ask for in a smaller part, such as a single message, is returned whatever its size.
+
 ## Transaction coordinator
 
 `CoordinatorNode` accepts the links on which clients start and end transactions. `ServiceBusLinkResolver` does not use it until [#35](https://github.com/thomhurst/Route127/issues/35), so clients still get `amqp:not-implemented`.

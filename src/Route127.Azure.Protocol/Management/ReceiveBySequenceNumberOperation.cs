@@ -16,9 +16,12 @@ internal sealed class ReceiveBySequenceNumberOperation : IManagementOperation
 
     /// <summary>
     /// The largest total size in bytes of the entries in a reply with several messages. Our own choice. A single message is
-    /// always returned, because the client has no smaller request.
+    /// always returned, because the client has no smaller request. The limit of the client counts when it is lower.
     /// </summary>
     internal const int MaxReplySize = 16 * 1024 * 1024;
+
+    // The start of the map, the key "messages" and the start of the list.
+    private const int MaxContainerOverhead = 9 + 10 + 9;
 
     /// <inheritdoc/>
     public string Name => "com.microsoft:receive-by-sequence-number";
@@ -36,7 +39,7 @@ internal sealed class ReceiveBySequenceNumberOperation : IManagementOperation
             return error;
         }
 
-        error = CheckReplySize(request.Entity, sequenceNumbers, sessionId);
+        error = CheckReplySize(in request, sequenceNumbers, sessionId);
         if (!error.IsSuccess)
         {
             return error;
@@ -86,18 +89,19 @@ internal sealed class ReceiveBySequenceNumberOperation : IManagementOperation
     /// message can only grow between this check and the receive when another client changes its properties. The reply then exceeds
     /// the limit by that growth. Each number takes the entity lock for a short time, so other clients can use the entity in between.
     /// </remarks>
-    private static BrokerError CheckReplySize(IMessageEntity entity, long[] sequenceNumbers, string? sessionId)
+    private static BrokerError CheckReplySize(scoped in ManagementRequest request, long[] sequenceNumbers, string? sessionId)
     {
         if (sequenceNumbers.Length == 1)
         {
             return default;
         }
 
+        var maxSize = Math.Min(MaxReplySize, request.MaxBodySize - MaxContainerOverhead);
         var size = 0L;
         var found = default(OutgoingDelivery);
         foreach (var sequenceNumber in sequenceNumbers)
         {
-            var result = entity.Peek(sequenceNumber, sessionId, new Span<OutgoingDelivery>(ref found));
+            var result = request.Entity.Peek(sequenceNumber, sessionId, new Span<OutgoingDelivery>(ref found));
             if (!result.IsSuccess)
             {
                 return result.Error;
@@ -109,13 +113,13 @@ internal sealed class ReceiveBySequenceNumberOperation : IManagementOperation
             }
 
             size += MessageEntryWriter.GetMaxLength(in found);
-            if (size > MaxReplySize)
+            if (size > maxSize)
             {
                 return new BrokerError(
                     BrokerErrorCode.MessageSizeExceeded,
                     string.Create(
                         CultureInfo.InvariantCulture,
-                        $"The messages do not fit into one reply of at most {MaxReplySize} bytes. Ask for fewer sequence numbers."));
+                        $"The messages do not fit into one reply of at most {Math.Min(MaxReplySize, request.MaxReplySize)} bytes. Ask for fewer sequence numbers."));
             }
         }
 

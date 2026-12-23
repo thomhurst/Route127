@@ -31,6 +31,10 @@ internal sealed partial class RequestResponseNode(
     /// <summary>The number of requests that a client may send ahead on one link. Our own choice.</summary>
     public const uint RequestCredit = 100;
 
+    // More than the size of a successful response without the names of the status properties, the reply-to, the message id and
+    // the value of the body.
+    private const int MaxFixedReplyLength = 80;
+
     private readonly Lock _lock = new();
     private readonly Dictionary<LinkGroupKey, LinkGroup> _groups = [];
 
@@ -98,9 +102,10 @@ internal sealed partial class RequestResponseNode(
 
         AmqpMessageProperties properties;
         NodeRequest request;
+        ResponseLink? responseLink;
         try
         {
-            request = Decode(link, in delivery, out properties);
+            request = Decode(link, in delivery, out properties, out responseLink);
         }
         catch (AmqpDecodeException exception)
         {
@@ -109,7 +114,7 @@ internal sealed partial class RequestResponseNode(
             return;
         }
 
-        if (link.Group.Find(properties.ReplyTo) is not { } responseLink)
+        if (responseLink is null)
         {
             Reject(link, in delivery, BrokerErrorCode.NotAllowed, "The session has no link for the response to the request.");
             return;
@@ -158,8 +163,9 @@ internal sealed partial class RequestResponseNode(
         responseLink.Send(message);
     }
 
-    private static NodeRequest Decode(
-        RequestLink link, scoped in IncomingDelivery delivery, out AmqpMessageProperties properties)
+    /// <summary>Decodes a request and finds the link for its response, which is null when there is none.</summary>
+    private NodeRequest Decode(
+        RequestLink link, scoped in IncomingDelivery delivery, out AmqpMessageProperties properties, out ResponseLink? responseLink)
     {
         var payload = delivery.Payload;
 
@@ -182,17 +188,29 @@ internal sealed partial class RequestResponseNode(
             body = section.Remaining;
         }
 
+        responseLink = link.Group.Find(properties.ReplyTo);
+        var maxReplySize = responseLink?.MaxMessageSize ?? long.MaxValue;
         return new NodeRequest
         {
             Connection = link.Context.Connection,
             HostName = link.Context.HostName,
             SessionKey = link.Context.SessionKey,
             EntityPath = link.EntityPath,
+            MaxReplySize = maxReplySize,
+            MaxBodySize = maxReplySize - GetMaxEnvelopeLength(in properties),
             TransactionId = delivery.TransactionId,
             ApplicationProperties = layout.ApplicationProperties.Slice(payload),
             Body = body,
         };
     }
+
+    /// <summary>Returns a size that is enough for everything in a successful response except the value of its body.</summary>
+    private int GetMaxEnvelopeLength(scoped in AmqpMessageProperties request) =>
+        MaxFixedReplyLength
+        + options.StatusCodeName.Length
+        + options.StatusDescriptionName.Length
+        + request.MessageId.Length
+        + (request.ReplyTo.HasValue ? request.ReplyTo.Value.Length : 0);
 
     /// <summary>Uses the reservation of the request. Never fails, because nothing observes the task.</summary>
     private async Task ReplyLaterAsync(

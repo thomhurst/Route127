@@ -214,6 +214,31 @@ public class RuleOperationTests
         await Assert.That(ReadNames(_fixture.LastReply).Count).IsEqualTo(100);
     }
 
+    [Test]
+    public async Task List_above_the_limit_of_the_link_is_refused_and_works_in_pages()
+    {
+        for (var i = 0; i < 20; i++)
+        {
+            _broker.Namespace.CreateRule(Topic, Subscription, new RuleDescription($"r{i:d3}", new SqlFilter("a = 1")));
+        }
+
+        _fixture.Send(List, ("skip", "54 00"), ("top", MaxInt));
+        var size = _fixture.LastReply.Length;
+        _fixture.LimitReplies(size - 1);
+
+        await AssertFailure(
+            _fixture.Send(List, ("skip", "54 00"), ("top", MaxInt)),
+            403, "amqp:link:message-size-exceeded", $"at most {size - 1} bytes");
+        await Assert.That(_fixture.Send(List, ("skip", "54 00"), ("top", "54 0a")).Properties).IsEqualTo(Ok);
+        await Assert.That(ReadNames(_fixture.LastReply).Count).IsEqualTo(10);
+
+        // The room for the rest of the reply is an estimate, which is at most 100 bytes too large.
+        _fixture.LimitReplies(size + 100);
+
+        await Assert.That(_fixture.Send(List, ("skip", "54 00"), ("top", MaxInt)).Properties).IsEqualTo(Ok);
+        await Assert.That(ReadNames(_fixture.LastReply).Count).IsEqualTo(21);
+    }
+
     public static IEnumerable<(string Operation, string Key, string? Value, string Condition, string Error)> InvalidValues()
     {
         var longName = Text(new string('n', 51));

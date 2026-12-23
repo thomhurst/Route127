@@ -159,6 +159,58 @@ public class SequenceNumberOperationTests
     }
 
     [Test]
+    [Arguments("43")]
+    [Arguments(PeekLockMode)]
+    public async Task Messages_above_the_limit_of_the_link_are_refused_before_they_are_received(string mode)
+    {
+        const int Limit = 10_000;
+        _fixture.Entity.StoredMessages = [.. Enumerable.Range(1, 4).Select(number => CreateDelivery(number, CreateBody(3000)))];
+        _fixture.LimitReplies(Limit);
+
+        var refused = _fixture.Send(Receive, ("sequence-numbers", Numbers(1, 2, 3, 4)), ("receiver-settle-mode", mode));
+
+        await AssertFailure(refused, 403, "amqp:link:message-size-exceeded", $"at most {Limit} bytes");
+        await Assert.That(_fixture.Entity.Receives).IsEmpty();
+
+        _fixture.Send(Receive, ("sequence-numbers", Numbers(1, 2, 3)), ("receiver-settle-mode", mode));
+
+        await Assert.That(ReadEntries(_fixture.LastReply).Count).IsEqualTo(3);
+        await Assert.That(_fixture.LastReply.Length).IsLessThanOrEqualTo(Limit);
+    }
+
+    [Test]
+    public async Task Accepted_messages_never_exceed_the_limit_of_the_link()
+    {
+        _fixture.Entity.StoredMessages = [CreateDelivery(1, CreateBody(300)), CreateDelivery(2, CreateBody(300))];
+        var accepted = 0;
+        for (var limit = 600; limit < 1500; limit++)
+        {
+            _fixture.LimitReplies(limit);
+            var response = _fixture.SendRaw(
+                [("operation", Text(Receive)), ("com.microsoft:tracking-id", Text(new string('t', 100)))],
+                Map(("sequence-numbers", Numbers(1, 2)), ("receiver-settle-mode", "43")));
+            if (response.Properties.StartsWith("statusCode=71 00 00 00 c8", StringComparison.Ordinal))
+            {
+                accepted++;
+                await Assert.That(_fixture.LastReply.Length).IsLessThanOrEqualTo(limit);
+            }
+        }
+
+        await Assert.That(accepted).IsBetween(1, 899);
+    }
+
+    [Test]
+    public async Task Single_message_above_the_limit_of_the_link_is_returned()
+    {
+        _fixture.Entity.StoredMessages = [CreateDelivery(1, CreateBody(2000))];
+        _fixture.LimitReplies(1000);
+
+        _fixture.Send(Receive, ("sequence-numbers", Numbers(1)), ("receiver-settle-mode", "43"));
+
+        await Assert.That(ReadEntries(_fixture.LastReply).Count).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task Single_message_is_returned_whatever_its_size()
     {
         _fixture.Entity.StoredMessages = [CreateDelivery(1, CreateBody(ReceiveBySequenceNumberOperation.MaxReplySize + 1))];
