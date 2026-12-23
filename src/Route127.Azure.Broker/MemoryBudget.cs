@@ -54,6 +54,9 @@ public sealed class MemoryBudget
     /// <summary>The number of operations that were refused so far.</summary>
     public long RefusalCount => Interlocked.Read(ref _refusals);
 
+    /// <summary>Gives memory back when enough was released, or null when the host does not want that.</summary>
+    internal MemoryTrimmer? Trimmer { get; set; }
+
     /// <summary>The error for an operation that has to be refused.</summary>
     public BrokerError Refusal => new(BrokerErrorCode.ServerBusy, _refusal);
 
@@ -110,11 +113,21 @@ public sealed class MemoryBudget
         return false;
     }
 
-    /// <summary>Counts bytes whatever the limit is.</summary>
-    public void Add(long bytes) => Interlocked.Add(ref _used, bytes);
+    /// <summary>Counts bytes whatever the limit is. A negative number releases them.</summary>
+    public void Add(long bytes)
+    {
+        var used = Interlocked.Add(ref _used, bytes);
+        if (bytes < 0)
+        {
+            Trimmer?.OnReleased(used - bytes, used);
+        }
+    }
 
     /// <summary>Gives back bytes that were reserved or added.</summary>
-    public void Release(long bytes) => Interlocked.Add(ref _used, -bytes);
+    public void Release(long bytes) => Add(-bytes);
+
+    /// <summary>Notes that a message was sent or delivered. Called also under a lock.</summary>
+    internal void RecordTraffic() => Trimmer?.RecordTraffic();
 
     private bool IsFullAt(long used)
     {

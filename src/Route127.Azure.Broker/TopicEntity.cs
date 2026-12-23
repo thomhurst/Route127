@@ -177,6 +177,7 @@ internal sealed class TopicEntity : IMessageEntity
             {
                 _lastSequenceNumber += items.Length;
                 _times.MarkAccessed(EntityTimes.ToMilliseconds(now));
+                Size.Memory.RecordTraffic();
             }
 
             return error;

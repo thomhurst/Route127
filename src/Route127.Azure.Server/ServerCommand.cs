@@ -54,6 +54,7 @@ internal static partial class ServerCommand
                     HttpPort = httpPort,
                     ConfigPath = ConfigPath,
                     MemoryBudgetInBytes = memoryBudgetInBytes,
+                    TrimMemory = true,
                     LoggerFactory = loggerFactory,
                     LoggingConfigured = logging =>
                     {

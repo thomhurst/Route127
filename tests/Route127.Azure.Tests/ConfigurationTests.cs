@@ -164,6 +164,18 @@ public class ConfigurationTests
             .Throws<ArgumentOutOfRangeException>();
 
     [Test]
+    public async Task Memory_is_trimmed_only_when_the_options_ask_for_it()
+    {
+        await using var standard = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var trimming = await EmulatorServer.StartAsync(new EmulatorServerOptions { TrimMemory = true });
+
+        await Assert.That(standard.Trimmer).IsNull();
+        await Assert.That(((Broker.Broker)standard.Broker).Memory.Trimmer).IsNull();
+        await Assert.That(trimming.Trimmer).IsNotNull();
+        await Assert.That(((Broker.Broker)trimming.Broker).Memory.Trimmer).IsSameReferenceAs(trimming.Trimmer);
+    }
+
+    [Test]
     public async Task Warnings_are_logged_with_their_path()
     {
         using var loggerFactory = new RecordingLoggerFactory();
