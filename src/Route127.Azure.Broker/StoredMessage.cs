@@ -83,7 +83,7 @@ internal struct StoredMessage
 
     /// <summary>
     /// Returns a record with another message, or the same one, and with the other values of this one. Both records hold their
-    /// messages afterwards, and both count.
+    /// messages afterwards, and both count. The caller then releases this one, so forwards get room only for the difference.
     /// </summary>
     public readonly StoredMessage CopyWith(EncodedMessage message, EntitySize size)
     {
@@ -96,7 +96,7 @@ internal struct StoredMessage
         else
         {
             copy._content = Wrap(message, DeadLetterSource);
-            size.Add(message.Bytes.Length, OwnedOverhead);
+            size.AddGrowth(message.Bytes.Length, OwnedOverhead, growth: message.Bytes.Length - Message.Bytes.Length);
         }
 
         return copy;

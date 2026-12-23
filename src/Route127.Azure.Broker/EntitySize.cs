@@ -82,6 +82,20 @@ internal sealed class EntitySize(MemoryBudget memory)
         Memory.Add(bytes + overhead);
     }
 
+    /// <summary>
+    /// The same as <see cref="Add"/>, and leaves room to forward messages that take more than before: see
+    /// <see cref="MemoryBudget.AddGrowth"/>.
+    /// </summary>
+    public void AddGrowth(long bytes, long overhead, long growth)
+    {
+        if (bytes != 0)
+        {
+            Interlocked.Add(ref _bytes, bytes);
+        }
+
+        Memory.AddGrowth(bytes + overhead, growth);
+    }
+
     /// <summary>Stops counting bytes that were reserved or added.</summary>
     public void Release(long bytes, long overhead) => Add(-bytes, -overhead);
 
@@ -127,7 +141,8 @@ internal sealed class EntitySize(MemoryBudget memory)
 /// limits the memory of a send that many rules change, also when several run at the same time. The rest needs no new memory before
 /// it is stored, so one step at the end reserves it. The price of reserving first is that a send can be refused because of the
 /// space of another one that is refused later.
-/// Scheduled messages that become active were accepted before, so nothing is refused for them. See <see cref="ForAccepted"/>.
+/// Scheduled messages that become active were accepted before, so nothing is refused for them, and what they need more is counted
+/// in one step at the end. See <see cref="ForAccepted"/>.
 /// </remarks>
 internal struct TopicReservation(EntitySize size, long limit, ForwardingCredit? credit = null)
 {
@@ -141,7 +156,7 @@ internal struct TopicReservation(EntitySize size, long limit, ForwardingCredit? 
     /// <summary>The credit after what is reserved here, or null when the message was not forwarded.</summary>
     public readonly ForwardingCredit? Credit => credit?.Use(_bytes + _overhead);
 
-    // What the accepted messages are still counted for, and their copies have not used yet.
+    // What the accepted messages are counted for, without what their copies use so far. Negative when the copies need more.
     private long _heldBytes;
     private long _heldOverhead;
 
@@ -153,7 +168,7 @@ internal struct TopicReservation(EntitySize size, long limit, ForwardingCredit? 
 
     /// <summary>
     /// Creates the reservation for messages that the topic already holds. Their copies take over what is counted for them, and
-    /// only what is missing is added. In this way the bytes of a message never count twice, and never stop counting.
+    /// <see cref="Commit"/> adds only what is missing. In this way the bytes of a message never count twice, and never stop counting.
     /// </summary>
     public static TopicReservation ForAccepted(EntitySize size, long bytes, long overhead) =>
         new(size, long.MaxValue) { IsAccepted = true, _heldBytes = bytes, _heldOverhead = overhead };
@@ -163,7 +178,8 @@ internal struct TopicReservation(EntitySize size, long limit, ForwardingCredit? 
     {
         if (IsAccepted)
         {
-            TakeHeld(bytes, overhead);
+            _heldBytes -= bytes;
+            _heldOverhead -= overhead;
         }
         else
         {
@@ -202,11 +218,18 @@ internal struct TopicReservation(EntitySize size, long limit, ForwardingCredit? 
 
     /// <summary>
     /// Leaves the bytes to the payloads and records, which return them when they are gone. What accepted messages held and no
-    /// copy uses is returned here.
+    /// copy uses is returned here, and what the copies need more is added.
     /// </summary>
     public void Commit()
     {
         _bytes = _overhead = 0;
+        var growth = -(_heldBytes + _heldOverhead);
+        if (growth > 0)
+        {
+            size.AddGrowth(-_heldBytes, -_heldOverhead, growth);
+            _heldBytes = _heldOverhead = 0;
+        }
+
         Release();
     }
 
@@ -220,20 +243,6 @@ internal struct TopicReservation(EntitySize size, long limit, ForwardingCredit? 
         {
             size.Release(bytes, overhead);
             _bytes = _overhead = _heldBytes = _heldOverhead = 0;
-        }
-    }
-
-    private void TakeHeld(long bytes, long overhead)
-    {
-        _heldBytes -= bytes;
-        _heldOverhead -= overhead;
-        var missingBytes = Math.Max(-_heldBytes, 0);
-        var missingOverhead = Math.Max(-_heldOverhead, 0);
-        if ((missingBytes | missingOverhead) != 0)
-        {
-            size.Add(missingBytes, missingOverhead);
-            _heldBytes += missingBytes;
-            _heldOverhead += missingOverhead;
         }
     }
 }
@@ -284,7 +293,10 @@ internal sealed class TopicPayload(EntitySize size, EncodedMessage message)
             return Hold();
         }
 
-        size.Add(message.Bytes.Length, MemoryOverhead.Payload);
+        // The record that holds this payload now lets go of it afterwards. When another record does that at this moment, the growth is
+        // more than what is added, which only leaves more room.
+        var charged = message.Bytes.Length + MemoryOverhead.Payload;
+        size.AddGrowth(message.Bytes.Length, MemoryOverhead.Payload, growth: charged - (IsShared ? 0 : ChargedBytes));
 
         return new TopicPayload(size, message).Hold();
     }
