@@ -214,7 +214,10 @@ jobs:
               * Better abstractions or simplifications
             - Skip minor style/formatting issues unless they impact readability significantly.
             - Always explain WHY the suggested approach is better, not just WHAT to change.
-            - Return the Markdown review in `body` without workflow markers. Set `verdict` to CLEAR only when
+            - Return the Markdown review in `body`. Earlier reviews end with the workflow markers `REVIEW_VERDICT`,
+              `REVIEW_HEAD_SHA` and `claude-code-review` in HTML comments. Do not copy or quote those comments in
+              `body`: the workflow adds its own. To discuss a marker, write only its name.
+            - Set `verdict` to CLEAR only when
               nothing needs action (no bugs or suggestions, and every earlier finding
               is addressed), otherwise set it to BLOCKING.
           claude_args: |
