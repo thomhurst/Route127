@@ -29,7 +29,7 @@ internal sealed class UnsettledTotal(IMemoryBudget budget)
 
     /// <summary>
     /// The most deliveries for which the tables of all sessions together keep unused memory, about 1.1 MB. Without this limit,
-    /// each of 5,000 sessions could keep a table of its own. Provisional.
+    /// each of 5,000 sessions could keep a table of its own. docs/architecture.md has the reason for the number.
     /// </summary>
     public const int MaxSparseCapacity = 16 * 1024;
 
