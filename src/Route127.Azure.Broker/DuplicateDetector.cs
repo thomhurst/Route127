@@ -65,8 +65,8 @@ internal sealed class DuplicateDetector
     /// One value per message. Receives true for a duplicate. A message whose value is already true is skipped.
     /// </param>
     /// <param name="now">The time in UTC ticks.</param>
-    /// <param name="credit">For one forwarded message: what is left of <see cref="ForwardedValues.Credit"/>. Otherwise null.</param>
-    public BrokerError Add(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now, long? credit = null)
+    /// <param name="credit">For one forwarded message: its credit after what is reserved for it. Otherwise null.</param>
+    public BrokerError Add(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now, ForwardingCredit? credit = null)
     {
         var error = AddIds(items, isDuplicate, now, credit);
 
@@ -158,7 +158,7 @@ internal sealed class DuplicateDetector
     /// <summary>Passes a change to the timer. Every call that can change the ids ends with it, after releasing the entity lock.</summary>
     public void UpdateTimer() => _timer.Apply();
 
-    private BrokerError AddIds(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now, long? credit)
+    private BrokerError AddIds(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now, ForwardingCredit? credit)
     {
         _ids.RemoveExpired(now, RemovalGroupSize);
         var position = _ids.NextPosition;

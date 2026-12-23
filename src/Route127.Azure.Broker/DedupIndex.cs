@@ -108,8 +108,8 @@ internal sealed class DedupIndex
     /// </remarks>
     /// <param name="id">The id.</param>
     /// <param name="nowTicks">The current time.</param>
-    /// <param name="credit">See <see cref="MemoryBudget.TryReserve"/>.</param>
-    public DedupResult Add(string id, long nowTicks, long? credit = null)
+    /// <param name="credit">See <see cref="MemoryBudget.TryReserve(long, ForwardingCredit?)"/>.</param>
+    public DedupResult Add(string id, long nowTicks, ForwardingCredit? credit = null)
     {
         ArgumentNullException.ThrowIfNull(id);
         var charge = ChargeOf(id);

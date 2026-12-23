@@ -282,8 +282,15 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     }
 
     /// <summary>Stores a message that another entity forwards, under the same conditions as one from a client.</summary>
-    internal BrokerError EnqueueForwarded(EncodedMessage message, in SendOptions options, in ForwardedValues forwarded) =>
-        Enqueue(message, options, forwarded, transaction: null).Error;
+    internal BrokerError EnqueueForwarded(EncodedMessage message, in SendOptions options, in ForwardedValues forwarded)
+    {
+        var error = Enqueue(message, options, forwarded, transaction: null).Error;
+
+        // The text becomes the dead-letter description. For clients, the protocol writes one with the sizes.
+        return error is { Code: BrokerErrorCode.QuotaExceeded, Detail: null }
+            ? new BrokerError(error.Code, $"The queue '{Path}' has reached its maximum size.")
+            : error;
+    }
 
     private SendResult Enqueue(
         EncodedMessage message, in SendOptions options, in ForwardedValues forwarded, IBrokerTransaction? transaction)
@@ -449,7 +456,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
             error = stateError.IsSuccess ? error : stateError;
             if (error.IsSuccess && Duplicates is not null)
             {
-                error = Duplicates.Add(items, isDuplicate, now, ForwardedValues.Use(forwarded.Credit, bytes + overhead));
+                error = Duplicates.Add(items, isDuplicate, now, forwarded.Credit?.Use(bytes + overhead));
             }
 
             if (error.IsSuccess)
@@ -874,7 +881,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         _sessions?.SetAside(number);
         ref readonly var stored = ref _store[number];
         var credit = stored.ReleasedBytes + (_sessions is null ? 0 : MemoryOverhead.SessionMessage);
-        var values = stored.Forwarded with { Credit = credit };
+        var values = stored.Forwarded with { Credit = new ForwardingCredit(credit) };
         if (values.EnqueuedSequenceNumber == 0)
         {
             values = values with { EnqueuedSequenceNumber = number };
@@ -1458,7 +1465,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     /// Reserves room for messages, unless there is an error already. Called without a lock, so whoever then finds that they cannot
     /// be stored gives it back.
     /// </summary>
-    private bool TryReserve(long bytes, long overhead, long? credit, ref BrokerError error)
+    private bool TryReserve(long bytes, long overhead, ForwardingCredit? credit, ref BrokerError error)
     {
         if (!error.IsSuccess)
         {

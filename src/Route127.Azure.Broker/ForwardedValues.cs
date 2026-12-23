@@ -5,14 +5,19 @@ namespace Route127.Azure.Broker;
 /// <param name="HopCount">How often it was forwarded, with this time.</param>
 /// <param name="DeadLetterSource">The entity whose dead-letter subqueue it came from, or null.</param>
 /// <param name="Credit">
-/// The memory that its source gives back once it has left, for <see cref="MemoryBudget.TryReserve"/>. Not stored with the message.
+/// The memory that its source gives back once it has left, for <see cref="MemoryBudget.TryReserve(long, ForwardingCredit?)"/>. Not stored with the message.
 /// Null when no source counts it.
 /// </param>
 internal readonly record struct ForwardedValues(
-    long EnqueuedSequenceNumber, byte HopCount, string? DeadLetterSource, long? Credit = null)
+    long EnqueuedSequenceNumber, byte HopCount, string? DeadLetterSource, ForwardingCredit? Credit = null);
+
+/// <summary>What one attempt to forward a message does to the memory budget, so that its reservations are judged together.</summary>
+/// <param name="Returned">The bytes that the source gives back once the message has left.</param>
+/// <param name="Reserved">The bytes that the attempt has reserved so far.</param>
+internal readonly record struct ForwardingCredit(long Returned, long Reserved = 0)
 {
-    /// <summary>Returns what is left of a credit after a reservation.</summary>
-    public static long? Use(long? credit, long bytes) => credit is { } value ? Math.Max(0, value - bytes) : null;
+    /// <summary>Returns the credit after another reservation of the same attempt.</summary>
+    public ForwardingCredit Use(long bytes) => this with { Reserved = Reserved + bytes };
 }
 
 /// <summary>A message that a <see cref="Forwarder"/> has claimed. Nobody else can receive or remove it.</summary>

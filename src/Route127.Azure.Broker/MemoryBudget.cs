@@ -20,6 +20,7 @@ public sealed class MemoryBudget
     /// <summary>
     /// How far forwarded messages may go above the limit, in percent of it. Provisional. Nobody can receive a message that waits to be
     /// forwarded, so without this, such messages could fill the budget and then wait forever for memory that only they can free.
+    /// One forward can go further, see <see cref="TryReserve(long, ForwardingCredit?)"/>.
     /// </summary>
     private const int ForwardingPercentage = 110;
 
@@ -83,13 +84,18 @@ public sealed class MemoryBudget
     /// <summary>Reserves bytes for a message that can be a forwarded one, or returns false and changes nothing.</summary>
     /// <param name="bytes">The bytes.</param>
     /// <param name="credit">
-    /// For a forwarded message: the bytes that its source gives back once it has left, without what this forward has reserved already.
-    /// A forward that needs no more than that always succeeds. One that needs more can use a little more than the limit, and an earlier
-    /// refusal does not stop it. Null for anything else.
+    /// For a forwarded message: what its source gives back once it has left, and what this forward has reserved already. A forward that
+    /// needs no more than its source gives back always succeeds. One that needs more can use a little more than the limit, and an
+    /// earlier refusal does not stop it. While everything else is not above the limit, it can even need as much as the limit: a large
+    /// message can have a changed copy for each subscription, and subscriptions that share one give it back only after each has
+    /// forwarded it. Usage therefore stays below twice the limit and one message. Null for anything else.
     /// </param>
-    internal bool TryReserve(long bytes, long? credit)
+    internal bool TryReserve(long bytes, ForwardingCredit? credit)
     {
-        if (bytes <= credit)
+        // What the whole forward adds in the end, and what of the usage is its own until then.
+        var (returned, reserved) = credit.GetValueOrDefault();
+        var needed = reserved + bytes - returned;
+        if (credit is not null && needed <= 0)
         {
             Add(bytes);
 
@@ -103,8 +109,8 @@ public sealed class MemoryBudget
         }
 
         var limit = credit is null ? LimitInBytes : _forwardingLimit;
-        var needed = bytes - (credit ?? 0);
-        while (needed <= limit - used)
+        while (needed <= limit - (used - reserved)
+            || (credit is not null && used - reserved <= LimitInBytes && needed <= LimitInBytes))
         {
             var found = Interlocked.CompareExchange(ref _used, used + bytes, used);
             if (found == used)

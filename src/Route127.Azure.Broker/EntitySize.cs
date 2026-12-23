@@ -26,8 +26,8 @@ internal sealed class EntitySize(MemoryBudget memory)
     /// <param name="bytes">The encoded size. Negative when a message that is already counted becomes smaller.</param>
     /// <param name="overhead">The bytes of <see cref="MemoryOverhead"/>.</param>
     /// <param name="limit">The size limit of the entity.</param>
-    /// <param name="credit">See <see cref="MemoryBudget.TryReserve"/>. Does not count for the limit of the entity.</param>
-    public BrokerError TryReserve(long bytes, long overhead, long limit, long? credit = null)
+    /// <param name="credit">See <see cref="MemoryBudget.TryReserve(long, ForwardingCredit?)"/>. Does not count for the limit of the entity.</param>
+    public BrokerError TryReserve(long bytes, long overhead, long limit, ForwardingCredit? credit = null)
     {
         // Overhead alone, or fewer bytes, always fit in the entity, also when it is over its limit.
         if (bytes > 0)
@@ -98,14 +98,14 @@ internal sealed class EntitySize(MemoryBudget memory)
 /// time. The price is that a send can be refused because of the space of another one that is refused later.
 /// Scheduled messages that become active were accepted before, so nothing is refused for them. See <see cref="ForAccepted"/>.
 /// </remarks>
-internal struct TopicReservation(EntitySize size, long limit, long? credit = null)
+internal struct TopicReservation(EntitySize size, long limit, ForwardingCredit? credit = null)
 {
     private long _bytes;
     private long _overhead;
     private long _recordOverhead;
 
-    /// <summary>What is left of <see cref="ForwardedValues.Credit"/>, or null when the message was not forwarded.</summary>
-    public readonly long? Credit => ForwardedValues.Use(credit, _bytes + _overhead);
+    /// <summary>The credit after what is reserved here, or null when the message was not forwarded.</summary>
+    public readonly ForwardingCredit? Credit => credit?.Use(_bytes + _overhead);
 
     // What the accepted messages are still counted for, and their copies have not used yet.
     private long _heldBytes;

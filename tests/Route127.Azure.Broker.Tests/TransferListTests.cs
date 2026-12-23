@@ -79,6 +79,31 @@ public class TransferListTests
     }
 
     [Test]
+    public async Task Scheduled_transfer_keeps_its_values_when_its_time_comes()
+    {
+        var fixture = CreateEntities();
+        fixture.CreateQueue("e");
+        fixture.CreateQueue("d", "e");
+        fixture.CreateQueue("c", "d");
+        fixture.CreateQueue("b", "c");
+        fixture.CreateQueue("a", "b");
+        BrokerFixture.Require(AddTransfer(fixture, "queue", "e", "0"));
+        var options = new SendOptions { ScheduledEnqueueTime = fixture.Broker.Clock.GetUtcNow().AddHours(1) };
+
+        BrokerFixture.Require(fixture.Get("queue").AddTransfer("a", fixture.CreateMessage("1"), options));
+        fixture.Forward();
+        await Assert.That(fixture.GetInfo("a").ScheduledMessageCount).IsEqualTo(1);
+        fixture.Broker.Clock.Advance(TimeSpan.FromHours(1));
+        fixture.Forward();
+
+        // The transfer was the first of four hops, and the number is that of the entity on the way.
+        var message = ForwardingFixture.Peek(fixture.Get("d").DeadLetterQueue!).Single();
+        await Assert.That(ForwardingFixture.GetBody(message)).IsEqualTo("1");
+        await Assert.That(message.EnqueuedSequenceNumber).IsEqualTo(2);
+        await Assert.That(ForwardingFixture.PeekBodies(fixture.Get("e"))).IsEquivalentTo(["0"]);
+    }
+
+    [Test]
     public async Task Scheduled_message_is_scheduled_at_the_destination()
     {
         var fixture = CreateEntities();

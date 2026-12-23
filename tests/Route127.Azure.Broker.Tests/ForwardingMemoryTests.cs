@@ -100,22 +100,72 @@ public class ForwardingMemoryTests
         await Assert.That(fixture.Broker.ConnectionTimers.Created.Any(timer => timer.IsSet)).IsFalse();
     }
 
-    // The first copy fits above the limit and the second does not. Giving the first one back must not count as freed memory.
+    // Neither subscription gives the message back before the other one has forwarded it, and nobody can receive it from them.
+    [Test]
+    public async Task Large_message_that_forwarding_subscriptions_share_reaches_both_destinations()
+    {
+        var fixture = new ForwardingFixture(memoryBudgetInBytes: 200_000);
+        var targets = new[] { fixture.CreateQueue("target-1"), fixture.CreateQueue("target-2") };
+        fixture.Subscribe("topic", "first", "target-1");
+        fixture.Subscribe("topic", "second", "target-2");
+        BrokerFixture.Require(
+            fixture.Broker.GetEntity("topic").Enqueue(new EncodedMessage(new byte[150_000], default), default).Error);
+
+        fixture.Forward();
+
+        foreach (var target in targets)
+        {
+            await Assert.That(Drain(target)).IsEqualTo(1);
+        }
+
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
+    }
+
+    // The payload uses the credit up, and the record is reserved on its own. Nothing else frees memory.
+    [Test]
+    public async Task Large_messages_that_fill_the_budget_are_forwarded_to_a_topic()
+    {
+        var fixture = new ForwardingFixture(memoryBudgetInBytes: Limit);
+        var subscription = fixture.Subscribe("topic", "sub");
+        var source = fixture.CreateQueue("source", "topic");
+        SendLarge(source, count: 4, size: 240_000);
+
+        fixture.Forward();
+
+        await Assert.That(ForwardingFixture.Peek(source)).IsEmpty();
+        await Assert.That(Drain(subscription)).IsEqualTo(4);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
+    }
+
+    // Each changed copy is a payload of its own, and the source gives back only one. Three payloads fit in the budget.
+    [Test]
+    public async Task Large_messages_that_rules_change_for_each_subscription_are_forwarded()
+    {
+        var fixture = CreateChanging(subscriptions: 2, budget: 300_000);
+        var source = fixture.CreateQueue("source", "topic");
+        SendLarge(source, count: 2, size: 120_000);
+
+        for (var i = 1; i <= 2; i++)
+        {
+            fixture.Forward();
+            await Assert.That(ForwardingFixture.Peek(source).Length).IsEqualTo(2 - i);
+
+            // One of the default rule and one of the other rule.
+            await Assert.That(Drain(fixture.Get("topic/Subscriptions/sub-0"))).IsEqualTo(2);
+            await Assert.That(Drain(fixture.Get("topic/Subscriptions/sub-1"))).IsEqualTo(2);
+        }
+
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
+    }
+
+    // Some copies fit above the limit and the last does not. Giving the others back must not count as freed memory.
     [Test]
     public async Task Message_that_needs_too_much_memory_waits_for_the_timer()
     {
-        var rules = 0;
-        var fixture = new ForwardingFixture(
-            ruleCompiler: new FakeRuleCompiler(_ => new BrokerResult<IRuleEvaluator>(default, TopicFixture.Set("Rule", $"{rules++}"))),
-            memoryBudgetInBytes: Limit);
-        for (var i = 0; i < 5; i++)
-        {
-            fixture.Subscribe("topic", $"sub-{i}");
-            BrokerFixture.Require(fixture.Namespace.CreateRule("topic", $"sub-{i}", new RuleDescription("change", new SqlFilter("fake"))));
-        }
-
+        // Together, the copies need more than the limit, so they never fit.
+        var fixture = CreateChanging(subscriptions: 5, budget: Limit);
         var source = fixture.CreateQueue("source", "topic");
-        BrokerFixture.Require(source.Enqueue(new EncodedMessage(new byte[240_000], default), default).Error);
+        SendLarge(source, count: 1, size: 240_000);
         fixture.Broker.Memory.Add(Limit - fixture.Broker.Memory.UsedInBytes - 10_000);
         var used = fixture.Broker.Memory.UsedInBytes;
 
@@ -264,6 +314,30 @@ public class ForwardingMemoryTests
         for (var i = 0; i < 100; i++)
         {
             BrokerFixture.Require(source.Enqueue(message, default).Error);
+        }
+    }
+
+    /// <summary>Creates a topic whose subscriptions each have the default rule and one that changes the message.</summary>
+    private static ForwardingFixture CreateChanging(int subscriptions, long budget)
+    {
+        var rules = 0;
+        var fixture = new ForwardingFixture(
+            ruleCompiler: new FakeRuleCompiler(_ => new BrokerResult<IRuleEvaluator>(default, TopicFixture.Set("Rule", $"{rules++}"))),
+            memoryBudgetInBytes: budget);
+        for (var i = 0; i < subscriptions; i++)
+        {
+            fixture.Subscribe("topic", $"sub-{i}");
+            BrokerFixture.Require(fixture.Namespace.CreateRule("topic", $"sub-{i}", new RuleDescription("change", new SqlFilter("fake"))));
+        }
+
+        return fixture;
+    }
+
+    private static void SendLarge(MessageEntity source, int count, int size)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            BrokerFixture.Require(source.Enqueue(new EncodedMessage(new byte[size], default), default).Error);
         }
     }
 

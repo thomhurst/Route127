@@ -228,7 +228,7 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
     /// <param name="credit">What is left of the credit of a forwarded message: see <see cref="ForwardedValues.Credit"/>. Otherwise null.</param>
     /// <param name="firstNumber">The number of the first message. The others follow it.</param>
     public BrokerError Accept(
-        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long sentAt, long now, in ForwardedValues forwarded, long? credit,
+        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long sentAt, long now, in ForwardedValues forwarded, ForwardingCredit? credit,
         out long firstNumber)
     {
         lock (_lock)

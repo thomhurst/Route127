@@ -108,6 +108,8 @@ public class ForwardingFailureTests
     [Arguments("disabled", "EntityDisabled", true)]
     [Arguments("full", "QuotaExceeded", false)]
     [Arguments("full", "QuotaExceeded", true)]
+    [Arguments("full queue", "QuotaExceeded", false)]
+    [Arguments("full queue", "QuotaExceeded", true)]
     [Arguments("too large", "MessageSizeExceeded", false)]
     [Arguments("too large", "MessageSizeExceeded", true)]
     [Arguments("broken rule", "InternalError", false)]
@@ -129,6 +131,10 @@ public class ForwardingFailureTests
                 break;
             case "full":
                 BrokerFixture.Require(topic.Enqueue(TopicFixture.CreateLarge(1024), default).Error);
+                break;
+            case "full queue":
+                BrokerFixture.Require(fixture.Namespace.DeleteTopic("target"));
+                BrokerFixture.Require(fixture.CreateQueue("target").Enqueue(TopicFixture.CreateLarge(1024), default).Error);
                 break;
             case "too large":
                 body = new string('x', (256 * 1024) + 1);
