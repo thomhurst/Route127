@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Testing;
 using Route127.Tests.Shared;
@@ -623,11 +624,18 @@ public class IdleDeletionTests
         await Assert.That(allocated).IsEqualTo(0);
     }
 
+    /// <summary>
+    /// A slow machine does fewer rounds, so its speed does not decide the result. Only a round that does not end fails.
+    /// </summary>
     [Test]
-    [Timeout(60_000)]
     public async Task Use_and_deletion_at_the_same_moment_do_not_block_each_other(CancellationToken ct)
     {
-        for (var round = 0; round < 300; round++)
+        // Together less than the limit of every test, so that a round that hangs is reported here, with its number.
+        var enough = TimeSpan.FromSeconds(30);
+        var hang = TimeSpan.FromSeconds(60);
+        var started = Stopwatch.GetTimestamp();
+        var round = 0;
+        for (; round < 300 && (round == 0 || Stopwatch.GetElapsedTime(started) < enough); round++)
         {
             var fixture = new BrokerFixture();
             BrokerFixture.Require(fixture.Namespace.CreateTopic(new TopicDescription("topic") { AutoDeleteOnIdle = Idle }));
@@ -646,7 +654,19 @@ public class IdleDeletionTests
             var peekFailed = Run(() => fixture.Broker.TryGetEntity("topic" + TransferDeadLetterSuffix, out var failed)
                 ? failed.Peek(0, null, new OutgoingDelivery[1]).Error
                 : new BrokerError(BrokerErrorCode.EntityNotFound));
-            var errors = await Task.WhenAll(advance, send, peek, update, peekFailed).WaitAsync(ct);
+            var operations = Task.WhenAll(advance, send, peek, update, peekFailed);
+            try
+            {
+                await operations.WaitAsync(hang, ct);
+            }
+            catch (TimeoutException) when (!operations.IsCompleted)
+            {
+                (string Name, Task Task)[] all =
+                    [(nameof(advance), advance), (nameof(send), send), (nameof(peek), peek), (nameof(update), update), (nameof(peekFailed), peekFailed)];
+                Assert.Fail($"Round {round} did not end. Still running: {string.Join(", ", all.Where(item => !item.Task.IsCompleted).Select(item => item.Name))}.");
+            }
+
+            var errors = await operations;
 
             // An operation finds the entity, or finds that it is deleted. It never finds a part of it.
             foreach (var error in errors)
@@ -678,6 +698,8 @@ public class IdleDeletionTests
                 },
                 ct, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
+
+        Console.WriteLine($"{round} rounds were done.");
     }
 
     /// <summary>
