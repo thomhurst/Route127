@@ -99,7 +99,6 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 
 - The conformance tests need Docker, so they are not in `Route127.slnx`. The in-process run is not in it either, because CI runs it in jobs of its own. `conformance-nightly.yml` runs the one test that waits four minutes. [tests/README.md](tests/README.md) explains how to write one, and what a feature needs to be done.
 - The benchmark and measurement tools are in `bench/`. [bench/README.md](bench/README.md) has a command for each.
-- `main.yml` builds the solution and runs its tests after each push to `main`, because two pull requests that each passed CI can break `main` together. When its latest run failed, repair `main` before other work.
 - CI compares the speed of a ready pull request that changes the server with its base. Add the label `performance` to compare another pull request, or `performance-skip`, with a reason in the description, to skip the comparison. [bench/README.md](bench/README.md#pull-requests) explains both.
 - Native AOT cannot cross-compile between operating systems. Replace `linux-x64` with the identifier of your own system, for example `osx-arm64`.
 - Warnings are errors, including trimming and AOT warnings.
@@ -154,7 +153,7 @@ The result of a test must depend only on the code, not on the speed or load of t
 
 ## Documentation and comment changes
 
-Changes that only edit documentation (including this file and the agent skills), code comments, or both can go straight to `main`, with no pull request, review or CI run before the push.
+Changes that only edit documentation (including this file and the agent skills), code comments, or both can go straight to `main`, with no pull request, review or CI run.
 
 - Read the full diff first. Every changed line must be documentation text or a comment. If anything else changed, use a pull request for the whole change.
 - These do not qualify: comments that tools act on (such as `#pragma` or `// ReSharper disable`), workflow files, configuration and dependencies.

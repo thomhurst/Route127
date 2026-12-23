@@ -646,7 +646,7 @@ function New-Candidate([string]$Kind, [int]$Number, [int]$Rank, [string]$Fingerp
     }
 }
 
-# Recent push and scheduled runs define the workflows to check (main.yml builds and tests each push).
+# Recent push and scheduled runs define the workflows to check (CI runs on main only nightly).
 # A newer run still in progress suppresses an older failure, and a dispatch counts only after
 # it completes.
 function Get-MainFailures {
