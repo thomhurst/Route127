@@ -30,6 +30,18 @@ internal static class MemoryOverhead
     /// <summary>One session with its lock, without its id.</summary>
     private const int Session = 320;
 
+    /// <summary>One operation of a transaction that sets the state of a session, with its place in the list of operations.</summary>
+    private const int StateOperation = 72;
+
+    /// <summary>The header of an array.</summary>
+    private const int Array = 24;
+
+    /// <summary>
+    /// Returns the overhead of a session state that waits for the commit of a transaction. Clearing a state also has it, because
+    /// nothing else limits how often one transaction does that.
+    /// </summary>
+    public static int GetPendingState(byte[]? state) => StateOperation + (state is { Length: > 0 } ? Array : 0);
+
     /// <summary>Returns the overhead of one session.</summary>
     public static int GetSession(string id) => Session + (sizeof(char) * id.Length);
 

@@ -93,7 +93,7 @@ internal sealed partial class SessionManager
 
             // Only what is new counts for the entity, but both states are in memory until the end.
             var growth = Math.Max(SessionTable.GetGrowth(session!, state), 0);
-            var overhead = (state?.Length ?? 0) - growth;
+            var overhead = (state?.Length ?? 0) - growth + MemoryOverhead.GetPendingState(state);
             error = size.TryReserve(growth, overhead, entity.MaxSizeInBytes);
             if (!error.IsSuccess)
             {

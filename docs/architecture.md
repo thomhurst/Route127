@@ -280,7 +280,7 @@ A client can limit the size of a message on its response link. `NodeRequest` and
 - **Commit.** `TransactionCommit` works in steps, each for all operations: evaluate rules, take the entity locks in ascending id, check everything again, change everything, dispatch, release the locks. A failed check changes nothing, and the transaction is rolled back. What an operation does after the entity lock, such as dead-lettering a message that failed too often, comes after the commit as well.
 - **Time limit.** Two minutes from the first operation, on the broker clock. One timer serves all transactions of a broker, because all have the same limit. Every use also compares the time, so the timer may be late.
 
-To add an operation, derive from `TransactionOperation`. `Check` must cover everything that can change between the operation and the commit, and `Apply` must not fail.
+To add an operation, derive from `TransactionOperation`. `Check` must cover everything that can change between the operation and the commit, and `Apply` must not fail. When nothing else limits how often one transaction can have the operation, reserve memory for the operation itself, as setting a session state does.
 
 ## Transaction coordinator
 

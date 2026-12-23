@@ -14,7 +14,7 @@ public class TransactionConcurrencyTests
         var fixture = new TransactionFixture();
         var queue = fixture.CreateQueue();
         using var stop = new CancellationTokenSource();
-        var seen = 0;
+        var started = new[] { CreateSignal(), CreateSignal() };
 
         // Each round replaces one message by ten and then takes nine away, so the counts between two rounds are known.
         fixture.Send("queue", null);
@@ -31,12 +31,14 @@ public class TransactionConcurrencyTests
                     throw new InvalidOperationException($"A reader saw {count} messages.");
                 }
 
-                Interlocked.Increment(ref seen);
+                started[reader].TrySetResult();
             }
         })).ToArray();
 
         try
         {
+            // Otherwise a busy thread pool can start the readers after the last round.
+            await Task.WhenAll(started.Select(signal => signal.Task)).WaitAsync(Limit);
             for (var round = 0; round < Rounds; round++)
             {
                 var locked = TransactionFixture.Lock(queue).Single();
@@ -64,7 +66,6 @@ public class TransactionConcurrencyTests
             await Task.WhenAll(readers).WaitAsync(Limit);
         }
 
-        await Assert.That(seen).IsGreaterThan(0);
         await Assert.That(queue.GetContent().Count).IsEqualTo(1);
     }
 
@@ -183,6 +184,8 @@ public class TransactionConcurrencyTests
         await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
         await Assert.That(fixture.Transactions.Counts).IsEqualTo((0, 0));
     }
+
+    private static TaskCompletionSource CreateSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private static async Task WaitUntilAsync(Func<bool> condition)
     {

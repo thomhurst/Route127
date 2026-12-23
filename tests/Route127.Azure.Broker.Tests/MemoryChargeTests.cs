@@ -114,9 +114,32 @@ public class MemoryChargeTests
         });
     }
 
+    [Test]
+    [Arguments(null)]
+    [Arguments(8)]
+    public async Task Session_states_in_a_transaction_use_what_is_counted(int? size)
+    {
+        var fixture = new TransactionFixture();
+        var sessions = fixture.CreateQueue(change: queue => queue with { RequiresSession = true }).Sessions!;
+        var held = BrokerFixture.Require(await sessions.AcceptAsync("session", TimeSpan.Zero, CancellationToken.None));
+        var transaction = fixture.Begin();
+        ReadOnlyMemory<byte>? state = size is { } length ? new byte[length] : default(ReadOnlyMemory<byte>?);
+
+        await AssertChargeAsync(
+            fixture.Broker,
+            () =>
+            {
+                for (var i = 0; i < Messages; i++)
+                {
+                    BrokerFixture.Require(sessions.SetState("session", state, held, transaction));
+                }
+            },
+            () => fixture.End(transaction, commits: false));
+    }
+
     private static EncodedMessage Create() => new(new byte[BodySize], default);
 
-    private static async Task AssertChargeAsync(BrokerFixture fixture, Action store)
+    private static async Task AssertChargeAsync(BrokerFixture fixture, Action store, Action? end = null)
     {
         var before = Heap.GetLiveBytes();
         store();
@@ -125,6 +148,8 @@ public class MemoryChargeTests
         var charged = fixture.Memory.UsedInBytes;
         TestContext.Current!.Output.WriteLine(
             $"Heap growth {(double)growth / Messages:F0} bytes per message, counted {(double)charged / Messages:F0}");
+
+        end?.Invoke();
 
         // The next test measures as well, and something can still refer to this fixture then.
         fixture.Namespace.DeleteQueue("queue");

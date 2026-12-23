@@ -23,10 +23,38 @@ public class TransactionSessionTests
         BrokerFixture.Require(sessions.SetState(Session, new byte[] { 3, 3 }, held, transaction));
 
         await Assert.That(sessions.GetState(Session, held).State!.Value.ToArray()).IsEquivalentTo(new byte[] { 1 });
-        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(used + 5);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(
+            used + 5 + MemoryOverhead.GetPendingState([2, 2, 2]) + MemoryOverhead.GetPendingState([3, 3]));
         fixture.End(transaction, commits);
         await Assert.That(sessions.GetState(Session, held).State!.Value.ToArray()).IsEquivalentTo(commits ? new byte[] { 3, 3 } : [1]);
         await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(used + (commits ? 1 : 0));
+    }
+
+    [Test]
+    [Arguments(true, true)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(false, false)]
+    public async Task Memory_budget_limits_how_often_state_is_cleared(bool isNull, bool commits)
+    {
+        const int Limit = 10_000;
+        var fixture = new TransactionFixture(memoryBudgetInBytes: Limit);
+        var sessions = Create(fixture).Sessions!;
+        var held = await AcceptAsync(sessions);
+        var used = fixture.Broker.Memory.UsedInBytes;
+        var transaction = fixture.Begin();
+        ReadOnlyMemory<byte>? state = isNull ? null : ReadOnlyMemory<byte>.Empty;
+
+        // Each one takes at least a byte, so one of them must be refused.
+        var error = default(BrokerError);
+        for (var i = 0; error.IsSuccess && i < Limit; i++)
+        {
+            error = sessions.SetState(Session, state, held, transaction);
+        }
+
+        await Assert.That(error.Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+        fixture.End(transaction, commits);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(used);
     }
 
     [Test]

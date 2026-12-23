@@ -59,6 +59,11 @@ internal sealed class TransactionManager : ITransactionManager
         ArgumentNullException.ThrowIfNull(owner);
         var transaction = new BrokerTransaction(this, owner);
         _owners.GetOrAdd(owner, static _ => new Transactions()).Add(transaction);
+        if (Volatile.Read(ref _isClosed))
+        {
+            // Close may have looked at the owners before this one was there, and no timer would end the transaction.
+            RollbackAll(owner);
+        }
 
         return transaction;
     }

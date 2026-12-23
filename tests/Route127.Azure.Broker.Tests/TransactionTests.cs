@@ -590,6 +590,18 @@ public class TransactionTests
         await Assert.That(fixture.Broker.Timers.Created.Any(timer => timer.IsSet)).IsFalse();
     }
 
+    [Test]
+    public async Task Transaction_that_begins_after_close_has_ended()
+    {
+        var fixture = new TransactionFixture();
+        fixture.Broker.Broker.Close();
+
+        var transaction = fixture.Begin();
+
+        await Assert.That(fixture.Transactions.Counts).IsEqualTo((0, 0));
+        await Assert.That(fixture.Commit(transaction)).IsEqualTo(BrokerErrorCode.TransactionUnknown);
+    }
+
     private static TransactionFixture CreateDetectors(out Dictionary<string, MessageEntity> stores)
     {
         var fixture = new TransactionFixture();
