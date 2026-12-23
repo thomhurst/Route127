@@ -16,7 +16,7 @@ namespace Route127.Azure.Broker;
 /// The topic holds a scheduled message until its time, and <see cref="PublishDue"/> then does the same without the checks. The
 /// subscriptions and rules of that moment apply.
 /// </remarks>
-internal sealed class TopicPublisher(
+internal sealed partial class TopicPublisher(
     TopicEntity topic, TimeProvider clock, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers, ReasonLog reasonLog)
 {
     // Lists that grew larger than this are not kept for the next send.
@@ -33,16 +33,14 @@ internal sealed class TopicPublisher(
     /// <param name="items">The messages, in order.</param>
     /// <param name="sequenceNumbers">Receives the number of each message in the topic.</param>
     /// <param name="forwarded">What the messages bring from another entity. The default value for those of clients.</param>
-    /// <param name="transaction">The transaction, or null.</param>
-    public BrokerError Publish(
-        ReadOnlySpan<EnqueueItem> items, Span<long> sequenceNumbers, in ForwardedValues forwarded, IBrokerTransaction? transaction)
+    public BrokerError Publish(ReadOnlySpan<EnqueueItem> items, Span<long> sequenceNumbers, in ForwardedValues forwarded)
     {
         var now = clock.GetUtcNow().UtcTicks;
         var error = topic.CheckCanSend();
         var hasHeld = false;
         if (error.IsSuccess)
         {
-            error = CheckOptions(items, transaction, now, out hasHeld);
+            error = CheckOptions(items, now, out hasHeld);
         }
 
         if (!error.IsSuccess)
@@ -124,19 +122,17 @@ internal sealed class TopicPublisher(
         return (bytes, overhead);
     }
 
-    private static BrokerError CheckOptions(
-        ReadOnlySpan<EnqueueItem> items, IBrokerTransaction? transaction, long sentAt, out bool hasHeld)
+    /// <summary>Checks the options of one message.</summary>
+    public static BrokerError CheckOptions(in SendOptions options) =>
+        options.SessionId is { } sessionId ? SessionManager.CheckSend(sessionId) : default;
+
+    private static BrokerError CheckOptions(ReadOnlySpan<EnqueueItem> items, long sentAt, out bool hasHeld)
     {
         hasHeld = false;
         foreach (ref readonly var item in items)
         {
             hasHeld |= IsHeld(item, sentAt);
-            var error = MessageEntity.CheckTransaction(transaction);
-            if (error.IsSuccess && item.Options.SessionId is { } sessionId)
-            {
-                error = SessionManager.CheckSend(sessionId);
-            }
-
+            var error = CheckOptions(item.Options);
             if (!error.IsSuccess)
             {
                 return error;
@@ -346,7 +342,7 @@ internal sealed class TopicPublisher(
 
     // A message without copies reserves nothing, so a full topic accepts it, and so does a broker without memory when the topic
     // does not remember its id.
-    private BrokerError Refuse(BrokerError error) => error.Code == BrokerErrorCode.QuotaExceeded
+    public BrokerError Refuse(BrokerError error) => error.Code == BrokerErrorCode.QuotaExceeded
         ? new BrokerError(error.Code, $"The topic '{topic.Path}' has reached its maximum size.")
         : error;
 

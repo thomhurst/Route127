@@ -75,14 +75,14 @@ public class SessionStateTests
     }
 
     [Test]
-    public async Task State_in_a_transaction_is_refused_and_not_changed()
+    public async Task State_in_a_transaction_of_another_implementation_is_refused_and_not_changed()
     {
         var fixture = new SessionFixture();
         var held = fixture.Accept();
 
         var result = fixture.Sessions.SetState("session", new byte[1], held, new FakeTransactionManager().Begin(new object()));
 
-        await Assert.That(result.Code).IsEqualTo(BrokerErrorCode.NotSupported);
+        await Assert.That(result.Code).IsEqualTo(BrokerErrorCode.TransactionUnknown);
         await Assert.That(fixture.Sessions.GetState("session", held).State).IsNull();
     }
 

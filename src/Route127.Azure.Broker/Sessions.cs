@@ -36,7 +36,10 @@ public interface ISessionManager
     SessionStateResult GetState(string sessionId, ISessionLock? holder = null);
 
     /// <summary>Replaces the state of a session. Null clears it.</summary>
-    /// <remarks>Called on any thread. Does not block. Copies the bytes before it returns.</remarks>
+    /// <remarks>
+    /// Called on any thread. Does not block. Copies the bytes before it returns. With a transaction, the session stays locked until
+    /// the transaction ends, and <see cref="GetState"/> returns the old state until it commits.
+    /// </remarks>
     BrokerError SetState(string sessionId, ReadOnlyMemory<byte>? state, ISessionLock? holder = null, IBrokerTransaction? transaction = null);
 
     /// <summary>Lists session ids in ordinal order.</summary>

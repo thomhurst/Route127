@@ -63,8 +63,8 @@ internal sealed class SessionTable(EntitySize size)
     }
 
     /// <summary>
-    /// Adds a message that the store just added, so its number is the highest. It cannot be delivered before
-    /// <see cref="MakeReady"/>. The caller has reserved <see cref="MemoryOverhead.GetSessionMessage"/>.
+    /// Adds a message that the store just added. Its number is the highest, unless a transaction scheduled it. It cannot be delivered
+    /// before <see cref="MakeReady"/>. The caller has reserved <see cref="MemoryOverhead.GetSessionMessage"/>.
     /// </summary>
     public void Add(long number, string sessionId, bool isScheduled = false)
     {
@@ -139,7 +139,11 @@ internal sealed class SessionTable(EntitySize size)
     public Session? FindSessionOf(long number) => _messages.GetValueOrDefault(number)?.Session;
 
     /// <summary>Ends the lock token of a message. The message then is in no group.</summary>
-    public void EndDelivery(SessionMessage message) => LeaveGroup(message);
+    public void EndDelivery(SessionMessage message)
+    {
+        message.IsPending = false;
+        LeaveGroup(message);
+    }
 
     /// <summary>
     /// Removes a message in any state. Does nothing for one that is not in the table, because it goes straight to the dead-letter
@@ -257,7 +261,7 @@ internal sealed class SessionTable(EntitySize size)
     /// <param name="now">The time in UTC ticks.</param>
     public BrokerError SetState(Session session, byte[]? state, long limit, long now)
     {
-        var growth = (state?.Length ?? 0) - (session.State?.Length ?? 0);
+        var growth = GetGrowth(session, state);
         if (growth > 0)
         {
             var error = size.TryReserve(growth, 0, limit);
@@ -276,11 +280,27 @@ internal sealed class SessionTable(EntitySize size)
             size.Release(-growth, 0);
         }
 
+        Store(session, state, growth, now);
+
+        return default;
+    }
+
+    /// <summary>Replaces the state of a session whatever the limits are, because a transaction has reserved room for it.</summary>
+    public void SetReservedState(Session session, byte[]? state, long now)
+    {
+        var growth = GetGrowth(session, state);
+        size.Add(growth, 0);
+        Store(session, state, growth, now);
+    }
+
+    /// <summary>Returns how many bytes larger a new state is than the current one.</summary>
+    public static int GetGrowth(Session session, byte[]? state) => (state?.Length ?? 0) - (session.State?.Length ?? 0);
+
+    private void Store(Session session, byte[]? state, int growth, long now)
+    {
         _stateSize += growth;
         session.State = state;
         session.StateChangedTicks = now;
-
-        return default;
     }
 
     /// <summary>Removes everything and ends every lock.</summary>
@@ -292,6 +312,7 @@ internal sealed class SessionTable(EntitySize size)
             held.Consumer = null;
             held.Delivered = default;
             held.Fetched = default;
+            held.PendingCount = 0;
         }
 
         size.Release(_stateSize, _sessionOverhead + ((long)_messages.Count * MemoryOverhead.SessionMessage));
@@ -379,9 +400,24 @@ internal sealed class SessionTable(EntitySize size)
     {
         var message = new SessionMessage(number, session, isScheduled);
         _messages.Add(number, message);
-        session.Messages.AddLast(message);
+        AddInOrder(session, message);
         session.MessageCount++;
         session.ScheduledCount += isScheduled ? 1 : 0;
+    }
+
+    /// <summary>
+    /// Adds a message in the order of the numbers. Only one that a transaction scheduled can have a lower number than others, and it
+    /// passes those that the session got since then.
+    /// </summary>
+    private static void AddInOrder(Session session, SessionMessage message)
+    {
+        SessionMessage? next = null;
+        for (var last = session.Messages.Last; last is not null && last.Number > message.Number; last = last.Previous)
+        {
+            next = last;
+        }
+
+        session.Messages.InsertBefore(next, message);
     }
 
     private void LeaveGroup(SessionMessage message)

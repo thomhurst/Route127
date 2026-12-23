@@ -1,5 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
-
 namespace Route127.Azure.Broker;
 
 /// <summary>The transactions of one broker. Implemented by the broker and called by the protocol layer.</summary>
@@ -17,9 +15,15 @@ public interface ITransactionManager
     /// </param>
     IBrokerTransaction Begin(object owner);
 
-    /// <summary>Finds an active transaction. An owner never finds a transaction of another one.</summary>
-    /// <remarks>Called on any thread, normally the read loop of a connection. Does not keep the span.</remarks>
-    bool TryGet(object owner, ReadOnlySpan<byte> id, [NotNullWhen(true)] out IBrokerTransaction? transaction);
+    /// <summary>
+    /// Finds an active transaction. The error is <see cref="BrokerErrorCode.TransactionTimeout"/> when it took too long, and
+    /// <see cref="BrokerErrorCode.TransactionUnknown"/> when it has ended in another way, belongs to another owner or never existed.
+    /// </summary>
+    /// <remarks>
+    /// Called on any thread, normally the read loop of a connection. Does not keep the span. A time-out is remembered for a limited
+    /// time, and only for a limited number of transactions of an owner.
+    /// </remarks>
+    BrokerResult<IBrokerTransaction> Find(object owner, ReadOnlySpan<byte> id);
 
     /// <summary>Ends a transaction. The commit applies all of its operations, or none when it returns an error.</summary>
     /// <remarks>

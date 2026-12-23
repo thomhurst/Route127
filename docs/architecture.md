@@ -45,7 +45,7 @@ The executable then writes the readiness line that container tools wait for to s
 
 ## Threads and locks
 
-1. **Lock order.** Namespace manager, then transaction, then entity, then connection outbox. The outbox is the queue of frames that one connection still has to write. It is always the last lock taken, and no code calls the broker while holding it. `MemoryWaiters` has a lock for its list of forwarders, which can be taken under an entity lock. No other lock is taken while holding it.
+1. **Lock order.** Namespace manager, then transaction, then entity, then connection outbox. The outbox is the queue of frames that one connection still has to write. It is always the last lock taken, and no code calls the broker while holding it. `MemoryWaiters` has a lock for its list of forwarders, which can be taken under an entity lock. `TransactionManager` has locks for its lists, which can be taken under the lock of a transaction. No other lock is taken while holding one of these.
 2. **One short lock per entity.** Each entity has one `System.Threading.Lock`. While it is held there is no `await`, I/O, logging, filter evaluation or message rewriting, and no call to a `TimeProvider` or a timer. Adding a forwarder to the queue of the thread pool is allowed, because it only starts later on another thread. A clock that a test controls, such as `FakeTimeProvider`, can run timer callbacks inside `GetUtcNow`, and those take entity locks. So read the time before taking the lock, and set timers after releasing it. Do not read the time in work that you queue only for a log event either: while another thread is inside `GetUtcNow` or `GetTimestamp`, `FakeTimeProvider.Advance` returns before the timers have rung. Pass the time to that work. A message lock therefore ends earlier by the time that its caller waited for the entity lock. To settle with changed properties: read the message under the lock, rewrite it outside, take the lock again, check that the lock token is still valid, and commit.
 3. **Several entity locks.** Hold more than one only to commit a transaction, to move a message from an entity to one of its own dead-letter subqueues, to count the messages of all of them at the same moment, or to delete an idle entity. Take them in ascending internal entity id. A subqueue always has a higher id than its parent. Auto-forwarding claims, delivers and removes in separate steps, so it needs one lock at a time.
 4. **Delivery.** The broker calls `IDeliverySink.TryDeliver` while it holds the entity lock, so the order of delivery is the order of assignment. The sink may only append to its outbox. The connection writer is signalled afterwards.
@@ -161,7 +161,7 @@ An entity with a forwarding target has a `Forwarder`, and so has a dead-letter s
 - **Failures.** `Forwarding.Deliver` decides whether a message that cannot be delivered goes to the dead-letter or to the transfer dead-letter subqueue. The second one is created when it is first needed.
 - **Expiry.** The time-to-live starts again at the destination. A claim compares the expiry time with the clock as a dispatch does, so an expired message is dropped or dead-lettered and never forwarded. The timer of `MessageExpiry` does not run for the source, because it has no receiver.
 - **Retry.** Only `ServerBusy` is tried again, after 1 second and then after longer waits up to 30 seconds. `MemoryWaiters` ends the wait early when usage of the [memory budget](#memory) is no longer above its limit. It forgets a source that is deleted or stops forwarding, because usage can stay above the limit for ever. The message goes back to its place, and the ones behind it wait too, which keeps the order. New settings of the source end the wait, also when they come during an attempt.
-- **Transfers of transactions.** `TransferList` holds messages with a destination of their own, and delivers them by the same rules. `AddTransfer` is there for [#34](https://github.com/thomhurst/Route127/issues/34), and nothing calls it yet.
+- **Transfers of transactions.** `TransferList` holds messages with a destination of their own, and delivers them by the same rules. A commit fills it with `AddTransfer`. An entity with such messages does not become idle.
 
 ## Clocks
 
@@ -267,6 +267,20 @@ Only links to the same node count. When several links match a rule, the most rec
 `ManagementNode` accepts the links to `<entity>/$management` for every kind of entity, and `ManagementRequestHandler` answers their requests. Each operation is a class that implements `IManagementOperation`, with one line in `ManagementOperations`. An operation gets the bytes of the request in a `ref struct`, so the compiler stops it from keeping them after it returns. It answers with a `BrokerError` or a writer for the body, and the handler writes the status and the error conditions. The session operations ask an `ISessionLinkFinder` for the lock of the link that a request names, so that a receiver without its session cannot change the session of the next one.
 
 A client can limit the size of a message on its response link. `NodeRequest` and `ManagementRequest` carry the limit of the link that gets the reply, and the room that it leaves for the body. Nothing enforces it later, so an operation whose reply can have several entries must stop or refuse before it changes anything. An entry that the client cannot ask for in a smaller part, such as a single message, is returned whatever its size.
+
+## Transactions
+
+`TransactionManager` has the active transactions of each owner. A `BrokerTransaction` is a list of operations that were checked and wait for the commit.
+
+- **Without a transaction.** Every operation has its own path, and pays one null check.
+- **An operation in a transaction.** It rewrites its message first, without a lock. Then it holds the lock of the transaction, and inside it that of the entity, for the checks. It reserves memory and entity size at once, so a commit cannot fail for lack of space.
+- **Nothing is stored before the commit.** So receivers, peeks and counts need no check for transactions. Only `EntitySize.PendingBytes` tells which bytes to leave out of the size of a topic.
+- **Settled messages.** They stay locked. `LockTracker.Suspend` keeps the lock from ending. For a session, `SessionLock.PendingCount` keeps the lock of the session.
+- **One end.** A discharge, the end of the owner and a time-out race for one change of the state under the lock of the transaction. The winner has the operations alone, so it needs that lock no more.
+- **Commit.** `TransactionCommit` works in steps, each for all operations: evaluate rules, take the entity locks in ascending id, check everything again, change everything, dispatch, release the locks. A failed check changes nothing, and the transaction is rolled back. What an operation does after the entity lock, such as dead-lettering a message that failed too often, comes after the commit as well.
+- **Time limit.** Two minutes from the first operation, on the broker clock. One timer serves all transactions of a broker, because all have the same limit. Every use also compares the time, so the timer may be late.
+
+To add an operation, derive from `TransactionOperation`. `Check` must cover everything that can change between the operation and the commit, and `Apply` must not fail.
 
 ## Transaction coordinator
 

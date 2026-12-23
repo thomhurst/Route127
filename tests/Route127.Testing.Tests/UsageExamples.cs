@@ -193,11 +193,14 @@ public class UsageExamples
         public void OnMessage(in IncomingDelivery delivery)
         {
             IBrokerTransaction? transaction = null;
-            if (!delivery.TransactionId.IsEmpty
-                && !broker.Transactions.TryGet(context.Connection, delivery.TransactionId, out transaction))
+            if (!delivery.TransactionId.IsEmpty)
             {
-                Settle(delivery.DeliveryId, new BrokerError(BrokerErrorCode.TransactionUnknown));
-                return;
+                (var error, transaction) = broker.Transactions.Find(context.Connection, delivery.TransactionId);
+                if (transaction is null)
+                {
+                    Settle(delivery.DeliveryId, error);
+                    return;
+                }
             }
 
             // The payload is valid only during this call. This is the one copy.

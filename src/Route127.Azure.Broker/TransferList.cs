@@ -5,8 +5,9 @@ namespace Route127.Azure.Broker;
 /// </summary>
 /// <remarks>
 /// https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-transactions#transfers-and-send-via. Transactions
-/// fill it: https://github.com/thomhurst/Route127/issues/34. That issue also reserves room for the messages.
+/// fill it when they commit.
 /// </remarks>
+/// <param name="size">Counts the messages.</param>
 /// <param name="forwarding">Delivers the messages.</param>
 /// <param name="sourceLock">The lock of the entity.</param>
 /// <param name="sourcePath">The path of the entity, for the log.</param>
@@ -15,7 +16,7 @@ namespace Route127.Azure.Broker;
 /// Returns the subqueue for messages that could not be delivered, or null when the entity was deleted.
 /// </param>
 internal sealed class TransferList(
-    Forwarding forwarding, Lock sourceLock, string sourcePath, ReasonLog reasonLog, Func<MessageEntity?> getFailedTransfers)
+    EntitySize size, Forwarding forwarding, Lock sourceLock, string sourcePath, ReasonLog reasonLog, Func<MessageEntity?> getFailedTransfers)
     : Forwarder(forwarding, sourceLock, sourcePath, reasonLog)
 {
     private readonly Lock _lock = sourceLock;
@@ -27,10 +28,16 @@ internal sealed class TransferList(
     /// <summary>The number of messages that were not delivered yet, and their encoded size. Read under the lock of the entity.</summary>
     public (long Count, long Bytes) Waiting => (_transfers.Count, _bytes);
 
-    /// <summary>Adds a message and has it delivered soon. Called under the lock of the entity.</summary>
+    /// <summary>
+    /// Adds a message and has it delivered soon. It counts whatever the limits are, because the transaction has reserved room for it
+    /// and gives that back afterwards. Called under the lock of the entity.
+    /// </summary>
     public void Add(string destination, EncodedMessage message, in SendOptions options)
     {
-        _transfers.Enqueue(new ClaimedMessage(0, message, destination, default, options));
+        var overhead = MemoryOverhead.GetTransfer(options);
+        size.Add(message.Bytes.Length, overhead);
+        var values = default(ForwardedValues) with { Credit = new ForwardingCredit(message.Bytes.Length + overhead) };
+        _transfers.Enqueue(new ClaimedMessage(0, message, destination, values, options));
         _bytes += message.Bytes.Length;
         Wake();
     }
@@ -38,6 +45,11 @@ internal sealed class TransferList(
     /// <summary>Forgets every message, because the entity is deleted. Called under its lock, and followed by <see cref="Forwarder.UpdateTimer"/>.</summary>
     public void Clear()
     {
+        foreach (var transfer in _transfers)
+        {
+            Release(transfer);
+        }
+
         _transfers.Clear();
         _transfers.TrimExcess();
         _bytes = 0;
@@ -54,8 +66,12 @@ internal sealed class TransferList(
         if (_transfers.TryDequeue(out var removed))
         {
             _bytes -= removed.Message.Bytes.Length;
+            Release(removed);
         }
     }
+
+    private void Release(in ClaimedMessage transfer) =>
+        size.Release(transfer.Message.Bytes.Length, MemoryOverhead.GetTransfer(transfer.Options.GetValueOrDefault()));
 
     // It never left its place, so the list is empty only when the entity was deleted.
     protected override bool Return(in ClaimedMessage transfer, long now) => _transfers.Count > 0;

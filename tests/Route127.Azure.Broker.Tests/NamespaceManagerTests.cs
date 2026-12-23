@@ -430,21 +430,6 @@ public class NamespaceManagerTests
             .Value!.MaxMessageSizeInKilobytes).IsEqualTo(1024);
     }
 
-    [Test]
-    public async Task Broker_knows_no_transaction()
-    {
-        var fixture = new BrokerFixture();
-        fixture.CreateQueue();
-        var owner = new object();
-        var transaction = fixture.Broker.Transactions.Begin(owner);
-
-        var sent = fixture.GetEntity().Enqueue(TestMessages.CreateText(), default, transaction);
-
-        await Assert.That(fixture.Broker.Transactions.TryGet(owner, transaction.Id.Span, out _)).IsFalse();
-        await Assert.That(fixture.Broker.Transactions.Discharge(transaction, fail: false).Code).IsEqualTo(BrokerErrorCode.NotSupported);
-        await Assert.That(sent.Error.Code).IsEqualTo(BrokerErrorCode.NotSupported);
-    }
-
     private sealed class CallbackClock : TimeProvider
     {
         public Action? OnRead { get; set; }

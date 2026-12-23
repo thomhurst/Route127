@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using Route127.Azure.Broker;
 
 namespace Route127.Testing;
@@ -11,6 +10,7 @@ public sealed class FakeTransactionManager : ITransactionManager
 {
     private readonly Lock _lock = new();
     private readonly List<FakeBrokerTransaction> _active = [];
+    private readonly List<FakeBrokerTransaction> _timedOut = [];
     private readonly List<RecordedDischarge> _discharges = [];
 
     /// <summary>When set to a failure, a commit returns it and is recorded as a rollback.</summary>
@@ -38,22 +38,33 @@ public sealed class FakeTransactionManager : ITransactionManager
         return transaction;
     }
 
-    public bool TryGet(object owner, ReadOnlySpan<byte> id, [NotNullWhen(true)] out IBrokerTransaction? transaction)
+    /// <summary>Rolls back an active transaction as if it had taken too long.</summary>
+    public void TimeOut(IBrokerTransaction transaction)
     {
         lock (_lock)
         {
-            foreach (var candidate in _active)
+            if (transaction is FakeBrokerTransaction known && _active.Remove(known))
             {
-                if (ReferenceEquals(candidate.Owner, owner) && candidate.Id.Span.SequenceEqual(id))
-                {
-                    transaction = candidate;
-                    return true;
-                }
+                _timedOut.Add(known);
+                _discharges.Add(new RecordedDischarge(transaction, Fail: true));
             }
         }
+    }
 
-        transaction = null;
-        return false;
+    public BrokerResult<IBrokerTransaction> Find(object owner, ReadOnlySpan<byte> id)
+    {
+        lock (_lock)
+        {
+            if (Find(_active, owner, id) is { } active)
+            {
+                return new BrokerResult<IBrokerTransaction>(default, active);
+            }
+
+            return new BrokerResult<IBrokerTransaction>(
+                new BrokerError(
+                    Find(_timedOut, owner, id) is null ? BrokerErrorCode.TransactionUnknown : BrokerErrorCode.TransactionTimeout),
+                null);
+        }
     }
 
     public BrokerError Discharge(IBrokerTransaction transaction, bool fail)
@@ -82,6 +93,19 @@ public sealed class FakeTransactionManager : ITransactionManager
                 _discharges.Add(new RecordedDischarge(transaction, Fail: true));
             }
         }
+    }
+
+    private static FakeBrokerTransaction? Find(List<FakeBrokerTransaction> transactions, object owner, ReadOnlySpan<byte> id)
+    {
+        foreach (var candidate in transactions)
+        {
+            if (ReferenceEquals(candidate.Owner, owner) && candidate.Id.Span.SequenceEqual(id))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
     }
 }
 

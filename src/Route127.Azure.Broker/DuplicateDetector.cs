@@ -75,14 +75,39 @@ internal sealed class DuplicateDetector
         ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now, ForwardingCredit? credit, bool isReserved, out int found)
     {
         var error = AddIds(items, isDuplicate, now, credit, isReserved, out found);
+        RequestRemoval();
 
+        return error;
+    }
+
+    /// <summary>
+    /// Does the same for the messages of a transaction that commits. It has reserved <see cref="GetIdCharge"/> for each message, so
+    /// this cannot fail, and what duplicates do not need is released. Called under the entity lock.
+    /// </summary>
+    public void AddReserved(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now)
+    {
+        AddIds(items, isDuplicate, now, credit: null, isReserved: true, out var found);
+        for (var i = 0; found > 0 && i < items.Length; i++)
+        {
+            if (isDuplicate[i])
+            {
+                _memory.Release(GetIdCharge(items[i].Options));
+            }
+        }
+
+        RequestRemoval();
+    }
+
+    /// <summary>Returns the bytes that remembering the id of a message takes.</summary>
+    public static long GetIdCharge(in SendOptions options) => options.MessageId is { Length: > 0 } id ? DedupIndex.ChargeOf(id) : 0;
+
+    private void RequestRemoval()
+    {
         // A set timer rings early enough, because the ids expire in the order in which they were added.
         if (_timer.RequestedTicks == LockTimer.Never && _ids.NextExpiryTicks is { } next)
         {
             _timer.Request(next);
         }
-
-        return error;
     }
 
     /// <summary>
@@ -93,9 +118,9 @@ internal sealed class DuplicateDetector
         var charge = 0L;
         for (var i = 0; i < items.Length; i++)
         {
-            if (!isDuplicate[i] && items[i].Options.MessageId is { Length: > 0 } id)
+            if (!isDuplicate[i])
             {
-                charge += DedupIndex.ChargeOf(id);
+                charge += GetIdCharge(items[i].Options);
             }
         }
 

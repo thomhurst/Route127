@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Route127.Azure.Broker;
 
 /// <summary>A topic with its subscriptions, which store its messages. <see cref="TopicPublisher"/> distributes them.</summary>
-internal sealed class TopicEntity : IMessageEntity, IIdleEntity
+internal sealed partial class TopicEntity : IMessageEntity, IIdleEntity
 {
     // Guards the times, the counts, the sequence numbers, the scheduled messages and the known message ids. The same rules apply as
     // for the lock of a MessageEntity. The lock of one is never held while the other is taken, except for the subqueue of the topic,
@@ -134,18 +134,17 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
     {
         ArgumentNullException.ThrowIfNull(message);
 
-        return Enqueue(message, options, default, transaction);
+        return transaction is null ? Enqueue(message, options, default(ForwardedValues)) : EnqueueInTransaction(message, options, transaction);
     }
 
     /// <summary>Publishes a message that another entity forwards, under the same conditions as one from a client.</summary>
     internal BrokerError EnqueueForwarded(EncodedMessage message, in SendOptions options, in ForwardedValues forwarded) =>
-        Enqueue(message, options, forwarded, transaction: null).Error;
+        Enqueue(message, options, forwarded).Error;
 
-    private SendResult Enqueue(
-        EncodedMessage message, in SendOptions options, in ForwardedValues forwarded, IBrokerTransaction? transaction)
+    private SendResult Enqueue(EncodedMessage message, in SendOptions options, in ForwardedValues forwarded)
     {
         long number = 0;
-        var error = _publisher.Publish([new EnqueueItem(message, options)], new Span<long>(ref number), forwarded, transaction);
+        var error = _publisher.Publish([new EnqueueItem(message, options)], new Span<long>(ref number), forwarded);
 
         return new SendResult(error, number);
     }
@@ -158,12 +157,19 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
             ArgumentNullException.ThrowIfNull(item.Message, nameof(items));
         }
 
-        return _publisher.Publish(items, sequenceNumbers, default, transaction);
+        return transaction is null
+            ? _publisher.Publish(items, sequenceNumbers, default)
+            : PendingSends.Send(this, items, sequenceNumbers, transaction, GetNow());
     }
 
     public BrokerError CancelScheduled(ReadOnlySpan<long> sequenceNumbers, IBrokerTransaction? transaction = null)
     {
-        var error = ScheduleTracker.CheckCancel(sequenceNumbers, transaction);
+        if (transaction is not null)
+        {
+            return PendingCancel.Cancel(this, sequenceNumbers, transaction, GetNow());
+        }
+
+        var error = ScheduleTracker.CheckCancel(sequenceNumbers);
         lock (_lock)
         {
             var stateError = CheckCanSend();
@@ -177,9 +183,6 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
         _schedule?.UpdateTimer();
         return error;
     }
-
-    public SendResult EnqueueTransfer(string destinationPath, EncodedMessage message, in SendOptions options, IBrokerTransaction transaction) =>
-        new(Refuse(BrokerErrorCode.NotSupported, "Sending via another entity is not supported yet."), 0);
 
     public BrokerResult<IConsumer> AddConsumer(IDeliverySink sink, in ConsumerOptions options) => new(RefuseReceive(), null);
 
@@ -254,8 +257,7 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
                 {
                     if (!isDuplicate[i] && TopicPublisher.IsHeld(items[i], sentAt))
                     {
-                        _schedule ??= new TopicSchedule(_clocks.Broker, Size, ActivateScheduled);
-                        _schedule.Add(firstNumber + i, items[i], forwarded.HopCount);
+                        HoldScheduled(firstNumber + i, items[i], forwarded.HopCount);
                     }
                 }
 
@@ -269,6 +271,13 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
         }
     }
 
+    /// <summary>Holds a message until its scheduled time. Its size is reserved. Called under the lock.</summary>
+    private void HoldScheduled(long number, in EnqueueItem item, byte hopCount)
+    {
+        _schedule ??= new TopicSchedule(_clocks.Broker, Size, ActivateScheduled);
+        _schedule.Add(number, item, hopCount);
+    }
+
     /// <summary>
     /// Returns when a client last used the topic, its subqueue or one of its subscriptions, because using a subscription uses its topic.
     /// </summary>
@@ -278,6 +287,12 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
         long last;
         lock (_lock)
         {
+            if (_transfers is { Waiting.Count: > 0 })
+            {
+                // They would be lost with the topic.
+                return now;
+            }
+
             last = _lastActivity;
         }
 
@@ -334,7 +349,7 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
             var error = CheckCanSend();
             if (error.IsSuccess)
             {
-                _transfers ??= new TransferList(_forwarding, _lock, Path, _reasonLog, GetTransferDeadLetterQueue);
+                _transfers ??= new TransferList(Size, _forwarding, _lock, Path, _reasonLog, GetTransferDeadLetterQueue);
                 _transfers.Add(destination, message, options);
                 Size.Memory.RecordTraffic();
             }
@@ -496,13 +511,13 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
             // Its subscriptions count the messages, except the scheduled ones:
             // https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-counters.
             // Those that are sent via the topic belong to no subscription.
-            var (waitingCount, waitingSize) = _transfers?.Waiting ?? default;
+            var (waitingCount, _) = _transfers?.Waiting ?? default;
 
-            // Its size is part of that of the topic already.
+            // The size of both is part of that of the topic already.
             var (failedCount, _) = _transferDeadLetterQueue?.GetContent() ?? default;
 
             return new EntityRuntimeInfo(
-                0, 0, _schedule?.Count ?? 0, waitingCount, failedCount, Size.Bytes + waitingSize, _subscriptionCount, _times.CreatedAt,
+                0, 0, _schedule?.Count ?? 0, waitingCount, failedCount, Size.Bytes - Size.PendingBytes, _subscriptionCount, _times.CreatedAt,
                 _times.UpdatedAt, _times.AccessedAt, _sqlFilterCount, _correlationFilterCount);
         }
     }

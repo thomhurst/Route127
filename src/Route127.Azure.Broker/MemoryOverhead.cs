@@ -34,12 +34,17 @@ internal static class MemoryOverhead
     public static int GetSession(string id) => Session + (sizeof(char) * id.Length);
 
     /// <summary>Returns the overhead of a scheduled message in a <see cref="TopicSchedule"/>, which also holds its session id.</summary>
-    public static int GetHeldMessage(string? sessionId) =>
-        Record + Message + (sessionId is null ? 0 : String + (sizeof(char) * sessionId.Length));
+    public static int GetHeldMessage(string? sessionId) => Record + Message + GetText(sessionId);
+
+    /// <summary>Returns the overhead of a message in a <see cref="TransferList"/>, which also holds what the sender asked for.</summary>
+    public static int GetTransfer(in SendOptions options) =>
+        GetHeldMessage(options.SessionId) + GetText(options.MessageId) + GetText(options.PartitionKey);
 
     /// <summary>
     /// Returns the overhead of a new message in an entity that requires sessions. The session is included, because only the
     /// entity lock tells whether it exists: <see cref="SessionTable.Add"/> then gives its part back.
     /// </summary>
     public static int GetSessionMessage(string sessionId) => SessionMessage + GetSession(sessionId);
+
+    private static int GetText(string? text) => text is null ? 0 : String + (sizeof(char) * text.Length);
 }

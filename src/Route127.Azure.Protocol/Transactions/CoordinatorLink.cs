@@ -55,7 +55,7 @@ internal sealed partial class CoordinatorLink(
     {
         foreach (var id in _declared)
         {
-            if (transactions.TryGet(connection, id.Span, out var transaction))
+            if (transactions.Find(connection, id.Span).Value is { } transaction)
             {
                 // An error means that the transaction has just ended in another way.
                 transactions.Discharge(transaction, fail: true);
@@ -141,7 +141,7 @@ internal sealed partial class CoordinatorLink(
 
         if (_declared.Count >= MaxActiveTransactions)
         {
-            _declared.RemoveAll(declared => !transactions.TryGet(connection, declared.Span, out _));
+            _declared.RemoveAll(declared => transactions.Find(connection, declared.Span).Value is null);
             if (_declared.Count >= MaxActiveTransactions)
             {
                 return new BrokerError(
@@ -157,9 +157,12 @@ internal sealed partial class CoordinatorLink(
 
     private BrokerError Discharge(ReadOnlySpan<byte> id, bool fail)
     {
-        if (!transactions.TryGet(connection, id, out var transaction))
+        var (reason, transaction) = transactions.Find(connection, id);
+        if (transaction is null)
         {
-            return new BrokerError(BrokerErrorCode.TransactionUnknown);
+            // Either it is unknown, or it took too long.
+            Forget(id);
+            return reason;
         }
 
         // The transaction has ended afterwards, also when the commit fails.

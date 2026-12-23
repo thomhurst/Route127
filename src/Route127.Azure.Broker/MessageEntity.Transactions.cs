@@ -1,0 +1,312 @@
+namespace Route127.Azure.Broker;
+
+/// <content>What a <see cref="BrokerTransaction"/> does to the entity.</content>
+internal sealed partial class MessageEntity : ITransactionTarget
+{
+    /// <inheritdoc/>
+    public object TransactionGroup
+    {
+        get
+        {
+            var owner = _parent ?? this;
+
+            return owner.Topic ?? (object)owner;
+        }
+    }
+
+    Lock ITransactionTarget.SyncRoot => _lock;
+
+    EntitySize ITransactionTarget.Size => _size;
+
+    DuplicateDetector? ITransactionTarget.Duplicates => Duplicates;
+
+    public SendResult EnqueueTransfer(string destinationPath, EncodedMessage message, in SendOptions options, IBrokerTransaction transaction)
+    {
+        ArgumentNullException.ThrowIfNull(destinationPath);
+        ArgumentNullException.ThrowIfNull(message);
+        ArgumentNullException.ThrowIfNull(transaction);
+
+        return new SendResult(PendingTransfer.Send(this, _forwarding, destinationPath, message, options, transaction, GetNow()), 0);
+    }
+
+    BrokerError ITransactionTarget.CheckOptions(in SendOptions options) => CheckSend(options);
+
+    BrokerError ITransactionTarget.TryReserve(long bytes, long overhead)
+    {
+        var error = default(BrokerError);
+        TryReserve(bytes, overhead, credit: null, ref error);
+
+        return error;
+    }
+
+    EncodedMessage ITransactionTarget.Prepare(EncodedMessage message, bool isScheduled) =>
+        !isScheduled && DeadLettering.IsHeaderTooLarge(message)
+            ? DeadLettering.AddReason(message, DeadLettering.HeaderSizeExceeded, DeadLettering.HeaderSizeExceededDescription, _rewriter, _reasonLog)
+            : message;
+
+    long ITransactionTarget.GetOverhead(in EnqueueItem item, bool isScheduled) =>
+        GetOverhead(item.Options, isDeadLetteredAtOnce: !isScheduled && DeadLettering.IsHeaderTooLarge(item.Message));
+
+    BrokerError ITransactionTarget.CheckCanSend() => CheckCanSend();
+
+    long ITransactionTarget.ReserveNumber() => _store.SkipNumber();
+
+    bool ITransactionTarget.IsScheduled(long number) => IsScheduled(number);
+
+    void ITransactionTarget.RemoveScheduled(ReadOnlySpan<long> numbers) => _schedule!.Cancel(numbers, RemoveMessage);
+
+    void ITransactionTarget.RecordActivity(long now) => RecordActivity(now);
+
+    BrokerError ITransactionTarget.AddTransfer(string destination, EncodedMessage message, in SendOptions options) =>
+        AddTransfer(destination, message, options);
+
+    PendingSends ITransactionTarget.CreateSends() => new QueueSends(this);
+
+    void ITransactionTarget.Include(TransactionCommit commit) => commit.Include(this);
+
+    /// <summary>
+    /// Gives messages to consumers after a commit has made all of its changes. Called under the locks of all of its entities.
+    /// </summary>
+    /// <param name="hasSent">Whether the commit stored messages that were sent.</param>
+    /// <param name="now">The time of the commit, in UTC ticks.</param>
+    internal void DispatchCommitted(bool hasSent, long now)
+    {
+        if (hasSent)
+        {
+            DispatchSent(now);
+        }
+        else
+        {
+            DispatchAndMarkAccessed(now);
+        }
+    }
+
+    /// <summary>
+    /// Does the same as <see cref="AddCopies"/> for a commit, which dispatches later. Called under the locks of the subscription and
+    /// its subqueue.
+    /// </summary>
+    internal void AddCommittedCopies(ReadOnlySpan<TopicCopy> copies, long firstNumber, TransactionCommit commit)
+    {
+        if (_isDeleted || !IsCollecting)
+        {
+            foreach (ref readonly var copy in copies)
+            {
+                copy.Drop(_sessions is not null, _size);
+            }
+
+            return;
+        }
+
+        foreach (ref readonly var copy in copies)
+        {
+            var record = CreateRecord(copy, firstNumber, forwarded: default, commit.Now, activated: default);
+            if (copy.IsDeadLettered)
+            {
+                DeadLetterQueue!._store.Add(record, StoredState.Ready);
+            }
+            else
+            {
+                AddReady(record, copy.TimeToLive, copy.SessionId, commit.Now);
+            }
+        }
+
+        commit[this].HasSent = true;
+    }
+
+    private SendResult EnqueueInTransaction(EncodedMessage message, in SendOptions options, IBrokerTransaction transaction)
+    {
+        long number = 0;
+        var error = EnqueueBatchInTransaction([new EnqueueItem(message, options)], new Span<long>(ref number), transaction);
+
+        return new SendResult(error, number);
+    }
+
+    private BrokerError EnqueueBatchInTransaction(
+        ReadOnlySpan<EnqueueItem> items, Span<long> sequenceNumbers, IBrokerTransaction transaction)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(sequenceNumbers.Length, items.Length);
+
+        return PendingSends.Send(this, items, sequenceNumbers, transaction, GetNow());
+    }
+
+    /// <summary>Checks a settlement, and keeps the lock of its message until the transaction ends.</summary>
+    private BrokerError SettleInTransaction(Guid lockToken, in Settlement settlement, IBrokerTransaction transaction)
+    {
+        var error = CheckSettle(settlement);
+        EncodedMessage? changed = null;
+        if (error.IsSuccess && GetChanges(settlement) is { } changes)
+        {
+            error = TryRead(lockToken, settlement, out var original);
+            if (error.IsSuccess)
+            {
+                var rewritten = _rewriter.Apply(original!, changes);
+                error = rewritten.Error;
+                changed = rewritten.Value;
+            }
+        }
+
+        var now = GetNow();
+        var followUp = default(FollowUp);
+        using (var entry = BrokerTransaction.Enter(transaction, TransactionGroup, messages: 0, now))
+        {
+            error = entry.Error.IsSuccess ? error : entry.Error;
+            lock (_lock)
+            {
+                var stateError = CheckExists();
+                error = stateError.IsSuccess ? error : stateError;
+                long number = 0;
+                if (error.IsSuccess)
+                {
+                    error = Validate(lockToken, settlement, now, ref followUp, out number);
+                }
+
+                if (error.IsSuccess)
+                {
+                    var held = _sessions?.Pin(lockToken);
+                    if (held is null)
+                    {
+                        _locks.Suspend(lockToken);
+                    }
+
+                    entry.Add(new PendingSettlement(this, lockToken, number, settlement.Kind, changed, held));
+                }
+            }
+        }
+
+        Finish(followUp);
+
+        return error;
+    }
+
+    /// <summary>The messages that a transaction sends to the queue.</summary>
+    private sealed class QueueSends(MessageEntity queue) : PendingSends(queue)
+    {
+        protected override void StoreImmediate(TransactionCommit commit)
+        {
+            var items = Immediate;
+            var isDuplicate = RememberIds(items, commit.Now);
+            ReleaseDuplicates(items, isDuplicate, isScheduled: false);
+            for (var i = 0; i < items.Length; i++)
+            {
+                if (isDuplicate[i])
+                {
+                    continue;
+                }
+
+                ref readonly var item = ref items[i];
+                var record = CreateRecord(item.Message, forwarded: default, commit.Now);
+                if (DeadLettering.IsHeaderTooLarge(item.Message))
+                {
+                    // It has its reason already. Its number is one of the queue, as if it had been there.
+                    record.EnqueuedSequenceNumber = queue._store.SkipNumber();
+                    queue.DeadLetterQueue!._store.Add(record, StoredState.Ready);
+                }
+                else
+                {
+                    queue.AddReady(record, item.Options.TimeToLive, item.Options.SessionId, commit.Now);
+                }
+            }
+
+            commit[queue].HasSent = true;
+        }
+
+        protected override void StoreScheduled(ReadOnlySpan<bool> isDuplicate, TransactionCommit commit)
+        {
+            for (var i = 0; i < isDuplicate.Length; i++)
+            {
+                if (!isDuplicate[i])
+                {
+                    ref readonly var item = ref Scheduled[i];
+                    queue.AddScheduled(CreateRecord(item.Message, forwarded: default, commit.Now), item.Options, ScheduledNumbers[i]);
+                }
+            }
+
+            commit[queue].HasSent = true;
+        }
+    }
+
+    /// <summary>A message that a transaction settles. Its lock does not end meanwhile.</summary>
+    private sealed class PendingSettlement : TransactionOperation
+    {
+        private readonly MessageEntity _entity;
+        private readonly Guid _lockToken;
+        private readonly long _number;
+        private readonly SettlementKind _kind;
+        private readonly EncodedMessage? _changed;
+        private readonly SessionLock? _held;
+
+        public PendingSettlement(
+            MessageEntity entity, Guid lockToken, long number, SettlementKind kind, EncodedMessage? changed, SessionLock? held)
+        {
+            _entity = entity;
+            _lockToken = lockToken;
+            _number = number;
+            _kind = kind;
+            _changed = changed;
+            _held = held;
+            if (changed is not null)
+            {
+                // As without a transaction, whatever the limit is.
+                entity._size.Memory.Add(ChangedCharge);
+            }
+        }
+
+        private long ChangedCharge => _changed is null ? 0 : _changed.Bytes.Length + MemoryOverhead.Message;
+
+        public override void Include(TransactionCommit commit) => commit.Include(_entity);
+
+        // The status does not matter: a message that a client holds can be settled when the entity is disabled.
+        public override BrokerError Check() => _entity.CheckExists();
+
+        // A message that failed too often follows after the locks, as without a transaction.
+        public override void Apply(TransactionCommit commit)
+        {
+            ref var followUp = ref commit[_entity].FollowUp;
+            _entity.Apply(_lockToken, _number, _kind, _changed, commit.Now, ref followUp, dispatches: false);
+            if (_held is not null)
+            {
+                _entity._sessions!.Unpin(_held, commit.Now, ref followUp);
+            }
+
+            ReleaseChanged();
+        }
+
+        public override void Undo(long now)
+        {
+            var followUp = default(FollowUp);
+            lock (_entity._lock)
+            {
+                if (!_entity._isDeleted)
+                {
+                    Return(now, ref followUp);
+                    _entity.DispatchAndMarkAccessed(now);
+                }
+            }
+
+            _entity.Finish(followUp);
+            ReleaseChanged();
+        }
+
+        /// <summary>Lets the lock end again, at once when its time is over.</summary>
+        private void Return(long now, ref FollowUp followUp)
+        {
+            if (_held is not null)
+            {
+                _entity._sessions!.Return(_lockToken, _held, now, ref followUp);
+            }
+            else if (_entity._locks.Resume(_lockToken).EndTicks <= now)
+            {
+                _entity._locks.Remove(_lockToken);
+                _entity.CountFailedDelivery(_number, now, ref followUp);
+            }
+        }
+
+        private void ReleaseChanged()
+        {
+            if (_changed is not null)
+            {
+                _entity._size.Memory.Release(ChangedCharge);
+            }
+        }
+    }
+}

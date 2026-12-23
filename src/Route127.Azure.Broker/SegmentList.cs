@@ -40,6 +40,19 @@ internal sealed class SegmentList
         Slot(Count++) = segment;
     }
 
+    /// <summary>Adds a segment before the one at a position. Moves the segments after it.</summary>
+    public void Insert(int position, MessageSegment segment)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan((uint)position, (uint)Count, nameof(position));
+        Add(segment);
+        for (var i = Count - 1; i > position; i--)
+        {
+            Slot(i) = Slot(i - 1);
+        }
+
+        Slot(position) = segment;
+    }
+
     /// <summary>Removes the segment at a position. Moves the segments on the shorter side of it, so none at either end.</summary>
     public void RemoveAt(int position)
     {

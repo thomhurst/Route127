@@ -26,6 +26,9 @@ internal sealed class LockTracker
     private readonly Dictionary<Guid, MessageLock> _locks = [];
     private readonly LockTimer _timer;
 
+    // The locks that do not end while a transaction has a settlement for them. Null until the first one.
+    private Dictionary<Guid, SuspendedLock>? _suspended;
+
     // The second heap is empty. Dropping the stale entries moves the others into it, so that it needs no new memory.
     private PriorityQueue<Guid, LockEnd> _ends = new();
     private PriorityQueue<Guid, LockEnd> _spareEnds = new();
@@ -35,8 +38,8 @@ internal sealed class LockTracker
     /// <param name="onDue">Called without a lock when a lock may have ended. It has to end with <see cref="RestartTimer"/>.</param>
     public LockTracker(TimeProvider clock, Action onDue) => _timer = new LockTimer(clock, onDue);
 
-    /// <summary>The number of locks, with those that ended but were not taken yet.</summary>
-    public int Count => _locks.Count;
+    /// <summary>The number of locks, with the suspended ones and those that ended but were not taken yet.</summary>
+    public int Count => _locks.Count + (_suspended?.Count ?? 0);
 
     /// <summary>The number of heap entries, with the stale ones, for tests.</summary>
     internal int EntryCount => _ends.Count;
@@ -51,12 +54,50 @@ internal sealed class LockTracker
         AddEnd(token, added);
     }
 
-    /// <summary>Finds a lock, also one that ended but was not taken yet.</summary>
+    /// <summary>Finds a lock that is not suspended, also one that ended but was not taken yet.</summary>
     public bool TryGet(Guid token, out MessageLock found) => _locks.TryGetValue(token, out found);
 
-    /// <summary>Changes the end of a lock.</summary>
+    /// <summary>Whether a lock is suspended.</summary>
+    public bool IsSuspended(Guid token) => _suspended is not null && _suspended.ContainsKey(token);
+
+    /// <summary>Keeps a lock from ending until <see cref="Resume"/>.</summary>
+    public void Suspend(Guid token)
+    {
+        _locks.Remove(token, out var found);
+        (_suspended ??= []).Add(token, new SuspendedLock(found, HasEntry: true));
+    }
+
+    /// <summary>Lets a suspended lock end again, and returns it. Its time can be over already: the timer then rings at once.</summary>
+    public MessageLock Resume(Guid token)
+    {
+        _suspended!.Remove(token, out var suspended);
+        var (resumed, hasEntry) = suspended;
+        _locks.Add(token, resumed);
+        if (!hasEntry)
+        {
+            AddEnd(token, resumed);
+        }
+        else if (resumed.EndTicks < _timer.RequestedTicks)
+        {
+            _timer.Request(resumed.EndTicks);
+        }
+
+        return resumed;
+    }
+
+    /// <summary>Changes the end of a lock, also of a suspended one.</summary>
     public void Renew(Guid token, long endTicks)
     {
+        if (_suspended is not null && _suspended.TryGetValue(token, out var suspended))
+        {
+            if (suspended.Lock.EndTicks != endTicks)
+            {
+                _suspended[token] = new SuspendedLock(suspended.Lock with { EndTicks = endTicks }, HasEntry: false);
+            }
+
+            return;
+        }
+
         var renewed = _locks[token] with { EndTicks = endTicks };
         if (renewed != _locks[token])
         {
@@ -72,8 +113,12 @@ internal sealed class LockTracker
     /// </remarks>
     public void Remove(Guid token)
     {
-        _locks.Remove(token);
-        if (_locks.Count == 0)
+        if (!_locks.Remove(token))
+        {
+            _suspended?.Remove(token);
+        }
+
+        if (Count == 0)
         {
             _ends.Clear();
         }
@@ -85,6 +130,7 @@ internal sealed class LockTracker
     public void Clear()
     {
         _locks.Clear();
+        _suspended = null;
         _ends.Clear();
         if (_timer.RequestedTicks != LockTimer.Never)
         {
@@ -137,9 +183,19 @@ internal sealed class LockTracker
             }
 
             _ends.Dequeue();
+            OnEntryDropped(token, end);
         }
 
         return false;
+    }
+
+    /// <summary>Remembers that a suspended lock needs a new heap entry when it resumes, so that it never has two.</summary>
+    private void OnEntryDropped(Guid token, in LockEnd end)
+    {
+        if (_suspended is { Count: > 0 } && _suspended.TryGetValue(token, out var suspended) && suspended.Lock.EndTicks == end.Ticks)
+        {
+            _suspended[token] = suspended with { HasEntry = false };
+        }
     }
 
     private bool IsCurrent(Guid token, in LockEnd end) => _locks.TryGetValue(token, out var found) && found.EndTicks == end.Ticks;
@@ -150,7 +206,7 @@ internal sealed class LockTracker
     /// </summary>
     private void LimitMemory()
     {
-        if (_ends.Count > (2 * _locks.Count) + MinimumEntries)
+        if (_ends.Count > (2 * Count) + MinimumEntries)
         {
             foreach (var (token, end) in _ends.UnorderedItems)
             {
@@ -158,10 +214,19 @@ internal sealed class LockTracker
                 {
                     _spareEnds.Enqueue(token, end);
                 }
+                else
+                {
+                    OnEntryDropped(token, end);
+                }
             }
 
             _ends.Clear();
             (_ends, _spareEnds) = (_spareEnds, _ends);
+        }
+
+        if (_suspended is { Count: 0, Capacity: > KeptLocks })
+        {
+            _suspended = null;
         }
 
         var enough = Math.Max(_locks.Count, KeptLocks);
@@ -180,6 +245,11 @@ internal sealed class LockTracker
             _ends.TrimExcess();
         }
     }
+
+    /// <summary>A lock that does not end for now.</summary>
+    /// <param name="Lock">The lock.</param>
+    /// <param name="HasEntry">Whether the heap still has the entry for its end.</param>
+    private readonly record struct SuspendedLock(MessageLock Lock, bool HasEntry);
 
     /// <summary>When a lock ends. Locks that end together keep the order of their messages.</summary>
     private readonly record struct LockEnd(long Ticks, long SequenceNumber) : IComparable<LockEnd>

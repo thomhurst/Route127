@@ -56,6 +56,9 @@ internal sealed class TopicSchedule
         _times.Add(number, item.Options.ScheduledEnqueueTime.GetValueOrDefault().UtcTicks);
     }
 
+    /// <summary>Whether a message is here.</summary>
+    public bool Contains(long number) => _messages.ContainsKey(number);
+
     /// <summary>Removes all of these messages, or none when one of them is not here.</summary>
     public BrokerError Cancel(ReadOnlySpan<long> numbers)
     {

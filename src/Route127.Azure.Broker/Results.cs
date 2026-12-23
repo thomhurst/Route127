@@ -122,6 +122,7 @@ public readonly record struct SessionStateResult(BrokerError Error, ReadOnlyMemo
 /// <summary>The result of sending one message.</summary>
 /// <param name="Error">The reason of a failure, or the default value for success.</param>
 /// <param name="SequenceNumber">
-/// The number of the stored message. A duplicate gets a number that belongs to no message. Meaningful only for success.
+/// The number of the stored message. A duplicate gets a number that belongs to no message. Zero in a transaction, unless the message is
+/// scheduled: the others get their numbers at the commit. Meaningful only for success.
 /// </param>
 public readonly record struct SendResult(BrokerError Error, long SequenceNumber);

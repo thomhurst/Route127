@@ -48,7 +48,12 @@ public enum EntityKind : byte
 /// <see cref="IDeliverySink.OnDrained"/>. Before it returns, a member can call those two methods on the sink of any
 /// consumer of the entity, while it holds the entity lock. A sink therefore only appends to its outbox.
 /// An operation that this kind of entity does not have returns <see cref="BrokerErrorCode.NotAllowed"/> or
-/// <see cref="BrokerErrorCode.NotSupported"/>. With a transaction, an operation takes effect when the transaction commits.
+/// <see cref="BrokerErrorCode.NotSupported"/>.
+/// <para>
+/// With a transaction, an operation is checked at once and takes effect when the transaction commits. An error does not end the
+/// transaction. All operations of a transaction need the same queue, or the same topic with its subscriptions, each with its
+/// subqueues. Another one is <see cref="BrokerErrorCode.NotAllowed"/>.
+/// </para>
 /// </remarks>
 public interface IMessageEntity
 {
@@ -80,7 +85,9 @@ public interface IMessageEntity
     /// <summary>Stores all messages, or none when it returns an error.</summary>
     /// <remarks>Called on any thread, normally the read loop of a connection. Keeps neither span.</remarks>
     /// <param name="items">The messages, in order.</param>
-    /// <param name="sequenceNumbers">Receives one number per item. Must be at least as long as <paramref name="items"/>.</param>
+    /// <param name="sequenceNumbers">
+    /// Receives one number per item, as <see cref="SendResult.SequenceNumber"/>. Must be at least as long as <paramref name="items"/>.
+    /// </param>
     /// <param name="transaction">The transaction, or null.</param>
     BrokerError EnqueueBatch(ReadOnlySpan<EnqueueItem> items, Span<long> sequenceNumbers, IBrokerTransaction? transaction = null);
 
@@ -97,7 +104,10 @@ public interface IMessageEntity
     /// Stores a message that goes to another entity after the transaction commits. Called on the entity that a client
     /// sends "via".
     /// </summary>
-    /// <remarks>Called on any thread.</remarks>
+    /// <remarks>
+    /// Called on any thread. The destination must exist now. When it cannot take the message later, the message goes to the
+    /// transfer dead-letter subqueue of this entity. The result has no sequence number.
+    /// </remarks>
     SendResult EnqueueTransfer(string destinationPath, EncodedMessage message, in SendOptions options, IBrokerTransaction transaction);
 
     /// <summary>Adds a consumer, without credit. It receives messages after <see cref="IConsumer.UpdateCredit"/>.</summary>
@@ -109,7 +119,8 @@ public interface IMessageEntity
     /// <summary>Settles a locked message. Needs only the lock token, so it also works after the link has ended.</summary>
     /// <remarks>
     /// Called on any thread. Changed properties are applied outside the entity lock, and the lock token is checked again
-    /// afterwards.
+    /// afterwards. With a transaction, the message stays locked until the transaction ends, also when the time of the lock is over.
+    /// Settling it again meanwhile is <see cref="BrokerErrorCode.NotAllowed"/>.
     /// </remarks>
     BrokerError Settle(Guid lockToken, in Settlement settlement, IBrokerTransaction? transaction = null);
 

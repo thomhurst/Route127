@@ -109,6 +109,9 @@ internal sealed class Forwarding
         return error;
     }
 
+    /// <summary>Whether a queue or topic with this name exists. Called without a lock.</summary>
+    public bool HasDestination(string name) => _registry.TryGet<IMessageEntity>(name, out _);
+
     /// <summary>Adds the reason of a failure to a message. Called without a lock.</summary>
     public EncodedMessage AddReason(EncodedMessage message, in TransferFailure failure, ReasonLog log) =>
         DeadLettering.AddReason(message, failure.Reason, failure.Description, _rewriter, log);

@@ -302,14 +302,13 @@ public class BrokerFakeTests
         var owner = new object();
         var transaction = transactions.Begin(owner);
 
-        var found = transactions.TryGet(owner, transaction.Id.Span, out var same);
-        var foundByOther = transactions.TryGet(new object(), transaction.Id.Span, out _);
+        var found = transactions.Find(owner, transaction.Id.Span);
+        var foundByOther = transactions.Find(new object(), transaction.Id.Span);
         var commit = transactions.Discharge(transaction, fail: false);
         var again = transactions.Discharge(transaction, fail: false);
 
-        await Assert.That(found).IsTrue();
-        await Assert.That(same).IsSameReferenceAs(transaction);
-        await Assert.That(foundByOther).IsFalse();
+        await Assert.That(found.Value).IsSameReferenceAs(transaction);
+        await Assert.That(foundByOther.Error.Code).IsEqualTo(BrokerErrorCode.TransactionUnknown);
         await Assert.That(commit.IsSuccess).IsTrue();
         await Assert.That(again.Code).IsEqualTo(BrokerErrorCode.TransactionUnknown);
         await Assert.That(transactions.Discharges.Single()).IsEqualTo(new RecordedDischarge(transaction, Fail: false));
