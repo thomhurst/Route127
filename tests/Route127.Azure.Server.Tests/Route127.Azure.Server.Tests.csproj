@@ -11,7 +11,7 @@
     <ProjectReference Include="../../src/Route127.Azure.Server/Route127.Azure.Server.csproj" />
   </ItemGroup>
 
-  <!-- For the test that compares the environment variables in the source with the documentation. -->
+  <!-- For the tests that compare the documentation with the source. -->
   <ItemGroup>
     <EmbeddedResource Include="../../docs/configuration.md" LogicalName="configuration.md" />
     <EmbeddedResource Include="../../src/**/*.cs"
