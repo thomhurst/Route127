@@ -562,6 +562,29 @@ public class ConnectionOutboxTests
         await Assert.That(test.Memory.Used).IsEqualTo(0);
     }
 
+    // The payload of a message is a slice behind the sections that the prefix replaces, and it keeps those in memory too.
+    [Test]
+    public async Task A_settled_delivery_counts_the_whole_arrays_that_it_keeps()
+    {
+        const int Stored = 100_000;
+        const int Replaced = 60_000;
+        var test = new OutboxTest();
+        var link = test.CreateLink(0);
+        test.Outbox.TryEnqueue(link, new LinkTransfer
+        {
+            Settled = true,
+            Prefix = new byte[Replaced],
+            Payload = new byte[Stored].AsMemory(Replaced),
+        });
+
+        // The outbox may only add to these: the array for the prefix comes from a pool and can be larger.
+        await Assert.That(test.Memory.Used).IsGreaterThan(Stored + Replaced - ConnectionOutbox.SettledBlockSize);
+
+        test.Outbox.Discard(link);
+
+        await Assert.That(test.Memory.Used).IsEqualTo(0);
+    }
+
     [Test]
     public async Task Unsettled_deliveries_do_not_count_twice()
     {

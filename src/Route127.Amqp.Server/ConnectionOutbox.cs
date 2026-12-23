@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.IO.Pipelines;
+using System.Runtime.InteropServices;
 using Route127.Amqp.Server.Links;
 
 namespace Route127.Amqp.Server;
@@ -29,8 +30,8 @@ internal sealed class ConnectionOutbox
     public const int HighWaterDeliveries = 1000;
 
     /// <summary>
-    /// What a queued settled delivery costs besides its content: its item, the array of its tag and prefix, and the objects around
-    /// its payload.
+    /// What a queued settled delivery costs besides the content of its two arrays: its item, the headers of the arrays, and the
+    /// objects around its payload.
     /// </summary>
     public const int SettledDeliveryCost = 200;
 
@@ -622,7 +623,15 @@ internal sealed class ConnectionOutbox
         };
     }
 
-    private static long GetSettledCost(in TransferQueue.Item item) => (long)item.Length + SettledDeliveryCost;
+    /// <summary>
+    /// Returns what a settled delivery keeps in memory. That can be more than its length: the payload is a slice that keeps its
+    /// whole array, with the sections that the prefix replaces, and the array from the pool can be larger than its content.
+    /// </summary>
+    private static long GetSettledCost(in TransferQueue.Item item)
+    {
+        var payload = MemoryMarshal.TryGetArray(item.Payload, out var segment) ? segment.Array!.Length : item.Payload.Length;
+        return (long)payload + (item.Head?.Length ?? 0) + SettledDeliveryCost;
+    }
 
     private static void WriteTransfer(PipeWriter output, in Pick pick)
     {
