@@ -50,34 +50,11 @@ low_rate() {
   DURATION=10 run latency "$1" --image "$image" --client raw --server-config bench/Config.json --clients 1 --rate 500
 }
 
-# A CPU without work sleeps, and a virtual machine then has to ask its host to wake it. Here every CPU always has work that
-# gives way to everything else at once: the kernel treats a CPU with only this work as idle.
-awake() {
-  local id
-  id=$(docker run --detach --rm --privileged --cgroupns host route127-perf:local bash -c '
-    set -euo pipefail
-    echo 1 > "/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)/cpu.idle"
-    for ((cpu = 0; cpu < $(nproc); cpu++)); do taskset --cpu-list "$cpu" bash -c "while :; do :; done" & done
-    echo started
-    wait')
-  for ((i = 0; i < 40; i++)); do
-    if [ "$(docker logs "$id" 2> /dev/null)" = started ]; then
-      low_rate low-rate-awake
-      docker rm --force "$id" > /dev/null
-      return
-    fi
-    sleep 0.5
-  done
-  docker logs "$id" >&2 || true
-  docker rm --force "$id" > /dev/null || true
-  echo "Failed: low-rate-awake, because the CPUs could not be kept awake." >&2
-  failed=1
-}
-
 # Records what the scheduler does during a run, and follows each message through it.
 traced() {
   local server='' client='' id i running
-  low_rate low-rate-traced &
+  # A background job has its own copy of the variables, so its exit status says whether the run failed.
+  (failed=0; low_rate low-rate-traced; exit "$failed") &
   running=$!
   # Other runs of the tool can use this machine, so the client is the container that shares the processes of our server.
   for ((i = 0; i < 120; i++)); do
@@ -88,7 +65,7 @@ traced() {
     if [ -n "$client" ]; then break; fi
     sleep 0.5
   done
-  if [ -z "$client" ]; then echo "The client did not start." >&2; wait "$running"; failed=1; return; fi
+  if [ -z "$client" ]; then echo "The client did not start." >&2; wait "$running" || true; failed=1; return; fi
   server=$(docker inspect --format '{{.State.Pid}}' "$server")
   client=$(docker inspect --format '{{.State.Pid}}' "$client")
 
@@ -101,8 +78,9 @@ traced() {
     perf record -a -m 8M -o /tmp/perf.data \
       -e sched:sched_switch --exclude-perf -e sched:sched_waking --exclude-perf \
       -e raw_syscalls:sys_enter --exclude-perf -e raw_syscalls:sys_exit --exclude-perf -- sleep 4
-    perf script -i /tmp/perf.data --ns -F pid,tid,cpu,time,event,trace > /output/trace.txt' 2> "$output/perf.log" || { cat "$output/perf.log" >&2; failed=1; }
-  wait "$running"
+    # The analysis refuses a trace with lost events, and only this option writes them into it.
+    perf script -i /tmp/perf.data --show-lost-events --ns -F pid,tid,cpu,time,event,trace > /output/trace.txt' 2> "$output/perf.log" || { cat "$output/perf.log" >&2; failed=1; }
+  wait "$running" || failed=1
   "${load[@]}" latency-parts "$output/trace.txt" "$output/low-rate-traced.json" --server-pid "$server" --client-pid "$client" \
     --output "$output/low-rate-parts.json" || failed=1
   rm -f "$output/trace.txt"
@@ -118,7 +96,7 @@ summary() {
       | ($run.metrics | map({(.name): .value}) | add // {}) as $values
       | {name: $name, failed: ($run.failure != null), cpu: "\($run.environment.architecture), \($run.environment.cpuModel)",
           metrics: ([$run.metrics[] | select(.value != null and .name != "messages") | {name, unit, value}]
-            + if $values.throughput == null or ($run.scenario | startswith("throughput") | not) then []
+            + if $values.throughput == null or $values["tool-cpu"] == null or ($run.scenario | startswith("throughput") | not) then []
               else [{name: "cpu-time-per-message", unit: "us", value: (($values["tool-cpu"] + ($values["server-cpu"] // 0)) * 1000000 / $values.throughput)}]
                 + if $values["server-cpu"] == null then [] else [{name: "server-cpu-time-per-message", unit: "us", value: ($values["server-cpu"] * 1000000 / $values.throughput)}] end
               end)}]
@@ -142,7 +120,6 @@ case "${1:-}" in
     bench/perf-image.sh
     throughput
     low_rate low-rate
-    awake
     traced
     exit "$failed"
     ;;

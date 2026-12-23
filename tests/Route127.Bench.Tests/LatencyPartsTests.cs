@@ -79,6 +79,20 @@ public class LatencyPartsTests
 
         await Assert.That(parts.Dropped).IsEqualTo(1);
         await Assert.That(parts.Messages.Count).IsEqualTo(2);
+        await Assert.That(ValueOf(parts, "messages-dropped-share")).IsEqualTo(100.0 / 3).Within(0.01);
+    }
+
+    [Test]
+    public async Task A_trace_with_lost_events_is_refused()
+    {
+        string[] lines =
+        [
+            .. TraceOf(messages: 3),
+            "  37572/37572   [000] 71291.931004035: PERF_RECORD_LOST lost 4103",
+            "      0/0       [006] 71291.931100576: PERF_RECORD_LOST lost 6",
+        ];
+
+        await Assert.That(() => LatencyParts.Read(lines, Server, Client)).Throws<InvalidDataException>().WithMessageContaining("lost 4109 events");
     }
 
     [Test]

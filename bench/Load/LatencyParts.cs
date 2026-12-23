@@ -75,14 +75,27 @@ internal sealed class LatencyParts
         var wakes = new List<(TracedThread Waker, double Time)>();
         double? first = null;
         var last = 0.0;
+        var lost = 0L;
         foreach (var line in lines)
         {
             if (SchedulerEvent.TryParse(line) is { } entry)
             {
+                if (entry.Kind == SchedulerEventKind.Lost)
+                {
+                    lost += entry.Result;
+                    continue;
+                }
+
                 first ??= entry.Time;
                 last = entry.Time;
                 parts.Add(entry, wakes);
             }
+        }
+
+        // Without a wake-up or the end of a call, the path can lead to the wrong thread, and the parts would look right.
+        if (lost > 0)
+        {
+            throw new InvalidDataException($"The kernel lost {lost} events of the trace, so the parts can be wrong. Trace again with less other work on the machine, or with a larger buffer.");
         }
 
         // The thread that starts the sends busy-waits, so no other thread of the client runs for nearly as long.
@@ -126,6 +139,7 @@ internal sealed class LatencyParts
         metrics.Add(new Metric("server-threads-woken", "threads", middle.Average(message => message.ServerWakeUps), Better.Lower, "For each message, one after the other."));
         metrics.Add(new Metric("messages", "messages", _messages.Count, Better.Neither));
         metrics.Add(new Metric("messages-dropped", "messages", Dropped, Better.Neither, "Their path could not be followed."));
+        metrics.Add(new Metric("messages-dropped-share", "%", 100.0 * Dropped / (_messages.Count + Dropped), Better.Neither, "When it is high, the parts describe only some of the messages."));
         return metrics;
     }
 

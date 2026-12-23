@@ -331,7 +331,6 @@ bench/limits.sh summary results
 | `server-cpus-1-*` to `server-cpus-3-*` | The server has that many CPUs of its own, and the client has the others. When `tool-cpu` is near the number of its CPUs, the client is still the limit |
 | `in-process-*` | [Without sockets](#in-this-process), on the normal runtime |
 | `low-rate` | The latency at 500 messages/s with 1 client |
-| `low-rate-awake` | The same while no CPU can sleep. The difference is the cost of waking a CPU |
 | `low-rate-traced`, `low-rate-parts` | The same while the kernel records its scheduler, and the parts of that latency |
 
 `summary` adds the CPU time for each message, and keeps the processors apart. Two CPUs can be one core, which `lscpu.txt` shows.
@@ -345,7 +344,7 @@ The command `latency-parts` of the load tool finds the parts. It starts where th
 | `*-wake-ups` | A thread was woken and does not run yet |
 | `other` | Another process, or a thread that lost its CPU |
 
-`*-threads-woken` counts the threads that had to wake one after the other. The parts are means over the half of the messages nearest to the median, so that they add up. The time between the planned start of a send and the first wake-up is not in them.
+`*-threads-woken` counts the threads that had to wake one after the other. The parts are means over the half of the messages nearest to the median, so that they add up. The time between the planned start of a send and the first wake-up is not in them. `messages-dropped-share` is the share of messages whose path could not be followed. The command fails when the kernel lost events of the trace, because the parts could then be wrong.
 
 The script starts privileged containers that see all processes of the machine. Run it on a machine that does nothing else.
 

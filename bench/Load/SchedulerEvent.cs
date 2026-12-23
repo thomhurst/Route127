@@ -15,6 +15,9 @@ internal enum SchedulerEventKind
 
     /// <summary>The system call with the number <see cref="SchedulerEvent.Other"/> ends.</summary>
     CallEnd,
+
+    /// <summary>The kernel could not record <see cref="SchedulerEvent.Result"/> events, because the buffer was full.</summary>
+    Lost,
 }
 
 /// <summary>One line of <c>perf script</c>. The time is in seconds.</summary>
@@ -36,6 +39,14 @@ internal readonly record struct SchedulerEvent(SchedulerEventKind Kind, int Proc
 
         var head = text[..separator];
         var rest = text[(separator + 2)..].TrimStart();
+        const string lost = "PERF_RECORD_LOST lost ";
+        if (rest.StartsWith(lost))
+        {
+            return long.TryParse(rest[lost.Length..], CultureInfo.InvariantCulture, out var count)
+                ? new SchedulerEvent(SchedulerEventKind.Lost, 0, 0, 0, 0, false, count)
+                : throw new InvalidDataException($"The trace has a line in an unknown format: {line}");
+        }
+
         var nameEnd = rest.IndexOf(": ");
         if (nameEnd < 0)
         {
