@@ -1,6 +1,6 @@
 name: Interop
 
-# Tests the runner and the containers of the interop scenarios. It does not run them against Route127 yet.
+# Tests the runner and the containers of the interop scenarios. interop-route127.yml runs them against Route127.
 on:
   pull_request:
     # Drafts skip every job. Marking a PR ready runs them, and converting it back to a draft cancels the run.

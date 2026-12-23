@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Runs the interop scenarios against a new Route127 container. Needs only Docker. See README.md.
+# Without --image, it builds the image from this checkout. It passes all other arguments to run.sh.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")" && pwd)
+image=
+results=results/interop
+options=()
+
+fail() {
+  echo "FAILED: $*" >&2
+  exit 1
+}
+
+while [[ ${1:-} == --* ]]; do
+  case $1 in
+    --latest)
+      options+=("$1")
+      shift
+      continue
+      ;;
+    --image | --results | --time-limit) (($# > 1)) || fail "$1 needs a value" ;;
+    *) fail 'usage: route127.sh [--image IMAGE] [--results DIRECTORY] [--time-limit SECONDS] [--latest] [language...]' ;;
+  esac
+  case $1 in
+    --image) image=$2 ;;
+    --results) results=$2 ;;
+    *) options+=("$1" "$2") ;;
+  esac
+  shift 2
+done
+
+if [[ -z $image ]]; then
+  image=route127-azure:interop
+  docker build -f "$root/../../docker/Dockerfile" -t "$image" "$root/../.."
+fi
+
+# The name is also the host name of the server on its network.
+server=route127-interop-server-$$
+cleanup() {
+  docker rm -f "$server" >/dev/null 2>&1 || true
+  docker network rm "$server" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+mkdir -p "$results"
+docker network create "$server" >/dev/null
+docker create --name "$server" --network "$server" "$image" >/dev/null
+docker cp "$root/Config.json" "$server:/ServiceBus_Emulator/ConfigFiles/Config.json" >/dev/null
+docker start "$server" >/dev/null
+
+deadline=$((SECONDS + 30))
+until [[ $(docker inspect -f '{{.State.Health.Status}}' "$server") == healthy ]]; do
+  if ((SECONDS >= deadline)) || [[ $(docker inspect -f '{{.State.Running}}' "$server") != true ]]; then
+    docker logs "$server" >&2
+    fail "the server did not become healthy"
+  fi
+  sleep 0.1
+done
+
+# SAS_KEY_VALUE is literal text, not a secret. Bash 3.2 needs the odd form for an array that can be empty.
+status=0
+"$root/run.sh" --network "$server" --results "$results" ${options[@]+"${options[@]}"} \
+  "Endpoint=sb://$server:5672;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;" \
+  "$@" || status=$?
+docker logs "$server" >"$results/server.log" 2>&1
+exit "$status"

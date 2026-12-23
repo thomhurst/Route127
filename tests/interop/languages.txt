@@ -1,2 +1,2 @@
 # One line for each language: name | directory with the container build | SDK versions | scenarios that must report a result
-Python | python | 7.14.3 7.15.0 | 2
+Python | python | 7.14.3 7.15.0 | 19

@@ -45,7 +45,7 @@ Both ports also accept AMQP over WebSockets, at `/$servicebus/websocket`. There 
 | Go | Open the WebSocket in `NewWebSocketConn`, with the URL `ws://localhost:5672/$servicebus/websocket`. The URL that the client passes to it is for TLS |
 | JavaScript | Not possible yet, because the client always uses TLS |
 
-.NET is tested on every change, and Python was tried once. The settings of the others come from the source code of the SDKs, and were not run.
+.NET and Python are tested on every change to the server. The settings of the others come from the source code of the SDKs, and were not run.
 
 ### Configuration
 

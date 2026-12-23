@@ -1,0 +1,73 @@
+name: Interop with Route127
+
+# Runs the interop scenarios of every language against Route127. interop.yml tests their tools.
+on:
+  pull_request:
+    # Drafts skip every job. Marking a PR ready runs them, and converting it back to a draft cancels the run.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    paths:
+      - .github/workflows/interop-route127.yml
+      - docker/**
+      - src/**
+      - tests/interop/**
+      # interop-java.yml tests the Java suite.
+      - "!tests/interop/java/**"
+      # Files that decide the build of the image.
+      - .dockerignore
+      - Directory.Build.props
+      - Directory.Packages.props
+      - global.json
+      - nuget.config
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: interop-route127-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  scenarios:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run every language in its pinned versions
+        run: tests/interop/route127.sh
+
+      - name: Upload the container logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: interop-logs
+          path: results/interop
+          if-no-files-found: ignore
+
+  latest:
+    # A new SDK release can fail here without a change in this repository, so this job only reports.
+    if: github.event_name != 'pull_request'
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run every language in its latest release
+        run: tests/interop/route127.sh --latest
+
+      - name: Upload the container logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: interop-logs-latest
+          path: results/interop
+          if-no-files-found: ignore
