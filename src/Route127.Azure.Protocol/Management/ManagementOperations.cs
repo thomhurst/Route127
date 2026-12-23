@@ -15,11 +15,13 @@ internal static class ManagementOperations
         new UpdateDispositionOperation(),
         new ReceiveBySequenceNumberOperation(),
         new CancelScheduledMessageOperation(),
+        new BatchDeleteOperation(),
         new AddRuleOperation(namespaceManager),
         new RemoveRuleOperation(namespaceManager),
         new EnumerateRulesOperation(namespaceManager),
         new RenewSessionLockOperation(sessionLinks),
         new GetSessionStateOperation(sessionLinks),
         new SetSessionStateOperation(sessionLinks),
+        new GetMessageSessionsOperation(),
     ];
 }

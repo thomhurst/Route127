@@ -161,9 +161,12 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
         var trackingId = context.TrackingId;
         if (result.Error.IsSuccess)
         {
+            var condition = result.NothingFoundCondition;
             return new NodeResponse(result.IsNothingFound ? 204 : 200, "OK")
             {
-                WriteProperties = trackingId is null ? null : (ref writer) => WriteTrackingId(ref writer, trackingId),
+                WriteProperties = condition is not null
+                    ? (ref writer) => ManagementErrorProperties.WriteCondition(ref writer, condition) + WriteTrackingId(ref writer, trackingId)
+                    : trackingId is null ? null : (ref writer) => WriteTrackingId(ref writer, trackingId),
                 WriteBody = result.WriteBody ?? WriteEmptyMap,
             };
         }
@@ -179,7 +182,7 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
         return new NodeResponse(error.StatusCode, error.Error.Description ?? "")
         {
             WriteProperties = (ref writer) =>
-                ManagementErrorProperties.WriteCondition(ref writer, in error) + WriteTrackingId(ref writer, trackingId),
+                ManagementErrorProperties.WriteCondition(ref writer, error.Error.Condition) + WriteTrackingId(ref writer, trackingId),
             WriteBody = WriteEmptyMap,
         };
     }

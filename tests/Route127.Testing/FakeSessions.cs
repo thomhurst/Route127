@@ -4,6 +4,9 @@ using Route127.Azure.Broker;
 
 namespace Route127.Testing;
 
+/// <summary>A call to <see cref="ISessionManager.List"/>.</summary>
+public sealed record RecordedSessionListing(DateTimeOffset? StateUpdatedAfter, int Skip, int Top);
+
 /// <summary>
 /// Sessions that become available when a test says so. Locks do not expire: call <see cref="FakeSessionLock.Release"/>.
 /// </summary>
@@ -16,11 +19,21 @@ public sealed class FakeSessionManager(TimeProvider? connectionClock = null) : I
     private readonly Dictionary<string, FakeSessionLock> _locks = [];
     private readonly Dictionary<string, ReadOnlyMemory<byte>> _states = [];
     private readonly Recording<string> _renewals = new();
+    private readonly Recording<RecordedSessionListing> _listings = new();
 
     /// <summary>The end that new and renewed locks get.</summary>
     public DateTimeOffset LockedUntil { get; set; }
 
+    /// <summary>What <see cref="List"/> takes its page from, or null for the sessions that are locked or have state.</summary>
+    public IReadOnlyList<string>? ListedSessions { get; set; }
+
+    /// <summary>When set to a failure, <see cref="List"/> returns it.</summary>
+    public BrokerError ListError { get; set; }
+
     public IReadOnlyList<string> Renewals => _renewals.ToSnapshot();
+
+    /// <summary>The listings that succeeded.</summary>
+    public IReadOnlyList<RecordedSessionListing> Listings => _listings.ToSnapshot();
 
     /// <summary>Gives a session to the next call that asks for any session. It is skipped if it is locked at that time.</summary>
     public void MakeAvailable(string sessionId) => _available.Writer.TryWrite(sessionId);
@@ -118,13 +131,23 @@ public sealed class FakeSessionManager(TimeProvider? connectionClock = null) : I
         }
     }
 
-    /// <summary>Lists the sessions that are locked or have state. Ignores <paramref name="stateUpdatedAfter"/>.</summary>
+    /// <summary>
+    /// Lists <see cref="ListedSessions"/>, or else the sessions that are locked or have state. Ignores
+    /// <paramref name="stateUpdatedAfter"/>.
+    /// </summary>
     public BrokerResult<IReadOnlyList<string>> List(DateTimeOffset? stateUpdatedAfter, int skip, int top)
     {
         lock (_lock)
         {
+            if (!ListError.IsSuccess)
+            {
+                return new BrokerResult<IReadOnlyList<string>>(ListError, null);
+            }
+
+            _listings.Add(new RecordedSessionListing(stateUpdatedAfter, skip, top));
+            var sessions = ListedSessions ?? _locks.Keys.Union(_states.Keys);
             return new BrokerResult<IReadOnlyList<string>>(
-                default, [.. _locks.Keys.Union(_states.Keys).Order(StringComparer.Ordinal).Skip(skip).Take(top)]);
+                default, [.. sessions.Order(StringComparer.Ordinal).Skip(skip).Take(top)]);
         }
     }
 
