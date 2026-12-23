@@ -329,7 +329,7 @@ jobs:
           if-no-files-found: error
 
   profile:
-    name: profile (${{ matrix.runner }})
+    name: profile ${{ matrix.preset }} (${{ matrix.runner }})
     if: github.event_name != 'schedule' && inputs.baseline-rounds != '[]'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -337,6 +337,11 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        preset: [peek-lock-complete, send-batch, sessions, fan-out-10]
+    env:
+      PRESET: ${{ matrix.preset }}
+      # The raw client leaves more of the machine to the server, but supports only the simple presets.
+      CLIENT: ${{ matrix.preset == 'peek-lock-complete' && 'raw' || 'sdk' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -347,13 +352,13 @@ jobs:
           global-json-file: global.json
 
       - name: Profile
-        run: bench/profile.sh results
+        run: bench/profile.sh results --client "$CLIENT" --preset "$PRESET" --clients 8
 
       - name: Upload the profile
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: profile-${{ matrix.runner }}
+          name: profile-${{ matrix.preset }}-${{ matrix.runner }}
           path: results
           if-no-files-found: error
 

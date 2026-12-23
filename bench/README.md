@@ -85,7 +85,7 @@ dotnet run --project bench/Load -c Release -- soak --image route127-azure:local 
 |---|---|---|
 | `--size` | 1024 | Body size in bytes. The standard sizes are 256, 1024, 65536 and 204800 |
 | `--clients` | 1 | Connections. The standard numbers are 1, 8 and 64 |
-| `--queues` | 1 | Queues that the clients share, at most one for each client. With more than one, they are named after the entity: `bench-queue-0`, `bench-queue-1` and so on. `--in-process` creates them. Another server must have them already, and `bench/Config.json` does not. Not for sessions or topics |
+| `--queues` | 1 | Queues that the clients share, at most one for each client. With more than one, they are named after the entity: `bench-queue-0`, `bench-queue-1` and so on. `--in-process` creates them. Another server must have them already. `bench/Config.json` does not, and `bench/many-queues.sh 64` prints a configuration with 64 of them. Not for sessions or topics |
 | `--in-flight` | 16 | Operations in flight for each client |
 | `--duration`, `--messages` | 30 seconds | When the measurement ends |
 | `--held` | 0 | Messages that wait in `bench-held-queue` during the run, so that the server has a large heap. Needs `--image` |
@@ -265,7 +265,7 @@ RUNTIME=jit FILTER='*DuplicateDetection*' bench/compare-micro.sh ../route127-bas
 
 ## Budgets
 
-`baseline.sh` measures everything that the [performance page](../docs/performance.md) has a budget for, except allocations: throughput for each size, number of clients and client, latency at a low rate and at 30%, 60% and 90% of the peak, and the footprint. Give it an image, the number of the round and a directory. `summary` needs `jq`:
+`baseline.sh` measures everything that the [performance page](../docs/performance.md) has a budget for, except allocations: throughput for each size, number of clients and client, processors, sessions, a topic with 10 subscriptions, 64 clients on 64 queues, latency at a low rate and at 30%, 60% and 90% of the peak, and the footprint. Give it an image, the number of the round and a directory. Both commands need `jq`:
 
 ```shell
 dotnet build bench/Load -c Release
@@ -276,7 +276,7 @@ bench/baseline.sh summary results
 
 The budgets come from 5 rounds on GitHub-hosted runners, so results of another machine do not compare with them. [In CI](#in-ci) has the command.
 
-A round takes about 25 minutes. For a quick look, limit it, for example with `SIZES=1024 CLIENTS=8 DURATION=5`. The sizes must include 1024 and the clients 8, because the latency rates come from that run. The script stops at once if they do not.
+A round takes about 30 minutes. For a quick look, limit it, for example with `SIZES=1024 CLIENTS=8 DURATION=5`. The sizes must include 1024 and the clients 8, because the latency rates come from that run. The script stops at once if they do not.
 
 `summary` keeps the architectures apart, so the directory can hold the downloaded results of both.
 
@@ -369,7 +369,7 @@ gh workflow run bench.yml -f collector-rounds=5
 
 `collector-kinds` and `collector-settings` limit what is measured and compared.
 
-To measure everything that has a budget, and take a CPU profile, give the numbers of the rounds. Each round has a machine of its own:
+To measure everything that has a budget, and take CPU profiles of peek-lock and complete, batches, sessions and a topic with 10 subscriptions, give the numbers of the rounds. Each round has a machine of its own:
 
 ```shell
 gh workflow run bench.yml -f baseline-rounds='[1,2,3,4,5]'

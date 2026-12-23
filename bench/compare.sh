@@ -48,10 +48,8 @@ case "${GROUP:-main}" in
       "throughput send-single --client raw --clients 64 --queues $queues"
       "throughput peek-lock-complete --client raw --clients 64 --queues $queues"
     )
-    # Not in Config.json, because more queues would change the idle memory and the start time that Footprint measures.
     config=$output/Config.json
-    jq --argjson count "$queues" '.UserConfig.Namespaces[0].Queues |=
-      . + (.[] | select(.Name == "bench-queue") | [. as $queue | range($count) | $queue + {Name: "bench-queue-\(.)"}])' bench/Config.json > "$config"
+    bench/many-queues.sh "$queues" > "$config"
     ;;
   # What the raw client cannot do.
   sdk)

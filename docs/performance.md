@@ -4,30 +4,46 @@ The performance budgets of the Docker image, the measurements behind them, and t
 
 ## Budgets
 
-A budget is the worst of 5 rounds with a margin of at least 10%, rounded. The compressed image and idle memory use the limits of the CI check instead. Messages are 1 KB, and the server has 4 CPUs and 512 MB unless the table says otherwise.
+A budget is the worst of 5 rounds with a margin of at least 10%, rounded. There are three exceptions: the compressed image and idle memory use the limits of the CI check, memory with messages has a margin of at least 6% because it varies by about 1%, and the p99 on amd64 covers a machine of [an earlier run](https://github.com/thomhurst/Route127/actions/runs/51236088086) that had 0.95 ms. Messages are 1 KB, and the server has 4 CPUs and 512 MB unless the table says otherwise.
 
 | Item | Client | Measured, amd64 | Measured, arm64 | Budget, amd64 | Budget, arm64 |
 |---|---|---:|---:|---:|---:|
-| Compressed image, MB | | 14.6 | 13.6 | 14.9 or less | 13.9 or less |
-| Process start to ready, p50, ms | | 26.9 (21.6 to 30.3) | 21.3 (20.6 to 23.1) | 34 or less | 26 or less |
-| `docker run` to ready, p50, ms | | 171 (130 to 185) | 142 (131 to 151) | 210 or less | 170 or less |
-| Memory when idle, MB | | 25.2 (25.2 to 25.3) | 26.9 (26.8 to 26.9) | 27.8 or less | 29.5 or less |
-| Memory holding 100,000 messages, MB | .NET SDK | 140.6 (140.3 to 141.0) | 142.4 (142.4 to 143.9) | 160 or less | 160 or less |
-| Memory 30 seconds after they are settled, MB | .NET SDK | 20.4 | 22.1 (22.0 to 22.2) | 25 or less | 25 or less |
-| Latency at 500 messages/s, p50, ms | Raw | 0.24 (0.23 to 0.25) | 0.32 (0.31 to 0.34) | 0.28 or less | 0.38 or less |
-| Latency at 500 messages/s, p99, ms | Raw | 0.41 (0.33 to 0.95) | 0.52 (0.51 to 0.54) | 1.1 or less | 0.6 or less |
-| Peek-lock and complete, 8 clients, thousand messages/s | Raw | 100.7 (96.1 to 135.8) | 72.1 (69.0 to 72.9) | 86 or more | 62 or more |
-| The same, with 1 CPU for the server | Raw | 94.0 (85.8 to 129.1) | 73.2 (71.7 to 75.8) | 77 or more | 64 or more |
-| Send in batches, 8 clients, thousand messages/s | .NET SDK | 70.5 (67.6 to 101.6) | 39.2 (35.9 to 40.3) | 60 or more | 32 or more |
-| Allocated for each message, bytes | Raw | | 1,190 | The payload plus 200 | The payload plus 200 |
+| Compressed image, MB | | 14.8 | 13.8 | 15.1 or less | 14.0 or less |
+| Process start to ready, p50, ms | | 23.5 (22.8 to 36.0) | 22.3 (16.5 to 25.6) | 40 or less | 29 or less |
+| `docker run` to ready, p50, ms | | 132 (123 to 218) | 145 (97 to 164) | 250 or less | 185 or less |
+| Memory when idle, MB | | 26.1 (26.1 to 26.2) | 27.5 (27.4 to 27.5) | 28.8 or less | 30.1 or less |
+| Memory holding 100,000 messages, MB | .NET SDK | 157.5 (157.4 to 159.1) | 159.7 (158.8 to 159.9) | 170 or less | 170 or less |
+| Memory 30 seconds after they are settled, MB | .NET SDK | 24.9 (24.8 to 24.9) | 26.0 (25.9 to 26.1) | 28 or less | 28 or less |
+| Latency at 500 messages/s, p50, ms | Raw | 0.19 (0.15 to 0.32) | 0.36 (0.15 to 0.41) | 0.35 or less | 0.45 or less |
+| Latency at 500 messages/s, p99, ms | Raw | 0.57 (0.37 to 0.59) | 0.50 (0.24 to 0.57) | 1.1 or less | 0.63 or less |
+| Peek-lock and complete, 8 clients, thousand messages/s | Raw | 172.7 (78.7 to 182.2) | 84.7 (78.7 to 154.5) | 70 or more | 70 or more |
+| The same, with 1 CPU for the server | Raw | 135.7 (62.4 to 138.5) | 79.7 (74.2 to 151.9) | 56 or more | 66 or more |
+| Send in batches, 8 clients, thousand messages/s | .NET SDK | 97.5 (39.0 to 105.1) | 36.2 (34.0 to 99.0) | 35 or more | 30 or more |
+| Allocated for each message, bytes | Raw | | 1,181 | The payload plus 200 | The payload plus 200 |
 
-The memory after the messages are settled is from [a later run with 3 rounds](#memory-after-a-load-peak), because the server did not give memory back before.
+"Ready" is the first `200` from `/health`, not the first AMQP `open`. The allocation was measured once, on the normal .NET runtime in an arm64 container on a laptop, because Native AOT has no allocation profile.
 
-"Ready" is the first `200` from `/health`, not the first AMQP `open`. The allocation was measured once, on the normal .NET runtime and an arm64 laptop, because Native AOT has no allocation profile. 97% of it is byte arrays, nearly all of them the stored copy of the message.
-
-The image and idle memory were measured again when [TLS](#the-cost-of-tls) was added, in 3 rounds. The memory after the messages are settled was not. On an arm64 laptop, TLS that is off added about 2.4 MB to it (2 rounds), so less of the margin is left than the table shows.
+**The machines differ more than the budgets suggest.** One of the five amd64 machines had an AMD EPYC 7763, which reached less than half the throughput of the Intel Xeon 6975P-C in the other four, for all throughput budgets. The budgets have to hold on both, so they are loose on the faster one. Only [a comparison of two commits on one machine](https://github.com/thomhurst/Route127/blob/main/bench/README.md#comparing) finds a small slowdown.
 
 The budgets for speed and start time apply to these GitHub-hosted runners. Do not compare them with a run on another machine.
+
+Processors, sessions, topics and many queues have [results](#throughput) but no budget, because the client uses most of the CPU time in these runs.
+
+### Why memory with messages has grown
+
+Holding 100,000 messages takes about 17 MB more than in [the first measurements](https://github.com/thomhurst/Route127/actions/runs/51236088086). An arm64 laptop measured the image of several commits, once each, in MB:
+
+| Server | Idle | Holding 100,000 messages | After they are settled |
+|---|---:|---:|---:|
+| [0d9c976](https://github.com/thomhurst/Route127/commit/0d9c976), which gives memory back after a load peak | 22.0 | 141.2 | 20.7 |
+| [6e249e0](https://github.com/thomhurst/Route127/commit/6e249e0), which gives messages without an id a new one | 21.9 | 147.8 | 20.7 |
+| [7a3ca09](https://github.com/thomhurst/Route127/commit/7a3ca09), which adds expiry | 22.0 | 154.8 | 20.7 |
+| [dd6f0a2](https://github.com/thomhurst/Route127/commit/dd6f0a2), after [TLS](#the-cost-of-tls) and other features | 24.7 | 158.2 | 23.5 |
+| [582d761](https://github.com/thomhurst/Route127/commit/582d761), the measured server | 25.4 | 159.0 | 24.4 |
+
+- **Message ids** cost about 66 bytes for each message, because the .NET SDK does not set an id and this load does not either. The id is stored with the message.
+- **Expiry** costs about 70 bytes for each message in a queue with a time-to-live, such as the one of this load. [#304](https://github.com/thomhurst/Route127/issues/304) has an idea to reduce it.
+- **The rest** is memory that the server also needs when it is idle, most of it for TLS. It is also why more memory is left after the messages are settled.
 
 ### Goals that are not met
 
@@ -35,9 +51,9 @@ These come from the first targets of the project, which were estimates. They sta
 
 | Goal | amd64 | arm64 | Notes |
 |---|---|---|---|
-| 200,000 messages/s or more, peek-lock and complete, raw client | **Not met:** 101,000 | **Not met:** 72,000 | The client uses more CPU time than the server on the same 4 CPUs. What the server reaches with a client on another machine was not measured |
-| 100,000 messages/s or more, sent in batches by the .NET SDK | **Not met:** 70,000 | **Not met:** 39,000 | The client uses about 2.2 CPUs, and the server 1.1 to 1.3 |
-| p50 latency of 0.3 ms or less at a low rate | Met: 0.24 ms | **Not met:** 0.32 ms | Raw client. With the .NET SDK it is 0.28 and 0.44 ms |
+| 200,000 messages/s or more, peek-lock and complete, raw client | **Not met:** 173,000 | **Not met:** 85,000 | With 64 clients on 64 queues it is 195,000 and 122,000. The client uses more CPU time than the server on the same 4 CPUs. [#306](https://github.com/thomhurst/Route127/issues/306) is to find out what the server reaches without that limit |
+| 100,000 messages/s or more, sent in batches by the .NET SDK | **Not met:** 98,000 | **Not met:** 36,000 | Two of the five amd64 machines reached it. The server uses about 1 CPU, and about half of that is work on the sockets. [#305](https://github.com/thomhurst/Route127/issues/305) |
+| p50 latency of 0.3 ms or less at a low rate | Met: 0.19 ms | **Not met:** 0.36 ms | Raw client. With the .NET SDK it is 0.20 and 0.48 ms. The server is almost idle at this rate, so it is not a lack of CPU time. [#306](https://github.com/thomhurst/Route127/issues/306) |
 
 The other first targets are met on both architectures: an image of 20 MB, a start in 50 ms, `docker run` in 250 ms, 35 MB when idle, 170 MB with 100,000 messages, 60 MB 30 seconds after they are settled, a p99 of 2 ms at a low rate, and allocations of the payload plus 200 bytes. The budgets above replace them.
 
@@ -57,11 +73,11 @@ Measure the budgets again before each release, and after a change that moves one
 
 ## Known weak points
 
-- **Latency rises early.** At 30% of the peak, p99 is 3 to 5 ms. At 60%, the .NET SDK client has a p99 of about 1 second, and at 90% a queue builds up with both clients. The server and the client together use 3 to 4 of the 4 CPUs in these runs, so this can be the machine and not the server.
-- **More CPUs give little more throughput on one queue.** Peek-lock and complete reaches 94,000 messages/s on amd64 with 1 CPU for the server, and 101,000 with 4. On arm64 it is 73,000 and 72,000. The shared machine has a part in this too, because the client needs about 2 CPUs.
-- **The sockets use much of the CPU time.** In a CPU profile of peek-lock and complete, sending on the sockets is 15% to 19% of the server's samples, and receiving is 14% to 16%. Another 17% to 19% were idle thread pool threads, most of them spinning. They [no longer spin](#thread-pool-and-sockets), and the profile was not repeated.
-
-[#41](https://github.com/thomhurst/Route127/issues/41) works on the largest costs.
+- **Latency rises early.** At 30% of the peak, the raw client has a p99 of 4 to 5 ms. At 60%, the .NET SDK client has a p99 of about 1 second, and at 90% a queue builds up with both clients. The server and the client together use about 3.5 of the 4 CPUs in these runs, so this can be the machine and not the server.
+- **More CPUs give little more throughput on one queue.** Peek-lock and complete reaches 136,000 messages/s on amd64 with 1 CPU for the server, and 173,000 with 4. On arm64 it is 80,000 and 85,000. The shared machine has a part in this too, because the client needs about 2 CPUs. [#306](https://github.com/thomhurst/Route127/issues/306)
+- **The sockets use much of the CPU time.** See [the profiles](#where-the-cpu-time-goes).
+- **Batches can have become slower on arm64.** On the same processor model, batches of small messages were 5% to 10% slower than in [the first measurements](https://github.com/thomhurst/Route127/actions/runs/51236088086). The machines and the load tool were different, so this is not certain. [#305](https://github.com/thomhurst/Route127/issues/305)
+- **Expiry costs memory.** A message in a queue with a time-to-live needs about 70 bytes more. [#304](https://github.com/thomhurst/Route127/issues/304)
 
 ## Many clients on one queue
 
@@ -82,7 +98,7 @@ The old and the new tool measured the same server image in turns, on one machine
 
 With the raw client, one shared queue is 2% to 8% slower than a queue for each client. Do not compare rows, because they come from different machines.
 
-The budgets and all other throughput and latency results on this page were measured with the old tool. They are too low, most of all with 64 clients and small messages. [#41](https://github.com/thomhurst/Route127/issues/41) measures them again.
+The other sections about [the thread pool](#thread-pool-and-sockets), [the garbage collector](#garbage-collector) and [memory after a load peak](#memory-after-a-load-peak) used the old tool. Compare their throughput only within each table. The [budgets](#budgets) and the [measurements](#measurements) used the new one.
 
 ## Thread pool and sockets
 
@@ -148,12 +164,12 @@ Throughput over TLS was not measured.
 
 ## Measurements
 
-All numbers in this section are from [one workflow run](https://github.com/thomhurst/Route127/actions/runs/51236088086) on 23 December 2026. The server was that of [commit 5287d6c](https://github.com/thomhurst/Route127/commit/5287d6c), so features that were added later, such as [giving memory back after a load peak](#memory-after-a-load-peak), are not in these numbers. GitHub keeps its raw JSON files and CPU profiles for 90 days.
+All numbers in this section are from [one workflow run](https://github.com/thomhurst/Route127/actions/runs/51328196789) on 23 December 2026. The server was that of [commit 582d761](https://github.com/thomhurst/Route127/commit/582d761), so later features such as transactions are not in these numbers. GitHub keeps its raw JSON files and CPU profiles for 90 days.
 
 ### Method
 
 - **Rounds:** 5 on each architecture. Each round measures everything once, on a machine of its own. Each cell is the median, with the lowest and highest round in brackets. No run failed.
-- **Machines:** GitHub-hosted runners with 4 CPUs, Linux 7.0 and Docker 28.0.4. All arm64 machines had the same CPU model (Arm part 0xd49). The amd64 machines had an Intel Xeon Platinum 8573C (2), an AMD EPYC 9V74 (2) and an Intel Xeon 6975P-C (1), which explains most of the wide amd64 ranges.
+- **Machines:** GitHub-hosted runners with 4 CPUs, Linux 7.0 and Docker 28.0.4. The amd64 machines had an Intel Xeon 6975P-C (4) and an AMD EPYC 7763 (1). The arm64 machines had Arm part 0xd49 (4) and the faster part 0xd84 (1). This explains most of the wide ranges: the lowest throughput on amd64 and the highest on arm64 are from the one different machine.
 - **Server:** the Docker image, limited to 512 MB, with 4 CPUs unless a table says 1. The client runs in another container on the same machine, so both share the 4 CPUs.
 - **Throughput:** 10 seconds after a warm-up of 3 seconds, with 16 operations in flight for each client. With 64 clients, batches and messages of 64 KB or more use 2 instead, to stay within the memory of the server.
 - **Latency:** `peek-lock-complete` with 1 KB messages at a fixed rate, measured from the time that each message should have been sent. The peak is that of the same client in the same round, with 8 clients.
@@ -170,17 +186,17 @@ With 4 CPUs, no throughput run is limited by the CPUs of the server alone. In pa
 
 | Metric | amd64 | arm64 |
 |---|---:|---:|
-| Compressed image, MB | 12.9 | 11.9 |
-| Uncompressed image, MB | 29.3 | 28.3 |
-| Binary, MB | 12.2 | 12.4 |
-| Process start to ready, p50, ms | 26.9 (21.6 to 30.3) | 21.3 (20.6 to 23.1) |
-| Process start to ready, p95, ms | 38.5 (32.9 to 46.3) | 32.2 (30.8 to 38.1) |
-| `docker run` to ready, p50, ms | 171 (130 to 185) | 142 (131 to 151) |
-| `docker run` to ready, p95, ms | 211 (179 to 391) | 172 (153 to 289) |
-| Memory when idle, MB | 21.7 | 23.5 (23.4 to 23.5) |
-| Memory with 1,000 idle connections, MB | 38.3 (38.1 to 38.4) | 40.7 (39.8 to 40.7) |
-| Memory holding 100,000 messages of 1 KB, MB | 140.6 (140.3 to 141.0) | 142.4 (142.4 to 143.9) |
-| Memory 30 seconds after they are settled, MB | 141.4 (141.2 to 141.7) | 143.4 (143.4 to 144.9) |
+| Compressed image, MB | 14.8 | 13.8 |
+| Uncompressed image, MB | 33.5 | 32.5 |
+| Binary, MB | 16.3 | 16.6 |
+| Process start to ready, p50, ms | 23.5 (22.8 to 36.0) | 22.3 (16.5 to 25.6) |
+| Process start to ready, p95, ms | 41.5 (33.9 to 51.4) | 32.0 (25.3 to 37.7) |
+| `docker run` to ready, p50, ms | 132 (123 to 218) | 145 (97 to 164) |
+| `docker run` to ready, p95, ms | 225 (144 to 339) | 155 (110 to 267) |
+| Memory when idle, MB | 26.1 (26.1 to 26.2) | 27.5 (27.4 to 27.5) |
+| Memory with 1,000 idle connections, MB | 44.1 (43.7 to 44.2) | 45.9 (45.0 to 46.1) |
+| Memory holding 100,000 messages of 1 KB, MB | 157.5 (157.4 to 159.1) | 159.7 (158.8 to 159.9) |
+| Memory 30 seconds after they are settled, MB | 24.9 (24.8 to 24.9) | 26.0 (25.9 to 26.1) |
 
 ### Throughput
 
@@ -192,9 +208,29 @@ Raw client, 8 clients, 1 KB. The server used all of its CPU.
 
 | Operation | amd64 | arm64 |
 |---|---:|---:|
-| Send | 141.9 (126.7 to 199.4) | 128.2 (124.7 to 129.4) |
-| Receive and delete | 148.8 (127.5 to 217.2) | 129.1 (126.2 to 131.5) |
-| Peek-lock and complete | 94.0 (85.8 to 129.1) | 73.2 (71.7 to 75.8) |
+| Send | 201.4 (94.1 to 203.8) | 116.0 (113.5 to 214.5) |
+| Receive and delete | 198.5 (92.6 to 201.1) | 116.5 (110.7 to 219.2) |
+| Peek-lock and complete | 135.7 (62.4 to 138.5) | 79.7 (74.2 to 151.9) |
+
+#### Many queues
+
+Raw client, 64 clients, each with a queue of its own, 1 KB. The CPU columns are for the server and the client.
+
+| Operation | amd64 | CPUs, amd64 | arm64 | CPUs, arm64 |
+|---|---:|---:|---:|---:|
+| Send | 273.3 (119.8 to 284.1) | 1.4 and 2.1 | 165.4 (151.7 to 321.3) | 1.3 and 2.5 |
+| Receive and delete | 272.6 (116.2 to 289.2) | 1.4 and 2.1 | 164.3 (153.0 to 319.6) | 1.3 and 2.5 |
+| Peek-lock and complete | 194.9 (88.9 to 204.0) | 1.5 and 2.1 | 121.6 (111.9 to 228.2) | 1.3 and 2.4 |
+
+#### Processors, sessions and topics
+
+.NET SDK client, 8 clients, 1 KB. For the topic, one message counts once, although all ten subscriptions receive and complete it.
+
+| Load | amd64 | CPUs, amd64 | arm64 | CPUs, arm64 |
+|---|---:|---:|---:|---:|
+| Processor | 33.9 (13.0 to 34.6) | 1.0 and 2.5 | 11.2 (10.4 to 36.2) | 0.9 and 2.4 |
+| Sessions | 38.4 (16.3 to 41.6) | 0.8 and 2.8 | 19.9 (17.2 to 51.2) | 0.8 and 2.9 |
+| Topic with 10 subscriptions | 6.84 (3.11 to 7.32) | 0.9 and 2.7 | 3.47 (3.02 to 8.35) | 0.9 and 2.6 |
 
 #### Throughput on amd64
 
@@ -202,35 +238,35 @@ Raw client:
 
 | Size | Clients | Send | Receive and delete | Peek-lock and complete | CPUs, server and client |
 |---|---:|---:|---:|---:|---:|
-| 256 B | 1 | 84.3 (78.7 to 111.1) | 86.2 (79.3 to 110.9) | 40.7 (38.5 to 51.8) | 1.3 and 1.5 |
-| 256 B | 8 | 171.6 (159.8 to 244.1) | 175.7 (161.8 to 249.4) | 108.4 (102.3 to 146.9) | 1.5 and 2.1 |
-| 256 B | 64 | 67.4 (53.2 to 81.3) | 69.9 (53.6 to 93.5) | 62.8 (45.0 to 71.3) | 1.2 and 2.1 |
-| 1 KB | 1 | 79.1 (74.5 to 101.9) | 81.9 (75.4 to 101.3) | 40.2 (37.0 to 49.6) | 1.4 and 1.5 |
-| 1 KB | 8 | 158.3 (151.8 to 226.2) | 159.9 (153.0 to 229.2) | 100.7 (96.1 to 135.8) | 1.5 and 2.0 |
-| 1 KB | 64 | 70.8 (51.1 to 76.9) | 66.2 (49.5 to 72.0) | 62.7 (48.5 to 74.8) | 1.2 and 2.2 |
-| 64 KB | 1 | 9.82 (8.44 to 13.01) | 9.71 (8.19 to 12.87) | 7.83 (7.62 to 10.75) | 1.9 and 1.1 |
-| 64 KB | 8 | 18.02 (17.34 to 22.97) | 18.53 (17.07 to 22.48) | 16.71 (16.44 to 21.56) | 2.2 and 1.5 |
-| 64 KB | 64 | 16.53 (15.65 to 20.10) | 16.44 (15.79 to 19.75) | 14.82 (13.88 to 18.49) | 2.1 and 1.6 |
-| 200 KB | 1 | 3.09 (2.76 to 3.82) | 3.08 (2.77 to 3.80) | 2.92 (2.67 to 3.59) | 1.7 and 1.1 |
-| 200 KB | 8 | 5.80 (5.59 to 6.44) | 5.87 (5.27 to 6.36) | 5.58 (4.63 to 6.12) | 2.1 and 1.4 |
-| 200 KB | 64 | 5.16 (4.69 to 5.87) | 5.19 (4.46 to 5.89) | 4.87 (4.34 to 5.42) | 2.0 and 1.4 |
+| 256 B | 1 | 118.4 (59.6 to 122.2) | 118.0 (59.7 to 123.7) | 62.5 (30.5 to 65.6) | 0.9 and 1.8 |
+| 256 B | 8 | 264.1 (124.9 to 267.0) | 266.3 (123.4 to 269.2) | 192.4 (87.0 to 195.2) | 1.6 and 1.8 |
+| 256 B | 64 | 284.1 (135.5 to 290.6) | 286.5 (134.1 to 300.3) | 203.5 (101.8 to 212.5) | 1.5 and 2.0 |
+| 1 KB | 1 | 110.2 (56.0 to 113.4) | 111.5 (55.8 to 112.9) | 59.7 (29.6 to 61.9) | 0.9 and 1.8 |
+| 1 KB | 8 | 236.3 (112.3 to 247.3) | 236.0 (111.6 to 243.2) | 172.7 (78.7 to 182.2) | 1.6 and 1.8 |
+| 1 KB | 64 | 254.2 (111.9 to 269.8) | 254.5 (112.6 to 269.0) | 184.2 (88.1 to 195.4) | 1.5 and 1.9 |
+| 64 KB | 1 | 13.60 (6.26 to 14.75) | 13.40 (6.54 to 14.77) | 11.32 (5.64 to 11.95) | 1.4 and 1.4 |
+| 64 KB | 8 | 21.90 (12.69 to 23.87) | 22.59 (12.51 to 23.79) | 21.04 (11.77 to 22.96) | 2.3 and 1.5 |
+| 64 KB | 64 | 20.68 (10.90 to 22.06) | 20.53 (11.26 to 21.86) | 18.82 (9.61 to 19.57) | 2.2 and 1.5 |
+| 200 KB | 1 | 4.04 (2.18 to 4.07) | 4.03 (2.19 to 4.15) | 3.84 (2.01 to 3.86) | 1.3 and 1.3 |
+| 200 KB | 8 | 6.90 (4.50 to 6.96) | 6.80 (4.60 to 7.04) | 6.46 (4.45 to 6.63) | 2.0 and 1.3 |
+| 200 KB | 64 | 5.70 (4.02 to 6.32) | 5.85 (4.18 to 6.30) | 5.37 (3.93 to 6.15) | 2.0 and 1.5 |
 
 .NET SDK client:
 
 | Size | Clients | Send | Send in batches | Receive and delete | Peek-lock and complete | CPUs, server and client |
 |---|---:|---:|---:|---:|---:|---:|
-| 256 B | 1 | 21.9 (20.4 to 34.1) | 33.0 (29.9 to 51.4) | 21.0 (19.9 to 34.1) | 13.2 (12.1 to 21.6) | 1.3 and 1.7 |
-| 256 B | 8 | 44.6 (40.7 to 58.1) | 74.0 (68.0 to 104.2) | 45.1 (41.3 to 58.6) | 25.0 (21.8 to 37.9) | 1.3 and 2.3 |
-| 256 B | 64 | 43.6 (40.0 to 61.7) | 75.2 (72.2 to 100.9) | 44.8 (36.5 to 63.6) | 24.1 (23.3 to 33.4) | 1.2 and 2.5 |
-| 1 KB | 1 | 21.2 (19.9 to 32.1) | 31.3 (27.8 to 48.6) | 20.8 (19.9 to 32.6) | 13.2 (12.1 to 21.3) | 1.3 and 1.7 |
-| 1 KB | 8 | 42.6 (39.8 to 58.0) | 70.5 (67.6 to 101.6) | 42.8 (40.9 to 57.3) | 24.9 (22.8 to 35.7) | 1.3 and 2.3 |
-| 1 KB | 64 | 42.7 (38.2 to 48.6) | 67.2 (64.7 to 92.5) | 44.0 (40.9 to 62.0) | 23.2 (22.3 to 34.2) | 1.2 and 2.5 |
-| 64 KB | 1 | 8.13 (7.23 to 11.05) | 7.45 (7.11 to 9.86) | 7.84 (6.96 to 11.09) | 6.17 (5.92 to 8.60) | 1.5 and 1.5 |
-| 64 KB | 8 | 11.88 (11.51 to 14.01) | 10.49 (10.20 to 12.14) | 12.10 (10.25 to 14.56) | 9.20 (8.38 to 10.93) | 1.5 and 1.9 |
-| 64 KB | 64 | 11.53 (11.04 to 12.90) | 10.36 (10.10 to 11.76) | 10.89 (10.80 to 13.23) | 8.59 (7.80 to 10.72) | 1.6 and 2.0 |
-| 200 KB | 1 | 2.46 (2.32 to 2.81) | 2.46 (2.29 to 2.87) | 2.41 (2.34 to 2.84) | 2.18 (2.07 to 2.55) | 1.3 and 1.6 |
-| 200 KB | 8 | 3.35 (3.07 to 3.70) | 3.36 (3.05 to 3.75) | 3.43 (3.07 to 3.62) | 3.31 (3.08 to 3.73) | 1.4 and 1.9 |
-| 200 KB | 64 | 3.27 (2.98 to 3.61) | 3.26 (2.93 to 3.51) | 3.26 (3.09 to 3.62) | 3.22 (3.04 to 3.58) | 1.5 and 1.9 |
+| 256 B | 1 | 35.3 (13.9 to 36.2) | 53.8 (18.2 to 55.0) | 35.7 (13.9 to 35.8) | 22.3 (8.2 to 22.8) | 1.0 and 1.9 |
+| 256 B | 8 | 66.6 (29.4 to 70.3) | 104.4 (41.7 to 108.8) | 65.9 (29.3 to 69.5) | 39.8 (15.0 to 40.6) | 1.1 and 2.3 |
+| 256 B | 64 | 69.2 (35.0 to 76.2) | 102.6 (46.9 to 104.5) | 68.7 (33.4 to 75.7) | 38.7 (15.2 to 40.0) | 1.0 and 2.5 |
+| 1 KB | 1 | 34.4 (13.5 to 36.0) | 50.0 (17.5 to 52.1) | 34.4 (13.4 to 35.1) | 21.5 (8.2 to 22.0) | 1.0 and 1.9 |
+| 1 KB | 8 | 65.7 (28.9 to 69.3) | 97.5 (39.0 to 105.1) | 64.1 (28.1 to 68.4) | 38.3 (13.9 to 39.3) | 1.0 and 2.4 |
+| 1 KB | 64 | 67.2 (31.5 to 74.1) | 87.3 (39.9 to 93.9) | 67.3 (31.4 to 73.5) | 37.8 (14.4 to 40.7) | 1.0 and 2.5 |
+| 64 KB | 1 | 11.21 (5.49 to 11.81) | 10.32 (5.46 to 11.44) | 10.96 (5.47 to 11.86) | 8.43 (4.34 to 9.08) | 1.2 and 1.7 |
+| 64 KB | 8 | 14.65 (7.39 to 15.90) | 12.72 (6.61 to 13.53) | 14.49 (7.99 to 16.00) | 11.29 (5.90 to 11.95) | 1.5 and 2.0 |
+| 64 KB | 64 | 13.97 (7.64 to 14.67) | 12.43 (7.10 to 13.24) | 14.09 (7.32 to 14.63) | 11.73 (5.41 to 12.45) | 1.6 and 2.1 |
+| 200 KB | 1 | 3.04 (1.89 to 3.09) | 3.10 (1.91 to 3.15) | 3.01 (1.92 to 3.09) | 2.75 (1.65 to 2.80) | 1.0 and 1.8 |
+| 200 KB | 8 | 3.78 (2.73 to 3.87) | 3.75 (2.68 to 3.84) | 3.75 (2.68 to 3.81) | 3.63 (2.50 to 3.80) | 1.4 and 1.9 |
+| 200 KB | 64 | 3.58 (2.57 to 3.87) | 3.65 (2.53 to 3.87) | 3.58 (2.57 to 3.68) | 3.67 (2.47 to 3.77) | 1.4 and 2.0 |
 
 #### Throughput on arm64
 
@@ -238,56 +274,73 @@ Raw client:
 
 | Size | Clients | Send | Receive and delete | Peek-lock and complete | CPUs, server and client |
 |---|---:|---:|---:|---:|---:|
-| 256 B | 1 | 60.9 (59.9 to 63.7) | 60.4 (58.8 to 63.9) | 30.0 (28.3 to 31.7) | 1.2 and 1.4 |
-| 256 B | 8 | 126.4 (121.8 to 136.4) | 130.5 (126.7 to 139.1) | 75.7 (74.6 to 80.1) | 1.3 and 2.2 |
-| 256 B | 64 | 22.2 (20.5 to 27.0) | 39.3 (25.2 to 52.6) | 26.0 (25.7 to 28.5) | 1.0 and 1.8 |
-| 1 KB | 1 | 56.2 (54.6 to 58.0) | 55.5 (54.3 to 58.3) | 28.6 (27.6 to 29.7) | 1.2 and 1.4 |
-| 1 KB | 8 | 117.8 (113.1 to 118.9) | 119.4 (90.8 to 122.2) | 72.1 (69.0 to 72.9) | 1.3 and 2.2 |
-| 1 KB | 64 | 22.5 (22.2 to 23.7) | 51.7 (50.0 to 52.8) | 28.9 (25.5 to 29.1) | 1.0 and 1.8 |
-| 64 KB | 1 | 7.77 (7.45 to 8.14) | 7.75 (7.41 to 7.97) | 6.76 (6.74 to 7.22) | 1.6 and 1.2 |
-| 64 KB | 8 | 19.42 (18.10 to 19.62) | 18.57 (17.88 to 19.34) | 17.95 (17.16 to 18.18) | 2.1 and 1.6 |
-| 64 KB | 64 | 16.15 (15.72 to 16.68) | 16.22 (15.97 to 16.31) | 13.83 (13.22 to 14.29) | 1.9 and 1.8 |
-| 200 KB | 1 | 2.75 (2.67 to 2.82) | 2.77 (2.64 to 2.78) | 2.64 (2.52 to 2.71) | 1.5 and 1.1 |
-| 200 KB | 8 | 6.30 (5.89 to 6.40) | 6.16 (5.87 to 6.33) | 6.05 (5.71 to 6.23) | 2.1 and 1.3 |
-| 200 KB | 64 | 5.71 (5.44 to 5.85) | 5.70 (5.56 to 5.88) | 5.31 (5.09 to 5.50) | 2.0 and 1.4 |
+| 256 B | 1 | 57.1 (53.7 to 113.3) | 56.6 (52.9 to 112.1) | 27.7 (25.9 to 63.9) | 0.8 and 1.3 |
+| 256 B | 8 | 137.7 (127.0 to 238.4) | 135.3 (126.7 to 240.8) | 90.7 (84.6 to 164.6) | 1.3 and 1.9 |
+| 256 B | 64 | 168.3 (157.9 to 297.9) | 171.0 (159.1 to 300.6) | 123.8 (115.5 to 209.1) | 1.3 and 2.4 |
+| 1 KB | 1 | 52.9 (49.6 to 104.0) | 52.9 (49.1 to 104.3) | 26.2 (24.6 to 59.1) | 0.8 and 1.3 |
+| 1 KB | 8 | 123.0 (114.3 to 220.5) | 121.0 (114.3 to 221.5) | 84.7 (78.7 to 154.5) | 1.4 and 1.8 |
+| 1 KB | 64 | 154.7 (142.4 to 282.5) | 152.9 (147.6 to 288.4) | 114.2 (107.0 to 205.0) | 1.4 and 2.3 |
+| 64 KB | 1 | 7.87 (7.47 to 15.75) | 7.97 (7.53 to 15.94) | 6.85 (6.33 to 12.71) | 1.3 and 1.2 |
+| 64 KB | 8 | 19.08 (17.68 to 33.29) | 19.43 (17.17 to 33.09) | 17.72 (16.10 to 32.74) | 2.2 and 1.5 |
+| 64 KB | 64 | 17.23 (15.39 to 31.53) | 17.49 (15.20 to 31.30) | 14.07 (12.99 to 27.11) | 2.0 and 1.7 |
+| 200 KB | 1 | 2.86 (2.67 to 4.62) | 2.84 (2.68 to 4.64) | 2.77 (2.56 to 4.38) | 1.3 and 1.2 |
+| 200 KB | 8 | 6.22 (5.75 to 9.71) | 6.28 (5.71 to 9.49) | 5.97 (5.46 to 9.26) | 2.1 and 1.3 |
+| 200 KB | 64 | 5.67 (5.12 to 8.70) | 5.60 (5.15 to 8.69) | 5.15 (4.73 to 8.28) | 2.1 and 1.4 |
 
 .NET SDK client:
 
 | Size | Clients | Send | Send in batches | Receive and delete | Peek-lock and complete | CPUs, server and client |
 |---|---:|---:|---:|---:|---:|---:|
-| 256 B | 1 | 13.5 (13.4 to 14.4) | 19.5 (19.0 to 21.4) | 12.8 (12.5 to 13.9) | 7.7 (7.2 to 8.3) | 1.2 and 1.6 |
-| 256 B | 8 | 23.2 (22.2 to 25.2) | 37.8 (36.6 to 41.3) | 22.2 (20.4 to 24.1) | 13.0 (12.3 to 13.7) | 1.1 and 2.2 |
-| 256 B | 64 | 25.7 (19.2 to 28.0) | 51.4 (48.2 to 54.4) | 21.7 (18.9 to 28.2) | 12.1 (11.4 to 12.8) | 1.0 and 2.4 |
-| 1 KB | 1 | 12.8 (12.7 to 14.3) | 18.6 (18.2 to 19.0) | 12.8 (12.2 to 13.6) | 7.5 (7.1 to 7.8) | 1.2 and 1.6 |
-| 1 KB | 8 | 22.6 (21.8 to 23.5) | 39.2 (35.9 to 40.3) | 21.7 (20.4 to 22.4) | 12.3 (11.8 to 13.0) | 1.1 and 2.2 |
-| 1 KB | 64 | 25.2 (24.2 to 27.1) | 47.5 (44.9 to 48.7) | 24.6 (19.6 to 25.7) | 11.7 (11.5 to 12.4) | 1.0 and 2.4 |
-| 64 KB | 1 | 6.03 (5.82 to 6.28) | 6.36 (5.94 to 6.51) | 5.97 (5.73 to 6.11) | 4.53 (4.25 to 4.72) | 1.3 and 1.5 |
-| 64 KB | 8 | 10.14 (9.63 to 10.83) | 10.17 (9.42 to 10.74) | 10.02 (9.64 to 11.17) | 7.53 (7.04 to 7.78) | 1.4 and 2.0 |
-| 64 KB | 64 | 11.29 (11.21 to 11.54) | 10.42 (9.93 to 11.39) | 10.89 (10.47 to 11.50) | 7.35 (7.12 to 7.68) | 1.4 and 2.2 |
-| 200 KB | 1 | 2.23 (2.08 to 2.32) | 2.23 (2.12 to 2.27) | 2.19 (2.12 to 2.28) | 1.88 (1.84 to 1.93) | 1.2 and 1.6 |
-| 200 KB | 8 | 3.31 (3.05 to 3.38) | 3.27 (3.21 to 3.41) | 3.33 (3.12 to 3.37) | 2.97 (2.84 to 3.11) | 1.3 and 1.9 |
-| 200 KB | 64 | 3.13 (3.07 to 3.33) | 3.17 (3.06 to 3.24) | 3.16 (2.98 to 3.37) | 2.99 (2.81 to 3.07) | 1.4 and 2.0 |
+| 256 B | 1 | 14.1 (13.0 to 35.2) | 18.3 (18.0 to 52.8) | 14.0 (13.0 to 34.8) | 7.9 (7.4 to 22.5) | 0.9 and 1.7 |
+| 256 B | 8 | 26.8 (23.0 to 68.5) | 36.7 (30.2 to 107.4) | 27.2 (22.8 to 69.2) | 13.6 (11.0 to 39.7) | 0.9 and 2.3 |
+| 256 B | 64 | 33.3 (30.1 to 74.5) | 50.2 (44.2 to 113.7) | 32.4 (28.7 to 74.9) | 13.5 (12.4 to 39.4) | 0.9 and 2.4 |
+| 1 KB | 1 | 13.7 (12.2 to 33.1) | 17.8 (16.7 to 47.2) | 13.6 (12.4 to 32.6) | 7.7 (7.0 to 21.3) | 0.9 and 1.7 |
+| 1 KB | 8 | 25.9 (22.8 to 68.8) | 36.2 (34.0 to 99.0) | 25.5 (23.0 to 69.4) | 12.7 (11.2 to 40.1) | 0.9 and 2.2 |
+| 1 KB | 64 | 30.8 (26.8 to 74.4) | 45.5 (40.9 to 97.7) | 30.0 (27.7 to 74.5) | 12.8 (11.4 to 39.5) | 0.9 and 2.4 |
+| 64 KB | 1 | 6.16 (5.67 to 13.17) | 6.38 (5.67 to 12.60) | 6.17 (5.41 to 13.06) | 4.57 (4.18 to 9.98) | 1.1 and 1.6 |
+| 64 KB | 8 | 10.09 (8.61 to 22.82) | 9.80 (9.19 to 20.25) | 10.28 (8.85 to 22.70) | 7.25 (6.57 to 18.17) | 1.4 and 2.0 |
+| 64 KB | 64 | 10.86 (9.94 to 21.63) | 10.66 (9.28 to 20.45) | 11.09 (9.84 to 21.01) | 7.46 (6.53 to 17.40) | 1.4 and 2.1 |
+| 200 KB | 1 | 2.28 (2.14 to 3.57) | 2.31 (2.07 to 3.54) | 2.31 (2.12 to 3.59) | 1.96 (1.77 to 3.12) | 1.0 and 1.7 |
+| 200 KB | 8 | 3.36 (2.98 to 4.91) | 3.29 (3.08 to 5.17) | 3.26 (2.89 to 5.10) | 2.95 (2.66 to 5.26) | 1.3 and 1.9 |
+| 200 KB | 64 | 3.17 (2.82 to 5.08) | 3.16 (2.84 to 5.12) | 3.17 (2.79 to 5.08) | 2.95 (2.63 to 5.25) | 1.3 and 2.0 |
 
 ### Latency
 
 | Architecture | Client | Load | Thousand messages/s | p50, ms | p99, ms | p99.9, ms | CPUs, server and client |
 |---|---|---|---:|---:|---:|---:|---:|
-| amd64 | Raw | 500 messages/s, 1 client | 0.5 | 0.24 (0.23 to 0.25) | 0.41 (0.33 to 0.95) | 1.59 (1.08 to 3.81) | 0.1 and 1.2 |
-| amd64 | Raw | 30% of the peak | 30.2 (28.8 to 40.7) | 0.84 (0.76 to 0.91) | 5.43 (4.25 to 5.91) | 7.99 (6.55 to 8.65) | 1.4 and 2.2 |
-| amd64 | Raw | 60% of the peak | 60.4 (57.6 to 81.4) | 1.69 (1.55 to 2.38) | 7.17 (6.86 to 11.6) | 11.2 (9.01 to 19.4) | 1.2 and 2.3 |
-| amd64 | Raw | 90% of the peak | 88.9 (86.0 to 119.0) | 311 (11.8 to 537) | 411 (316 to 619) | 418 (326 to 623) | 1.5 and 2.1 |
-| amd64 | .NET SDK | 500 messages/s, 1 client | 0.5 | 0.28 (0.25 to 0.28) | 0.54 (0.42 to 0.83) | 1.48 (1.43 to 2.55) | 0.2 and 1.2 |
-| amd64 | .NET SDK | 30% of the peak | 7.5 (6.8 to 10.7) | 0.33 (0.25 to 0.36) | 4.94 (2.38 to 16.3) | 9.83 (4.84 to 24.8) | 1.1 and 2.2 |
-| amd64 | .NET SDK | 60% of the peak | 14.9 (13.6 to 21.4) | 1.31 (1.13 to 1.57) | 1,081 (757 to 1,330) | 1,108 (793 to 1,370) | 1.2 and 2.3 |
-| amd64 | .NET SDK | 90% of the peak | 20.0 (18.2 to 29.7) | 1,481 (1,029 to 1,652) | 2,097 (1,743 to 2,145) | 2,107 (1,743 to 2,145) | 1.3 and 2.2 |
-| arm64 | Raw | 500 messages/s, 1 client | 0.5 | 0.32 (0.31 to 0.34) | 0.52 (0.51 to 0.54) | 2.44 (1.80 to 2.57) | 0.2 and 1.2 |
-| arm64 | Raw | 30% of the peak | 21.6 (20.7 to 21.9) | 1.06 (1.01 to 1.09) | 4.33 (3.97 to 4.40) | 6.60 (5.79 to 6.91) | 1.3 and 2.3 |
-| arm64 | Raw | 60% of the peak | 43.3 (41.4 to 43.7) | 2.12 (2.04 to 2.18) | 7.17 (7.07 to 8.65) | 10.6 (9.98 to 11.9) | 1.2 and 2.5 |
-| arm64 | Raw | 90% of the peak | 62.1 (60.0 to 64.1) | 511 (364 to 570) | 560 (485 to 636) | 564 (488 to 639) | 1.3 and 2.1 |
-| arm64 | .NET SDK | 500 messages/s, 1 client | 0.5 | 0.44 (0.43 to 0.48) | 0.72 (0.68 to 0.95) | 2.10 (2.04 to 2.79) | 0.3 and 1.3 |
-| arm64 | .NET SDK | 30% of the peak | 3.7 (3.6 to 3.9) | 0.53 (0.51 to 0.60) | 3.24 (3.11 to 9.22) | 5.53 (5.43 to 16.0) | 0.9 and 2.2 |
-| arm64 | .NET SDK | 60% of the peak | 7.3 (7.1 to 7.8) | 1.66 (1.34 to 1.92) | 904 (554 to 1,022) | 924 (590 to 1,055) | 1.0 and 2.4 |
-| arm64 | .NET SDK | 90% of the peak | 10.7 (10.5 to 11.4) | 878 (763 to 1,317) | 1,756 (1,501 to 2,163) | 1,778 (1,507 to 2,186) | 1.1 and 2.2 |
+| amd64 | Raw | 500 messages/s, 1 client | 0.5 | 0.19 (0.15 to 0.32) | 0.57 (0.37 to 0.59) | 1.06 (0.76 to 1.80) | 0.0 and 1.2 |
+| amd64 | Raw | 30% of the peak | 51.8 (23.6 to 54.6) | 0.73 (0.56 to 1.03) | 5.17 (5.12 to 6.32) | 7.68 (6.86 to 8.40) | 1.0 and 2.3 |
+| amd64 | Raw | 60% of the peak | 103.5 (47.2 to 109.3) | 1.93 (1.69 to 2.68) | 88.5 (7.27 to 142) | 119 (9.22 to 176) | 1.2 and 2.2 |
+| amd64 | Raw | 90% of the peak | 146.0 (67.0 to 149.3) | 996 (626 to 1,193) | 1,094 (1,016 to 1,265) | 1,094 (1,021 to 1,270) | 1.7 and 1.8 |
+| amd64 | .NET SDK | 500 messages/s, 1 client | 0.5 | 0.20 (0.19 to 0.36) | 0.64 (0.34 to 0.73) | 1.14 (1.11 to 1.34) | 0.1 and 1.2 |
+| amd64 | .NET SDK | 30% of the peak | 11.5 (4.2 to 11.8) | 0.16 (0.15 to 0.44) | 15.9 (2.48 to 45.7) | 21.2 (4.79 to 60.6) | 0.7 and 2.5 |
+| amd64 | .NET SDK | 60% of the peak | 23.0 (8.3 to 23.6) | 1.24 (0.88 to 1.61) | 1,232 (1,009 to 1,357) | 1,278 (1,022 to 1,383) | 1.0 and 2.4 |
+| amd64 | .NET SDK | 90% of the peak | 29.7 (11.9 to 29.9) | 1,940 (1,245 to 2,071) | 2,254 (2,097 to 2,372) | 2,254 (2,100 to 2,376) | 1.1 and 2.3 |
+| arm64 | Raw | 500 messages/s, 1 client | 0.5 | 0.36 (0.15 to 0.41) | 0.50 (0.24 to 0.57) | 1.70 (1.00 to 2.19) | 0.1 and 1.2 |
+| arm64 | Raw | 30% of the peak | 25.4 (23.6 to 46.3) | 1.02 (0.58 to 1.08) | 4.17 (3.99 to 4.66) | 6.04 (5.73 to 7.53) | 1.1 and 2.4 |
+| arm64 | Raw | 60% of the peak | 50.8 (47.2 to 92.7) | 1.91 (1.38 to 2.25) | 6.27 (5.53 to 8.29) | 9.68 (8.45 to 15.6) | 1.1 and 2.4 |
+| arm64 | Raw | 90% of the peak | 71.8 (66.6 to 139.0) | 796 (305 to 957) | 976 (606 to 1,055) | 983 (612 to 1,062) | 1.4 and 1.9 |
+| arm64 | .NET SDK | 500 messages/s, 1 client | 0.5 | 0.48 (0.18 to 0.51) | 0.75 (0.28 to 1.04) | 2.11 (1.52 to 2.36) | 0.2 and 1.4 |
+| arm64 | .NET SDK | 30% of the peak | 3.8 (3.3 to 12.0) | 0.52 (0.15 to 0.54) | 3.24 (2.83 to 17.8) | 6.66 (5.30 to 27.6) | 0.6 and 2.3 |
+| arm64 | .NET SDK | 60% of the peak | 7.6 (6.7 to 24.1) | 1.48 (1.13 to 1.56) | 950 (619 to 1,029) | 983 (652 to 1,047) | 0.8 and 2.5 |
+| arm64 | .NET SDK | 90% of the peak | 11.3 (10.0 to 32.6) | 996 (931 to 1,271) | 1,691 (1,514 to 1,963) | 1,691 (1,520 to 1,963) | 1.0 and 2.3 |
+
+### Where the CPU time goes
+
+Share of the server's CPU samples, with 8 clients and 1 KB messages. The raw client ran peek-lock and complete, and the .NET SDK the others. Each cell is amd64 and arm64, from one run each. The parts can overlap, so they do not add up.
+
+| Cost | Peek-lock and complete | Batches | Sessions | Topic with 10 subscriptions |
+|---|---:|---:|---:|---:|
+| Sending on the sockets | 17% and 21% | 21% and 24% | 19% and 15% | 14% and 21% |
+| Receiving from the sockets | 16% and 18% | 20% and 17% | 24% and 17% | 17% and 17% |
+| The event loop of the sockets | 9% and 8% | 13% and 12% | 15% and 13% | 14% and 12% |
+| All AMQP frames, with the work of the broker | 34% and 29% | 16% and 14% | 23% and 31% | 28% and 23% |
+| Of these, incoming messages | 14% and 12% | 4% and 3% | 8% and 11% | 4% and 4% |
+| Of these, credit, which hands over waiting messages | 8% and 7% | 12% and 11% | 8% and 10% | 11% and 9% |
+| Of these, settlement | 11% and 8% | | 6% and 8% | 10% and 8% |
+| Idle thread pool threads that wait for work | 3% and 2% | 5% and 6% | 3% and 3% | 7% and 4% |
+
+In the first measurements, idle threads took 17% to 19% of the samples of peek-lock and complete. They [no longer spin](#thread-pool-and-sockets).
 
 ## Garbage collector
 
