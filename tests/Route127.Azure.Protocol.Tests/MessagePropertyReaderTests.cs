@@ -186,12 +186,14 @@ public class MessagePropertyReaderTests
     }
 
     [Test]
-    public async Task Prefers_the_name_with_the_same_case()
+    public async Task Finds_the_last_value_of_names_that_differ_only_in_case()
     {
         var reader = CreateReader(ApplicationProperties(("COLOR", Number(1)), ("color", Number(2))));
 
-        await Assert.That(GetUser(reader, "color")).IsEqualTo(PropertyValue.FromInt64(2));
-        await Assert.That(GetUser(reader, "Color")).IsEqualTo(PropertyValue.FromInt64(1));
+        foreach (var name in new[] { "COLOR", "color", "Color" })
+        {
+            await Assert.That(GetUser(reader, name)).IsEqualTo(PropertyValue.FromInt64(2));
+        }
     }
 
     [Test]

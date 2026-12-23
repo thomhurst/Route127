@@ -83,6 +83,25 @@ public sealed class MessageTests(Route127Session broker)
         }
     }
 
+    // Microsoft confirms this result for Azure, with the same names and values:
+    // https://github.com/Azure/azure-service-bus-emulator-installer/issues/95
+    [Test]
+    public async Task Application_properties_whose_names_differ_only_in_case_are_merged(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
+        await using var client = broker.CreateClient();
+        var message = new ServiceBusMessage
+        {
+            ApplicationProperties = { ["Test"] = "v1", ["tEst"] = "v2", ["teSt"] = "v3", ["tesT"] = "v4" },
+        };
+
+        var received = await SendAndReceiveAsync(client, scope, message, ct);
+
+        // The SDK can add properties of its own.
+        var merged = received.ApplicationProperties.Where(property => property.Key.Equals("test", StringComparison.OrdinalIgnoreCase));
+        await Assert.That(string.Join(';', merged.Select(property => $"{property.Key}={property.Value}"))).IsEqualTo("Test=v4");
+    }
+
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Message/MessageLiveTests.cs#L106-L123
     [Test]
     public async Task CanSendMessageWithMaxSize(CancellationToken ct)

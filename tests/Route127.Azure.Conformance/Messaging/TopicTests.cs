@@ -156,6 +156,26 @@ public sealed class TopicTests(Route127Session broker)
         await Assert.That(await receiver.ReceiveMessageAsync(ShortWait, ct)).IsNull();
     }
 
+    // Microsoft says that Azure keeps the first name with the last value. That its filters see the merged property is not confirmed:
+    // https://github.com/Azure/azure-service-bus-emulator-installer/issues/95
+    [Test]
+    public async Task Subscription_gets_application_properties_merged_whose_names_differ_only_in_case(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.TopicWithRules, ct);
+        await using var client = broker.CreateClient();
+        var message = new ServiceBusMessage { ApplicationProperties = { ["Color"] = "blue", ["COLOR"] = "red" } };
+        await client.CreateSender(scope["topic"]).SendMessageAsync(message, ct);
+
+        foreach (var subscription in new[] { "all", "red" })
+        {
+            await using var receiver = client.CreateReceiver(scope["topic"], subscription);
+            var received = await receiver.ReceiveMessageAsync(cancellationToken: ct);
+
+            var merged = received.ApplicationProperties.Where(property => property.Key.Equals("color", StringComparison.OrdinalIgnoreCase));
+            await Assert.That(string.Join(';', merged.Select(property => $"{property.Key}={property.Value}"))).IsEqualTo("Color=red");
+        }
+    }
+
     // Only the documentation describes the extra copies and RuleName, and nothing gives their order:
     // https://learn.microsoft.com/en-us/azure/service-bus-messaging/topic-filters#actions
     [Test]

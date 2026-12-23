@@ -8,7 +8,8 @@ namespace Route127.Azure.Protocol;
 /// <summary>Turns the bytes of one AMQP message into the message that the broker stores.</summary>
 /// <remarks>
 /// The stored bytes hold the header, delivery annotations, message annotations, properties, application properties, body and
-/// footer in this order and without gaps. <see cref="MessageEncoder"/> and <see cref="MessageRewriter"/> depend on that.
+/// footer in this order and without gaps. <see cref="MessageEncoder"/> and <see cref="MessageRewriter"/> depend on that. No two
+/// application properties have names that differ only in case.
 /// </remarks>
 internal static class MessageDecoder
 {
@@ -16,7 +17,8 @@ internal static class MessageDecoder
     private const int MaxStackLength = 512;
 
     /// <summary>
-    /// Copies a message without the annotations that only the broker may set.
+    /// Copies a message without the annotations that only the broker may set, and with one application property for names that
+    /// differ only in case.
     /// </summary>
     /// <remarks>
     /// Checks everything that the broker reads later. The body passes through it unread, and the footer apart from the type of
@@ -74,12 +76,12 @@ internal static class MessageDecoder
             absoluteExpiryTime = properties.AbsoluteExpiryTime;
         }
 
+        var applicationProperties = layout.ApplicationProperties.Slice(payload);
         var applicationPropertyCount = 0;
-        if (!layout.ApplicationProperties.IsEmpty)
+        if (!applicationProperties.IsEmpty)
         {
-            var section = layout.ApplicationProperties.Slice(payload);
-            AmqpReader.Validate(section);
-            applicationPropertyCount = new AmqpMapReader(section).Count;
+            AmqpReader.Validate(applicationProperties);
+            applicationPropertyCount = new AmqpMapReader(applicationProperties).Count;
         }
 
         var error = MessageLimits.CheckIdentifiers(messageIdLength, sessionId, partitionKey);
@@ -90,6 +92,8 @@ internal static class MessageDecoder
         {
             return error;
         }
+
+        applicationProperties = PropertyMerger.Merge(applicationProperties, applicationPropertyCount);
 
         scoped var propertiesSection = layout.Properties.Slice(payload);
         if (addMissingId && messageId is null)
@@ -102,7 +106,7 @@ internal static class MessageDecoder
         // The broker takes null for a message that never expires.
         var timeToLive = MessageTimeToLive.Get(headerTimeToLive, creationTime, absoluteExpiryTime);
         item = new EnqueueItem(
-            Copy(payload, layout, deliveryAnnotations, annotations, propertiesSection),
+            Copy(payload, layout, deliveryAnnotations, annotations, propertiesSection, applicationProperties),
             new SendOptions
             {
                 MessageId = messageId,
@@ -222,11 +226,12 @@ internal static class MessageDecoder
         in AmqpMessageLayout layout,
         ReadOnlySpan<byte> deliveryAnnotations,
         ReadOnlySpan<byte> annotations,
-        scoped ReadOnlySpan<byte> properties)
+        scoped ReadOnlySpan<byte> properties,
+        ReadOnlySpan<byte> applicationProperties)
     {
         var bytes = ContentAllocator.Allocate(
             layout.Header.Length + deliveryAnnotations.Length + annotations.Length + properties.Length
-            + layout.ApplicationProperties.Length + layout.Body.Length + layout.Footer.Length);
+            + applicationProperties.Length + layout.Body.Length + layout.Footer.Length);
         var position = 0;
         var headerRange = Append(layout.Header.Slice(payload), bytes, ref position);
         Append(deliveryAnnotations, bytes, ref position);
@@ -234,7 +239,7 @@ internal static class MessageDecoder
             Header: headerRange,
             MessageAnnotations: Append(annotations, bytes, ref position),
             Properties: Append(properties, bytes, ref position),
-            ApplicationProperties: Append(layout.ApplicationProperties.Slice(payload), bytes, ref position),
+            ApplicationProperties: Append(applicationProperties, bytes, ref position),
             Body: Append(layout.Body.Slice(payload), bytes, ref position),
             Footer: Append(layout.Footer.Slice(payload), bytes, ref position));
         if (!layout.Footer.IsEmpty)
