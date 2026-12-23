@@ -30,8 +30,11 @@ on:
       compare-base:
         description: Compare the chosen branch with this branch, tag or full commit SHA instead. Empty runs the usual benchmarks
       compare-groups:
-        description: The groups of scenarios in bench/compare.sh to compare, as a JSON array
+        description: The groups of scenarios in bench/compare.sh to compare, as a JSON array. "micro" compares the micro benchmarks
         default: '["main", "limits", "contention", "sdk"]'
+      compare-filter:
+        description: The micro benchmarks that the group "micro" compares
+        default: '*'
       compare-rounds:
         description: The rounds of the comparison. It needs at least 4
         default: '5'
@@ -229,6 +232,7 @@ jobs:
       BASE: ${{ inputs.compare-base }}
       GROUP: ${{ matrix.group }}
       ROUNDS: ${{ inputs.compare-rounds }}
+      FILTER: ${{ inputs.compare-filter }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -238,21 +242,30 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Build the image of the base
+      - name: Check out the base
         run: |
           git fetch --depth 1 origin -- "$BASE"
           git worktree add --detach "$RUNNER_TEMP/base" FETCH_HEAD
-          "$RUNNER_TEMP/base/docker/build.sh" route127-azure:base
+          echo "$GROUP: $(git rev-parse HEAD) against $(git -C "$RUNNER_TEMP/base" rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Build the image of the change
-        run: docker/build.sh route127-azure:candidate
+      - name: Build the images
+        if: matrix.group != 'micro'
+        run: |
+          "$RUNNER_TEMP/base/docker/build.sh" route127-azure:base
+          docker/build.sh route127-azure:candidate
 
       # The tools of the change measure both images, so a change to the tools does not look like a change to the server.
       - name: Compare
+        if: matrix.group != 'micro'
         run: |
           set -o pipefail
-          echo "$GROUP: $(git rev-parse HEAD) against $(git -C "$RUNNER_TEMP/base" rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
           bench/compare.sh route127-azure:base route127-azure:candidate results | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Compare the micro benchmarks
+        if: matrix.group == 'micro'
+        run: |
+          set -o pipefail
+          RUNTIME=native-aot bench/compare-micro.sh "$RUNNER_TEMP/base" results | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the results
         if: ${{ !cancelled() }}

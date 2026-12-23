@@ -14,7 +14,7 @@ internal static class Program
 {
     /// <summary>
     /// Takes the arguments of BenchmarkDotNet, for example <c>--filter '*Histogram*'</c>, or <c>allocations</c> to check the
-    /// allocations of every benchmark.
+    /// allocations of every benchmark. With <c>jit</c> or <c>native-aot</c> as the first argument, only that runtime is measured.
     /// </summary>
     internal static async Task<int> Main(string[] arguments)
     {
@@ -23,10 +23,17 @@ internal static class Program
             return AllocationCheck.Run(rest);
         }
 
+        var config = CreateConfig();
+        if (arguments is ["jit" or "native-aot", .. var others])
+        {
+            config = CreateConfig(arguments[0] == "jit" ? OnNormalRuntime(Job.Default) : OnNativeAot(Job.Default));
+            arguments = others;
+        }
+
         var startedAt = TimeProvider.System.GetUtcNow();
         var environment = (await EnvironmentFacts.ReadHostAsync(CancellationToken.None)).Or(EnvironmentFacts.ReadLocal());
 
-        var summaries = BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(arguments, CreateConfig()).ToArray();
+        var summaries = BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(arguments, config).ToArray();
         var results = new ResultExporter(environment, startedAt).Export(summaries);
 
         // Listing the benchmarks gives no summaries, and is not a failure.
@@ -37,10 +44,11 @@ internal static class Program
     /// Every benchmark runs twice, because the container uses Native AOT and the NuGet package uses the normal runtime.
     /// The identifiers are the server modes of the result files.
     /// </summary>
-    internal static IConfig CreateConfig() => ManualConfig.Create(DefaultConfig.Instance)
+    internal static IConfig CreateConfig() => CreateConfig(OnNormalRuntime(Job.Default), OnNativeAot(Job.Default));
+
+    private static IConfig CreateConfig(params Job[] jobs) => ManualConfig.Create(DefaultConfig.Instance)
         .AddDiagnoser(MemoryDiagnoser.Default)
-        .AddJob(OnNormalRuntime(Job.Default))
-        .AddJob(OnNativeAot(Job.Default));
+        .AddJob(jobs);
 
     /// <summary>Runs a job on the normal runtime, under the server mode of its result file.</summary>
     internal static Job OnNormalRuntime(Job job) => job.WithRuntime(CoreRuntime.Core11_0).WithId(ServerModes.InProcessJit);
