@@ -13,6 +13,14 @@ tests/interop/tls/run.sh
 
 It covers the .NET and JavaScript SDKs over secure WebSockets, JavaScript over AMQP, and the administration clients of Java, Python and Go. Add names such as `go` to run only some, or `--image` first to test another image. The containers share a network without internet access, because their connection strings do not have `UseDevelopmentEmulator=true`.
 
+[azure-cli](azure-cli) shows which `az servicebus` commands of the Azure CLI work against Route127:
+
+```bash
+tests/interop/azure-cli/run.sh
+```
+
+[None of them work](../../docs/compatibility.md#azure-cli), so CI does not run it. It prints a table with the request of each command and the answer, and writes the full logs to `results/azure-cli`. The CLI cannot sign in at Route127, so a small stand-in answers the sign-in and the list of subscriptions. The Service Bus requests go to Route127. The containers have no internet access, use made-up ids and never touch your own `az` configuration. The run fails only when it cannot start, or when a command sends no request to Route127.
+
 ## Run
 
 From the repository root, run every language in every version. This builds the Route127 image, and starts a new server container with [Config.json](Config.json):

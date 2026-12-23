@@ -345,3 +345,15 @@ Route127.Azure reports these failures, but an SDK does not show them to the appl
 |---|---|---|---|
 | .NET | Rarely, a refused send looks like a success: once or twice in about 20,000 with the container, and 5 times in about 11,600 with a server in the same process on .NET 11. When the refusal arrives before the sending thread has finished, that thread overwrites it with the outcome of a send that needs no answer. Azure.Messaging.ServiceBus uses this library for every send | [`AmqpLink`](https://github.com/Azure/azure-amqp/blob/v2.7.0/Microsoft.Azure.Amqp/Amqp/AmqpLink.cs#L706-L710) marks the send as accepted, after [`AmqpSession`](https://github.com/Azure/azure-amqp/blob/v2.7.0/Microsoft.Azure.Amqp/Amqp/AmqpSession.cs#L663) has stored the refusal | [#181](https://github.com/thomhurst/Route127/issues/181), [#275](https://github.com/thomhurst/Route127/issues/275) |
 | Java | A request to dead-letter a message that fails, for example because the lock has expired, looks like a success. The SDK compares only the type of the outcome, and a failure has the same type as a successful dead-letter | [`ReceiverUnsettledDeliveries`](https://github.com/Azure/azure-sdk-for-java/blob/42eb155efac0f9c8d36eedc7357862382b5fb71d/sdk/core/azure-core-amqp/src/main/java/com/azure/core/amqp/implementation/handler/ReceiverUnsettledDeliveries.java#L190-L259) | [#26](https://github.com/thomhurst/Route127/issues/26) |
+
+## Azure CLI
+
+The `az servicebus` commands do not work with Route127.Azure. They are clients of Azure Resource Manager, which manages the resources of a subscription with JSON. They never connect to a Service Bus namespace, and have no option for a connection string. Route127.Azure has only the management API of the namespace, which uses XML.
+
+All commands for queues, topics, subscriptions, rules, authorization rules and keys fail with version 2.94.1, also when `az cloud register` points the CLI at Route127.Azure. So do `az servicebus namespace show`, `list` and `exists`. [A script](https://github.com/thomhurst/Route127/blob/main/tests/interop/azure-cli/run.sh) repeats the test, and [#281](https://github.com/thomhurst/Route127/issues/281) has the result of each command.
+
+Use one of these instead:
+
+- `Config.json`, for entities that must exist when the server starts.
+- The administration client of an SDK, such as `ServiceBusAdministrationClient`, to create, change, list and delete queues, topics, subscriptions and rules.
+- The [connection string in the README](https://github.com/thomhurst/Route127#docker-image), instead of `keys list`. Route127.Azure accepts every key.

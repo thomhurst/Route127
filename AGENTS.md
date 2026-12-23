@@ -92,6 +92,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Test the Java suite's tooling | `tests/interop/java/test.sh` |
 | Run the interop scenarios of the other SDKs | `tests/interop/route127.sh`, as [tests/interop/README.md](tests/interop/README.md) explains |
 | Test TLS with the SDKs, after building the image | `tests/interop/tls/run.sh` |
+| Show which `az servicebus` commands work, after building the image | `tests/interop/azure-cli/run.sh` |
 | Test the interop tooling | `tests/interop/test.sh`, then `tests/interop/test.sh python`, `tests/interop/test.sh js` and `tests/interop/test.sh go` |
 
 - The conformance tests need Docker, so they are not in `Route127.slnx`. The in-process run is not in it either, because CI runs it in jobs of its own. `conformance-nightly.yml` runs the one test that waits four minutes. [tests/README.md](tests/README.md) explains how to write one, and what a feature needs to be done.
