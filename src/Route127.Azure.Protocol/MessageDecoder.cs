@@ -1,6 +1,7 @@
 using System.Text;
 using Route127.Amqp;
 using Route127.Azure.Broker;
+using Route127.Buffers;
 
 namespace Route127.Azure.Protocol;
 
@@ -223,7 +224,7 @@ internal static class MessageDecoder
         ReadOnlySpan<byte> annotations,
         scoped ReadOnlySpan<byte> properties)
     {
-        var bytes = GC.AllocateUninitializedArray<byte>(
+        var bytes = ContentAllocator.Allocate(
             layout.Header.Length + deliveryAnnotations.Length + annotations.Length + properties.Length
             + layout.ApplicationProperties.Length + layout.Body.Length + layout.Footer.Length);
         var position = 0;

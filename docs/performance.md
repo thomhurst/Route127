@@ -110,7 +110,7 @@ The hosted machines do not all have the same processor, and a budget comes from 
 - **Latency rises early.** At 30% of the peak, the raw client has a p99 of 4 to 5 ms. At 60%, the .NET SDK client has a p99 of about 1 second, and at 90% a queue builds up with both clients. The server and the client together use about 3.5 of the 4 CPUs in these runs, so this can be the machine and not the server.
 - **More CPUs give little more throughput on one queue.** Peek-lock and complete reaches 136,000 messages/s on amd64 with 1 CPU for the server, and 173,000 with 4. On arm64 it is 80,000 and 85,000. The shared machine has a part in this too, because the client needs about 2 CPUs. But [with CPUs of its own](#cpus-for-the-server-alone), each message also costs the server over 50% more CPU time with 2 CPUs than with 1. [#325](https://github.com/thomhurst/Route127/issues/325)
 - **The sockets use much of the CPU time.** See [the profiles](#where-the-cpu-time-goes).
-- **The server can run out of memory** when clients keep a full budget busy. It is rare with [the default budget](#the-default-memory-budget), and more likely with a larger one, a small container or many CPUs. [#320](https://github.com/thomhurst/Route127/issues/320)
+- **The server can run out of memory** when clients keep a full budget busy. It is more likely with a larger budget than [the default](#the-default-memory-budget). A [limit for the number of heaps](#the-number-of-heaps) made it rare: it happened in 1 of 180 runs, with a budget of 60%. When it happens in a small object, the client loses its connection. [#349](https://github.com/thomhurst/Route127/issues/349)
 - **Expiry costs memory.** A message in a queue with a time-to-live needs about 70 bytes more. [#304](https://github.com/thomhurst/Route127/issues/304)
 
 ## Many clients on one queue
@@ -531,7 +531,7 @@ In the first measurements, idle threads took 17% to 19% of the samples of peek-l
 
 ## Garbage collector
 
-**Decision:** the server uses the Server collector with adaptation and concurrent collection. The image sets `GLIBC_TUNABLES=glibc.malloc.arena_max=1`.
+**Decision:** the server uses the Server collector with adaptation and concurrent collection, and [at most two heaps](#the-number-of-heaps). The image sets `GLIBC_TUNABLES=glibc.malloc.arena_max=1`.
 
 Native AOT fixes the collector when it links, so this cannot be changed when the container starts. The settings were compared in this order: the memory budget, then p99 latency, then throughput.
 
@@ -555,38 +555,85 @@ With 1 CPU, .NET uses the Workstation collector even when the Server collector i
 
 The image keeps the setting on both architectures, because it costs nothing on amd64.
 
+## The number of heaps
+
+**Decision:** the collector uses at most two heaps (`System.GC.MaxHeapCount`), and the server tries again when it has no memory for the content of a message, or for the buffer that collects a message of several frames. It makes failures rare, and has [no measurable cost](#speed-and-memory-with-two-heaps) with up to 4 CPUs. The failures below are from a laptop, and [runs on GitHub](#the-default-memory-budget) also failed much less with the limit. `DOTNET_GCMaxHeapCount`, a hexadecimal number, sets another limit, and 0 removes it.
+
+Without the limit, the Server collector can use a heap for each CPU. The server then ran out of memory while the messages needed only 60% of the heap limit, because of how .NET 11 handles that limit:
+
+1. **The last collection cannot compact.** Before .NET throws an `OutOfMemoryException`, it runs a full collection that should compact. Each heap needs a free region for that, and cannot use those of another heap. When [one heap has none](https://github.com/dotnet/runtime/blob/v11.0.1/src/coreclr/gc/plan_phase.cpp#L4649), all heaps only sweep. More heaps make this more likely.
+2. **It then gives up.** Only a compacting collection [counts as a success](https://github.com/dotnet/runtime/blob/v11.0.1/src/coreclr/gc/allocation.cpp#L3399). After a sweep, .NET throws at once, and does not look at the memory that the sweep has freed.
+
+In three failures, the last collection had not compacted. It left 29 to 78 MB of gaps between objects, and 16 to 53 MB that belonged to no generation.
+
+Failed runs of 20 seconds with batches of 1 KB messages and a budget of 60%, on an arm64 laptop, in containers of 256 MB and 512 MB with 4 and 10 CPUs:
+
+| Setting | Failed |
+|---|---:|
+| No limit | 8 of 9 |
+| No limit, and a second attempt | 5 of 9 |
+| Two heaps | 1 of 24 |
+| Two heaps, and a second attempt | 0 of 24 |
+| One heap | 0 of 24 |
+
+- **Other loads:** with two heaps, all five loads were also run once with 4, 10 and 18 CPUs and both limits. One of these 30 runs failed, and 9 of 30 without the limit.
+- **Three or four heaps** still failed with 4 CPUs.
+- **Other settings** did not help: a lower `GCHighMemPercent` and a lower `GCGen0MaxBudget` both had failures.
+- `GCHeapCount` also limits the heaps, but turns adaptation off.
+
+### Speed and memory with two heaps
+
+[A run on GitHub](https://github.com/thomhurst/Route127/actions/runs/51367872047) compared the limits, with 6 rounds of each. All settings took turns on one machine for each row. The server had 4 CPUs, 512 MB and the second attempt for the content of a message. Peek-lock and complete with 8 clients, in messages/s, as the median with the lowest and highest round:
+
+| Machine | No limit | Two heaps | One heap |
+|---|---:|---:|---:|
+| amd64 | 81,415 (79,492 to 82,250) | 81,143 (78,167 to 81,967) | 80,508 (80,080 to 80,934) |
+| arm64 | 154,720 (154,484 to 156,856) | 153,722 (151,477 to 156,321) | 155,201 (153,862 to 156,042) |
+
+Resident memory in MB:
+
+| Machine | Memory | No limit | Two heaps | One heap |
+|---|---|---:|---:|---:|
+| amd64 | Idle | 26.1 (26.0 to 26.1) | 25.9 (25.9 to 26.0) | 25.9 (25.8 to 26.0) |
+| arm64 | Idle | 27.7 (27.7 to 27.7) | 27.6 (27.5 to 27.7) | 27.6 (27.5 to 27.8) |
+| amd64 | Under load, highest | 44.8 (44.5 to 45.1) | 46.3 (44.4 to 46.5) | 44.5 (44.5 to 44.7) |
+| arm64 | Under load, highest | 46.3 (46.1 to 46.5) | 47.1 (45.8 to 49.9) | 46.1 (44.0 to 46.4) |
+
+- **Speed:** no clear difference. The median with two heaps is within 1% of no limit, and so is the CPU time of the server for each message on amd64. On arm64 that is 1% higher.
+- **p99 latency:** the ranges of all three settings overlap, with and without a backlog of 100,000 messages.
+- **Memory:** no difference when idle. Under load, the median with two heaps is 1 to 2 MB higher, but the ranges overlap.
+- **1 CPU:** no difference either, but .NET then uses the Workstation collector, which has one heap in any case.
+- **More than 4 CPUs:** the speed is not known. The server used only 1.4 to 1.7 of its 4 CPUs, so the client was probably the limit. On a busy arm64 laptop with 10 CPUs, the ranges overlapped. The idle memory of the same image there was 25.0 MB with two heaps and 25.3 MB without a limit, the median of 5 starts.
+
 ## The default memory budget
 
 **Decision:** clients can use 40% of the memory that .NET gives the server, which is 75% of the limit of the container. That is 76 MB in a container of 256 MB, and 153 MB in one of 512 MB. `ROUTE127_MEMORY_BUDGET_MB` sets another value.
 
-**It makes running out of memory rare, but does not rule it out.** With 60%, the default until [#315](https://github.com/thomhurst/Route127/issues/315), more than half of the runs in a container of 256 MB failed. [#320](https://github.com/thomhurst/Route127/issues/320) is about the cause.
+[A tool](https://github.com/thomhurst/Route127/blob/main/bench/README.md#full-memory-budget) kept the budget full for a minute, while 8 clients sent without a pause and others received. A run fails when a client gets another error than a refusal.
 
-[A tool](https://github.com/thomhurst/Route127/blob/main/bench/README.md#full-memory-budget) kept the budget full for a minute, while 8 clients sent without a pause and others received. A run fails when a client gets another error than a refusal. In all failed runs but two, the server reported an `OutOfMemoryException` and closed a connection, or refused a link. In the other two, one with 50% and one with 60%, the server process ended, which loses all messages.
+Failed runs on GitHub with 4 CPUs, [before](https://github.com/thomhurst/Route127/actions/runs/51347970781) and [after](https://github.com/thomhurst/Route127/actions/runs/51367907307) the server [limited the number of heaps](#the-number-of-heaps) and tried again for the content of a message. Each number is from 30 runs: 5 loads in 3 rounds, on amd64 and arm64.
 
-Failed runs in [one workflow run](https://github.com/thomhurst/Route127/actions/runs/51347970781), with 4 CPUs. Each number is from 30 runs: 5 loads in 3 rounds, on amd64 and arm64.
+| Container | 40%, before | 40%, after | 50%, before | 50%, after | 60%, before | 60%, after |
+|---|---:|---:|---:|---:|---:|---:|
+| 256 MB | 1 | 0 | 8 | 0 | 16 | 0 |
+| 512 MB | 0 | 0 | 0 | 0 | 3 | 1 |
 
-| Container | 40% | 50% | 60% |
-|---|---:|---:|---:|
-| 256 MB | 1 | 8 | 16 |
-| 512 MB | 0 | 0 | 3 |
+- **60% is still not safe.** The failed run sent batches of 1 KB messages, on arm64. The server had no memory for a small object of a new session, and closed the connection. The second attempt is only for the content of messages, so it does not help there.
+- **50% had no failure either,** but the default stays at 40%, because the runs cover only 4 CPUs and two sizes. More CPUs made it worse before the limit: on an arm64 laptop with 10 CPUs for the server, 40% failed in 1 of 8 runs with each size. The percentages have not been compared with more than 4 CPUs since.
 
-Batches of 1 KB messages failed most, and are the one failure with 40%, on amd64.
-
-More CPUs make it worse. On an arm64 laptop with 10 CPUs for the server, 40% failed in 1 of 8 runs with 256 MB and in 1 of 8 with 512 MB, both with batches of 1 KB messages. 50% failed in 1 of 3 runs with each limit.
-
-The peak resident memory with 40%, in MB, from the same workflow run. Each value is the median of 3 rounds without the failed one, with the lowest and highest in brackets. In these units, the containers have 268 and 537 MB:
+The peak resident memory with 40%, in MB, from the later run. Each value is the median of 3 rounds, with the lowest and highest in brackets. In these units, the containers have 268 and 537 MB:
 
 | Load | 256 MB, amd64 | 256 MB, arm64 | 512 MB, amd64 | 512 MB, arm64 |
 |---|---:|---:|---:|---:|
-| 100 bytes, in batches | 225 (224 to 225) | 226 (226 to 229) | 430 (429 to 431) | 433 (433 to 434) |
-| 1 KB, in batches | 223 (223 to 223) | 225 (223 to 227) | 428 (425 to 429) | 431 (428 to 432) |
-| 250 KB | 169 (168 to 171) | 172 (172 to 177) | 306 (298 to 353) | 317 (309 to 353) |
-| 1 KB in batches, and 250 KB | 201 (195 to 205) | 195 (194 to 200) | 374 (361 to 385) | 358 (354 to 362) |
-| 1 KB in batches, to 10 subscriptions | 219 (217 to 221) | 222 (222 to 224) | 417 (414 to 424) | 431 (427 to 433) |
+| 100 bytes, in batches | 224 (224 to 225) | 227 (226 to 228) | 431 (431 to 432) | 433 (433 to 433) |
+| 1 KB, in batches | 223 (223 to 223) | 226 (224 to 226) | 427 (426 to 427) | 431 (428 to 433) |
+| 250 KB | 168 (168 to 169) | 172 (169 to 172) | 320 (307 to 324) | 355 (352 to 360) |
+| 1 KB in batches, and 250 KB | 194 (190 to 200) | 194 (192 to 200) | 382 (369 to 400) | 356 (351 to 364) |
+| 1 KB in batches, to 10 subscriptions | 219 (218 to 222) | 221 (219 to 225) | 424 (417 to 426) | 430 (423 to 430) |
 
 - **The container is not the limit.** No run that finished reached the memory limit of its container, with any percentage. .NET lets the heap grow to 75% of it, and the heap is what runs out.
-- **The peak says little about the percentage.** The collector uses most of the heap before it frees garbage, so 60% has almost the same peaks as 40%. The failures decide.
-- **Why not less than 40%:** a container of 512 MB still holds about 127,000 messages of 1 KB. A smaller budget would refuse more messages, and would hide the cause instead of removing it.
+- **The peak says little about the percentage.** With small messages, the collector uses most of the heap before it frees garbage, so 60% has almost the same peaks as 40%. The failures decide.
+- **Why not less than 40%:** a container of 512 MB still holds about 127,000 messages of 1 KB. A smaller budget would refuse more messages.
 
 ## Results of the collector comparison
 

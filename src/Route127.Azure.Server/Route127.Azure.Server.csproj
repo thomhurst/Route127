@@ -23,6 +23,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Each heap of the collector keeps free memory that the others cannot use, so with more heaps the server runs out of
+         memory while much of it is free. DOTNET_GCMaxHeapCount replaces this value. docs/performance.md has the measurements. -->
+    <RuntimeHostConfigurationOption Include="System.GC.MaxHeapCount" Value="2" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../Route127.Azure/Route127.Azure.csproj" />
   </ItemGroup>
 
