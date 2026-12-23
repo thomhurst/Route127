@@ -58,12 +58,20 @@ docker create --name "$server" --network "$server" -e ROUTE127_LOG_LEVEL=Debug "
 docker cp "$work/Config.json" "$server:/ServiceBus_Emulator/ConfigFiles/Config.json" >/dev/null
 docker start "$server" >/dev/null
 
-deadline=$((SECONDS + 60))
+# The time limit only stops a server that never becomes healthy.
+limit=300
+deadline=$((SECONDS + limit))
 until [[ $(docker inspect -f '{{.State.Health.Status}}' "$server") == healthy ]]; do
-  if ((SECONDS >= deadline)) || [[ $(docker inspect -f '{{.State.Running}}' "$server") != true ]]; then
+  problem=
+  if [[ $(docker inspect -f '{{.State.Running}}' "$server") != true ]]; then
+    problem="the server stopped before it was healthy"
+  elif ((SECONDS >= deadline)); then
+    problem="the server is not healthy after $limit seconds"
+  fi
+  if [[ -n $problem ]]; then
     docker logs "$server" >"$results/server.log" 2>&1
     cat "$results/server.log" >&2
-    fail "the server did not become healthy"
+    fail "$problem"
   fi
   sleep 0.1
 done

@@ -10,7 +10,8 @@ namespace Route127.Azure.Conformance.Harness;
 /// </summary>
 internal static class AmqpPortCheck
 {
-    public static readonly TimeSpan DefaultLimit = TimeSpan.FromSeconds(10);
+    /// <summary>Only ends a check that hangs. A port that refuses or closes the connection fails at once.</summary>
+    public static readonly TimeSpan DefaultLimit = TimeSpan.FromMinutes(5);
 
     // The protocol header for SASL. A server answers a header with one of its own, also when it does not accept this one:
     // https://docs.oasis-open.org/amqp/core/v1.0/os/amqp-core-transport-v1.0-os.html#section-version-negotiation

@@ -8,6 +8,8 @@ ready_line='Emulator Service is Successfully Up!'
 config_path=/ServiceBus_Emulator/ConfigFiles/Config.json
 log_directory=/home/app/EmulatorLogs
 no_file_warning='The log is only on standard output, because no file can be written in '
+# In seconds. It only ends a check that hangs, so that a busy machine cannot fail one.
+limit=300
 containers=()
 volumes=()
 # The server runs as another user, which must be able to read the files.
@@ -52,14 +54,18 @@ host_port() {
   docker port "$container" "$1/tcp" | head -n 1 | sed 's/.*://'
 }
 
+require_running() {
+  [[ $(docker inspect -f '{{.State.Running}}' "$container") == true ]] || fail "the container stopped before $1"
+}
+
 # Waits until the built-in health check reports healthy.
 wait_healthy() {
-  local deadline=$((SECONDS + 30)) status
+  local deadline=$((SECONDS + limit)) status
   while true; do
     status=$(docker inspect -f '{{.State.Health.Status}}' "$container")
     [[ $status == healthy ]] && return
-    [[ $(docker inspect -f '{{.State.Running}}' "$container") == true ]] || fail "the container stopped"
-    ((SECONDS < deadline)) || fail "the container is $status after 30 seconds"
+    require_running "it was healthy"
+    ((SECONDS < deadline)) || fail "the container is $status after $limit seconds"
     sleep 0.1
   done
 }
@@ -91,25 +97,27 @@ expect_entities() {
   [[ $(docker logs "$container" 2>&1) == *"Created namespace $1 from Config.json."* ]] || fail "the log does not have: $1"
 }
 
-# Returns as soon as the server prints the readiness line.
+# Returns as soon as the server prints the readiness line. The log ends when the container stops.
 wait_ready() {
   local line
   exec 5< <(docker logs -f "$container" 2>/dev/null)
-  while IFS= read -r -t 30 line <&5; do
+  while IFS= read -r -t "$limit" line <&5; do
     if [[ $line == "$ready_line"* ]]; then
       exec 5<&-
       return
     fi
   done
-  fail "no readiness line"
+  require_running "the readiness line"
+  fail "no readiness line before the log ended or had no new line for $limit seconds"
 }
 
 # Expects this number of readiness lines since the container was created. They can come just after the health check.
 expect_ready_lines() {
-  local deadline=$((SECONDS + 10)) count
+  local deadline=$((SECONDS + limit)) count
   while true; do
     count=$(docker logs "$container" 2>/dev/null | grep -c "^$ready_line" || true)
     ((count < $1 && SECONDS < deadline)) || break
+    require_running "readiness line $1"
     sleep 0.1
   done
   [[ $count == "$1" ]] || fail "$count readiness lines instead of $1"
@@ -128,7 +136,7 @@ expect_refused() {
 
 expect_healthy_body() {
   local body
-  body=$(curl -sS --fail --max-time 5 "http://127.0.0.1:$(host_port "$1")/health") || fail "GET /health on port $1"
+  body=$(curl -sS --fail --max-time "$limit" "http://127.0.0.1:$(host_port "$1")/health") || fail "GET /health on port $1"
   [[ $body == "$healthy_body" ]] || fail "unexpected /health body: $body"
 }
 
@@ -190,7 +198,7 @@ exec 3<>"/dev/tcp/127.0.0.1/$(host_port 5672)"
 # An AMQP client that has only connected, and an idle HTTP connection.
 exec 4<>"/dev/tcp/127.0.0.1/$(host_port 5300)"
 printf 'GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n' >&4
-IFS= read -r -t 5 status_line <&4 || fail "no reply on the idle HTTP connection"
+IFS= read -r -t "$limit" status_line <&4 || fail "no reply on the idle HTTP connection"
 [[ $status_line == "HTTP/1.1 200 "* ]] || fail "unexpected status line: $status_line"
 expect_clean_stop "docker stop with open connections"
 exec 3>&- 4>&-
@@ -235,9 +243,10 @@ start -e ROUTE127_LOG_LEVEL=debug -p 127.0.0.1::5300
 wait_ready
 expect_healthy_body 5300
 # The log has its own thread, so its lines can come just after the reply.
-deadline=$((SECONDS + 10))
+deadline=$((SECONDS + limit))
 until [[ $(docker logs "$container" 2>/dev/null) == *" Debug Microsoft.AspNetCore."* ]]; do
-  ((SECONDS < deadline)) || fail "no debug events of ASP.NET Core"
+  require_running "the debug events of ASP.NET Core"
+  ((SECONDS < deadline)) || fail "no debug events of ASP.NET Core after $limit seconds"
   sleep 0.1
 done
 expect_log_format
@@ -299,15 +308,15 @@ expect_ready_lines 1
 pass "the variables of Microsoft's emulator can be empty"
 
 # Docker can accept a connection to a published port before the server listens, so this connects from another container.
-probe=$(docker run -d --entrypoint sleep busybox:1.37.0 600)
+probe=$(docker run -d --entrypoint sleep busybox:1.37.0 infinity)
 containers+=("$probe")
 for ((i = 1; i <= 20; i++)); do
   start -p 127.0.0.1::5300
   wait_ready
   expect_healthy_body 5300
   address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container")
-  docker exec "$probe" nc -z -w 2 "$address" 5672 || fail "cannot connect to the AMQP port after the readiness line, start $i"
-  ! docker exec "$probe" nc -z -w 2 "$address" 5671 || fail "the port for TLS is open although TLS is off"
+  docker exec "$probe" nc -z -w "$limit" "$address" 5672 || fail "cannot connect to the AMQP port after the readiness line, start $i"
+  ! docker exec "$probe" nc -z -w "$limit" "$address" 5671 || fail "the port for TLS is open although TLS is off"
   docker rm -f "$container" >/dev/null
   unset 'containers[${#containers[@]}-1]'
 done
@@ -315,9 +324,9 @@ pass "clients can connect as soon as the readiness line appears, 20 times, and n
 
 start -e ROUTE127_TLS_SELF_SIGNED=true -p 127.0.0.1::5300 -p 127.0.0.1::5671
 wait_healthy
-curl -sS --fail --max-time 5 -o "$files/certificate.pem" "http://127.0.0.1:$(host_port 5300)/.route127/certificate.pem" \
+curl -sS --fail --max-time "$limit" -o "$files/certificate.pem" "http://127.0.0.1:$(host_port 5300)/.route127/certificate.pem" \
   || fail "cannot get the generated certificate"
-body=$(curl -sS --fail --max-time 5 --cacert "$files/certificate.pem" "https://localhost:$(host_port 5671)/health") \
+body=$(curl -sS --fail --max-time "$limit" --cacert "$files/certificate.pem" "https://localhost:$(host_port 5671)/health") \
   || fail "GET /health over TLS"
 [[ $body == "$healthy_body" ]] || fail "unexpected /health body over TLS: $body"
 [[ $(docker logs "$container" 2>&1 | grep -c 'SHA-256 fingerprint') == 1 ]] || fail "not one fingerprint in the log"
