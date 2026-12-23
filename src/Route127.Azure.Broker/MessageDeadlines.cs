@@ -109,7 +109,8 @@ internal sealed class MessageDeadlines(MessageStore store)
             }
             else
             {
-                count += _others.TakeDue(nowTicks, sequenceNumbers.Slice(count, 1));
+                _others.TakeNext();
+                sequenceNumbers[count++] = other;
             }
         }
 

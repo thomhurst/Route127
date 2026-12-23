@@ -98,6 +98,13 @@ internal sealed class ExpiryTracker
         return count;
     }
 
+    /// <summary>Takes the message that <see cref="GetNext"/> has just returned, and forgets its deadline.</summary>
+    public void TakeNext()
+    {
+        _deadlines.Dequeue();
+        LimitMemory();
+    }
+
     /// <summary>Returns the earliest deadline of a stored message, or <see cref="ExpiryTime.Never"/> when there is none.</summary>
     public long GetNextTicks() => GetNext(out _);
 

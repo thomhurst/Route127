@@ -53,11 +53,11 @@
         "unit": "bytes",
         "limits": {
           "arm64": {
-            "budget": 170000000,
+            "budget": 165000000,
             "allowancePercent": 0
           },
           "x64": {
-            "budget": 170000000,
+            "budget": 165000000,
             "allowancePercent": 0
           }
         }

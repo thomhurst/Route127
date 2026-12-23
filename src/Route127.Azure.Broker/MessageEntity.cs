@@ -2137,7 +2137,6 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         var moved = _store[number].CopyWith(message, _size);
         moved.IsDeferred = false;
         moved.HasOwnTimeToLive = false;
-        moved.HasOrderedDeadline = false;
         if (moved.EnqueuedSequenceNumber == 0)
         {
             moved.EnqueuedSequenceNumber = number;

@@ -103,6 +103,9 @@ internal sealed class MessageStore(EntitySize size)
     private void Add(MessageSegment segment, long number, in StoredMessage message, StoredState state, long expiryTicks)
     {
         segment.Add(SlotOf(number), message, state, ref _spareBlock);
+
+        // A record from another place can have the mark, and the deadlines of this store did not count it.
+        segment[SlotOf(number)].HasOrderedDeadline = false;
         if (expiryTicks != ExpiryTime.Never)
         {
             segment.SetExpiryTicks(SlotOf(number), expiryTicks, ref _spareExpiryBlock);

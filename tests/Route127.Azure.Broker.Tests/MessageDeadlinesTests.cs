@@ -69,6 +69,52 @@ public class MessageDeadlinesTests
     }
 
     [Test]
+    public async Task Marked_record_that_is_added_to_another_store_is_not_marked_there()
+    {
+        var number = Add(Start);
+        var other = new MessageStore(TestSize.Create());
+
+        var copy = other.Add(_store[number], StoredState.Ready);
+
+        await Assert.That(_store[number].HasOrderedDeadline).IsTrue();
+        await Assert.That(other[copy].HasOrderedDeadline).IsFalse();
+    }
+
+    [Test]
+    public async Task Replaced_message_keeps_its_deadline()
+    {
+        var number = Add(Start);
+
+        _store.Replace(number, TestMessages.CreateText());
+
+        await Assert.That(_store[number].HasOrderedDeadline).IsTrue();
+        await Assert.That(TakeDue(Start, 5).SequenceEqual([number])).IsTrue();
+    }
+
+    [Test]
+    public async Task Removing_messages_that_were_taken_does_not_lose_deadlines_in_the_heap()
+    {
+        const int Count = 10_000;
+        for (var i = 0; i < Count; i++)
+        {
+            Add(Start);
+        }
+
+        var taken = TakeDue(Start, Count);
+
+        // More than the heap keeps without looking for stale entries.
+        var others = Enumerable.Range(1, ExpiryTracker.MinimumEntries * 2).Select(i => Add(Start + i, isOfEntity: false)).ToArray();
+        foreach (var number in taken)
+        {
+            Remove(number, Start);
+        }
+
+        await Assert.That(taken.Length).IsEqualTo(Count);
+        await Assert.That(_deadlines.EntryCount).IsEqualTo(others.Length);
+        await Assert.That(TakeDue(Start + others.Length, Count).SequenceEqual(others)).IsTrue();
+    }
+
+    [Test]
     [Arguments(1)]
     [Arguments(2)]
     [Arguments(3)]
