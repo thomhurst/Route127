@@ -387,6 +387,35 @@ public class MessageExpiryTests
         await Assert.That((counts.ActiveMessageCount, counts.DeadLetterMessageCount)).IsEqualTo((0L, isDeadLettered ? Count : 0L));
     }
 
+    // The dispatch stops after each group. The drain may only end after the message behind all of them was delivered.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Drain_ends_after_the_message_behind_many_expired_ones_is_delivered(bool isDeadLettered)
+    {
+        const int Count = (3 * MessageExpiry.GroupSize) + 1;
+        var clock = new SilentClock();
+        var queue = EntityFixture.CreateQueue(clock, BrokerFixture.CreateRewriter());
+        queue.Update(
+            new EntitySettings((QueueDescription)queue.Description with { DeadLetteringOnMessageExpiration = isDeadLettered }), 0);
+        var (sink, consumer) = BrokerFixture.Receive(queue, credit: 0);
+        for (var i = 0; i < Count; i++)
+        {
+            BrokerFixture.Require(queue.Enqueue(TestMessages.CreateText(), new SendOptions { TimeToLive = Minute }).Error);
+        }
+
+        BrokerFixture.Require(BrokerFixture.Send(queue));
+        clock.Now += Minute;
+        consumer.UpdateCredit(2, drain: true);
+
+        await Assert.That(sink.Numbers()).IsEquivalentTo([Count + 1L]);
+        await Assert.That(sink.DrainedCalls).IsEqualTo(1);
+
+        // The drain took the credit that was left.
+        BrokerFixture.Require(BrokerFixture.Send(queue));
+        await Assert.That(sink.Deliveries.Count).IsEqualTo(1);
+    }
+
     [Test]
     public async Task Settled_messages_with_a_long_time_to_live_do_not_make_the_heap_grow()
     {

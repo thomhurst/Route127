@@ -784,6 +784,7 @@ internal sealed class MessageEntity : IMessageEntity
     internal void UpdateCredit(Consumer consumer, uint credit, bool drain)
     {
         var now = credit > 0 ? GetNow() : 0;
+        bool isDone;
         lock (_lock)
         {
             if (consumer.IsClosed)
@@ -799,16 +800,40 @@ internal sealed class MessageEntity : IMessageEntity
                 Dispatch(now);
             }
 
-            if (drain)
-            {
-                // A blocked sink does not delay the end of the drain: nothing more can be delivered now, and the messages stay
-                // available.
-                SetCredit(consumer, 0);
-                consumer.Sink.OnDrained();
-            }
+            isDone = !drain || TryEndDrain(consumer);
         }
 
         UpdateTimers();
+        while (!isDone)
+        {
+            lock (_lock)
+            {
+                isDone = consumer.IsClosed || TryEndDrain(consumer);
+            }
+
+            if (!isDone)
+            {
+                UpdateTimers();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Ends a drain, unless the dispatch stopped at too many expired messages and the consumer can still receive what is behind
+    /// them. <see cref="UpdateTimers"/> then continues the dispatch. Called under the lock.
+    /// </summary>
+    private bool TryEndDrain(Consumer consumer)
+    {
+        // A blocked sink does not delay the end of the drain: nothing more can be delivered now, and the messages stay available.
+        if (_expiry is { IsDispatchStopped: true } && consumer is { Credit: > 0, IsBlocked: false })
+        {
+            return false;
+        }
+
+        SetCredit(consumer, 0);
+        consumer.Sink.OnDrained();
+
+        return true;
     }
 
     /// <summary>Implements <see cref="IConsumer.NotifyWritable"/>.</summary>

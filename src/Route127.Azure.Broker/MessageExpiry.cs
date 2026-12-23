@@ -40,6 +40,9 @@ internal sealed class MessageExpiry
     /// <summary>The number of heap entries, with the stale ones, and of those that fit without new memory, for tests.</summary>
     internal (int Entries, int Capacity) Counts => (_deadlines.EntryCount, _deadlines.Capacity);
 
+    /// <summary>Whether a dispatch stopped early and <see cref="Complete"/> still has to continue it. Read under the lock.</summary>
+    public bool IsDispatchStopped => _isDispatchStopped;
+
     /// <summary>Adds a message that has a deadline. Called under the lock.</summary>
     public void Add(long number, long expiryTicks)
     {

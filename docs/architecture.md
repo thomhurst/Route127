@@ -123,10 +123,10 @@ A scheduled message is in the `MessageStore` of its entity with the state `Sched
 
 `MessageStore.GetExpiryTicks` has the time at which a message expires. The store keeps these times beside the messages, and only for blocks that need them, so that other messages use no memory for them. An entity creates a `MessageExpiry`, with a timer of its own, for its first message that has such a time. Other entities pay a comparison or two for each message. A dead-letter subqueue never has one, because nothing expires there.
 
-- **Guarantee.** A dispatch compares the expiry time of each message with the clock before it offers the message. `MakeReady` does the same for a message that returns, and a receive by sequence number for a deferred one. The timer only clears up, so it may be late.
+- **Guarantee.** A dispatch compares the expiry time of each message with the clock before it offers the message. `MakeReady` does the same for a message that returns, and a receive by sequence number for a deferred one. The timer only clears up, so it may be late. The time is that of the operation, read before it takes the entity lock ([rule 2](#threads-and-locks)), so an operation that waits for the lock can still deliver a message that expired during the wait.
 - **When the timer runs.** Only while the entity has a receiver and a message that can expire. `MessageEntity.IsListenedTo` makes that decision. A new receiver, a request for a session and a receive by sequence number first expire everything that is due.
 - **Dead-lettering.** It rewrites the message, so it cannot happen under the entity lock. An expired message is set aside in the state `Locked` without a lock token, so nobody can receive it. `UpdateTimers`, with which every operation ends, then moves it.
-- **Groups.** At most 256 messages expire before the lock is released. A dispatch that meets more of them stops, and `UpdateTimers` continues it.
+- **Groups.** At most 256 messages expire before the lock is released. A dispatch that meets more of them stops, and `UpdateTimers` continues it. A drain ends only after that.
 - **Full entities.** A send that finds no room removes the expired messages of its queue, or of all subscriptions of its topic, and tries again. An entity that dead-letters them does not, because its subqueue counts towards the same limits.
 - **Scheduled messages.** The expiry time starts from the scheduled time and has only the time-to-live of the message. Activation applies that of the entity, and only then the message can expire.
 
