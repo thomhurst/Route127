@@ -66,9 +66,15 @@ internal sealed class ExpiryTracker
     {
         if (expiryTicks != ExpiryTime.Never)
         {
-            _staleCount++;
-            LimitMemory();
+            OnEntryRemoved();
         }
+    }
+
+    /// <summary>The same as <see cref="OnRemoved"/>, for a message that is known to have been added with a deadline.</summary>
+    public void OnEntryRemoved()
+    {
+        _staleCount++;
+        LimitMemory();
     }
 
     /// <summary>

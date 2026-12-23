@@ -87,6 +87,36 @@ public class ScheduleMessageOperationTests
         await Assert.That(Wire.Hex(item.Message.GetSection(item.Message.Sections.Properties))).Contains(Text("subject"));
     }
 
+    // As in a normal send. The text of a binary id has two characters for each byte, so as a string it could be too long.
+    [Test]
+    [Arguments("a1 02 69 64")]
+    [Arguments("53 07")]
+    [Arguments("80 ff ff ff ff ff ff ff ff")]
+    [Arguments("98 00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff")]
+    [Arguments(null, DisplayName = "The longest binary id")]
+    public async Task Added_message_id_keeps_its_type(string? encoded)
+    {
+        encoded ??= Wire.Write((ref AmqpWriter writer) => writer.WriteBinary(new byte[128]));
+
+        var response = Send(Entry(Wire.Bytes(Data), ("message-id", encoded)));
+
+        await Assert.That(response.Properties).IsEqualTo(Ok);
+        var stored = _fixture.Entity.Enqueued.Single();
+        await Assert.That(Wire.Hex(stored.Message.GetSection(stored.Message.Sections.Properties))).EndsWith(" 01 " + encoded);
+        await Assert.That(MessageDecoder.TryDecode(stored.Message.Bytes.Span, out var item, out _)).IsTrue();
+        await Assert.That(item.Options.MessageId).IsEqualTo(stored.Options.MessageId);
+    }
+
+    [Test]
+    public async Task Added_binary_message_id_has_the_limit_of_a_normal_send()
+    {
+        var tooLong = Wire.Write((ref AmqpWriter writer) => writer.WriteBinary(new byte[129]));
+
+        await AssertFailure(
+            Send(Entry(Wire.Bytes(Data), ("message-id", tooLong))), 400, OutOfRange, "The message id is longer than 128 characters.");
+        await Assert.That(_fixture.Entity.Enqueued).IsEmpty();
+    }
+
     [Test]
     public async Task Added_values_count_towards_the_size_of_the_message()
     {

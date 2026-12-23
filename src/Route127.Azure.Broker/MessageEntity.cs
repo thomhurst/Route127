@@ -363,6 +363,7 @@ internal sealed class MessageEntity : IMessageEntity
                 }
             }
 
+            // A message can only be scheduled after AddSent created the tracker.
             foreach (var number in sequenceNumbers)
             {
                 // The same number can occur twice.

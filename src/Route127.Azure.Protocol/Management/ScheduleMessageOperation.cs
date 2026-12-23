@@ -127,7 +127,7 @@ internal sealed class ScheduleMessageOperation(INamespaceManager namespaceManage
     {
         if (!entry.TryReadText("session-id"u8, out var sessionId, out var error)
             || !entry.TryReadText("partition-key"u8, out var partitionKey, out error)
-            || !TryReadMessageId(in entry, out var messageId, out var messageIdLength, out error))
+            || !TryReadMessageId(in entry, out var messageId, out var encodedId, out var messageIdLength, out error))
         {
             return error;
         }
@@ -142,9 +142,15 @@ internal sealed class ScheduleMessageOperation(INamespaceManager namespaceManage
         }
 
         List<PropertyChange>? changes = null;
+        if (options.MessageId is null && messageId is not null)
+        {
+            // As the client encoded it, because the text of a binary id can be longer than an id may be.
+            AddChange("MessageId", PropertyValue.FromEncoded(encodedId.ToArray()), ref changes);
+        }
+
         options = options with
         {
-            MessageId = AddMissing("MessageId", options.MessageId, messageId, ref changes),
+            MessageId = options.MessageId ?? messageId,
             SessionId = AddMissing("SessionId", options.SessionId, sessionId, ref changes),
             PartitionKey = AddMissing("PartitionKey", options.PartitionKey, partitionKey, ref changes),
         };
@@ -161,22 +167,26 @@ internal sealed class ScheduleMessageOperation(INamespaceManager namespaceManage
     {
         if (own is null && added is not null)
         {
-            (changes ??= []).Add(new PropertyChange(name, IsSystem: true, IsRemoval: false, PropertyValue.FromString(added)));
+            AddChange(name, PropertyValue.FromString(added), ref changes);
         }
 
         return own ?? added;
     }
 
+    private static void AddChange(string name, PropertyValue value, ref List<PropertyChange>? changes) =>
+        (changes ??= []).Add(new PropertyChange(name, IsSystem: true, IsRemoval: false, value));
+
     /// <summary>
     /// Reads the message id, which is null when it is missing. .NET sends null for a message without an id, and Go sends the type
     /// that the application chose.
     /// </summary>
-    private static bool TryReadMessageId(in ManagementBody entry, out string? messageId, out int length, out BrokerError error)
+    private static bool TryReadMessageId(
+        in ManagementBody entry, out string? messageId, out ReadOnlySpan<byte> encoded, out int length, out BrokerError error)
     {
         messageId = null;
         length = 0;
         error = default;
-        if (!entry.TryFind("message-id"u8, out var encoded))
+        if (!entry.TryFind("message-id"u8, out encoded))
         {
             return true;
         }
