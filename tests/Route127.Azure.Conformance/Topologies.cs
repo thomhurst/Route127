@@ -29,9 +29,10 @@ public static class Topologies
         Queues = [new("queue") { LockDuration = TimeSpan.FromSeconds(5) }],
     };
 
-    /// <summary>One queue that requires sessions.</summary>
+    /// <summary>One queue that requires sessions. Many tests use it, so it has more copies.</summary>
     public static Topology SessionQueue { get; } = new()
     {
+        Copies = 64,
         Queues = [new("queue") { RequiresSession = true }],
     };
 
