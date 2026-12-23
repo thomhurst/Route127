@@ -2,6 +2,7 @@ using System.Diagnostics.Metrics;
 using Azure.Messaging.ServiceBus;
 using Route127.Amqp.Server;
 using Route127.Amqp.Server.Tests;
+using Route127.Azure.Protocol;
 using Route127.Testing;
 
 namespace Route127.Azure.Tests;
@@ -154,6 +155,50 @@ public class MetricsTests
             route127.messages.settled{entity=sessions,outcome=complete}=1
             route127.messages.settled{entity=topic/Subscriptions/sub,outcome=complete}=1
             """.ReplaceLineEndings("\n"));
+    }
+
+    [Test]
+    [Timeout(60_000)]
+    public async Task An_entity_named_other_is_apart_from_the_entities_without_a_name(CancellationToken cancellationToken)
+    {
+        const string Config = """
+            {
+              "UserConfig": {
+                "Namespaces": [
+                  {
+                    "Name": "sbemulatorns",
+                    "Queues": [{ "Name": "other", "Properties": {} }, { "Name": "late-1", "Properties": {} }, { "Name": "late-2", "Properties": {} }]
+                  }
+                ]
+              }
+            }
+            """;
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = Config }, cancellationToken);
+        server.Metrics.Messages.GetEntityName("other");
+        for (var i = 1; i < MessageMetrics.MaxNamedEntities; i++)
+        {
+            server.Metrics.Messages.GetEntityName($"used-{i}");
+        }
+
+        using var recorder = new MeterRecorder(server.Metrics.Meter);
+        await using var client = CreateClient(server);
+        foreach (var queue in (string[])["other", "late-1", "late-2"])
+        {
+            await client.CreateSender(queue).SendMessageAsync(new ServiceBusMessage(), cancellationToken);
+        }
+
+        await Assert.That(recorder.ReadGauges("route127.entity.messages")).IsEqualTo("""
+            route127.entity.messages{entity=$other,state=active}=2
+            route127.entity.messages{entity=$other,state=deadletter}=0
+            route127.entity.messages{entity=$other,state=deferred}=0
+            route127.entity.messages{entity=$other,state=scheduled}=0
+            route127.entity.messages{entity=other,state=active}=1
+            route127.entity.messages{entity=other,state=deadletter}=0
+            route127.entity.messages{entity=other,state=deferred}=0
+            route127.entity.messages{entity=other,state=scheduled}=0
+            """.ReplaceLineEndings("\n"));
+        await Assert.That(recorder.Counters).IsEqualTo(
+            "route127.messages.received{entity=$other}=2\nroute127.messages.received{entity=other}=1");
     }
 
     [Test]

@@ -29,7 +29,8 @@ public class MessageMetricsTests
         using var meter = new Meter("test");
         using var recorder = new MeterRecorder(meter);
         var metrics = new MessageMetrics(meter);
-        for (var i = 0; i < MessageMetrics.MaxNamedEntities; i++)
+        await Assert.That(metrics.GetEntityName("other")).IsEqualTo("other");
+        for (var i = 1; i < MessageMetrics.MaxNamedEntities; i++)
         {
             var name = i.ToString(CultureInfo.InvariantCulture);
             await Assert.That(metrics.GetEntityName(name)).IsEqualTo(name);
@@ -38,9 +39,10 @@ public class MessageMetricsTests
         metrics.Find("late-1").OnReceived(1);
         metrics.Find("late-2").OnReceived(2);
         metrics.Find("999").OnReceived(4);
+        metrics.Find("other").OnReceived(8);
 
         await Assert.That(recorder.Counters).IsEqualTo(
-            "route127.messages.received{entity=999}=4\nroute127.messages.received{entity=other}=3");
+            "route127.messages.received{entity=$other}=3\nroute127.messages.received{entity=999}=4\nroute127.messages.received{entity=other}=8");
     }
 
     [Test]

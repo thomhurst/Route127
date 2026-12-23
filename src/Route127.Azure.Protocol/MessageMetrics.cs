@@ -16,7 +16,8 @@ public sealed class MessageMetrics : IExpiryObserver
     internal const int MaxNamedEntities = 1_000;
 
     /// <summary>The tag value for all entities after the first <see cref="MaxNamedEntities"/>.</summary>
-    public const string OtherEntities = "other";
+    /// <remarks>An entity cannot have this name, because names start with a letter or a digit.</remarks>
+    public const string OtherEntities = "$other";
 
     // Names stay when their entity is deleted, so the limit also holds for a client that creates and deletes entities for ever.
     private readonly ConcurrentDictionary<string, EntityMetrics> _entities =
@@ -71,7 +72,7 @@ public sealed class MessageMetrics : IExpiryObserver
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        // The name of an entity cannot contain a dollar sign, so this only finds a subqueue.
+        // No segment of an entity name starts with a dollar sign, so this only finds a subqueue.
         var end = path.IndexOf("/$", StringComparison.Ordinal);
         var name = end < 0 ? path : path.AsSpan(0, end);
         var lookup = _entities.GetAlternateLookup<ReadOnlySpan<char>>();

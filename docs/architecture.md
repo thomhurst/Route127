@@ -213,7 +213,7 @@ A new way to send or deliver messages calls `MemoryBudget.RecordTraffic`.
 - **Expiry.** The broker adds up the messages that expire under the entity lock, and tells the `IExpiryObserver` after it.
 - **Refusals in the engine.** The endpoint of a link never sees a message that is too large or finds no memory while it arrives, so the engine reports it to the `ILinkObserver`.
 - **Gauges take no lock.** `Broker.GetMessageCounts` reads the counts of each entity while they change, so those of one entity can be a little apart. A topic only has scheduled messages.
-- **Names.** The tag `entity` has the path of a queue, topic or subscription. Subqueues use the name of their parent. The first 1,000 entities keep their names until the server stops, also when they are deleted, and all others are `other`.
+- **Names.** The tag `entity` has the path of a queue, topic or subscription. Subqueues use the name of their parent. The first 1,000 entities keep their names until the server stops, also when they are deleted, and all others are `$other`, which cannot be the name of an entity.
 - **Without a listener**, each change costs one check. A link looks up the counters of its entity once, and `$management` once for each request. Tag values are created once for each entity, so counting never allocates.
 
 ## Buffer ownership
