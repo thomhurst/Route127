@@ -79,6 +79,23 @@ public class SelfSignedCertificateTests
     }
 
     [Test]
+    public async Task Public_PEM_can_be_joined_with_other_PEM_files()
+    {
+        using var first = Create([], "container-1");
+        using var second = Create([], "container-2");
+
+        var read = new X509Certificate2Collection();
+        read.ImportFromPem(first.ExportPublicPem() + second.ExportPublicPem());
+
+        await Assert.That(read.Select(certificate => certificate.Thumbprint).ToArray())
+            .IsEquivalentTo([first.Certificate.Thumbprint, second.Certificate.Thumbprint]);
+        foreach (var certificate in read)
+        {
+            certificate.Dispose();
+        }
+    }
+
+    [Test]
     public async Task A_machine_name_that_is_not_a_DNS_name_is_left_out()
     {
         using var created = Create([], "Somebody's machine");

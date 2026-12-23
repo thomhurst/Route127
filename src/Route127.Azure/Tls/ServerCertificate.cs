@@ -22,8 +22,8 @@ internal sealed class ServerCertificate : IDisposable
     /// <summary>Prepares the certificate for handshakes. Never uses the network, so a start cannot wait for it.</summary>
     public SslStreamCertificateContext CreateContext() => SslStreamCertificateContext.Create(Certificate, Intermediates, offline: true);
 
-    /// <summary>The certificate of the server as PEM, without its private key.</summary>
-    public string ExportPublicPem() => Certificate.ExportCertificatePem();
+    /// <summary>The certificate of the server as PEM, without its private key. It ends with a line break, so users can join it with other PEM files.</summary>
+    public string ExportPublicPem() => Certificate.ExportCertificatePem() + "\n";
 
     public void Dispose()
     {
