@@ -50,6 +50,39 @@ public class SessionTableTests
     }
 
     [Test]
+    public async Task Fetched_messages_are_kept_in_the_order_of_the_request_so_none_is_searched_for_a_place()
+    {
+        const int Messages = 1_000;
+        var table = new SessionTable();
+        for (var number = 1; number <= Messages; number++)
+        {
+            table.Add(number, "a");
+        }
+
+        var sessionLock = table.Lock(table.Find("a")!, manager: null!, endTicks: 0);
+        long[] numbers = [1, Messages, Messages / 2];
+        var tokens = numbers.Select(_ => table.CreateToken(sessionLock)).ToArray();
+        for (var i = 0; i < numbers.Length; i++)
+        {
+            table.DeliverDeferred(sessionLock, numbers[i], tokens[i]);
+        }
+
+        var found = new List<long>();
+        for (var message = sessionLock.Fetched.First; message is not null; message = message.NextInGroup)
+        {
+            found.Add(message.Number);
+        }
+
+        await Assert.That(found.SequenceEqual(numbers)).IsTrue();
+        await Assert.That(sessionLock.Delivered.First).IsNull();
+
+        table.Remove(Messages);
+
+        await Assert.That(table.TryGetDelivered(tokens[1], out _)).IsFalse();
+        await Assert.That(sessionLock.Fetched.Last!.Number).IsEqualTo(Messages / 2);
+    }
+
+    [Test]
     public async Task Messages_that_become_ready_in_any_order_are_in_the_order_of_their_numbers()
     {
         const int Messages = 500;

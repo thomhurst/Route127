@@ -119,13 +119,27 @@ public interface IMessageEntity
     /// <returns>The number of messages written. Zero is success: no message matches.</returns>
     BrokerResult<int> Peek(long fromSequenceNumber, string? sessionId, Span<OutgoingDelivery> destination);
 
-    /// <summary>Receives deferred messages by number.</summary>
-    /// <remarks>Called on any thread. Keeps neither span.</remarks>
-    /// <param name="sequenceNumbers">The numbers to receive.</param>
+    /// <summary>Receives deferred messages by number: every requested message, or none when it returns an error.</summary>
+    /// <remarks>
+    /// Called on any thread. Keeps neither span. <see cref="Peek"/> also finds deferred messages, so a caller can read their sizes
+    /// before it receives them.
+    /// <para>
+    /// The error is <see cref="BrokerErrorCode.MessageNotFound"/> when a number is missing, not deferred, locked, in another
+    /// session, or occurs twice. A lock belongs to no consumer. When it ends without the message being removed, the message is
+    /// deferred again.
+    /// </para>
+    /// </remarks>
+    /// <param name="sequenceNumbers">The numbers to receive. None is <see cref="BrokerErrorCode.InvalidArgument"/>.</param>
     /// <param name="mode">Whether to lock or remove the messages.</param>
-    /// <param name="sessionId">The session of the messages, or null.</param>
-    /// <param name="destination">Receives the messages. Must be at least as long as <paramref name="sequenceNumbers"/>.</param>
-    /// <returns>The number of messages written.</returns>
+    /// <param name="sessionId">
+    /// The session of the messages, which a receiver must have locked, or null when the entity does not require sessions. The
+    /// locks of the messages end with the lock of the session.
+    /// </param>
+    /// <param name="destination">
+    /// Receives the messages in the order of <paramref name="sequenceNumbers"/>. Must be at least as long, or the call
+    /// throws an <see cref="ArgumentOutOfRangeException"/>.
+    /// </param>
+    /// <returns>The number of messages written, which is the number of <paramref name="sequenceNumbers"/>.</returns>
     BrokerResult<int> ReceiveBySequenceNumber(ReadOnlySpan<long> sequenceNumbers, ReceiveMode mode, string? sessionId, Span<OutgoingDelivery> destination);
 
     /// <summary>Removes messages without delivering them.</summary>

@@ -91,6 +91,22 @@ internal sealed class SessionTable
         Insert(ref sessionLock.Delivered, message, SessionMessageGroup.Delivered);
     }
 
+    /// <summary>Marks a deferred message of a locked session as fetched.</summary>
+    /// <param name="sessionLock">The lock of the session.</param>
+    /// <param name="number">The number of the message, which is in no group.</param>
+    /// <param name="token">A token from <see cref="CreateToken"/>.</param>
+    public void DeliverDeferred(SessionLock sessionLock, long number, Guid token)
+    {
+        var message = _messages[number];
+        message.Token = token;
+        message.Group = SessionMessageGroup.Fetched;
+        _delivered.Add(token, message);
+        sessionLock.Fetched.AddLast(message);
+    }
+
+    /// <summary>Returns the session of a message, or null when no session has it.</summary>
+    public Session? FindSessionOf(long number) => _messages.GetValueOrDefault(number)?.Session;
+
     /// <summary>Ends the lock token of a message. The message then is in no group.</summary>
     public void EndDelivery(SessionMessage message) => LeaveGroup(message);
 
@@ -207,6 +223,7 @@ internal sealed class SessionTable
             held.Session = null;
             held.Consumer = null;
             held.Delivered = default;
+            held.Fetched = default;
         }
 
         _locks.Clear();
@@ -279,9 +296,18 @@ internal sealed class SessionTable
         {
             message.Session.Ready.Remove(message);
         }
-        else if (message.Group == SessionMessageGroup.Delivered)
+        else if (message.Group is SessionMessageGroup.Delivered or SessionMessageGroup.Fetched)
         {
-            message.Session.Lock!.Delivered.Remove(message);
+            var held = message.Session.Lock!;
+            if (message.Group == SessionMessageGroup.Delivered)
+            {
+                held.Delivered.Remove(message);
+            }
+            else
+            {
+                held.Fetched.Remove(message);
+            }
+
             _delivered.Remove(message.Token);
             LimitMemory(_delivered);
         }

@@ -236,9 +236,7 @@ public class MessageEntityTests
             entity.EnqueueBatch([new(message, default)], new long[1], transaction).Code,
             entity.EnqueueTransfer("other", message, default, transaction).Error.Code,
             entity.CancelScheduled([1]).Code,
-            entity.Settle(Guid.NewGuid(), new Settlement(SettlementKind.Defer)).Code,
             entity.Settle(Guid.NewGuid(), new Settlement(SettlementKind.Complete), transaction).Code,
-            entity.ReceiveBySequenceNumber([1], ReceiveMode.PeekLock, null, new OutgoingDelivery[1]).Error.Code,
             entity.DeleteMessages(1, DateTimeOffset.MaxValue, null).Error.Code,
         ];
 

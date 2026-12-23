@@ -206,7 +206,7 @@ public class SessionLockTests
             fixture.Sessions.GetState("session", old).Error.Code,
             fixture.Sessions.SetState("session", null, old).Code,
             fixture.Entity.AddConsumer(new RecordingDeliverySink(), new ConsumerOptions(ReceiveMode.PeekLock, old)).Error.Code,
-            .. Enum.GetValues<SettlementKind>().Where(kind => kind != SettlementKind.Defer).Select(kind => fixture.Settle(delivery, kind)),
+            .. Enum.GetValues<SettlementKind>().Select(kind => fixture.Settle(delivery, kind)),
         ];
         old.Release();
 

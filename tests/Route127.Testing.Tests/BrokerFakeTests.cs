@@ -173,6 +173,25 @@ public class BrokerFakeTests
     }
 
     [Test]
+    public async Task Entity_receives_the_requested_messages_in_order_or_none()
+    {
+        var entity = new FakeMessageEntity("queue") { StoredMessages = [CreateDelivery(1), CreateDelivery(2), CreateDelivery(3)] };
+        var destination = new OutgoingDelivery[2];
+        BrokerErrorCode Receive(params long[] numbers) =>
+            entity.ReceiveBySequenceNumber(numbers, ReceiveMode.PeekLock, null, destination).Error.Code;
+
+        await Assert.That(Receive(3, 4)).IsEqualTo(BrokerErrorCode.MessageNotFound);
+        await Assert.That(Receive(3, 3)).IsEqualTo(BrokerErrorCode.MessageNotFound);
+        await Assert.That(Receive()).IsEqualTo(BrokerErrorCode.InvalidArgument);
+        await Assert.That(destination.All(item => item == default)).IsTrue();
+        await Assert.That(entity.Receives).IsEmpty();
+
+        await Assert.That(Receive(3, 1)).IsEqualTo(BrokerErrorCode.None);
+        await Assert.That(destination.Select(item => item.SequenceNumber).SequenceEqual([3L, 1L])).IsTrue();
+        await Assert.That(entity.Receives.Count).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task Entity_reports_only_the_scripted_locks_as_lost()
     {
         var (lost, held) = (Guid.NewGuid(), Guid.NewGuid());
