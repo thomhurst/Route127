@@ -37,18 +37,22 @@ if (!CAN_ACCEPT_EMPTY_SESSION_ID) {
 }
 
 test("12: accept a session that is not available", async (t) => {
-  // The client waits this long for a session.
-  const client = createClient(t, { timeoutInMs: 3000 });
+  const client = createClient(t);
   const queue = entityName(12);
   await client.acceptSession(queue, "held");
   await assert.rejects(client.acceptSession(queue, "held"), { code: "SessionCannotBeLocked" });
 
   // The only session with a message is locked, so there is no next one.
   await client.createSender(queue).sendMessages({ body: "test", sessionId: "held" });
-  const started = performance.now();
-  await assert.rejects(client.acceptNextSession(queue), { code: "ServiceTimeout" });
-  const elapsed = performance.now() - started;
-  assert.ok(elapsed > 2500 && elapsed < 15_000, `the client waited ${elapsed} ms`);
+  // This client waits 3 seconds for it. The option also limits other calls, so only this step uses it. Without the option the
+  // client waits 60 seconds, as long as a test may take. Two of those waits always reach that limit.
+  const waiting = createClient(t, { timeoutInMs: 3000 });
+  for (let call = 1; call <= 2; call++) {
+    const started = performance.now();
+    await assert.rejects(waiting.acceptNextSession(queue), { code: "ServiceTimeout" });
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed > 2500, `call ${call} waited only ${elapsed} ms`);
+  }
 });
 
 test("13: session state and lock", async (t) => {

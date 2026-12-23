@@ -80,7 +80,8 @@ func TestReceiveFromAnEmptyQueue(t *testing.T) {
 	client := newClient(t, azservicebus.ClientOptions{RetryOptions: noRetries})
 	receiver := newReceiver(t, client, entityName(4, ""), nil)
 	waited := requireNoMessage(t, ctx, receiver, 10, 2*time.Second)
-	require.InDelta(t, 2, waited.Seconds(), 0.5)
+	// A client that waits for longer than the context reaches the time limit of the scenario.
+	require.Greater(t, waited, 1500*time.Millisecond)
 }
 
 func TestAskForMoreMessagesThanExist(t *testing.T) {

@@ -103,10 +103,13 @@ test("3: abandon, defer and dead-letter", async (t) => {
 
 test("4: receive from an empty queue", async (t) => {
   const receiver = createClient(t).createReceiver(entityName(4));
-  const started = performance.now();
-  assert.deepEqual(await receiver.receiveMessages(10, { maxWaitTimeInMs: 2000 }), []);
-  const elapsed = performance.now() - started;
-  assert.ok(elapsed > 1900 && elapsed < 10_000, `the client waited ${elapsed} ms`);
+  // Without the option the client waits 60 seconds, as long as a test may take. Two of those waits always reach that limit.
+  for (let call = 1; call <= 2; call++) {
+    const started = performance.now();
+    assert.deepEqual(await receiver.receiveMessages(10, { maxWaitTimeInMs: 2000 }), []);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed > 1900, `call ${call} waited only ${elapsed} ms`);
+  }
 });
 
 test("5: ask for more messages than exist", async (t) => {

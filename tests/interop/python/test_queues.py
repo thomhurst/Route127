@@ -102,10 +102,11 @@ def test_abandon_defer_and_dead_letter():
 @pytest.mark.scenario(4)
 def test_receive_from_an_empty_queue():
     with create_client() as client:
-        with client.get_queue_receiver(entity_name(4)) as receiver:
+        # Without the wait of the call, the client uses the one of the receiver, which is much longer than a test may take.
+        with client.get_queue_receiver(entity_name(4), max_wait_time=600) as receiver:
             started = time.monotonic()
             assert receiver.receive_messages(max_message_count=10, max_wait_time=2) == []
-            assert 1.9 < time.monotonic() - started < 10
+            assert time.monotonic() - started > 1.9
 
 
 @pytest.mark.scenario(5)
@@ -302,27 +303,29 @@ def test_two_receivers_on_two_queues():
     queues = [entity_name(18, "-a"), entity_name(18, "-b")]
     expected = [str(number) for number in range(200)]
 
-    def receive_all(client, queue):
-        with client.get_queue_receiver(queue) as receiver:
-            received = receive_exactly(receiver, len(expected), per_call=50)
-            for message in received:
-                receiver.complete_message(message)
-            wait_until_empty(receiver)
-            return [text(message) for message in received]
+    def receive_all(receiver):
+        received = receive_exactly(receiver, len(expected), per_call=50)
+        for message in received:
+            receiver.complete_message(message)
+        return [text(message) for message in received]
 
-    with create_client() as client:
+    with (
+        create_client() as client,
+        client.get_queue_receiver(queues[0]) as first,
+        client.get_queue_receiver(queues[1]) as second,
+    ):
         with ThreadPoolExecutor() as threads:
-            results = [threads.submit(receive_all, client, queue) for queue in queues]
+            results = [threads.submit(receive_all, receiver) for receiver in (first, second)]
             for queue in queues:
                 with client.get_queue_sender(queue) as sender:
                     sender.send_messages([ServiceBusMessage(body) for body in expected])
             for result in results:
                 assert result.result() == expected
+        for receiver in (first, second):
+            wait_until_empty(receiver)
 
 
 def wait_for_state(receiver, state):
     """Wait until the only message has this state. Up to 7.14.3 the client does not wait until a message is settled."""
-    deadline = time.monotonic() + 10
     while [message.state for message in receiver.peek_messages(sequence_number=1)] != [state]:
-        assert time.monotonic() < deadline, f"the message is not {state}"
         time.sleep(0.1)

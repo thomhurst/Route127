@@ -18,7 +18,8 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// startScenario reports the result of the test in the form that run.sh reads, and limits its time.
+// startScenario reports the result of the test in the form that run.sh reads, and limits its time. A test that takes longer fails,
+// also when its last call ended without an error. Only a test that hangs comes near the limit.
 // Call it first, so that an error in a clean-up is also a failure of the scenario.
 func startScenario(t *testing.T, number int) context.Context {
 	t.Helper()
@@ -32,7 +33,12 @@ func startScenario(t *testing.T, number int) context.Context {
 		fmt.Printf("scenario %d: %s\n", number, result)
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	t.Cleanup(cancel)
+	t.Cleanup(func() {
+		if ctx.Err() != nil {
+			t.Error("the scenario took longer than a minute")
+		}
+		cancel()
+	})
 	return ctx
 }
 
