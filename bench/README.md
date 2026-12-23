@@ -198,17 +198,21 @@ The container gives memory back [when a load peak is over](../docs/performance.m
 
 ```shell
 dotnet run --project bench/Footprint -c Release -- pause --image route127-azure:local --server-config bench/Config.json --output results/pause.json
-dotnet run --project bench/Footprint -c Release -- pause --image route127-azure:local --server-config bench/Config.json --messages 600000 --keep 144000 --server-memory 2g --output results/pause-held.json
+dotnet run --project bench/Footprint -c Release -- pause --image route127-azure:local --server-config bench/Config.json --messages 600000 --keep 144000 --server-memory 3g --output results/pause-held.json
 ```
 
 | Metric | How it is measured |
 |---|---|
 | `pause` | The duration in the log of the server. Null when the server did not log exactly one collection |
-| `longest-request` | The longest of the requests to `/health` that one client makes, about 1 ms apart, for `--drain-settle` seconds |
+| `longest-request` | The longest of the requests to `/health` that one client makes, 10 ms apart, for `--drain-settle` seconds |
 | `memory-before-*` | Right after the last message is settled |
 | `memory-after-*` | At the end |
 
 The collection comes 10 to 20 seconds after the last message, and only when less than 25% of the peak is left.
+
+`longest-request` shows a pause up to 10 ms too short, because the pause can start between two requests. It cannot show pauses below about 6 ms: an idle server without a load peak has waits as long as that. Use `pause` for the exact time.
+
+The requests are not closer together because each makes the server allocate about 1.4 KB. With one every millisecond, they [caused a collection of their own](../docs/performance.md#how-long-it-stops-the-server) before the one that `pause` reads. `longest-request` has a note when it is more than 10 ms longer than `pause`, which is a sign of that.
 
 ### Full memory budget
 

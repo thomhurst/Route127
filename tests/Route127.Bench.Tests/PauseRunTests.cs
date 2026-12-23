@@ -27,6 +27,29 @@ public class PauseRunTests
     }
 
     [Test]
+    [Arguments(24.7, 2.5, true)]
+    [Arguments(12.6, 2.5, true)]
+    [Arguments(12.4, 2.5, false)]
+    [Arguments(23.0, 34.8, false)]
+    [Arguments(23.0, null, false)]
+    [Arguments(null, 2.5, false)]
+    public async Task Wait_that_the_collection_does_not_explain_has_a_note(double? longest, double? pause, bool hasNote)
+    {
+        var metric = PauseRun.ToLongestRequest(new MemoryRow("memory-after", null, null, null, longest), pause);
+
+        await Assert.That(metric.Value).IsEqualTo(longest);
+        await Assert.That(metric.Note is not null).IsEqualTo(hasNote);
+    }
+
+    [Test]
+    public async Task Wait_keeps_the_note_of_its_row()
+    {
+        var metric = PauseRun.ToLongestRequest(new MemoryRow("memory-after", null, null, "Needs AMQP."), 2.5);
+
+        await Assert.That(metric.Note).IsEqualTo("Needs AMQP.");
+    }
+
+    [Test]
     [Arguments("", true)]
     [Arguments("--keep 0", true)]
     [Arguments("--keep -1", false)]
