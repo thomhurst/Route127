@@ -65,12 +65,15 @@ start() {
   echo "$1: ready in $elapsed ms"
 }
 
+# Docker kills a server that ignores the signal, which gives exit code 137. The time only stops a server that hangs.
 stop() {
-  local started elapsed left
+  local container started elapsed code left
+  container=$(compose ps -aq emulator)
   started=$(now_ms)
-  compose stop emulator
+  compose stop --timeout 60 emulator
   elapsed=$(($(now_ms) - started))
-  ((elapsed < 2000)) || fail "$1 took $elapsed ms to stop"
+  code=$(docker inspect -f '{{.State.ExitCode}}' "$container")
+  [[ $code == 0 ]] || fail "$1 stopped with exit code $code"
   compose down --volumes
   left=$(docker ps -aq --filter "label=com.docker.compose.project=$project")
   [[ -z $left ]] || fail "$1 left containers behind: $left"

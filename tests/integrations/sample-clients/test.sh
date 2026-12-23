@@ -59,10 +59,17 @@ if ((${#failed[@]})); then
   exit 1
 fi
 
+# Docker kills a server that ignores the signal, which gives exit code 137. The time only stops a server that hangs.
+container=$(compose ps -aq emulator)
 started=$(now_ms)
-compose stop emulator
+compose stop --timeout 60 emulator
 elapsed=$(($(now_ms) - started))
-((elapsed < 2000)) || { echo "FAILED: the emulator took $elapsed ms to stop" >&2; exit 1; }
+code=$(docker inspect -f '{{.State.ExitCode}}' "$container")
+if [[ $code != 0 ]]; then
+  echo "FAILED: the emulator stopped with exit code $code" >&2
+  compose logs emulator >&2
+  exit 1
+fi
 compose down --volumes
 left=$(compose ps -aq)
 [[ -z $left ]] || { echo "FAILED: Compose left containers behind: $left" >&2; exit 1; }

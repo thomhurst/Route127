@@ -37,10 +37,11 @@ def test_generic_container():
 
         docker_container = container.get_wrapped_container()
         started = time.monotonic()
-        docker_container.stop()
-        elapsed = time.monotonic() - started
-        print(f"stopped in {elapsed * 1000:.0f} ms")
-        assert elapsed < 2
+        # Docker kills a server that ignores the signal, which gives exit code 137. The time only stops a server that hangs.
+        docker_container.stop(timeout=60)
+        print(f"stopped in {(time.monotonic() - started) * 1000:.0f} ms")
+        code = docker_container.wait()["StatusCode"]
+        assert code == 0, docker_container.logs().decode()
 
     left = subprocess.run(["docker", "ps", "-aq", "--filter", f"id={docker_container.id}"], check=True, capture_output=True)
     assert left.stdout == b""

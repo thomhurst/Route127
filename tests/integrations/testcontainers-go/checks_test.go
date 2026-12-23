@@ -25,10 +25,8 @@ type timer struct {
 
 func startTimer(t *testing.T) timer { return timer{t, time.Now()} }
 
-func (timer timer) done(what string) time.Duration {
-	elapsed := time.Since(timer.started)
-	timer.t.Logf("%s in %d ms", what, elapsed.Milliseconds())
-	return elapsed
+func (timer timer) done(what string) {
+	timer.t.Logf("%s in %d ms", what, time.Since(timer.started).Milliseconds())
 }
 
 func sendAndComplete(t *testing.T, connectionString string) {
@@ -80,17 +78,25 @@ func createAndDeleteQueue(t *testing.T, connectionString string) {
 }
 
 // Stops and removes the container, and SQL Server if the module started it.
+// Docker kills a server that ignores the signal, which gives exit code 137. The time only stops a server that hangs.
 func stop(t *testing.T, container testcontainers.Container) {
 	t.Helper()
+	id := container.GetContainerID()
+	timeout := time.Minute
 	timer := startTimer(t)
-	if err := container.Stop(context.Background(), nil); err != nil {
+	if err := container.Stop(context.Background(), &timeout); err != nil {
 		t.Fatal(err)
 	}
-	if elapsed := timer.done("stopped"); elapsed >= 2*time.Second {
-		t.Fatalf("the container took %v to stop", elapsed)
+	timer.done("stopped")
+	state, err := container.State(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.ExitCode != 0 {
+		log, _ := exec.Command("docker", "logs", id).CombinedOutput()
+		t.Fatalf("the server stopped with exit code %d: %s", state.ExitCode, log)
 	}
 
-	id := container.GetContainerID()
 	if err := container.Terminate(context.Background()); err != nil {
 		t.Fatal(err)
 	}

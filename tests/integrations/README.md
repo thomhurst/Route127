@@ -26,7 +26,7 @@ tests/integrations/run.sh compose
 
 A second argument names another image. `compose` uses the host ports 5672 and 5300. The others use free ports, so they can run at the same time.
 
-Each check starts the server through the tool, sends, receives and completes a message, creates and deletes a queue with the .NET administration client (`check`), and stops the server. It fails when stopping takes two seconds or more, or leaves the server's container behind. It also prints the time from start to ready.
+Each check starts the server through the tool, sends, receives and completes a message, creates and deletes a queue with the .NET administration client (`check`), and stops the server. It fails when the server ignores the signal to stop, ends with another exit code than 0, or leaves its container behind. It also prints how long the start and the stop took, but does not limit the stop, because that time depends on how busy the machine is.
 
 ### SQL Server
 

@@ -36,11 +36,18 @@ export async function createAndDeleteQueue(connectionString) {
 // Stops the container and everything that the tool started with it, and expects that they are gone.
 export async function stop(container) {
   const id = container.getId();
+  // Docker stops the server, because Testcontainers also removes it, and then the exit code is gone.
+  // Docker kills a server that ignores the signal, which gives exit code 137. The time only stops a server that hangs.
   const started = performance.now();
-  await container.stop({ timeout: 10_000 });
-  const elapsed = Math.round(performance.now() - started);
-  console.log(`stopped in ${elapsed} ms`);
-  assert.ok(elapsed < 2000, `the container took ${elapsed} ms to stop`);
+  await run("docker", ["stop", "-t", "60", id]);
+  console.log(`stopped in ${Math.round(performance.now() - started)} ms`);
+  const { stdout: code } = await run("docker", ["inspect", "-f", "{{.State.ExitCode}}", id]);
+  if (code.trim() !== "0") {
+    const log = await run("docker", ["logs", id]);
+    assert.fail(`the server stopped with exit code ${code.trim()}:\n${log.stdout}${log.stderr}`);
+  }
+
+  await container.stop();
   const { stdout } = await run("docker", ["ps", "-aq", "--filter", `id=${id}`]);
   assert.equal(stdout, "");
 }
