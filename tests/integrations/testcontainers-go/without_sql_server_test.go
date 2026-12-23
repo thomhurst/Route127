@@ -21,6 +21,7 @@ func TestGenericContainer(t *testing.T) {
 			FileMode:          0o644,
 		}),
 		testcontainers.WithWaitStrategy(wait.ForHTTP("/health").WithPort("5300/tcp")),
+		withStartLimit(),
 	)
 	testcontainers.CleanupContainer(t, container)
 	if err != nil {

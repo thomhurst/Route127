@@ -9,15 +9,33 @@ import com.azure.messaging.servicebus.ServiceBusReceivedMessage;
 import java.time.Duration;
 import java.util.Optional;
 import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.startupcheck.IsRunningStartupCheckStrategy;
 
 /** What every recipe must be able to do. */
 final class Checks {
     static final String IMAGE = Optional.ofNullable(System.getenv("ROUTE127_TEST_IMAGE")).orElse("route127-azure:local");
 
+    /** Only ends a start that hangs. */
+    private static final Duration START_LIMIT = Duration.ofMinutes(5);
+
     static void start(GenericContainer<?> container) {
+        // The defaults are 60 seconds until the container is ready, and 30 seconds until it runs.
+        container.withStartupTimeout(START_LIMIT);
+        limitRunningCheck(container);
+        for (var dependency : container.getDependencies()) {
+            // SQL Server. Its module already waits 240 seconds until it is ready.
+            if (dependency instanceof GenericContainer<?> other) {
+                limitRunningCheck(other);
+            }
+        }
+
         long started = System.nanoTime();
         container.start();
         System.out.println("ready in " + milliseconds(started) + " ms");
+    }
+
+    private static void limitRunningCheck(GenericContainer<?> container) {
+        container.withStartupCheckStrategy(new IsRunningStartupCheckStrategy().withTimeout(START_LIMIT));
     }
 
     static void sendAndComplete(String connectionString) {

@@ -22,7 +22,13 @@ func TestServiceBusModule(t *testing.T) {
 	defer config.Close()
 
 	start := startTimer(t)
-	container, err := servicebus.Run(ctx, image(), servicebus.WithAcceptEULA(), servicebus.WithConfig(config))
+	container, err := servicebus.Run(ctx, image(),
+		servicebus.WithAcceptEULA(),
+		servicebus.WithConfig(config),
+		// The default image of the module, only to set the limit of its start.
+		servicebus.WithMSSQL("mcr.microsoft.com/mssql/server:2022-CU14-ubuntu-22.04", withStartLimit()),
+		withStartLimit(),
+	)
 	testcontainers.CleanupContainer(t, container)
 	if err != nil {
 		t.Fatal(err)
