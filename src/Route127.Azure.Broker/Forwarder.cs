@@ -106,19 +106,31 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     {
         for (var i = 0; i < GroupSize; i++)
         {
+            // Most sources have no message that expires, and then need no time.
+            var canExpire = CanExpire;
+            var now = canExpire ? Forwarding.GetNow() : 0;
             ClaimedMessage transfer;
+            bool isClaimed;
             lock (_lock)
             {
-                if (!TryClaim(out transfer))
+                isClaimed = TryClaim(now, out transfer);
+                if (isClaimed)
+                {
+                    _hasNewSettings = false;
+                }
+                else
                 {
                     _state = ForwarderState.Idle;
-                    return;
                 }
-
-                _hasNewSettings = false;
             }
 
-            if (!Forward(transfer))
+            if (canExpire)
+            {
+                // Dead-letters the expired messages that the claim met.
+                UpdateSourceTimers();
+            }
+
+            if (!isClaimed || !Forward(transfer))
             {
                 return;
             }
@@ -127,8 +139,16 @@ internal abstract class Forwarder : IThreadPoolWorkItem
         Forwarding.Queue(this);
     }
 
-    /// <summary>Claims the next message, or returns false when there is none. Called under the lock of the source.</summary>
-    protected abstract bool TryClaim(out ClaimedMessage transfer);
+    /// <summary>Whether the source had a message that expires. Read without a lock.</summary>
+    protected abstract bool CanExpire { get; }
+
+    /// <summary>
+    /// Claims the next message, or returns false when there is none. Called under the lock of the source, and followed by
+    /// <see cref="UpdateSourceTimers"/> when <see cref="CanExpire"/> was true.
+    /// </summary>
+    /// <param name="now">The time in UTC ticks, or 0 when <see cref="CanExpire"/> was false.</param>
+    /// <param name="transfer">The message.</param>
+    protected abstract bool TryClaim(long now, out ClaimedMessage transfer);
 
     /// <summary>
     /// Removes a claimed message that was delivered. Does nothing when the source was deleted. Called under the lock of the source.
@@ -257,7 +277,9 @@ internal abstract class Forwarder : IThreadPoolWorkItem
 /// <summary>Forwards the ready messages of a queue, a subscription or a dead-letter subqueue.</summary>
 internal sealed class EntityForwarder(Forwarding forwarding, MessageEntity source) : Forwarder(forwarding, source.SyncRoot)
 {
-    protected override bool TryClaim(out ClaimedMessage transfer) => source.TryClaimTransfer(out transfer);
+    protected override bool CanExpire => source.CanExpire;
+
+    protected override bool TryClaim(long now, out ClaimedMessage transfer) => source.TryClaimTransfer(now, out transfer);
 
     protected override void Remove(in ClaimedMessage transfer) => source.RemoveTransferred(transfer.Number);
 

@@ -238,6 +238,9 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-expiration</remarks>
     internal bool IsListenedTo => _consumers.Count > 0;
 
+    /// <summary>Whether the entity ever had a message that expires. Can be read without the lock.</summary>
+    internal bool CanExpire => _expiry is not null;
+
     /// <summary>The longest time-to-live of a message, which also applies to a message without one.</summary>
     private TimeSpan MaxTimeToLive
     {
@@ -868,14 +871,38 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
 
     /// <summary>
     /// Claims the first ready message for its <see cref="EntityForwarder"/>. Returns false when there is none, or when messages no
-    /// longer leave. Called under the lock.
+    /// longer leave. Expired messages are removed or dead-lettered instead. Called under the lock, and followed by
+    /// <see cref="UpdateTimers"/> when the entity has messages that expire.
     /// </summary>
-    internal bool TryClaimTransfer(out ClaimedMessage transfer)
+    internal bool TryClaimTransfer(long now, out ClaimedMessage transfer)
     {
         transfer = default;
-        if (CurrentDestination is not { } destination || !_store.TryFindReady(out var number))
+        if (CurrentDestination is not { } destination)
         {
             return false;
+        }
+
+        long number;
+        for (var expired = 0; ; expired++)
+        {
+            if (!_store.TryFindReady(out number))
+            {
+                return false;
+            }
+
+            if (GetExpiryTicks(number) > now)
+            {
+                break;
+            }
+
+            if (expired == MessageExpiry.GroupSize)
+            {
+                // The dispatch that continues wakes the forwarder again.
+                _expiry!.OnDispatchStopped();
+                return false;
+            }
+
+            Expire(number);
         }
 
         _store.SetState(number, StoredState.Transferring);
@@ -948,6 +975,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
             MoveToSubqueue(target, number, message, now);
         }
 
+        _expiry?.UpdateTimer();
         target.UpdateTimers();
     }
 

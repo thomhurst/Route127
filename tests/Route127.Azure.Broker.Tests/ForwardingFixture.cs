@@ -41,8 +41,9 @@ internal sealed class ForwardingFixture(
     public void Update(string queue, Func<QueueDescription, QueueDescription> change) =>
         BrokerFixture.Require(Namespace.UpdateQueue(change(new QueueDescription(queue))));
 
-    /// <summary>Creates a message whose encoded properties have the ids, as those of a client do.</summary>
-    public EncodedMessage CreateMessage(string body = "body", string? messageId = null, string? sessionId = null)
+    /// <summary>Creates a message whose encoded properties have the ids and the time-to-live, as those of a client do.</summary>
+    public EncodedMessage CreateMessage(
+        string body = "body", string? messageId = null, string? sessionId = null, TimeSpan? timeToLive = null)
     {
         var system = new Dictionary<string, PropertyValue>();
         if (messageId is not null)
@@ -55,14 +56,23 @@ internal sealed class ForwardingFixture(
             system["SessionId"] = PropertyValue.FromString(sessionId);
         }
 
+        if (timeToLive is { } value)
+        {
+            system["TimeToLive"] = PropertyValue.FromTimeSpan(value);
+        }
+
         return Broker.Properties.SetProperties(TestMessages.CreateText(body), new FakeMessagePropertyReader(system: system));
     }
 
     public EncodedMessage Send(
-        string entity, string body = "body", string? messageId = null, string? sessionId = null, DateTimeOffset? scheduled = null)
+        string entity, string body = "body", string? messageId = null, string? sessionId = null, DateTimeOffset? scheduled = null,
+        TimeSpan? timeToLive = null)
     {
-        var message = CreateMessage(body, messageId, sessionId);
-        var options = new SendOptions { MessageId = messageId, SessionId = sessionId, ScheduledEnqueueTime = scheduled };
+        var message = CreateMessage(body, messageId, sessionId, timeToLive);
+        var options = new SendOptions
+        {
+            MessageId = messageId, SessionId = sessionId, ScheduledEnqueueTime = scheduled, TimeToLive = timeToLive,
+        };
         BrokerFixture.Require(Broker.GetEntity(entity).Enqueue(message, options).Error);
 
         return message;

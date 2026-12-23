@@ -177,7 +177,12 @@ internal static class SubscriptionCopies
         return false;
     }
 
-    /// <summary>Returns the time-to-live of a changed message, or null when the action cleared it.</summary>
-    private static TimeSpan? ReadTimeToLive(IMessagePropertyReader properties) =>
-        properties.TryGetSystem(TimeToLiveProperty, out var value) ? TimeSpan.FromTicks(value.Bits) : null;
+    /// <summary>
+    /// Returns the time-to-live of a message that did not just come from a client, or null when it has none. The largest
+    /// <see cref="TimeSpan"/> means "never", for which a client's message has none either.
+    /// </summary>
+    internal static TimeSpan? ReadTimeToLive(IMessagePropertyReader properties) =>
+        properties.TryGetSystem(TimeToLiveProperty, out var value) && value.Bits != TimeSpan.MaxValue.Ticks
+            ? TimeSpan.FromTicks(value.Bits)
+            : null;
 }

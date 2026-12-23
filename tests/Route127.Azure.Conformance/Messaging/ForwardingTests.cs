@@ -42,6 +42,22 @@ public sealed class ForwardingTests(Route127Session broker)
         await Assert.That(await deadLetters.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
     }
 
+    // No source covers the time-to-live of a forwarded message: see docs/compatibility.md.
+    [Test]
+    public async Task Time_to_live_goes_with_a_forwarded_message(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.ForwardingQueues, ct);
+        await using var client = broker.CreateClient();
+        var timeToLive = TimeSpan.FromMinutes(10);
+        await client.CreateSender(scope["source"]).SendMessageAsync(new ServiceBusMessage("body") { TimeToLive = timeToLive }, ct);
+
+        await using var receiver = client.CreateReceiver(scope["target"]);
+        var message = await receiver.ReceiveMessageAsync(cancellationToken: ct);
+
+        await Assert.That(message.TimeToLive).IsEqualTo(timeToLive);
+        await Assert.That(message.ExpiresAt).IsEqualTo(message.EnqueuedTime + timeToLive);
+    }
+
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/samples/Sample21_AutoForwardIntoSession.md
     [Test]
     public async Task Subscription_forwards_into_sessions_in_order(CancellationToken ct)

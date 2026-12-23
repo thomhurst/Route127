@@ -145,7 +145,7 @@ public class ForwardingConcurrencyTests
             {
                 lock (subqueue.SyncRoot)
                 {
-                    if (subqueue.TryClaimTransfer(out var transfer))
+                    if (subqueue.TryClaimTransfer(now: 0, out var transfer))
                     {
                         claimed++;
                         withoutDestination += transfer.Destination is null ? 1 : 0;

@@ -133,14 +133,20 @@ internal sealed class Forwarding
     }
 
     /// <summary>
-    /// Reads what the destination acts on. A scheduled time has passed, so it no longer counts. The time-to-live comes with
-    /// https://github.com/thomhurst/Route127/issues/27: until then no entity accepts a message that has one.
+    /// Reads what the destination acts on. A scheduled time has passed, so it no longer counts. The time-to-live starts again, as for
+    /// a new send. That is unconfirmed: see docs/compatibility.md.
     /// </summary>
     private SendOptions ReadOptions(EncodedMessage message)
     {
         var properties = _readers.Create(message);
 
-        return new SendOptions { MessageId = Read("MessageId"), SessionId = Read("SessionId"), PartitionKey = Read("PartitionKey") };
+        return new SendOptions
+        {
+            MessageId = Read("MessageId"),
+            SessionId = Read("SessionId"),
+            PartitionKey = Read("PartitionKey"),
+            TimeToLive = SubscriptionCopies.ReadTimeToLive(properties),
+        };
 
         string? Read(string name) => properties.TryGetSystem(name, out var value) ? value.Reference as string : null;
     }

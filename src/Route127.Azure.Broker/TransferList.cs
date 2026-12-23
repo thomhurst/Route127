@@ -41,7 +41,10 @@ internal sealed class TransferList(Forwarding forwarding, Lock sourceLock, Func<
         Stop();
     }
 
-    protected override bool TryClaim(out ClaimedMessage transfer) => _transfers.TryPeek(out transfer);
+    // The time-to-live starts at the destination.
+    protected override bool CanExpire => false;
+
+    protected override bool TryClaim(long now, out ClaimedMessage transfer) => _transfers.TryPeek(out transfer);
 
     protected override void Remove(in ClaimedMessage transfer)
     {
