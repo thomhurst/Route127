@@ -59,6 +59,8 @@ mkdir "$work/fake"
 cat >"$work/fake/Dockerfile" <<'END'
 FROM busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
 ARG SDK_VERSION
+ARG LATEST
+ENV LATEST=${LATEST:+newer}
 COPY $SDK_VERSION.sh /run.sh
 CMD ["sh", "/run.sh"]
 END
@@ -82,6 +84,8 @@ script exit $'echo "scenario 1: passed"\necho "scenario 2: passed"\nexit 3'
 script hang $'echo "scenario 1: passed"\nsleep 600'
 script old $'echo "scenario 1: passed"\necho "scenario 2: passed"'
 sed -i.bak 's/sdk: old/sdk: older/' "$work/fake/old.sh"
+
+sed -i.bak "s/'sdk: exit'/\"sdk: \${LATEST:-exit}\"/" "$work/fake/exit.sh"
 
 # Arguments: versions, expected number of scenarios
 language() {
@@ -138,6 +142,19 @@ language exit 2
 run "$work/run.sh" 1 "$connection_string"
 expect_output 'FAILED: Fake exit: the container exited with 3'
 echo "passed: a container that fails after its scenarios passed"
+
+language 'good exit' 2
+run "$work/run.sh" 1 --latest "$connection_string"
+expect_table <<'EOF'
+| No. | Scenario | Fake latest (newer) |
+|---:|---|---|
+| 1 | First | passed |
+| 2 | Second | passed |
+| 3 | Third | not run: #1 |
+| 10 | Tenth | not run: #1 |
+EOF
+expect_output 'FAILED: Fake latest: the container exited with 3'
+echo "passed: the latest release, with the column of the last version"
 
 language hang 2
 run "$work/run.sh" 1 --time-limit 3 "$connection_string"

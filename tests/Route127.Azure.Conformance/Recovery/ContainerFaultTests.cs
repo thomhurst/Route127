@@ -30,8 +30,7 @@ public sealed class ContainerFaultTests
         await server.SendAsync("other", "lost", ct);
         await RecoveryExtensions.UntilAsync(() => received.Contains("before"), ct);
 
-        await server.Container.RestartAsync(ct);
-        proxied.Proxy.Target = server.Container.AmqpEndPoint;
+        await server.RestartAsync(proxied.Proxy, ct);
 
         // The entities are back, and the messages are not.
         await using (var direct = server.CreateClient())
@@ -68,8 +67,7 @@ public sealed class ContainerFaultTests
         await server.SendAsync("session-queue", "before", ct);
         await RecoveryExtensions.UntilAsync(() => received.Contains("before"), ct);
 
-        await server.Container.RestartAsync(ct);
-        proxied.Proxy.Target = server.Container.AmqpEndPoint;
+        await server.RestartAsync(proxied.Proxy, ct);
 
         await server.SendAsync("session-queue", "after", ct);
         await RecoveryExtensions.UntilAsync(() => received.Contains("after"), ct);
@@ -151,6 +149,18 @@ public sealed class ContainerFaultTests
               }
             }
             """;
+
+        /// <summary>
+        /// Restarts the server and sends the proxy to its new port. Until then, the proxy refuses connections. Docker can give
+        /// the old port to a container of another test, and the client would then use that server.
+        /// </summary>
+        public async Task RestartAsync(FaultProxy proxy, CancellationToken ct)
+        {
+            proxy.RefuseNew();
+            await Container.RestartAsync(ct);
+            proxy.Target = Container.AmqpEndPoint;
+            proxy.AcceptNew();
+        }
 
         public static async Task<StartedServer> CreateAsync(CancellationToken cancellationToken) =>
             new(await Route127Container.StartAsync(new() { ConfigJson = Json }, cancellationToken));

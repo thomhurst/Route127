@@ -6,23 +6,40 @@ The Java SDK is different: [java](java/README.md) builds and runs Microsoft's ow
 
 ## Run
 
-1. Start a new server container with [Config.json](Config.json), on a Docker network that the tests can join. Use a new container for each run, because a failed scenario can leave messages behind.
-2. From the repository root, run every language in every version. Replace `<network>` and `<host>`.
+From the repository root, run every language in every version. This builds the Route127 image, and starts a new server container with [Config.json](Config.json):
+
+```bash
+tests/interop/route127.sh
+```
+
+To run only some languages, add the names of their directories, for example `tests/interop/route127.sh python`. To use an image that you have already built, add `--image route127-azure:local`. The log of the server is `server.log` in the results.
+
+### Another emulator
+
+`run.sh` runs the same scenarios against any server:
+
+1. Start a new container of it with [Config.json](Config.json), on a Docker network that the tests can join. Use a new container for each run, because a failed scenario can leave messages behind.
+2. Run the scenarios. Replace `<network>` and `<host>`.
 
    ```bash
    tests/interop/run.sh --network <network> \
      "Endpoint=sb://<host>:5672;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;"
    ```
 
-To run only some languages, add the names of their directories, for example `python`.
+   The scenarios that manage entities or rules over HTTP use the same port, as Route127 allows.
 
 `SAS_KEY_VALUE` is literal text, not a secret. To keep the tests away from real namespaces, the runner refuses a connection string that does not contain `UseDevelopmentEmulator=true` exactly once, or that names a host with `.servicebus.` in it, such as `example.servicebus.windows.net`.
+
+### Options and results
+
+Both scripts have these options. `--network` is only for `run.sh`.
 
 | Option | Meaning | Default |
 |---|---|---|
 | `--network` | Docker network of the test containers | `bridge` |
 | `--results` | Directory for the result table and the container logs | `results/interop` |
 | `--time-limit` | Seconds that one language may take in one version, without the image build | `600` |
+| `--latest` | Run only the latest release of each SDK, with the column and entities of its last pinned version | |
 
 The runner prints one table, scenario by SDK version, and also writes it to the job summary in GitHub Actions. The run fails when:
 
@@ -30,6 +47,8 @@ The runner prints one table, scenario by SDK version, and also writes it to the 
 - a language reported fewer scenarios than `languages.txt` expects
 - a scenario ran although `scenarios.md` says that it does not
 - a container did not report the SDK version that was asked for, exited with an error, or reached the time limit
+
+[interop-route127.yml](../../.github/workflows/interop-route127.yml) runs all languages on pull requests that change the server or the scenarios, and every night. Every night it also tests the latest releases, which only reports.
 
 ## Add a scenario
 
@@ -40,7 +59,7 @@ If you adapt an existing test, name the source as [THIRD-PARTY-NOTICES.md](../..
 
 ## Add a language
 
-1. Create a directory with a `Dockerfile`. The runner builds it with the argument `SDK_VERSION` and runs it with the environment variable `SERVICEBUS_CONNECTION_STRING`. Pin each version in a lock file.
+1. Create a directory with a `Dockerfile`. The runner builds it with the argument `SDK_VERSION` and runs it with the environment variable `SERVICEBUS_CONNECTION_STRING`. Pin each version in a lock file. When the build argument `LATEST` is not empty, install the latest release instead, and use the entities of `SDK_VERSION`.
 2. Make the container print these lines, and exit with an error when a test fails:
 
    ```text

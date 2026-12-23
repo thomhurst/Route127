@@ -4,10 +4,11 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)
-usage='usage: run.sh [--network NAME] [--results DIRECTORY] [--time-limit SECONDS] <connection string> [language...]'
+usage='usage: run.sh [--network NAME] [--results DIRECTORY] [--time-limit SECONDS] [--latest] <connection string> [language...]'
 network=bridge
 results=results/interop
 time_limit=600
+latest=
 
 fail() {
   echo "FAILED: $*" >&2
@@ -15,6 +16,11 @@ fail() {
 }
 
 while [[ ${1:-} == --* ]]; do
+  if [[ $1 == --latest ]]; then
+    latest=$(date +%s)
+    shift
+    continue
+  fi
   (($# > 1)) || fail "$usage"
   case $1 in
     --network) network=$2 ;;
@@ -68,6 +74,8 @@ for language in "$@"; do
   entry=$(languages | awk -F '|' -v directory="$language" '$1 == directory')
   [[ -n $entry ]] || fail "languages.txt has no language with the directory: $language"
   IFS='|' read -r _ name versions expected <<<"$entry"
+  # The latest release has no column or entities of its own, so it uses those of the last version.
+  [[ -z $latest ]] || versions=${versions##* }
   [[ -n $versions && $expected =~ ^[1-9][0-9]*$ ]] || fail "languages.txt: the entry of $language is not valid"
   for version in $versions; do
     for number in $numbers; do
@@ -76,7 +84,7 @@ for language in "$@"; do
         fail "scenarios.md: scenario $number needs 'runs' or 'not run: <reason>' under '$name $version'"
     done
   done
-  selected+=("$entry")
+  selected+=("$language|$name|$versions|$expected")
 done
 
 mkdir -p "$results"
@@ -114,7 +122,8 @@ run_container() {
   docker rm -f "$container" >/dev/null
 }
 
-# Compares a log with scenarios.md. Writes one result for each scenario, in order. Arguments: column, log, output file
+# Compares a log with scenarios.md. Writes one result for each scenario, in order.
+# Arguments: column in scenarios.md, log, output file, name for the problems
 read_results() {
   local number lines documented result reported=0
   : >"$3"
@@ -125,7 +134,7 @@ read_results() {
       result=$documented
       if [[ $documented == runs ]]; then
         result=missing
-        problems+=("$1: scenario $number has no result")
+        problems+=("$4: scenario $number has no result")
       fi
     else
       reported=$((reported + 1))
@@ -133,40 +142,54 @@ read_results() {
       # A scenario can have several tests. All of them must pass, so a skipped test is a failure.
       if grep -qvx passed <<<"$lines"; then
         result=failed
-        problems+=("$1: scenario $number failed")
+        problems+=("$4: scenario $number failed")
       fi
-      [[ $documented == runs ]] || problems+=("$1: scenario $number has a result, but scenarios.md says '$documented'")
+      [[ $documented == runs ]] || problems+=("$4: scenario $number has a result, but scenarios.md says '$documented'")
     fi
     echo "$result" >>"$3"
   done
-  ((reported >= expected)) || problems+=("$1: $reported scenarios have a result, and languages.txt expects $expected")
+  ((reported >= expected)) || problems+=("$4: $reported scenarios have a result, and languages.txt expects $expected")
 }
 
 for entry in "${selected[@]}"; do
   IFS='|' read -r language name versions expected <<<"$entry"
   for version in $versions; do
     column="$name $version"
-    log=$results/$language-$version.log
-    image=route127-interop-$language:$version
-    echo "== $column"
+    title=$column
+    tag=$version
+    build=(--build-arg SDK_VERSION="$version")
+    if [[ -n $latest ]]; then
+      title="$name latest"
+      tag=latest
+      build+=(--build-arg LATEST="$latest")
+    fi
+    log=$results/$language-$tag.log
+    image=route127-interop-$language:$tag
+    echo "== $title"
     : >"$log"
-    if docker build --build-arg SDK_VERSION="$version" -t "$image" "$root/$language"; then
+    if docker build "${build[@]}" -t "$image" "$root/$language"; then
       run_container "$image" "$log"
       cat "$log"
       case $status in
         0) ;;
-        start) problems+=("$column: the container did not start") ;;
-        timeout) problems+=("$column: the run did not end within $time_limit seconds") ;;
-        *) problems+=("$column: the container exited with $status") ;;
+        start) problems+=("$title: the container did not start") ;;
+        timeout) problems+=("$title: the run did not end within $time_limit seconds") ;;
+        *) problems+=("$title: the container exited with $status") ;;
       esac
-      grep -qxF "sdk: $version" "$log" || problems+=("$column: the container did not report SDK version $version")
+      if [[ -z $latest ]]; then
+        grep -qxF "sdk: $version" "$log" || problems+=("$title: the container did not report SDK version $version")
+      else
+        reported_version=$(sed -n 's/^sdk: //p' "$log" | head -n 1)
+        [[ -n $reported_version ]] || problems+=("$title: the container did not report its SDK version")
+        title+=" ($reported_version)"
+      fi
     else
-      problems+=("$column: the image build failed")
+      problems+=("$title: the image build failed")
     fi
-    read_results "$column" "$log" "$results/$language-$version.results"
-    header+=" $column |"
+    read_results "$column" "$log" "$results/$language-$tag.results" "$title"
+    header+=" $title |"
     divider+='---|'
-    columns+=("$results/$language-$version.results")
+    columns+=("$results/$language-$tag.results")
   done
 done
 
