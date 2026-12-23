@@ -3,18 +3,20 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
 using Route127.Azure.Admin;
+using Route127.Logging;
 
 namespace Route127.Azure;
 
 /// <summary>Passes HTTP requests to the management API, and writes its responses.</summary>
 /// <remarks>It never reads or logs a header with a token, because the API accepts every client.</remarks>
-internal sealed partial class ManagementEndpoint(AdminHandler handler, ILogger<ManagementEndpoint> logger)
+internal sealed partial class ManagementEndpoint(AdminHandler handler, TimeProvider connectionTime, ILogger<ManagementEndpoint> logger)
 {
     private const int FirstReadSize = 4 * 1024;
 
     /// <summary>Answers one request.</summary>
     public async Task HandleAsync(HttpContext context)
     {
+        var started = connectionTime.GetTimestamp();
         var request = context.Request;
         // Only a PUT has a body that matters. Kestrel discards any other.
         var body = HttpMethods.IsPut(request.Method)
@@ -33,7 +35,14 @@ internal sealed partial class ManagementEndpoint(AdminHandler handler, ILogger<M
 
         if (result.Exception is { } exception)
         {
-            LogFailed(logger, exception, call.Method, call.Target);
+            LogFailed(logger, exception, context.Connection.Id, call.Method, GetPath(call.Target));
+        }
+
+        if (logger.IsEnabled(LogLevel.Debug))
+        {
+            LogAnswered(
+                logger, context.Connection.Id, call.Method, GetPath(call.Target), result.StatusCode,
+                connectionTime.GetElapsedTime(started).TotalMilliseconds);
         }
 
         var response = context.Response;
@@ -68,6 +77,9 @@ internal sealed partial class ManagementEndpoint(AdminHandler handler, ILogger<M
             : "/" + target[(authority + end)..];
     }
 
+    /// <summary>Returns a target without its query, which is not logged because a client could put a signature there.</summary>
+    private static string GetPath(string target) => target.IndexOf('?', StringComparison.Ordinal) is >= 0 and var end ? target[..end] : target;
+
     /// <summary>Returns the body, or null when it is larger than the API accepts.</summary>
     private static async Task<ReadOnlyMemory<byte>?> ReadBodyAsync(Stream body, CancellationToken cancellationToken)
     {
@@ -93,6 +105,10 @@ internal sealed partial class ManagementEndpoint(AdminHandler handler, ILogger<M
         return output.WrittenMemory;
     }
 
-    [LoggerMessage(EventId = 8, Level = LogLevel.Error, Message = "The management API failed to answer {Method} {Target}.")]
-    private static partial void LogFailed(ILogger logger, Exception exception, string method, string target);
+    [LoggerMessage(EventId = 8, Level = LogLevel.Error, Message = "Connection {ConnectionId}: the management API failed to answer {Method} {Path}.")]
+    private static partial void LogFailed(ILogger logger, Exception exception, string connectionId, LogText method, LogText path);
+
+    [LoggerMessage(EventId = 16, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: the management API answered {Method} {Path} with status {StatusCode} after {Milliseconds} ms.", SkipEnabledCheck = true)]
+    private static partial void LogAnswered(
+        ILogger logger, string connectionId, LogText method, LogText path, int statusCode, double milliseconds);
 }

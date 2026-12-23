@@ -215,6 +215,19 @@ public class CoordinatorNodeTests
     }
 
     [Test]
+    public async Task Warnings_about_settled_commands_are_limited_and_debug_has_the_others()
+    {
+        for (var i = 0; i < 12; i++)
+        {
+            Open().Send([], settled: true);
+        }
+
+        await Assert.That(_logger.GetTexts(LogLevel.Warning).Length).IsEqualTo(10);
+        await Assert.That(_logger.GetTexts(LogLevel.Debug).Length).IsEqualTo(2);
+        await Assert.That(_logger.GetTexts(LogLevel.Debug)[0]).Contains("com.microsoft:argument-error");
+    }
+
+    [Test]
     public async Task The_end_of_a_link_rolls_back_only_its_own_active_transactions()
     {
         var first = Open();

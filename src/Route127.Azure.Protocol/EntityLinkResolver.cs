@@ -5,6 +5,7 @@ using Route127.Amqp.Server;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Errors;
 using Route127.Azure.Protocol.Sessions;
+using Route127.Logging;
 
 namespace Route127.Azure.Protocol;
 
@@ -20,6 +21,8 @@ internal sealed class EntityLinkResolver(
     /// <summary>How many messages a client can send before it has to wait for more credit. Our own choice.</summary>
     internal const uint SendCredit = 1_000;
 
+    // For all links together, because a client can open a new link after each lost message. 10 is our own choice.
+    private readonly LogLimit _lostWarnings = new(events: 10);
     private readonly SessionReceiverResolver _sessionReceivers = new(sessionLinks, connectionClock, logger, metrics);
 
     private static ReadOnlySpan<byte> MaxBatchSizeProperty => "com.microsoft:max-message-batch-size"u8;
@@ -54,7 +57,7 @@ internal sealed class EntityLinkResolver(
         var counters = metrics?.Find(entity.Path);
         return new LinkAttachResult
         {
-            Incoming = new IncomingEntityLink(entity, context, connectionClock, logger, counters),
+            Incoming = new IncomingEntityLink(entity, context, connectionClock, _lostWarnings, logger, counters),
             Observer = counters,
             MaxMessageSize = (ulong)limit.Value,
             EncodedProperties = EncodeSenderProperties(limit.Value),

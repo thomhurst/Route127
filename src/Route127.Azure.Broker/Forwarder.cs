@@ -19,6 +19,8 @@ internal abstract class Forwarder : IThreadPoolWorkItem
 
     private readonly Lock _lock;
     private readonly LockTimer _retryTimer;
+    private readonly string _sourcePath;
+    private readonly ReasonLog _reasonLog;
 
     // These three change under the lock of the source.
     private ForwarderState _state;
@@ -28,9 +30,13 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     /// <summary>Creates a forwarder that does nothing until <see cref="Wake"/>.</summary>
     /// <param name="forwarding">Delivers the messages.</param>
     /// <param name="sourceLock">The lock of the source.</param>
-    protected Forwarder(Forwarding forwarding, Lock sourceLock)
+    /// <param name="sourcePath">The path of the source, for the log.</param>
+    /// <param name="reasonLog">Learns why the reason of a failure could not be added.</param>
+    protected Forwarder(Forwarding forwarding, Lock sourceLock, string sourcePath, ReasonLog reasonLog)
     {
         Forwarding = forwarding;
+        _sourcePath = sourcePath;
+        _reasonLog = reasonLog;
         _lock = sourceLock;
         _retryTimer = new LockTimer(forwarding.RetryClock, Retry);
     }
@@ -146,12 +152,13 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     protected abstract void UpdateSourceTimers();
 
     /// <summary>
-    /// Moves a claimed message to a subqueue. Does nothing when the source was deleted. Called without a lock.
+    /// Moves a claimed message to a subqueue. Returns false when it did not move, for example because the source was deleted.
+    /// Called without a lock.
     /// </summary>
     /// <param name="transfer">The message.</param>
     /// <param name="message">The message with the reason.</param>
     /// <param name="isUndeliverable">The value of <see cref="TransferFailure.IsUndeliverable"/>.</param>
-    protected abstract void Fail(in ClaimedMessage transfer, EncodedMessage message, bool isUndeliverable);
+    protected abstract bool Fail(in ClaimedMessage transfer, EncodedMessage message, bool isUndeliverable);
 
     /// <summary>Claims the next message. Returns false, and becomes idle, when there is none. Called without a lock.</summary>
     private bool TryClaimNext(out ClaimedMessage transfer)
@@ -196,7 +203,7 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     {
         var memoryVersion = Forwarding.MemoryWaiters.Version;
         var isMemoryUsed = Forwarding.Memory.IsAboveLimit;
-        var error = Forwarding.Deliver(transfer, out var failure);
+        var error = Forwarding.Deliver(transfer, _sourcePath, out var failure);
         if (error.Code == BrokerErrorCode.ServerBusy)
         {
             WaitAndRetry(transfer, memoryVersion, isMemoryUsed || Forwarding.Memory.IsAboveLimit);
@@ -204,9 +211,10 @@ internal abstract class Forwarder : IThreadPoolWorkItem
             return false;
         }
 
-        if (!error.IsSuccess)
+        if (!error.IsSuccess
+            && Fail(transfer, Forwarding.AddReason(transfer.Message, failure, _reasonLog), failure.IsUndeliverable))
         {
-            Fail(transfer, Forwarding.AddReason(transfer.Message, failure), failure.IsUndeliverable);
+            BrokerLog.ForwardingFailed(Forwarding.Logger, transfer.Number, _sourcePath, transfer.Destination, failure.Reason);
         }
 
         lock (_lock)
@@ -216,6 +224,11 @@ internal abstract class Forwarder : IThreadPoolWorkItem
             {
                 Remove(transfer);
             }
+        }
+
+        if (error.IsSuccess)
+        {
+            BrokerLog.Forwarded(Forwarding.Logger, transfer.Number, _sourcePath, transfer.Destination);
         }
 
         return true;
@@ -292,7 +305,8 @@ internal abstract class Forwarder : IThreadPoolWorkItem
 }
 
 /// <summary>Forwards the ready messages of a queue, a subscription or a dead-letter subqueue.</summary>
-internal sealed class EntityForwarder(Forwarding forwarding, MessageEntity source) : Forwarder(forwarding, source.SyncRoot)
+internal sealed class EntityForwarder(Forwarding forwarding, MessageEntity source)
+    : Forwarder(forwarding, source.SyncRoot, source.Path, source.ReasonLog)
 {
     protected override bool CanExpire => source.CanExpire;
 
@@ -304,6 +318,6 @@ internal sealed class EntityForwarder(Forwarding forwarding, MessageEntity sourc
 
     protected override void UpdateSourceTimers() => source.UpdateTimers();
 
-    protected override void Fail(in ClaimedMessage transfer, EncodedMessage message, bool isUndeliverable) =>
+    protected override bool Fail(in ClaimedMessage transfer, EncodedMessage message, bool isUndeliverable) =>
         source.FailTransfer(transfer.Number, message, isUndeliverable, Forwarding.GetNow());
 }

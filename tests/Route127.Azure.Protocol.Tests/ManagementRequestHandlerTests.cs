@@ -27,7 +27,9 @@ public class ManagementRequestHandlerTests
         await Assert.That(response).IsEqualTo(new TestResponse(null, "53 01", Ok, EmptyMap));
         await Assert.That(_echo.Requests.Single()).IsEqualTo("orders link  b");
         await Assert.That(_echo.Connection).IsSameReferenceAs(_fixture.Client.Connection);
-        await Assert.That(_fixture.Logger.Entries).IsEmpty();
+        var (level, text) = _fixture.Logger.Entries.Single();
+        await Assert.That(level).IsEqualTo(LogLevel.Debug);
+        await Assert.That(text).Contains($"answered the management request {Echo} to orders with status 200 after 0 ms.");
     }
 
     [Test]
@@ -118,7 +120,7 @@ public class ManagementRequestHandlerTests
         await AssertFailure(response, 501, "amqp:not-implemented", text);
         var description = new AmqpReader(Wire.Bytes(ReadProperties(response)["statusDescription"])).ReadString();
         await Assert.That(description).Contains(" TrackingId:");
-        await Assert.That(_fixture.Logger.GetTexts(LogLevel.Warning).Single()).Contains($"amqp:not-implemented: {description}");
+        await Assert.That(_fixture.Logger.GetTexts(LogLevel.Debug).Single()).Contains($"amqp:not-implemented: {description}");
         await Assert.That(_fixture.Send(Echo).Properties).IsEqualTo(Ok);
     }
 

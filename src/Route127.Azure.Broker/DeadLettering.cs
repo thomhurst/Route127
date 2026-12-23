@@ -80,7 +80,13 @@ internal static class DeadLettering
     /// message stays as it is: it is dead-lettered without them, because it must not get lost.
     /// </summary>
     /// <remarks>Called without a lock.</remarks>
-    public static EncodedMessage AddReason(EncodedMessage message, string? reason, string? description, IMessageRewriter rewriter)
+    /// <param name="message">The message.</param>
+    /// <param name="reason">The reason, or null. Always one of the constants above, never text of a client.</param>
+    /// <param name="description">The description, or null.</param>
+    /// <param name="rewriter">Adds the properties.</param>
+    /// <param name="log">Learns why the reason could not be added.</param>
+    public static EncodedMessage AddReason(
+        EncodedMessage message, string? reason, string? description, IMessageRewriter rewriter, ReasonLog log)
     {
         if (GetChanges(null, reason, description) is not { } changes)
         {
@@ -91,12 +97,20 @@ internal static class DeadLettering
         {
             var result = rewriter.Apply(message, changes);
 
-            return result.IsSuccess ? result.Value : message;
+            if (result.IsSuccess)
+            {
+                return result.Value;
+            }
+
+            log.Refused(reason, result.Error.Code);
+
+            return message;
         }
-        catch (Exception)
+        catch (Exception exception)
         {
-            // Also called by timers, where an exception would end the process. Logging it is
-            // https://github.com/thomhurst/Route127/issues/52.
+            // Also called by timers, where an exception would end the process.
+            log.Failed(exception, reason);
+
             return message;
         }
     }

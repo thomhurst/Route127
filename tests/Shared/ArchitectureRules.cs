@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
@@ -43,6 +44,31 @@ internal static class ArchitectureRules
 
         return [.. types, .. members, .. FindMutableStaticFields(metadata)];
     }
+
+    /// <summary>Returns the methods with a <c>LoggerMessage</c> attribute that have no event id, or the id of another one.</summary>
+    public static string[] FindLogEventsWithoutOwnId(Stream assembly)
+    {
+        using var file = new PEReader(assembly);
+        var metadata = file.GetMetadataReader();
+        var events = from handle in metadata.MethodDefinitions
+                     let method = metadata.GetMethodDefinition(handle)
+                     from attributeHandle in method.GetCustomAttributes()
+                     let attribute = metadata.GetCustomAttribute(attributeHandle)
+                     where IsLoggerMessage(metadata, attribute)
+                     let type = metadata.GetString(metadata.GetTypeDefinition(method.GetDeclaringType()).Name)
+                     select (Name: $"{type}.{metadata.GetString(method.Name)}", Id: GetEventId(attribute));
+
+        return [.. events.GroupBy(item => item.Id).Where(group => group.Key is null || group.Count() > 1)
+            .SelectMany(group => group.Select(item => $"{item.Name}: {item.Id?.ToString(CultureInfo.InvariantCulture) ?? "none"}"))];
+    }
+
+    private static bool IsLoggerMessage(MetadataReader metadata, CustomAttribute attribute) =>
+        attribute.Constructor.Kind == HandleKind.MemberReference
+        && metadata.GetMemberReference((MemberReferenceHandle)attribute.Constructor).Parent is { Kind: HandleKind.TypeReference } parent
+        && GetFullName(metadata, (TypeReferenceHandle)parent) == "Microsoft.Extensions.Logging.LoggerMessageAttribute";
+
+    private static int? GetEventId(CustomAttribute attribute) =>
+        attribute.DecodeValue(new AttributeTypes()).NamedArguments.Where(argument => argument.Name == "EventId").Select(argument => (int?)argument.Value).SingleOrDefault();
 
     private static IEnumerable<string> FindMutableStaticFields(MetadataReader metadata)
     {
@@ -119,5 +145,26 @@ internal static class ArchitectureRules
         var type = metadata.GetTypeReference(handle);
 
         return $"{metadata.GetString(type.Namespace)}.{metadata.GetString(type.Name)}";
+    }
+
+    /// <summary>Reads the values of an attribute. The only enum in a <c>LoggerMessage</c> attribute is the level.</summary>
+    private sealed class AttributeTypes : ICustomAttributeTypeProvider<string>
+    {
+        public string GetPrimitiveType(PrimitiveTypeCode typeCode) => typeCode.ToString();
+
+        public string GetSystemType() => "System.Type";
+
+        public string GetSZArrayType(string elementType) => elementType + "[]";
+
+        public string GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) =>
+            reader.GetString(reader.GetTypeDefinition(handle).Name);
+
+        public string GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind) => GetFullName(reader, handle);
+
+        public string GetTypeFromSerializedName(string name) => name;
+
+        public PrimitiveTypeCode GetUnderlyingEnumType(string type) => PrimitiveTypeCode.Int32;
+
+        public bool IsSystemType(string type) => type == "System.Type";
     }
 }

@@ -41,7 +41,8 @@ internal static partial class ConfigLoader
         var logger = loggerFactory.CreateLogger(typeof(ConfigLoader));
         var broker = new Broker.Broker(
             clocks, new MessageRewriter(), new MessagePropertyReaderFactory(), ruleCompiler,
-            memoryBudgetInBytes: options.MemoryBudgetInBytes ?? GetDefaultBudget(), expiryObserver: expiryObserver);
+            memoryBudgetInBytes: options.MemoryBudgetInBytes ?? GetDefaultBudget(), expiryObserver: expiryObserver,
+            logger: loggerFactory.CreateLogger<Broker.Broker>());
         try
         {
             return await LoadAsync(broker, clocks, options, ruleCompiler, logger, cancellationToken).ConfigureAwait(false);

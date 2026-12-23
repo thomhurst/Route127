@@ -114,7 +114,7 @@ public class ProtocolDetectionTests
     }
 
     [Test]
-    public async Task Tls_client_is_named_in_one_debug_entry()
+    public async Task Tls_client_is_named_in_one_warning()
     {
         await using var connection = new TestConnection();
 
@@ -122,12 +122,12 @@ public class ProtocolDetectionTests
         await connection.Closed.WaitAsync(HangLimit);
 
         var entry = await Assert.That(connection.LogEntries).HasSingleItem();
-        await Assert.That(entry).StartsWith("Debug Route127.Azure.ProtocolDetection ");
+        await Assert.That(entry).StartsWith("Warning Route127.Azure.ProtocolDetection ");
         await Assert.That(entry).Contains("TLS handshake");
     }
 
     [Test]
-    public async Task Unknown_first_byte_is_named_in_one_debug_entry()
+    public async Task Unknown_first_byte_is_named_in_one_warning()
     {
         await using var connection = new TestConnection();
 
@@ -135,7 +135,7 @@ public class ProtocolDetectionTests
         await connection.Closed.WaitAsync(HangLimit);
 
         var entry = await Assert.That(connection.LogEntries).HasSingleItem();
-        await Assert.That(entry).StartsWith("Debug Route127.Azure.ProtocolDetection ");
+        await Assert.That(entry).StartsWith("Warning Route127.Azure.ProtocolDetection ");
         await Assert.That(entry).Contains("0x0A");
     }
 

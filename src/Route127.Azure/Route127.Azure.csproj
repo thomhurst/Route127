@@ -30,6 +30,9 @@
 
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Compile Include="../Shared/LogLimit.cs" LinkBase="Shared" />
+    <Compile Include="../Shared/LogText.cs" LinkBase="Shared" />
+    <Compile Include="../Shared/SafeLogger.cs" LinkBase="Shared" />
   </ItemGroup>
 
   <!-- The public API is listed in PublicAPI.Unshipped.txt. A release moves the lines to PublicAPI.Shipped.txt. -->

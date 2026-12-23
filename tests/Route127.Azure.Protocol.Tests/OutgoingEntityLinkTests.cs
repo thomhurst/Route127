@@ -224,6 +224,18 @@ public class OutgoingEntityLinkTests
     }
 
     [Test]
+    public async Task Settlement_is_logged_only_at_trace()
+    {
+        var receiver = _fixture.OpenReceiver();
+
+        Dispose(receiver, new DeliveryOutcome { Kind = OutcomeKind.Accepted });
+
+        var (level, text) = _fixture.Logger.Entries.Single();
+        await Assert.That(level).IsEqualTo(LogLevel.Trace);
+        await Assert.That(text).Contains(" of orders as Accepted.");
+    }
+
+    [Test]
     public async Task A_delivery_that_the_client_settles_without_an_outcome_keeps_its_lock()
     {
         var receiver = _fixture.OpenReceiver();

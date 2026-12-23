@@ -8,6 +8,7 @@ using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Errors;
 using Route127.Azure.Protocol.Management;
 using Route127.Azure.Protocol.RequestResponse;
+using Route127.Logging;
 
 namespace Route127.Azure.Protocol.Cbs;
 
@@ -80,10 +81,12 @@ internal sealed partial class CbsNode : ILinkNode, IRequestHandler
     /// <inheritdoc/>
     public ValueTask<NodeResponse> HandleAsync(scoped in NodeRequest request, CancellationToken ct)
     {
-        var response = PutToken(in request);
+        var response = PutToken(in request, out var repeatsQuery);
         if (response.StatusCode != Accepted)
         {
-            LogRefused(_logger, request.Connection.ConnectionId, response.StatusCode, response.StatusDescription);
+            LogRefused(
+                _logger, request.Connection.ConnectionId, response.StatusCode,
+                repeatsQuery ? LogAddress.HiddenText : response.StatusDescription);
         }
 
         return new(response);
@@ -104,8 +107,12 @@ internal sealed partial class CbsNode : ILinkNode, IRequestHandler
     /// <summary>Decides whether a token is valid for an audience. Accepts everything: checks can be added here.</summary>
     internal static bool Validate(ReadOnlySpan<byte> token, string audience) => true;
 
-    private NodeResponse PutToken(scoped in NodeRequest request)
+    /// <summary>Carries out a request.</summary>
+    /// <param name="request">The request.</param>
+    /// <param name="repeatsQuery">Whether the text of the response contains the query of the audience, which must not be logged.</param>
+    private NodeResponse PutToken(scoped in NodeRequest request, out bool repeatsQuery)
     {
+        repeatsQuery = false;
         ReadOnlySpan<byte> operation = default;
         ReadOnlySpan<byte> name = default;
         ReadOnlySpan<byte> expiration = default;
@@ -152,6 +159,8 @@ internal sealed partial class CbsNode : ILinkNode, IRequestHandler
 
         if (GetMissingEntity(audience) is { } path)
         {
+            // The text has the decoded path, so that is the one to check.
+            repeatsQuery = new LogAddress(path).HasQuery;
             var error = ErrorMapper.Map(
                 new BrokerError(BrokerErrorCode.EntityNotFound),
                 new ErrorContext { Host = request.HostName, EntityPath = path },
@@ -159,9 +168,14 @@ internal sealed partial class CbsNode : ILinkNode, IRequestHandler
             return new NodeResponse(error.StatusCode, error.Error.Description ?? "");
         }
 
-        return GetTokens(request.Connection).TryRecord(audience, ReadExpiry(expiration, token))
-            ? new NodeResponse(Accepted, "Accepted")
-            : new NodeResponse(403, "The maximum number of '1000' tokens per connection has been reached.");
+        if (!GetTokens(request.Connection).TryRecord(audience, ReadExpiry(expiration, token)))
+        {
+            return new NodeResponse(403, "The maximum number of '1000' tokens per connection has been reached.");
+        }
+
+        LogAccepted(_logger, request.Connection.ConnectionId, audience);
+
+        return new NodeResponse(Accepted, "Accepted");
     }
 
     /// <summary>
@@ -210,9 +224,25 @@ internal sealed partial class CbsNode : ILinkNode, IRequestHandler
     private static string GetAudience(ReadOnlySpan<byte> name)
     {
         var audience = Encoding.UTF8.GetString(name);
-        return audience.Length <= MaxAudienceLength
-            ? audience
-            : string.Concat(audience.AsSpan(0, MaxAudienceLength), "#", Convert.ToHexString(SHA256.HashData(name)));
+        if (audience.Length <= MaxAudienceLength)
+        {
+            return audience;
+        }
+
+        // A URI that is cut before its path can lose the at sign after a password. LogAddress could then not find the password, so
+        // only the scheme is kept.
+        const string SchemeEnd = "://";
+        var start = audience.AsSpan(0, MaxAudienceLength);
+        if (start.IndexOf(SchemeEnd, StringComparison.Ordinal) is >= 0 and var schemeEnd)
+        {
+            var authority = schemeEnd + SchemeEnd.Length;
+            if (!start[authority..].Contains('/'))
+            {
+                start = start[..authority];
+            }
+        }
+
+        return string.Concat(start, "#", Convert.ToHexString(SHA256.HashData(name)));
     }
 
     /// <summary>
@@ -257,6 +287,9 @@ internal sealed partial class CbsNode : ILinkNode, IRequestHandler
     private static DateTime FromUnixSeconds(long seconds) =>
         AmqpTimestamp.ToDateTime(Math.Clamp(seconds, long.MinValue / 1000, long.MaxValue / 1000) * 1000);
 
-    [LoggerMessage(EventId = 3, Level = LogLevel.Warning, Message = "Connection {ConnectionId}: refused a $cbs request with status {StatusCode}: {Description}")]
+    [LoggerMessage(EventId = 3, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: refused a $cbs request with status {StatusCode}: {Description}")]
     private static partial void LogRefused(ILogger logger, string connectionId, int statusCode, string description);
+
+    [LoggerMessage(EventId = 15, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: accepted a token for {Audience}.")]
+    private static partial void LogAccepted(ILogger logger, string connectionId, LogAddress audience);
 }

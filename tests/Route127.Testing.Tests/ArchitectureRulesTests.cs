@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Runtime.InteropServices;
+using Microsoft.Extensions.Logging;
 using Route127.Tests.Shared;
 
 namespace Route127.Testing.Tests;
@@ -45,6 +46,15 @@ public class ArchitectureRulesTests
         using var assembly = OpenThisAssembly();
 
         await Assert.That(ArchitectureRules.FindProcessAccessAndStaticState(assembly)).IsEmpty();
+    }
+
+    [Test]
+    public async Task Finds_log_events_without_an_id_of_their_own()
+    {
+        using var assembly = OpenThisAssembly();
+
+        await Assert.That(ArchitectureRules.FindLogEventsWithoutOwnId(assembly)).IsEquivalentTo(
+            ["LogEvents.First: 1", "OtherLogEvents.Duplicate: 1", "LogEvents.WithoutId: none"]);
     }
 
     private static MemoryStream OpenThisAssembly() => new(File.ReadAllBytes(typeof(ArchitectureRulesTests).Assembly.Location));
@@ -104,4 +114,24 @@ public class ArchitectureRulesTests
             Environment.Exit(0);
         }
     }
+}
+
+/// <summary>Never called. Only the metadata matters.</summary>
+internal static partial class LogEvents
+{
+    [LoggerMessage(EventId = 1, Level = LogLevel.Debug, Message = "first")]
+    public static partial void First(ILogger logger);
+
+    [LoggerMessage(EventId = 2, Level = LogLevel.Debug, Message = "second")]
+    public static partial void Second(ILogger logger);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "third")]
+    public static partial void WithoutId(ILogger logger);
+}
+
+/// <summary>Never called. The source generator only compares ids within one class.</summary>
+internal static partial class OtherLogEvents
+{
+    [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "fourth")]
+    public static partial void Duplicate(ILogger logger);
 }

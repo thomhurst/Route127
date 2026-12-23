@@ -180,7 +180,7 @@ public class CbsNodeTests
         var request = token is null ? Join(Properties((0, Text("id"))), PutToken()) : Request(token: token);
 
         await Assert.That(Send(request)).IsEqualTo(Failure(400, "The token is missing or malformed."));
-        await Assert.That(_logger.GetTexts(LogLevel.Warning).Single()).Contains("400");
+        await Assert.That(_logger.GetTexts(LogLevel.Debug).Single()).Contains("400");
     }
 
     [Test]
@@ -203,7 +203,7 @@ public class CbsNodeTests
         var response = Send(Join(Properties((0, Text("id"))), ApplicationProperties(properties), Value(Text(Token))));
 
         await Assert.That(response).IsEqualTo(Failure(400, description));
-        await Assert.That(_logger.GetTexts(LogLevel.Warning).Single()).Contains(description);
+        await Assert.That(_logger.GetTexts(LogLevel.Debug).Single()).Contains(description);
     }
 
     [Test]
@@ -300,9 +300,23 @@ public class CbsNodeTests
         var response = Send(Request(audience: audience));
 
         await Assert.That(response.Properties).StartsWith("status-code=71 00 00 01 94;");
-        var texts = _logger.GetTexts(LogLevel.Warning);
+        var texts = _logger.GetTexts(LogLevel.Debug);
         await Assert.That(texts.Single()).Contains("The messaging entity '").And.Contains($"/{path}' could not be found.");
         await Assert.That(Tokens.Count).IsEqualTo(0);
+    }
+
+    // The answer repeats the path, and with it the query. The client gets it, but not the log.
+    [Test]
+    [Arguments("sb://localhost/missing?sig=secret")]
+    [Arguments("sb://localhost/missing%3Fsig=secret")]
+    [Arguments("sb://localhost/missing%253Fsig=secret")]
+    public async Task Query_of_the_audience_of_a_missing_entity_is_not_logged(string audience)
+    {
+        var response = Send(Request(audience: audience));
+
+        await Assert.That(response.Properties).StartsWith("status-code=71 00 00 01 94;");
+        var entry = _logger.Entries.Single().Text;
+        await Assert.That(entry).Contains("with status 404: (not logged, because the address has a query)").And.DoesNotContain("secret");
     }
 
     [Test]
@@ -327,7 +341,7 @@ public class CbsNodeTests
 
         await Assert.That(Tokens.Count).IsEqualTo(1);
         await Assert.That(Tokens.GetExpiry("sb://localhost/queue.1")).IsEqualTo(ExpiryTime.AddHours(1));
-        await Assert.That(_logger.GetTexts(LogLevel.Debug)).IsEmpty();
+        await Assert.That(GetExpired()).IsEmpty();
     }
 
     [Test]
@@ -360,19 +374,19 @@ public class CbsNodeTests
         sender.Send(Request(audience: "far", expiration: Text($"{Expiry + (365 * 86400)}")));
 
         _clock.Advance(TimeSpan.FromMinutes(59));
-        await Assert.That(_logger.GetTexts(LogLevel.Debug)).IsEmpty();
+        await Assert.That(GetExpired()).IsEmpty();
 
         _clock.Advance(TimeSpan.FromMinutes(1));
-        await Assert.That(_logger.GetTexts(LogLevel.Debug).Single()).Contains("first");
+        await Assert.That(GetExpired().Single()).Contains("first");
 
         _clock.Advance(TimeSpan.FromDays(1));
-        await Assert.That(_logger.GetTexts(LogLevel.Debug).Length).IsEqualTo(2);
+        await Assert.That(GetExpired().Length).IsEqualTo(2);
 
         // Longer than one timer can wait.
         _clock.Advance(TimeSpan.FromDays(300));
-        await Assert.That(_logger.GetTexts(LogLevel.Debug).Length).IsEqualTo(2);
+        await Assert.That(GetExpired().Length).IsEqualTo(2);
         _clock.Advance(TimeSpan.FromDays(65));
-        await Assert.That(_logger.GetTexts(LogLevel.Debug).Length).IsEqualTo(3);
+        await Assert.That(GetExpired().Length).IsEqualTo(3);
 
         await Assert.That(sender.Link.IsDetached || receiver.Link.IsDetached).IsFalse();
         sender.Send(Request(audience: "first"));
@@ -432,7 +446,54 @@ public class CbsNodeTests
         await Assert.That(_node.ConnectionCount).IsEqualTo(0);
         await Assert.That(tokens.Count).IsEqualTo(0);
         _clock.Advance(TimeSpan.FromDays(1));
-        await Assert.That(_logger.Entries).IsEmpty();
+        await Assert.That(GetExpired()).IsEmpty();
+    }
+
+    [Test]
+    public async Task Accepted_token_is_logged_with_its_audience_on_one_line()
+    {
+        Send(Request(audience: "sb://localhost/a\nb"));
+
+        var entry = _logger.GetTexts(LogLevel.Debug).Single();
+        await Assert.That(entry).Contains(@": accepted a token for sb://localhost/a\u000Ab.");
+    }
+
+    [Test]
+    public async Task Password_and_query_of_an_audience_are_not_logged()
+    {
+        Send(Request(audience: "sb://user:secret@localhost/q?sig=secret"));
+
+        var entry = _logger.GetTexts(LogLevel.Debug).Single();
+        await Assert.That(entry).Contains(": accepted a token for sb://localhost/q.");
+    }
+
+    [Test]
+    [Arguments("sb://user:", "@localhost/queue.1")]
+    [Arguments("sb://", "@localhost")]
+    [Arguments("sb://localhost?sig=", "")]
+    public async Task Password_and_query_of_a_very_long_audience_are_not_logged(string start, string end)
+    {
+        // The audience is cut inside the secret, before the at sign that shows what it is.
+        await Assert.That(Send(Request(audience: start + new string('p', 2000) + end)).Properties).IsEqualTo(Accepted);
+        await Assert.That(Tokens.Count).IsEqualTo(1);
+        _clock.Advance(TimeSpan.FromDays(1));
+
+        var entries = _logger.GetTexts(LogLevel.Debug).ToList();
+        await Assert.That(entries.Count).IsEqualTo(2);
+        await Assert.That(entries[0]).Contains(": accepted a token for sb://");
+        await Assert.That(entries[1]).Contains(": the token for sb://").And.Contains(" expired.");
+        await Assert.That(entries.Where(entry => entry.Contains("ppp", StringComparison.Ordinal))).IsEmpty();
+    }
+
+    [Test]
+    public async Task Very_long_audiences_without_a_path_stay_distinct()
+    {
+        var start = "sb://user:" + new string('p', 2000);
+
+        await Assert.That(Send(Request(audience: start + "1@localhost")).Properties).IsEqualTo(Accepted);
+        await Assert.That(Send(Request(audience: start + "2@localhost")).Properties).IsEqualTo(Accepted);
+
+        await Assert.That(Tokens.Count).IsEqualTo(2);
     }
 
     [Test]
@@ -538,4 +599,6 @@ public class CbsNodeTests
             return context.Address == address;
         }
     }
+
+    private string[] GetExpired() => [.. _logger.GetTexts(LogLevel.Debug).Where(text => text.Contains(" expired.", StringComparison.Ordinal))];
 }

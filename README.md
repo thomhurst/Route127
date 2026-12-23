@@ -173,8 +173,18 @@ A queue or topic that has reached its own `MaxSizeInMegabytes` refuses messages 
 The container writes one line for each event to standard output. `ROUTE127_LOG_LEVEL` sets the lowest level: `Trace`, `Debug`, `Information` (the default), `Warning`, `Error` or `None`. Upper and lower case are the same. The events of ASP.NET Core below `Warning` appear only with `Debug` and `Trace`. The line `Emulator Service is Successfully Up!` appears at every level.
 
 ```text
-2026-12-22T18:30:00.123Z Information Route127.Azure.EmulatorServer: Listening for AMQP on port 5672 and HTTP on port 5300. AmqpPort=5672 HttpPort=5300
+2026-12-22T18:30:00.123Z Information Route127.Azure.EmulatorServer: Route127.Azure 1.0.0 is listening for AMQP on port 5672 and HTTP on port 5300, with the server garbage collector. Version=1.0.0 AmqpPort=5672 HttpPort=5300 GarbageCollector=server
 ```
+
+| Level | What it adds |
+|---|---|
+| `Error` | Unexpected failures, with a stack trace |
+| `Warning` | The memory budget is used up or has room again, a queue or topic is full (at most once a minute each), a dead-letter reason does not fit in its message (at most once a minute for each queue, topic or subscription), a connection closed because of a protocol error (at most 10 a minute; `Debug` has them all), and settings that are wrong or ignored |
+| `Information` | Start and stop, and entities that are created, updated or deleted. Sending and receiving messages adds no lines |
+| `Debug` | Connections, sessions, links, refused requests, token checks, management requests, and messages that expired, were dead-lettered or were forwarded |
+| `Trace` | Each AMQP frame, sent message, delivery and settlement |
+
+The server's own events never contain keys, tokens, passwords or message bodies, at any level. Names that clients choose are cut at 256 characters, and control characters in them are escaped.
 
 If the output is blocked, the server continues and drops lines when its queue is full. A `Warning` then says how many, with the time of the first one. Logging scopes are not in the output. A very long line ends in `...(cut)`, which can be inside a quoted value.
 

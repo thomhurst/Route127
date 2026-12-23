@@ -71,12 +71,22 @@ internal static class Frames
         new AmqpTarget { Address = Encoding.UTF8.GetBytes(address) }.WriteTo(ref writer);
         writer.Flush();
         var target = terminus.Take();
+        var source = default(ReadOnlySpan<byte>);
+        if (isReceiver)
+        {
+            writer = new AmqpWriter(terminus);
+            new AmqpSource { Address = Encoding.UTF8.GetBytes(address) }.WriteTo(ref writer);
+            writer.Flush();
+            source = terminus.Take();
+        }
+
         return Encode(
             new AmqpAttach
             {
                 Name = Encoding.UTF8.GetBytes(name),
                 Handle = handle,
                 IsReceiver = isReceiver,
+                Source = source,
                 Target = target,
                 InitialDeliveryCount = isReceiver ? null : 0,
             },

@@ -9,11 +9,14 @@ namespace Route127.Azure.Broker;
 /// </remarks>
 /// <param name="forwarding">Delivers the messages.</param>
 /// <param name="sourceLock">The lock of the entity.</param>
+/// <param name="sourcePath">The path of the entity, for the log.</param>
+/// <param name="reasonLog">Learns why the reason of a failure could not be added.</param>
 /// <param name="getFailedTransfers">
 /// Returns the subqueue for messages that could not be delivered, or null when the entity was deleted.
 /// </param>
-internal sealed class TransferList(Forwarding forwarding, Lock sourceLock, Func<MessageEntity?> getFailedTransfers)
-    : Forwarder(forwarding, sourceLock)
+internal sealed class TransferList(
+    Forwarding forwarding, Lock sourceLock, string sourcePath, ReasonLog reasonLog, Func<MessageEntity?> getFailedTransfers)
+    : Forwarder(forwarding, sourceLock, sourcePath, reasonLog)
 {
     private readonly Lock _lock = sourceLock;
 
@@ -60,10 +63,11 @@ internal sealed class TransferList(Forwarding forwarding, Lock sourceLock, Func<
     // Nobody can receive or lock these messages.
     protected override void UpdateSourceTimers() => UpdateTimer();
 
-    protected override void Fail(in ClaimedMessage transfer, EncodedMessage message, bool isUndeliverable)
+    protected override bool Fail(in ClaimedMessage transfer, EncodedMessage message, bool isUndeliverable)
     {
         var target = getFailedTransfers();
         var now = Forwarding.GetNow();
+        var isMoved = false;
         lock (_lock)
         {
             // Under both locks, so that the message is always counted once.
@@ -71,9 +75,12 @@ internal sealed class TransferList(Forwarding forwarding, Lock sourceLock, Func<
             {
                 target.AddFailedTransfer(message, transfer.Values, now);
                 Remove(transfer);
+                isMoved = true;
             }
         }
 
         target?.UpdateTimers();
+
+        return isMoved;
     }
 }

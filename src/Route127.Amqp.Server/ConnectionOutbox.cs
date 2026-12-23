@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.IO.Pipelines;
 using System.Runtime.InteropServices;
+using Microsoft.Extensions.Logging;
 using Route127.Amqp.Server.Links;
 
 namespace Route127.Amqp.Server;
@@ -67,6 +68,8 @@ internal sealed class ConnectionOutbox
     // Nothing else counts a settled delivery: the broker has let go of its message. An unsettled one is still in the broker, and
     // UnsettledTotal counts the rest.
     private readonly BlockCharge _queuedSettled;
+    private readonly ILogger _logger;
+    private readonly string _connectionId;
     private readonly FrameBuffer _control = new();
     private readonly DispositionBatcher _dispositions = new();
     private readonly Queue<TransferQueue> _ready = new();
@@ -98,8 +101,12 @@ internal sealed class ConnectionOutbox
     /// Called without a lock, on any thread, when <see cref="IsControlFull"/>, <see cref="IsWriterEnded"/> or the result of
     /// <see cref="NotifyWritable"/> may have changed.
     /// </param>
-    public ConnectionOutbox(TimeProvider clock, IMemoryBudget budget, Action wakeReadLoop)
+    /// <param name="logger">Gets each delivery that is written.</param>
+    /// <param name="connectionId">The id of the connection, for the log.</param>
+    public ConnectionOutbox(TimeProvider clock, IMemoryBudget budget, Action wakeReadLoop, ILogger logger, string connectionId)
     {
+        _logger = logger;
+        _connectionId = connectionId;
         _clock = clock;
         _wakeReadLoop = wakeReadLoop;
         _queuedSettled = new BlockCharge(budget, SettledBlockSize);
@@ -738,6 +745,12 @@ internal sealed class ConnectionOutbox
                 if (pick.IsFirst && pick.Item.MessageCount > 0 && pick.Queue.Observer is { CountsDeliveries: true })
                 {
                     CountDeliveries(pick.Queue, pick.Item.MessageCount);
+                }
+
+                if (pick.DeliveryId is { } deliveryId)
+                {
+                    // Not when the link accepts the delivery, because the broker then holds an entity lock.
+                    LinkLog.Delivered(_logger, _connectionId, pick.Channel, pick.Handle, deliveryId, pick.Item.Length);
                 }
 
                 written += pick.Count + MaxTransferOverhead;

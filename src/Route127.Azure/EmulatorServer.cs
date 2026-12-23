@@ -1,4 +1,5 @@
 using System.Net;
+using System.Runtime;
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Connections;
@@ -13,6 +14,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Route127.Azure.Admin;
 using Route127.Azure.Broker;
 using Route127.Azure.Tls;
+using Route127.Logging;
 
 namespace Route127.Azure;
 
@@ -92,7 +94,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
     /// <summary>Does everything but the last step of a start. <c>/health</c> reports 503 until <see cref="Readiness"/> is set to ready.</summary>
     internal static async Task<EmulatorServer> StartListenersAsync(EmulatorServerOptions options, CancellationToken cancellationToken = default)
     {
-        var loggerFactory = options.LoggerFactory ?? NullLoggerFactory.Instance;
+        ILoggerFactory loggerFactory = options.LoggerFactory is { } hostLoggers ? new SafeLoggerFactory(hostLoggers) : NullLoggerFactory.Instance;
         var metrics = new ServerMetrics();
         ConfiguredBroker? configured = null;
         ServerCertificate? certificate = null;
@@ -133,6 +135,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
             readiness,
             new ManagementEndpoint(
                 new AdminHandler(configured.Broker.Namespace, configured.NamespaceName, configured.Clocks.Broker),
+                configured.Clocks.Connection,
                 loggerFactory.CreateLogger<ManagementEndpoint>()),
             // Not one from a file, because its owner can give it to the clients.
             options.Tls is { SelfSigned: true } ? certificate?.ExportPublicPem() : null);
@@ -197,7 +200,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
             var httpPort = httpListener!.IPEndPoint!.Port;
 
             var logger = loggerFactory.CreateLogger<EmulatorServer>();
-            LogListening(logger, amqpPort, httpPort);
+            LogListening(logger, AmqpConnectionHandler.Version, amqpPort, httpPort, GCSettings.IsServerGC ? "server" : "workstation");
             var tlsPort = tlsListener?.IPEndPoint!.Port;
             if (tlsPort is { } port)
             {
@@ -233,6 +236,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
     private async Task StopCoreAsync(TimeSpan limit)
     {
         Readiness.SetStopping();
+        LogStopping(_logger);
 
         try
         {
@@ -261,6 +265,8 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
             // belong to a test that keeps it, and a timer that is still set would keep the broker in memory.
             _broker.Close();
         }
+
+        LogStopped(_logger);
     }
 
     private static void Listen(KestrelServerOptions kestrel, IPAddress address, int port, Action<ListenOptions> configure)
@@ -276,12 +282,18 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         }
     }
 
-    [LoggerMessage(EventId = 2, Level = LogLevel.Information, Message = "Listening for AMQP on port {AmqpPort} and HTTP on port {HttpPort}.")]
-    private static partial void LogListening(ILogger logger, int amqpPort, int httpPort);
+    [LoggerMessage(EventId = 2, Level = LogLevel.Information, Message = "Route127.Azure {Version} is listening for AMQP on port {AmqpPort} and HTTP on port {HttpPort}, with the {GarbageCollector} garbage collector.")]
+    private static partial void LogListening(ILogger logger, string version, int amqpPort, int httpPort, string garbageCollector);
 
     [LoggerMessage(EventId = 12, Level = LogLevel.Information, Message = "Listening for AMQP and HTTP over TLS on port {TlsPort}. The SHA-256 fingerprint of the certificate is {Fingerprint}.")]
     private static partial void LogListeningWithTls(ILogger logger, int tlsPort, string fingerprint);
 
     [LoggerMessage(EventId = 7, Level = LogLevel.Warning, Message = "Some connections did not close within {Milliseconds} ms after the server was asked to stop, so they were aborted.")]
     private static partial void LogAborted(ILogger logger, double milliseconds);
+
+    [LoggerMessage(EventId = 13, Level = LogLevel.Information, Message = "The server is stopping.")]
+    private static partial void LogStopping(ILogger logger);
+
+    [LoggerMessage(EventId = 14, Level = LogLevel.Information, Message = "The server has stopped.")]
+    private static partial void LogStopped(ILogger logger);
 }

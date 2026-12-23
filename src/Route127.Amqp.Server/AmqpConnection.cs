@@ -93,7 +93,7 @@ internal sealed partial class AmqpConnection
         _clock = host.ConnectionClock;
         _logger = host.Logger;
         _lastReceived = _clock.GetTimestamp();
-        Outbox = new ConnectionOutbox(_clock, host.Memory, Wake);
+        Outbox = new ConnectionOutbox(_clock, host.Memory, Wake, _logger, info.ConnectionId);
         Memory = new ConnectionMemory(host.Memory);
     }
 
@@ -222,7 +222,15 @@ internal sealed partial class AmqpConnection
             case Phase.Closing or Phase.Ended:
                 return;
             case Phase.Header or Phase.Sasl or Phase.HeaderAfterSasl:
-                LogAborted(Info.ConnectionId, description);
+                if (IsProtocolError(condition))
+                {
+                    LogRefusal(description);
+                }
+                else
+                {
+                    LogAborted(Info.ConnectionId, description);
+                }
+
                 _phase = Phase.Ended;
                 return;
             case Phase.Open:
@@ -231,7 +239,15 @@ internal sealed partial class AmqpConnection
                 break;
         }
 
-        LogClosedWithError(Info.ConnectionId, condition, description);
+        if (IsProtocolError(condition) && Host.ProtocolWarnings.TryTake(_clock, out var unlogged))
+        {
+            LogProtocolError(Info.ConnectionId, condition, description, unlogged);
+        }
+        else
+        {
+            LogClosedWithError(Info.ConnectionId, condition, description);
+        }
+
         _phase = Phase.Closing;
         StartCloseLimit();
         EndSessionsAndClose(new AmqpErrorInfo(condition, description));
@@ -343,7 +359,7 @@ internal sealed partial class AmqpConnection
         {
             // The answer to an unsupported header is a supported one (part 2, section 2.2).
             Outbox.SendBytes(SaslNegotiator.SaslHeader);
-            LogAborted(Info.ConnectionId, "The protocol header is not supported.");
+            LogRefusal("The protocol header is not supported.");
             _phase = Phase.Ended;
         }
 
@@ -397,7 +413,11 @@ internal sealed partial class AmqpConnection
 
     private void ProcessFrame(in FrameHeader header, ReadOnlySpan<byte> body)
     {
-        LogFrame(Info.ConnectionId, header.Type, header.Channel, header.Size);
+        if (_logger.IsEnabled(LogLevel.Trace))
+        {
+            LogFrame(Info.ConnectionId, GetFrameName(header, body), header.Size, header.Channel);
+        }
+
         try
         {
             switch (_phase)
@@ -436,6 +456,61 @@ internal sealed partial class AmqpConnection
         }
     }
 
+    /// <summary>
+    /// Whether the client caused the error. The other conditions are for a server that stops, a client that is silent, and a failure
+    /// that is logged with its exception.
+    /// </summary>
+    private static bool IsProtocolError(string condition) =>
+        condition is not (AmqpErrorConditions.ConnectionForced or AmqpErrorConditions.InternalError);
+
+    /// <summary>Logs a protocol error of a client that has not started AMQP. It is a warning, unless there were too many.</summary>
+    private void LogRefusal(string reason)
+    {
+        if (Host.ProtocolWarnings.TryTake(_clock, out var unlogged))
+        {
+            LogRefused(Info.ConnectionId, reason, unlogged);
+        }
+        else
+        {
+            LogAborted(Info.ConnectionId, reason);
+        }
+    }
+
+    /// <summary>Returns the name of the performative in a frame, for the log. Does not fail for an invalid frame.</summary>
+    private static string GetFrameName(in FrameHeader header, ReadOnlySpan<byte> body)
+    {
+        if (header.Type != FrameType.Amqp)
+        {
+            return "SASL";
+        }
+
+        if (body.IsEmpty)
+        {
+            return "empty";
+        }
+
+        try
+        {
+            return AmqpDescriptor.Peek(body).Code switch
+            {
+                AmqpDescriptor.Open => "open",
+                AmqpDescriptor.Begin => "begin",
+                AmqpDescriptor.Attach => "attach",
+                AmqpDescriptor.Flow => "flow",
+                AmqpDescriptor.Transfer => "transfer",
+                AmqpDescriptor.Disposition => "disposition",
+                AmqpDescriptor.Detach => "detach",
+                AmqpDescriptor.End => "end",
+                AmqpDescriptor.Close => "close",
+                _ => "unknown",
+            };
+        }
+        catch (AmqpDecodeException)
+        {
+            return "invalid";
+        }
+    }
+
     private void ProcessSaslFrame(in FrameHeader header, ReadOnlySpan<byte> body)
     {
         var result = header.Type == FrameType.Sasl ? SaslNegotiator.OnFrame(Outbox, body) : SaslResult.Invalid;
@@ -445,7 +520,7 @@ internal sealed partial class AmqpConnection
             return;
         }
 
-        LogAborted(Info.ConnectionId, result == SaslResult.Refused ? "The SASL mechanism is unknown." : "The SASL exchange is invalid.");
+        LogRefusal(result == SaslResult.Refused ? "The SASL mechanism is unknown." : "The SASL exchange is invalid.");
         _phase = Phase.Ended;
     }
 
@@ -859,6 +934,12 @@ internal sealed partial class AmqpConnection
     [LoggerMessage(EventId = 12, Level = LogLevel.Error, Message = "Connection {ConnectionId}: the server failed.")]
     private partial void LogFailed(Exception exception, string connectionId);
 
-    [LoggerMessage(EventId = 13, Level = LogLevel.Trace, Message = "Connection {ConnectionId}: received a {Type} frame of {Size} bytes on channel {Channel}.")]
-    private partial void LogFrame(string connectionId, FrameType type, ushort channel, int size);
+    [LoggerMessage(EventId = 13, Level = LogLevel.Trace, Message = "Connection {ConnectionId}: received a frame on channel {Channel} with {Size} bytes: {Performative}.", SkipEnabledCheck = true)]
+    private partial void LogFrame(string connectionId, string performative, int size, ushort channel);
+
+    [LoggerMessage(EventId = 19, Level = LogLevel.Warning, Message = "Connection {ConnectionId} closed because of a protocol error, with {Condition}: {Description} Such warnings left out since the last one, at most 10 a minute: {UnloggedWarnings}.")]
+    private partial void LogProtocolError(string connectionId, string condition, string description, long unloggedWarnings);
+
+    [LoggerMessage(EventId = 20, Level = LogLevel.Warning, Message = "Connection {ConnectionId} closed because of a protocol error before AMQP started: {Reason} Such warnings left out since the last one, at most 10 a minute: {UnloggedWarnings}.")]
+    private partial void LogRefused(string connectionId, string reason, long unloggedWarnings);
 }

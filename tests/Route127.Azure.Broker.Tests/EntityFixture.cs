@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Testing;
 
@@ -42,7 +43,8 @@ internal sealed class EntityFixture
 
     /// <summary>Creates what an entity without a broker needs. It finds no destination, so such an entity cannot forward.</summary>
     public static Forwarding CreateForwarding(BrokerClocks clocks) =>
-        new(new EntityRegistry(), new FakeMessagePropertyReaderFactory(), BrokerFixture.CreateRewriter(), clocks, new MemoryBudget(long.MaxValue));
+        new(new EntityRegistry(), new FakeMessagePropertyReaderFactory(), BrokerFixture.CreateRewriter(), clocks, new MemoryBudget(long.MaxValue),
+            NullLogger.Instance);
 
     /// <summary>Changes the settings of the queue.</summary>
     public void Update(Func<QueueDescription, QueueDescription> change) =>

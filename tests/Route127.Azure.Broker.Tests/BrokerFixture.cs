@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Testing;
 
@@ -14,15 +15,16 @@ internal sealed class BrokerFixture
     /// <param name="memoryBudgetInBytes">The memory budget.</param>
     /// <param name="runForwarders">Whether messages are forwarded on the thread pool. If not, <see cref="Forward"/> does it.</param>
     /// <param name="expiryObserver">Learns how many messages expire, or null.</param>
+    /// <param name="logger">Gets the log events, or null.</param>
     public BrokerFixture(
         IRuleCompiler? ruleCompiler = null, IMessageRewriter? rewriter = null, long memoryBudgetInBytes = long.MaxValue,
-        bool runForwarders = false, IExpiryObserver? expiryObserver = null)
+        bool runForwarders = false, IExpiryObserver? expiryObserver = null, ILogger? logger = null)
     {
         Timers = new RecordingTimers(Clock);
         ConnectionTimers = new RecordingTimers(ConnectionClock);
         Broker = new Broker(
             new BrokerClocks(Timers, ConnectionTimers), rewriter ?? new FakeMessageRewriter(Properties), Properties,
-            ruleCompiler ?? CreateRuleCompiler(), maxMessageSizeInKilobytes: 256, memoryBudgetInBytes, expiryObserver,
+            ruleCompiler ?? CreateRuleCompiler(), maxMessageSizeInKilobytes: 256, memoryBudgetInBytes, expiryObserver, logger,
             runForwarders ? null : _forwarders.Enqueue);
     }
 

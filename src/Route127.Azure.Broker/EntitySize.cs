@@ -1,3 +1,6 @@
+using Microsoft.Extensions.Logging;
+using Route127.Logging;
+
 namespace Route127.Azure.Broker;
 
 /// <summary>
@@ -11,6 +14,7 @@ namespace Route127.Azure.Broker;
 /// </remarks>
 internal sealed class EntitySize(MemoryBudget memory)
 {
+    private readonly LogLimit _fullLog = new(events: 1);
     private long _bytes;
 
     /// <summary>The budget of the broker.</summary>
@@ -73,6 +77,24 @@ internal sealed class EntitySize(MemoryBudget memory)
 
     /// <summary>Stops counting bytes that were reserved or added.</summary>
     public void Release(long bytes, long overhead) => Add(-bytes, -overhead);
+
+    /// <summary>
+    /// Counts a send that ends with this error. When the entity is full, it logs that: the first time, and then at most once in
+    /// <see cref="LogLimit.Interval"/>. Called without a lock, once for each send, when it no longer tries again.
+    /// </summary>
+    /// <param name="code">The error, or success.</param>
+    /// <param name="path">The path of the queue or topic.</param>
+    /// <param name="limit">The size limit of the entity.</param>
+    /// <param name="connectionClock">The connection clock.</param>
+    /// <param name="logger">Gets the warning.</param>
+    public void RecordRefusal(BrokerErrorCode code, string path, long limit, TimeProvider connectionClock, ILogger logger)
+    {
+        Memory.RecordRefusal(code);
+        if (code == BrokerErrorCode.QuotaExceeded && _fullLog.TryTake(connectionClock, out var unlogged))
+        {
+            BrokerLog.EntityFull(logger, path, limit, unlogged);
+        }
+    }
 
     private bool TryCount(long bytes, long limit)
     {

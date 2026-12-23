@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using Microsoft.Extensions.Logging.Abstractions;
 using Route127.Amqp.Server.Links;
 using Route127.Testing;
 
@@ -90,7 +91,7 @@ public class UnsettledMemoryTests
     public async Task Queued_deliveries_count_until_they_are_dropped(string end)
     {
         var memory = new FakeMemoryBudget();
-        var outbox = new ConnectionOutbox(TimeProvider.System, memory, () => { });
+        var outbox = new ConnectionOutbox(TimeProvider.System, memory, () => { }, NullLogger.Instance, "c1");
         var session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: 1000, new UnsettledTotal(memory));
         var queue = new Queue(session);
         for (var i = 0; i < Count; i++)

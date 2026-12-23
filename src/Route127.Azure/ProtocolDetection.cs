@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Route127.Logging;
 
 namespace Route127.Azure;
 
@@ -12,6 +13,9 @@ internal static partial class ProtocolDetection
 {
     private const int AmqpPrefixLength = 4;
     private const byte TlsHandshake = 0x16;
+
+    // Several, so that a second problem is visible soon after the first. Our own choice.
+    private const int WarningsPerMinute = 10;
 
     private static readonly TimeSpan TimeLimit = TimeSpan.FromSeconds(10);
 
@@ -33,15 +37,17 @@ internal static partial class ProtocolDetection
     public static ListenOptions UseRoute127ProtocolDetection(this ListenOptions listener, ConnectionDelegate amqp, TimeProvider connectionTime)
     {
         var logger = listener.ApplicationServices.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ProtocolDetection));
+        var warnings = new LogLimit(WarningsPerMinute);
 
-        listener.Use(http => connection => HandleAsync(connection, amqp, http, connectionTime, logger));
+        listener.Use(http => connection => HandleAsync(connection, amqp, http, connectionTime, logger, warnings));
         return listener;
     }
 
-    private static async Task HandleAsync(ConnectionContext connection, ConnectionDelegate amqp, ConnectionDelegate http, TimeProvider connectionTime, ILogger logger)
+    private static async Task HandleAsync(
+        ConnectionContext connection, ConnectionDelegate amqp, ConnectionDelegate http, TimeProvider connectionTime, ILogger logger, LogLimit warnings)
     {
         // Kestrel closes the connection when this method returns.
-        switch (await DetectAsync(connection, connectionTime, logger).ConfigureAwait(false))
+        switch (await DetectAsync(connection, connectionTime, logger, warnings).ConfigureAwait(false))
         {
             case Protocol.Amqp:
                 await amqp(connection).ConfigureAwait(false);
@@ -52,7 +58,8 @@ internal static partial class ProtocolDetection
         }
     }
 
-    private static async ValueTask<Protocol> DetectAsync(ConnectionContext connection, TimeProvider connectionTime, ILogger logger)
+    private static async ValueTask<Protocol> DetectAsync(
+        ConnectionContext connection, TimeProvider connectionTime, ILogger logger, LogLimit warnings)
     {
         var input = connection.Transport.Input;
         using var stopWaiting = new CancellationTokenSource(TimeLimit, connectionTime);
@@ -82,7 +89,7 @@ internal static partial class ProtocolDetection
 
                 if (protocol == Protocol.Unknown)
                 {
-                    LogUnknownProtocol(logger, connection.ConnectionId, firstByte);
+                    LogUnknownProtocol(logger, connection.ConnectionId, firstByte, connectionTime, warnings);
                 }
 
                 return protocol;
@@ -110,21 +117,29 @@ internal static partial class ProtocolDetection
         return firstByte is >= (byte)'A' and <= (byte)'Z' ? Protocol.Http : Protocol.Unknown;
     }
 
-    private static void LogUnknownProtocol(ILogger logger, string connectionId, byte firstByte)
+    private static void LogUnknownProtocol(
+        ILogger logger, string connectionId, byte firstByte, TimeProvider connectionTime, LogLimit warnings)
     {
-        if (firstByte == TlsHandshake)
+        if (!warnings.TryTake(connectionTime, out var unlogged))
         {
-            LogTlsClient(logger, connectionId);
+            LogWithoutWarning(logger, connectionId, firstByte);
+        }
+        else if (firstByte == TlsHandshake)
+        {
+            LogTlsClient(logger, connectionId, unlogged);
         }
         else
         {
-            LogUnknownFirstByte(logger, connectionId, firstByte);
+            LogUnknownFirstByte(logger, connectionId, firstByte, unlogged);
         }
     }
 
-    [LoggerMessage(EventId = 3, Level = LogLevel.Debug, Message = "Closed connection {ConnectionId}: the client started a TLS handshake, but this endpoint expects AMQP or HTTP without TLS.")]
-    private static partial void LogTlsClient(ILogger logger, string connectionId);
+    [LoggerMessage(EventId = 3, Level = LogLevel.Warning, Message = "Closed connection {ConnectionId}: the client started a TLS handshake, but this endpoint expects AMQP or HTTP without TLS. Such warnings left out since the last one, at most 10 a minute: {UnloggedWarnings}.")]
+    private static partial void LogTlsClient(ILogger logger, string connectionId, long unloggedWarnings);
 
-    [LoggerMessage(EventId = 4, Level = LogLevel.Debug, Message = "Closed connection {ConnectionId}: first byte 0x{FirstByte:X2} is neither AMQP nor HTTP.")]
-    private static partial void LogUnknownFirstByte(ILogger logger, string connectionId, byte firstByte);
+    [LoggerMessage(EventId = 4, Level = LogLevel.Warning, Message = "Closed connection {ConnectionId}: first byte 0x{FirstByte:X2} is neither AMQP nor HTTP. Such warnings left out since the last one, at most 10 a minute: {UnloggedWarnings}.")]
+    private static partial void LogUnknownFirstByte(ILogger logger, string connectionId, byte firstByte, long unloggedWarnings);
+
+    [LoggerMessage(EventId = 17, Level = LogLevel.Debug, Message = "Closed connection {ConnectionId}: first byte 0x{FirstByte:X2} is neither AMQP nor HTTP. There were too many of these for a warning.")]
+    private static partial void LogWithoutWarning(ILogger logger, string connectionId, byte firstByte);
 }

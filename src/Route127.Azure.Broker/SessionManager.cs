@@ -197,6 +197,11 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
             }
         }
 
+        if (!error.IsSuccess)
+        {
+            size.Memory.LogRefusal();
+        }
+
         entity.Finish(followUp);
         return error;
     }

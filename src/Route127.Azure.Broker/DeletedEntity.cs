@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 namespace Route127.Azure.Broker;
 
 /// <summary>
@@ -39,5 +41,12 @@ internal readonly record struct DeletedEntities(TopicEntity? Topic, ClosedConsum
         {
             entity.Finish();
         }
+    }
+
+    /// <summary>Logs the deletion. That of a topic includes its subscriptions. Called without any broker lock.</summary>
+    public void Log(ILogger logger)
+    {
+        var (kind, path) = Topic is null ? (Entities[0].Entity.Kind, Entities[0].Entity.Path) : (EntityKind.Topic, Topic.Path);
+        BrokerLog.EntityDeleted(logger, kind, path);
     }
 }

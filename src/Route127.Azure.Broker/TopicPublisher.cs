@@ -17,7 +17,7 @@ namespace Route127.Azure.Broker;
 /// subscriptions and rules of that moment apply.
 /// </remarks>
 internal sealed class TopicPublisher(
-    TopicEntity topic, TimeProvider clock, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers)
+    TopicEntity topic, TimeProvider clock, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers, ReasonLog reasonLog)
 {
     // Lists that grew larger than this are not kept for the next send.
     private const int KeptEntries = 4_096;
@@ -69,7 +69,7 @@ internal sealed class TopicPublisher(
             reservation.Release();
         }
 
-        topic.Size.Memory.RecordRefusal(error.Code);
+        topic.RecordRefusal(error.Code);
         Keep(lists);
 
         return error;
@@ -280,7 +280,7 @@ internal sealed class TopicPublisher(
         var isDeadLettered = true;
         if (copy.DeadLetterReason is not null)
         {
-            var message = DeadLettering.AddReason(copy.Message, copy.DeadLetterReason, copy.DeadLetterDescription, rewriter);
+            var message = DeadLettering.AddReason(copy.Message, copy.DeadLetterReason, copy.DeadLetterDescription, rewriter, reasonLog);
             payload = GetPayload(message, copy.Message, ref published, ref reservation);
         }
         else if (DeadLettering.IsHeaderTooLarge(copy.Message) || (requiresSession && copy.SessionId is null))
@@ -313,8 +313,8 @@ internal sealed class TopicPublisher(
     /// every subscription. The unchanged message therefore has the same reason in all of them.
     /// </summary>
     private EncodedMessage AddRefusal(EncodedMessage message) => DeadLettering.IsHeaderTooLarge(message)
-        ? DeadLettering.AddReason(message, DeadLettering.HeaderSizeExceeded, DeadLettering.HeaderSizeExceededDescription, rewriter)
-        : DeadLettering.AddReason(message, DeadLettering.SessionIdIsNull, DeadLettering.SessionIdIsNullDescription, rewriter);
+        ? DeadLettering.AddReason(message, DeadLettering.HeaderSizeExceeded, DeadLettering.HeaderSizeExceededDescription, rewriter, reasonLog)
+        : DeadLettering.AddReason(message, DeadLettering.SessionIdIsNull, DeadLettering.SessionIdIsNullDescription, rewriter, reasonLog);
 
     /// <summary>
     /// Returns the payload that all unchanged copies share, or a new one for a changed copy. Null when a new one does not fit.

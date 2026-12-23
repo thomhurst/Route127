@@ -4,6 +4,7 @@ using Route127.Amqp;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Errors;
 using Route127.Azure.Protocol.RequestResponse;
+using Route127.Logging;
 
 namespace Route127.Azure.Protocol.Management;
 
@@ -31,8 +32,8 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
 
     /// <summary>Creates a handler for the entities of one broker.</summary>
     /// <param name="broker">The broker.</param>
-    /// <param name="connectionClock">The clock for the times in error texts. Never the broker clock.</param>
-    /// <param name="logger">Gets every failure.</param>
+    /// <param name="connectionClock">The clock for the times in error texts, and for the duration of requests. Never the broker clock.</param>
+    /// <param name="logger">Gets every request, with its result.</param>
     /// <param name="operations">The operations, normally those of <see cref="ManagementOperations"/>.</param>
     /// <param name="metrics">Counts the messages of requests, or null.</param>
     public ManagementRequestHandler(
@@ -53,6 +54,7 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
     /// <inheritdoc/>
     public ValueTask<NodeResponse> HandleAsync(scoped in NodeRequest request, CancellationToken ct)
     {
+        var started = _connectionClock.GetTimestamp();
         ReadOnlySpan<byte> operationName = default;
         ReadOnlySpan<byte> trackingId = default;
         ReadOnlySpan<byte> associatedLinkName = default;
@@ -85,7 +87,8 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
         }
 
         var context = new ReplyContext(
-            request.Connection.ConnectionId, request.HostName, request.EntityPath, null, trackingId.IsEmpty ? null : trackingId.ToArray());
+            request.Connection.ConnectionId, request.HostName, request.EntityPath, null, trackingId.IsEmpty ? null : trackingId.ToArray(),
+            OperationName: null, started);
         if (Find(operationName) is not { } operation)
         {
             return new(Reply(NotSupported(operationName.IsEmpty
@@ -93,6 +96,7 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
                 : $"The operation '{ClientText.CleanName(Encoding.UTF8.GetString(operationName))}' is not supported."), context));
         }
 
+        context = context with { OperationName = operation.Name };
         if (!request.TransactionId.IsEmpty)
         {
             // https://github.com/thomhurst/Route127/issues/35
@@ -172,7 +176,13 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
         if (result.Error.IsSuccess)
         {
             var condition = result.NothingFoundCondition;
-            return new NodeResponse(result.IsNothingFound ? 204 : 200, "OK")
+            var statusCode = result.IsNothingFound ? 204 : 200;
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                LogAnswered(_logger, context.ConnectionId, context.OperationName, context.EntityPath, statusCode, GetMilliseconds(context));
+            }
+
+            return new NodeResponse(statusCode, "OK")
             {
                 WriteProperties = condition is not null
                     ? (ref writer) => ManagementErrorProperties.WriteCondition(ref writer, condition) + WriteTrackingId(ref writer, trackingId)
@@ -189,7 +199,13 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
                 Host = context.HostName, EntityPath = result.ErrorPath ?? context.EntityPath, EntityKind = context.EntityKind,
             },
             _connectionClock.GetUtcNow());
-        LogRefused(_logger, context.ConnectionId, context.EntityPath, error.StatusCode, error.Error.Condition, error.Error.Description);
+        if (_logger.IsEnabled(LogLevel.Debug))
+        {
+            LogRefused(
+                _logger, context.ConnectionId, context.OperationName, context.EntityPath, error.StatusCode, GetMilliseconds(context),
+                error.Error.Condition, error.Error.Description);
+        }
+
         return new NodeResponse(error.StatusCode, error.Error.Description ?? "")
         {
             WriteProperties = (ref writer) =>
@@ -197,6 +213,8 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
             WriteBody = WriteEmptyMap,
         };
     }
+
+    private double GetMilliseconds(in ReplyContext context) => _connectionClock.GetElapsedTime(context.Started).TotalMilliseconds;
 
     private static int WriteTrackingId(ref AmqpWriter writer, byte[]? trackingId)
     {
@@ -256,14 +274,20 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
 
     private static BrokerError InvalidArgument(string detail) => new(BrokerErrorCode.InvalidArgument, detail);
 
-    [LoggerMessage(EventId = 5, Level = LogLevel.Warning, Message = "Connection {ConnectionId}: refused a management request to {EntityPath} with status {StatusCode} and {Condition}: {Description}")]
+    // Without an operation, the description has the name that the client sent.
+    [LoggerMessage(EventId = 5, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: refused the management request {Operation} to {EntityPath} with status {StatusCode} after {Milliseconds} ms, with {Condition}: {Description}", SkipEnabledCheck = true)]
     private static partial void LogRefused(
-        ILogger logger, string connectionId, string entityPath, int statusCode, string condition, string? description);
+        ILogger logger, string connectionId, string? operation, LogText entityPath, int statusCode, double milliseconds, string condition,
+        string? description);
+
+    [LoggerMessage(EventId = 16, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: answered the management request {Operation} to {EntityPath} with status {StatusCode} after {Milliseconds} ms.", SkipEnabledCheck = true)]
+    private static partial void LogAnswered(
+        ILogger logger, string connectionId, string? operation, LogText entityPath, int statusCode, double milliseconds);
 
     [LoggerMessage(EventId = 6, Level = LogLevel.Error, Message = "Connection {ConnectionId}: a management request to {EntityPath} failed.")]
-    private static partial void LogFailed(ILogger logger, Exception exception, string connectionId, string entityPath);
+    private static partial void LogFailed(ILogger logger, Exception exception, string connectionId, LogText entityPath);
 
     /// <summary>What a reply needs from its request after the bytes of the request are gone.</summary>
     private readonly record struct ReplyContext(
-        string ConnectionId, string? HostName, string EntityPath, EntityKind? EntityKind, byte[]? TrackingId);
+        string ConnectionId, string? HostName, string EntityPath, EntityKind? EntityKind, byte[]? TrackingId, string? OperationName, long Started);
 }

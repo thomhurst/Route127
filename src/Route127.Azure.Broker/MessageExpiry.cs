@@ -26,6 +26,9 @@ internal sealed class MessageExpiry
     // The expired messages that the observer does not know yet.
     private int _unreported;
 
+    // The messages that expired without being dead-lettered, for the log. Changed under the lock, and taken without it.
+    private int _removed;
+
     // Dead-lettering rewrites a message, so it happens after the lock.
     private List<ExpiredMessage>? _setAside;
     private bool _isDispatchStopped;
@@ -84,6 +87,9 @@ internal sealed class MessageExpiry
         _hasFollowUp = true;
     }
 
+    /// <summary>Reports that an expired message was removed. Called under the lock.</summary>
+    public void OnExpiredRemoved() => Interlocked.Increment(ref _removed);
+
     /// <summary>
     /// Reports that a dispatch stopped early because it met <see cref="GroupSize"/> expired messages. <see cref="Complete"/>
     /// continues it. Called under the lock.
@@ -123,6 +129,11 @@ internal sealed class MessageExpiry
         if (Volatile.Read(ref _unreported) > 0 && Interlocked.Exchange(ref _unreported, 0) is > 0 and var count)
         {
             _observer!.OnExpired(_entity.Path, count);
+        }
+
+        if (Volatile.Read(ref _removed) != 0 && Interlocked.Exchange(ref _removed, 0) is > 0 and var removed)
+        {
+            _entity.LogExpiredRemoved(removed);
         }
     }
 

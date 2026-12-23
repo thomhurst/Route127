@@ -35,6 +35,16 @@ public class IncomingEntityLinkTests
     }
 
     [Test]
+    public async Task Stored_message_is_logged_only_at_trace()
+    {
+        _fixture.OpenSender().Send(Message);
+
+        var (level, text) = _fixture.Logger.Entries.Single();
+        await Assert.That(level).IsEqualTo(LogLevel.Trace);
+        await Assert.That(text).Contains($" of {Message.Length} bytes in orders.");
+    }
+
+    [Test]
     [Arguments(BrokerErrorCode.EntityNotFound, "amqp:not-found", true)]
     [Arguments(BrokerErrorCode.EntityDisabled, "com.microsoft:entity-disabled", true)]
     [Arguments(BrokerErrorCode.ForwardingTargetNotFound, "com.microsoft:argument-error", false)]
@@ -110,6 +120,20 @@ public class IncomingEntityLinkTests
         await Assert.That(sender.Link.DetachError?.Condition).IsEqualTo("amqp:not-implemented");
         await Assert.That(_fixture.Queue.Enqueued.Count).IsEqualTo(1);
         await _fixture.AssertLoggedAsync(LogLevel.Warning, sender.Link.DetachError);
+    }
+
+    // The link ends each time, so a client that sends again needs a new one.
+    [Test]
+    public async Task Warnings_about_lost_messages_are_limited_and_debug_has_the_others()
+    {
+        for (var i = 0; i < 12; i++)
+        {
+            _fixture.OpenSender().Send(Message, settled: true, format: BatchFormat + 1);
+        }
+
+        await Assert.That(_fixture.Logger.GetTexts(LogLevel.Warning).Length).IsEqualTo(10);
+        await Assert.That(_fixture.Logger.GetTexts(LogLevel.Debug).Count(text => text.Contains("refused a message for orders with amqp:not-implemented", StringComparison.Ordinal)))
+            .IsEqualTo(2);
     }
 
     // Until https://github.com/thomhurst/Route127/issues/28, the broker refuses a time in the future.

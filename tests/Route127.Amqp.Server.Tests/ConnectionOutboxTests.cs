@@ -2,6 +2,7 @@ using System.Buffers;
 using System.IO.Pipelines;
 using System.Runtime.CompilerServices;
 using System.Text;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Testing;
 
@@ -649,7 +650,7 @@ public class ConnectionOutboxTests
 
         public OutboxTest(uint maxFrameSize = 65_536, uint window = 5000)
         {
-            Outbox = new ConnectionOutbox(new FakeTimeProvider(), Memory, () => Interlocked.Increment(ref _wakes));
+            Outbox = new ConnectionOutbox(new FakeTimeProvider(), Memory, () => Interlocked.Increment(ref _wakes), NullLogger.Instance, "c1");
             Outbox.SetMaxFrameSize(maxFrameSize);
             Session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: window, new UnsettledTotal(new FakeMemoryBudget()));
             Received = new FrameStream(_pipe.Reader);

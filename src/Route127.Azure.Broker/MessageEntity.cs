@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Route127.Azure.Broker;
 
@@ -54,6 +56,8 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
 
     private readonly BrokerClocks _clocks;
     private readonly TimeProvider _clock;
+    private readonly ILogger _logger;
+    private readonly ReasonLog _reasonLog;
     private readonly IMessageRewriter _rewriter;
     private readonly Forwarding _forwarding;
 
@@ -92,10 +96,11 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     /// <param name="size">Counts what the entity holds. A subscription shares that of its topic.</param>
     /// <param name="topic">For a subscription: its topic.</param>
     /// <param name="expiryObserver">Learns how many messages expire, or null.</param>
+    /// <param name="logger">Gets the events of the entity. Must not throw.</param>
     public MessageEntity(
         long id, string path, EntityKind kind, EntitySettings settings, BrokerClocks clocks, IMessageRewriter rewriter, Forwarding forwarding,
-        long createdTicks, EntitySize size, TopicEntity? topic = null, IExpiryObserver? expiryObserver = null)
-        : this(id, path, kind, settings, clocks, rewriter, forwarding, createdTicks, size, parent: null)
+        long createdTicks, EntitySize size, TopicEntity? topic = null, IExpiryObserver? expiryObserver = null, ILogger? logger = null)
+        : this(id, path, kind, settings, clocks, rewriter, forwarding, createdTicks, size, parent: null, logger ?? NullLogger.Instance)
     {
         Topic = topic;
         _expiryObserver = expiryObserver;
@@ -117,14 +122,14 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
 
         DeadLetterQueue = new MessageEntity(
             id + 1, path + "/$DeadLetterQueue", EntityKind.DeadLetterQueue, settings, clocks, rewriter, forwarding, createdTicks, size,
-            parent: this);
+            parent: this, _logger);
         StartForwarding();
         DeadLetterQueue.StartForwarding();
     }
 
     private MessageEntity(
         long id, string path, EntityKind kind, EntitySettings settings, BrokerClocks clocks, IMessageRewriter rewriter, Forwarding forwarding,
-        long createdTicks, EntitySize size, MessageEntity? parent)
+        long createdTicks, EntitySize size, MessageEntity? parent, ILogger logger)
     {
         _size = size;
         _store = new MessageStore(size);
@@ -133,6 +138,8 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         Kind = kind;
         _clocks = clocks;
         _clock = clocks.Broker;
+        _logger = logger;
+        _reasonLog = new ReasonLog(path, clocks.Connection, logger);
         _settings = settings;
         _rewriter = rewriter;
         _forwarding = forwarding;
@@ -331,7 +338,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
                 _size.Release(message.Bytes.Length, overhead);
             }
 
-            _size.Memory.RecordRefusal(error.Code);
+            RecordRefusal(error.Code);
 
             return new SendResult(error, 0);
         }
@@ -393,7 +400,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
 
         if (!error.IsSuccess)
         {
-            _size.Memory.RecordRefusal(error.Code);
+            RecordRefusal(error.Code);
 
             return error;
         }
@@ -605,9 +612,10 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
 
         var now = GetNow();
         var followUp = default(FollowUp);
+        long number;
         lock (_lock)
         {
-            error = Validate(lockToken, settlement, now, ref followUp, out var number);
+            error = Validate(lockToken, settlement, now, ref followUp, out number);
             if (error.IsSuccess)
             {
                 Apply(lockToken, number, settlement.Kind, changed, now, ref followUp);
@@ -615,6 +623,12 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         }
 
         Finish(followUp);
+        if (error.IsSuccess && settlement.Kind == SettlementKind.DeadLetter)
+        {
+            // Without the reason of the client, which can contain anything.
+            BrokerLog.DeadLettered(_logger, number, Path, "a receiver asked for it");
+        }
+
         return error;
     }
 
@@ -804,6 +818,9 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         }
     }
 
+    /// <summary>Logs why a dead-letter reason could not be added to a message of this entity.</summary>
+    internal ReasonLog ReasonLog => _reasonLog;
+
     /// <summary>The subqueue for messages that could not be forwarded, or null when nothing has needed it yet.</summary>
     internal MessageEntity? CreatedTransferDeadLetterQueue => _transferDeadLetterQueue;
 
@@ -829,7 +846,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
                 ? null
                 : _transferDeadLetterQueue ??= new MessageEntity(
                     Id + 2, Path + TransferDeadLetterSuffix, EntityKind.TransferDeadLetterQueue, _settings, _clocks, _rewriter, _forwarding,
-                    _times.CreatedAt.UtcTicks, _size, parent: this);
+                    _times.CreatedAt.UtcTicks, _size, parent: this, _logger);
         }
     }
 
@@ -843,11 +860,11 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     /// defaults of a queue apply.
     /// </summary>
     internal static MessageEntity CreateTransferDeadLetterQueue(
-        TopicEntity topic, BrokerClocks clocks, IMessageRewriter rewriter, Forwarding forwarding, long createdTicks) =>
+        TopicEntity topic, BrokerClocks clocks, IMessageRewriter rewriter, Forwarding forwarding, long createdTicks, ILogger logger) =>
         new(
             topic.Id + 1, topic.Path + TransferDeadLetterSuffix, EntityKind.TransferDeadLetterQueue,
             new EntitySettings(EntityDefaults.Fill(new QueueDescription(topic.Path), EntityValidation.MaxMessageSizeInKilobytes)),
-            clocks, rewriter, forwarding, createdTicks, topic.Size, parent: null)
+            clocks, rewriter, forwarding, createdTicks, topic.Size, parent: null, logger)
         {
             Topic = topic,
         };
@@ -863,7 +880,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
             var error = CheckCanSend();
             if (error.IsSuccess)
             {
-                _transfers ??= new TransferList(_forwarding, _lock, GetTransferDeadLetterQueue);
+                _transfers ??= new TransferList(_forwarding, _lock, Path, _reasonLog, GetTransferDeadLetterQueue);
                 _transfers.Add(destination, message, options);
                 _size.Memory.RecordTraffic();
             }
@@ -969,7 +986,8 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     }
 
     /// <summary>
-    /// Moves a claimed message to a subqueue. This is the only place that chooses which one. Called without a lock.
+    /// Moves a claimed message to a subqueue. This is the only place that chooses which one. Returns false when it did not move,
+    /// because the entity was deleted or the move threw an exception, which is logged. Called without a lock.
     /// </summary>
     /// <remarks>
     /// Unconfirmed, see docs/compatibility.md: https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-dead-letter-queues
@@ -979,21 +997,33 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     /// <param name="message">The message with the reason.</param>
     /// <param name="isUndeliverable">The value of <see cref="TransferFailure.IsUndeliverable"/>.</param>
     /// <param name="now">The time in UTC ticks.</param>
-    internal void FailTransfer(long number, EncodedMessage message, bool isUndeliverable, long now)
+    internal bool FailTransfer(long number, EncodedMessage message, bool isUndeliverable, long now)
     {
         var target = isUndeliverable && DeadLetterQueue is not null ? DeadLetterQueue : GetTransferDeadLetterQueue();
-        lock (_lock)
+        var isMoved = false;
+        try
         {
-            if (_isDeleted || target is null)
+            lock (_lock)
             {
-                return;
-            }
+                if (_isDeleted || target is null)
+                {
+                    return false;
+                }
 
-            MoveToSubqueue(target, number, message, now);
+                MoveToSubqueue(target, number, message, now);
+                isMoved = true;
+            }
+        }
+        catch (Exception exception)
+        {
+            // As in DeadLetter: this runs on the thread pool, where an exception would end the process.
+            BrokerLog.DeadLetteringFailed(_logger, exception, number, Path);
         }
 
         _expiry?.UpdateTimer();
-        target.UpdateTimers();
+        target?.UpdateTimers();
+
+        return isMoved;
     }
 
     /// <summary>
@@ -1143,23 +1173,36 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     /// </remarks>
     internal void DeadLetter(long sequenceNumber, EncodedMessage message, string? reason, string? description)
     {
-        message = DeadLettering.AddReason(message, reason, description, _rewriter);
+        message = DeadLettering.AddReason(message, reason, description, _rewriter, _reasonLog);
         var now = GetNow();
-        lock (_lock)
+        try
         {
-            if (_isDeleted)
+            lock (_lock)
             {
-                return;
+                if (_isDeleted)
+                {
+                    return;
+                }
+
+                Debug.Assert(_store.TryGetState(sequenceNumber, out var state) && state == StoredState.Locked, "The message is not reserved.");
+                MoveToSubqueue(DeadLetterQueue!, sequenceNumber, message, now);
             }
 
-            Debug.Assert(_store.TryGetState(sequenceNumber, out var state) && state == StoredState.Locked, "The message is not reserved.");
-            MoveToSubqueue(DeadLetterQueue!, sequenceNumber, message, now);
+            BrokerLog.DeadLettered(_logger, sequenceNumber, Path, reason);
+        }
+        catch (Exception exception)
+        {
+            // Not thrown again: a timer can be the caller, and would end the process with all messages.
+            BrokerLog.DeadLetteringFailed(_logger, exception, sequenceNumber, Path);
         }
 
         // Not all timers, because expiry itself calls this method.
         _expiry?.UpdateTimer();
         DeadLetterQueue!._locks.UpdateTimer();
     }
+
+    /// <summary>Logs how many expired messages were removed. Called without a lock.</summary>
+    internal void LogExpiredRemoved(int count) => BrokerLog.ExpiredRemoved(_logger, count, Path);
 
     /// <summary>Implements <see cref="IConsumer.UpdateCredit"/>.</summary>
     internal void UpdateCredit(Consumer consumer, uint credit, bool drain)
@@ -1478,6 +1521,9 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
             DeadLettering.GetChanges(settlement.PropertiesToModify, settlement.DeadLetterReason, settlement.DeadLetterDescription),
         _ => null,
     };
+
+    /// <summary>Counts a send that ends with this error, and logs when the entity is full. Called without a lock.</summary>
+    private void RecordRefusal(BrokerErrorCode code) => _size.RecordRefusal(code, Path, MaxSizeInBytes, _clocks.Connection, _logger);
 
     private BrokerError CheckSend(in SendOptions options, IBrokerTransaction? transaction)
     {
@@ -1829,6 +1875,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
     private void AddDeadLetteredCopies(
         ReadOnlySpan<TopicCopy> copies, long firstNumber, in ForwardedValues forwarded, long now, ReadOnlySpan<ActivatedValues> activated)
     {
+        var count = 0;
         lock (_lock)
         {
             foreach (ref readonly var copy in copies)
@@ -1845,12 +1892,17 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
                 }
 
                 _store.Add(CreateRecord(copy, firstNumber, forwarded, now, activated), StoredState.Ready);
+                count++;
             }
 
             DispatchAndMarkAccessed(now);
         }
 
         _locks.UpdateTimer();
+        if (count > 0)
+        {
+            BrokerLog.CopiesDeadLettered(_logger, count, _parent!.Path);
+        }
     }
 
     /// <summary>
@@ -1929,6 +1981,7 @@ internal sealed class MessageEntity : IMessageEntity, IIdleEntity
         if (!_settings.DeadLettersExpired)
         {
             RemoveMessage(number);
+            _expiry!.OnExpiredRemoved();
             return;
         }
 

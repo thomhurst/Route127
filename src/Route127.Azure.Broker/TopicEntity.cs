@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Route127.Azure.Broker;
 
@@ -18,6 +20,8 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
     private readonly SortedSnapshot<Subscription> _sorted;
     private readonly TopicPublisher _publisher;
     private readonly BrokerClocks _clocks;
+    private readonly ILogger _logger;
+    private readonly ReasonLog _reasonLog;
     private readonly IMessageRewriter _rewriter;
     private readonly Forwarding _forwarding;
 
@@ -51,9 +55,10 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
     /// <param name="forwarding">Delivers messages to other entities.</param>
     /// <param name="createdTicks">The time of creation, from <see cref="EntityTimes.GetTicks"/>. Passed in, because the caller holds a lock.</param>
     /// <param name="memory">The memory budget of the broker.</param>
+    /// <param name="logger">Gets the events of the topic. Must not throw.</param>
     public TopicEntity(
         long id, EntitySettings settings, BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers,
-        Forwarding forwarding, long createdTicks, MemoryBudget memory)
+        Forwarding forwarding, long createdTicks, MemoryBudget memory, ILogger? logger = null)
     {
         Id = id;
         Path = settings.Description.Name;
@@ -63,7 +68,9 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
         _rewriter = rewriter;
         _forwarding = forwarding;
         _sorted = new SortedSnapshot<Subscription>(_subscriptions);
-        _publisher = new TopicPublisher(this, clocks.Broker, rewriter, readers);
+        _logger = logger ?? NullLogger.Instance;
+        _reasonLog = new ReasonLog(Path, clocks.Connection, _logger);
+        _publisher = new TopicPublisher(this, clocks.Broker, rewriter, readers, _reasonLog);
         _times = new EntityTimes(createdTicks);
         _lastActivity = createdTicks;
         if (settings.DuplicateDetectionWindow is { } window)
@@ -284,6 +291,9 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
         return last;
     }
 
+    /// <summary>Counts a send that ends with this error, and logs when the topic is full. Called without a lock.</summary>
+    public void RecordRefusal(BrokerErrorCode code) => Size.RecordRefusal(code, Path, MaxSizeInBytes, _clocks.Connection, _logger);
+
     /// <summary>Passes changes to the timers. Called without any broker lock.</summary>
     public void UpdateTimer()
     {
@@ -312,7 +322,7 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
             return _isDeleted
                 ? null
                 : _transferDeadLetterQueue ??= MessageEntity.CreateTransferDeadLetterQueue(
-                    this, _clocks, _rewriter, _forwarding, _times.CreatedAt.UtcTicks);
+                    this, _clocks, _rewriter, _forwarding, _times.CreatedAt.UtcTicks, _logger);
         }
     }
 
@@ -324,7 +334,7 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
             var error = CheckCanSend();
             if (error.IsSuccess)
             {
-                _transfers ??= new TransferList(_forwarding, _lock, GetTransferDeadLetterQueue);
+                _transfers ??= new TransferList(_forwarding, _lock, Path, _reasonLog, GetTransferDeadLetterQueue);
                 _transfers.Add(destination, message, options);
                 Size.Memory.RecordTraffic();
             }

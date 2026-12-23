@@ -5,6 +5,7 @@ using Route127.Amqp.Server;
 using Route127.Amqp.Tests;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.RequestResponse;
+using Route127.Testing;
 using static Route127.Azure.Protocol.Tests.TestMessage;
 
 namespace Route127.Azure.Protocol.Tests;
@@ -173,6 +174,20 @@ public class RequestResponseNodeTests
 
         await Assert.That(_handler.Requests).IsEmpty();
         await Assert.That(sender.Link.IsDetached).IsFalse();
+    }
+
+    [Test]
+    public async Task Warnings_about_rejected_requests_are_limited_and_debug_has_the_others()
+    {
+        var sender = _client.OpenSender(_session, address: Path);
+        for (var i = 0; i < 12; i++)
+        {
+            sender.Send(Request("53 01"));
+        }
+
+        await Assert.That(_logger.GetTexts(LogLevel.Warning).Length).IsEqualTo(10);
+        await Assert.That(_logger.GetTexts(LogLevel.Debug).Length).IsEqualTo(2);
+        await Assert.That(_logger.GetTexts(LogLevel.Debug)[0]).Contains("amqp:not-allowed: The session has no link for the response");
     }
 
     [Test]
