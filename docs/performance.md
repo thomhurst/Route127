@@ -110,7 +110,7 @@ The hosted machines do not all have the same processor, and a budget comes from 
 - **Latency rises early.** At 30% of the peak, the raw client has a p99 of 4 to 5 ms. At 60%, the .NET SDK client has a p99 of about 1 second, and at 90% a queue builds up with both clients. The server and the client together use about 3.5 of the 4 CPUs in these runs, so this can be the machine and not the server.
 - **More CPUs give little more throughput on one queue.** Peek-lock and complete reaches 136,000 messages/s on amd64 with 1 CPU for the server, and 173,000 with 4. On arm64 it is 80,000 and 85,000. The shared machine has a part in this too, because the client needs about 2 CPUs. But [with CPUs of its own](#cpus-for-the-server-alone), each message also costs the server over 50% more CPU time with 2 CPUs than with 1. [#325](https://github.com/thomhurst/Route127/issues/325)
 - **The sockets use much of the CPU time.** See [the profiles](#where-the-cpu-time-goes).
-- **The server can run out of memory** when clients keep a full budget busy. It is rare with [the default budget](#the-default-memory-budget), and more likely with a larger one, a small container or many CPUs. [#320](https://github.com/thomhurst/Route127/issues/320)
+- **The server can run out of memory** when clients keep a full budget busy. It is rare since the server [limits the number of heaps](#the-number-of-heaps), and more likely with a larger budget than [the default](#the-default-memory-budget).
 - **Expiry costs memory.** A message in a queue with a time-to-live needs about 70 bytes more. [#304](https://github.com/thomhurst/Route127/issues/304)
 
 ## Many clients on one queue
@@ -549,7 +549,7 @@ Failed runs of 20 seconds with batches of 1 KB messages and a budget of 60%, on 
 - **Other settings** did not help: a lower `GCHighMemPercent` and a lower `GCGen0MaxBudget` both had failures.
 - `GCHeapCount` also limits the heaps, but turns adaptation off.
 
-<!-- SPEED -->
+- **Speed:** not decided yet. On the laptop, the same setting varied by more than the settings differed, with 4 and with 10 CPUs.
 
 ## The default memory budget
 
