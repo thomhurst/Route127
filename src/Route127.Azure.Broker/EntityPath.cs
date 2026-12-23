@@ -9,8 +9,7 @@ namespace Route127.Azure.Broker;
 /// </remarks>
 internal readonly ref struct EntityPath
 {
-    private const string Subscriptions = "Subscriptions";
-    private const string SubscriptionsInfix = "/" + Subscriptions + "/";
+    private const string SubscriptionsInfix = "/Subscriptions/";
     private const string DeadLetterSuffix = "/$DeadLetterQueue";
     private const string TransferDeadLetterSuffix = "/$Transfer" + DeadLetterSuffix;
 
@@ -65,7 +64,7 @@ internal readonly ref struct EntityPath
             }
         }
 
-        if (name.IsEmpty || name[0] == '$' || HasEmptySegment(name) || HasReservedSegment(name))
+        if (name.IsEmpty || name[0] == '$' || EntityName.HasEmptySegment(name) || EntityName.HasReservedSegment(name))
         {
             return false;
         }
@@ -73,30 +72,6 @@ internal readonly ref struct EntityPath
         result = new EntityPath { Kind = kind, MainPath = path, Name = name, SubscriptionName = subscription };
 
         return true;
-    }
-
-    /// <summary>Whether a name starts or ends with <c>/</c>, or has two in a row.</summary>
-    public static bool HasEmptySegment(ReadOnlySpan<char> name) =>
-        name.StartsWith('/') || name.EndsWith('/') || name.Contains("//", StringComparison.Ordinal);
-
-    /// <summary>
-    /// Whether a segment after the first starts with <c>$</c> or is <c>Subscriptions</c>. In a path these name a subqueue, a
-    /// node such as <c>$management</c> or a subscription, so an entity with such a name could not be found.
-    /// </summary>
-    public static bool HasReservedSegment(ReadOnlySpan<char> name)
-    {
-        for (var separator = name.IndexOf('/'); separator >= 0; separator = name.IndexOf('/'))
-        {
-            name = name[(separator + 1)..];
-            var end = name.IndexOf('/');
-            var segment = end < 0 ? name : name[..end];
-            if (segment.StartsWith('$') || segment.Equals(Subscriptions, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /// <summary>

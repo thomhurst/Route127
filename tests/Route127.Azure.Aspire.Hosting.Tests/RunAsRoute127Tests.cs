@@ -192,10 +192,6 @@ public sealed class RunAsRoute127Tests
     public async Task Does_not_start_with_a_file_together_with_code(string code, string expected)
     {
         var builder = CreateBuilder();
-
-        // Aspire reads these paths before the event that checks the file. It runs neither program before that, so any file will do.
-        builder.Configuration["DcpPublisher:CliPath"] = typeof(RunAsRoute127Tests).Assembly.Location;
-        builder.Configuration["DcpPublisher:DashboardPath"] = typeof(RunAsRoute127Tests).Assembly.Location;
         var messaging = builder.AddAzureServiceBus("messaging").RunAsRoute127(container =>
         {
             container.WithConfigurationFile(Path.Combine(AppContext.BaseDirectory, "Approved.json"));
@@ -212,6 +208,102 @@ public sealed class RunAsRoute127Tests
         {
             messaging.AddServiceBusTopic("orders");
         }
+
+        await AssertDoesNotStartAsync(builder, expected);
+    }
+
+    // The limits are in https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas
+    [Test]
+    public async Task Does_not_start_with_names_that_service_bus_does_not_allow()
+    {
+        var builder = CreateBuilder();
+        var messaging = builder.AddAzureServiceBus("messaging").RunAsRoute127();
+        messaging.AddServiceBusQueue("orders", "orders?");
+        var topic = messaging.AddServiceBusTopic("events", new string('t', 261));
+        topic.AddServiceBusSubscription("audit").Resource.Rules.Add(CreateRule(new string('r', 51)));
+        topic.AddServiceBusSubscription("everything", new string('s', 51));
+
+        await AssertDoesNotStartAsync(builder, string.Join(
+            Environment.NewLine,
+            "'messaging' has names that Service Bus does not allow:",
+            "  Queue 'orders': \"orders?\" is not allowed. 'orders?' contains characters that aren't allowed by Service Bus. Entity segments can contain only letters, numbers, periods(.), hyphens(-), and underscores(_).",
+            $"  Topic 'events': \"{new string('t', 261)}\" is not allowed. The value supplied must have at most 260 characters.",
+            $"  Rule of subscription 'audit': \"{new string('r', 51)}\" is not allowed. The value supplied must have at most 50 characters.",
+            $"  Subscription 'everything': \"{new string('s', 51)}\" is not allowed. The value supplied must have at most 50 characters."));
+    }
+
+    [Test]
+    public async Task Accepts_the_longest_names_and_the_default_rule()
+    {
+        var builder = CreateBuilder();
+        var messaging = builder.AddAzureServiceBus("messaging").RunAsRoute127();
+        messaging.AddServiceBusQueue("orders", new string('q', 260));
+        var subscription = messaging.AddServiceBusTopic("events", new string('t', 260))
+            .AddServiceBusSubscription("audit", new string('s', 50));
+        subscription.Resource.Rules.Add(CreateRule(new string('r', 50)));
+        subscription.Resource.Rules.Add(CreateRule("$Default"));
+
+        await Assert.That(() => EmulatorConfiguration.Validate(messaging.Resource, builder.Resources)).ThrowsNothing();
+    }
+
+    [Test]
+    public async Task Checks_the_names_after_the_configuration_callbacks()
+    {
+        var builder = CreateBuilder();
+        var ruleName = "short";
+        var messaging = builder.AddAzureServiceBus("messaging").RunAsRoute127(container => container.WithConfiguration(document =>
+        {
+            var topic = document["UserConfig"]!["Namespaces"]![0]!["Topics"]![0]!;
+            topic["Subscriptions"]![0]!["Name"] = "renamed";
+            topic["Subscriptions"]![0]!["Rules"]![0]!["Name"] = ruleName;
+        }));
+        messaging.AddServiceBusTopic("events").AddServiceBusSubscription("audit").Resource.Rules.Add(CreateRule(new string('r', 60)));
+
+        await Assert.That(() => EmulatorConfiguration.Validate(messaging.Resource, builder.Resources)).ThrowsNothing();
+
+        // The message has the name of the resource, not the one that the callback gave the subscription.
+        ruleName = "line\nbreak";
+        await Assert.That(() => EmulatorConfiguration.Validate(messaging.Resource, builder.Resources))
+            .Throws<InvalidOperationException>()
+            .WithMessageContaining("  Rule of subscription 'audit': \"line\\nbreak\" is not allowed. 'line break' contains characters");
+    }
+
+    [Test]
+    public async Task Checks_the_names_of_entities_that_a_configuration_callback_adds()
+    {
+        var builder = CreateBuilder();
+        var messaging = builder.AddAzureServiceBus("messaging").RunAsRoute127(container => container.WithConfiguration(document =>
+            document["UserConfig"]!["Namespaces"]![0]!["Queues"]!.AsArray().Add(new JsonObject { ["name"] = "-added" })));
+
+        await Assert.That(() => EmulatorConfiguration.Validate(messaging.Resource, builder.Resources))
+            .Throws<InvalidOperationException>()
+            .WithMessageContaining("  Queue '-added': \"-added\" is not allowed. The value supplied must start with a letter or a digit.");
+    }
+
+    [Test]
+    public async Task Leaves_other_mistakes_of_a_configuration_callback_to_the_server()
+    {
+        var builder = CreateBuilder();
+        var messaging = builder.AddAzureServiceBus("messaging").RunAsRoute127(container => container.WithConfiguration(document =>
+        {
+            var configured = document["UserConfig"]!["Namespaces"]![0]!;
+            configured["Queues"] = new JsonArray(1, new JsonObject { ["Name"] = 2 });
+            configured["Topics"] = "none";
+        }));
+
+        await Assert.That(() => EmulatorConfiguration.Validate(messaging.Resource, builder.Resources)).ThrowsNothing();
+    }
+
+    private static AzureServiceBusRule CreateRule(string name) => new(name)
+    {
+        CorrelationFilter = new AzureServiceBusCorrelationFilter { Subject = "a" },
+    };
+
+    private static async Task AssertDoesNotStartAsync(IDistributedApplicationBuilder builder, string expected)
+    {
+        // Aspire reads these paths before the event that checks the entities. It runs neither program before that, so any file will do.
+        builder.Configuration["DcpPublisher:CliPath"] = typeof(RunAsRoute127Tests).Assembly.Location;
+        builder.Configuration["DcpPublisher:DashboardPath"] = typeof(RunAsRoute127Tests).Assembly.Location;
 
         await using var app = builder.Build();
         var exception = await Assert.That(async () => await app.StartAsync()).Throws<Exception>();

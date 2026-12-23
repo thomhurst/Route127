@@ -16,6 +16,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../Shared/EntityName.cs" LinkBase="Shared" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Aspire.Hosting.Azure.ServiceBus" />
     <!-- Not used here, and not in the package. These replace vulnerable versions that Aspire brings in. -->
     <PackageReference Include="Microsoft.Bcl.Cryptography" PrivateAssets="all" />

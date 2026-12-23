@@ -30,8 +30,6 @@ public static class EntityValidation
     /// <summary>The largest size limit of one message that an entity can have.</summary>
     internal const long MaxMessageSizeInKilobytes = 1024;
 
-    private const int MaxEntityNameLength = 260;
-    private const int MaxSubscriptionOrRuleNameLength = 50;
     private const int MaxAuthorizationRules = 12;
     private const int MaxRights = 3;
     private const int MaxKeyNameLength = 256;
@@ -44,14 +42,13 @@ public static class EntityValidation
     // https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas
     private const int MaxRuleValueSize = 32 * 1024;
     private const int MaxRuleValuesSize = 64 * 1024;
-    private const string DefaultRuleName = "$Default";
     private const string LearnMore = "To know more visit https://aka.ms/sbResourceMgrExceptions. ";
 
     /// <summary>Checks a new queue.</summary>
     public static IReadOnlyList<EntityPropertyError> Validate(QueueDescription queue)
     {
         var errors = new Errors();
-        CheckName(ref errors, nameof(queue.Name), queue.Name, MaxEntityNameLength, isPath: true);
+        AddNameProblem(ref errors, nameof(queue.Name), queue.Name, EntityName.CheckQueueOrTopic(queue.Name));
         CheckValues(ref errors, queue);
 
         return errors.ToResult();
@@ -61,7 +58,7 @@ public static class EntityValidation
     public static IReadOnlyList<EntityPropertyError> Validate(TopicDescription topic)
     {
         var errors = new Errors();
-        CheckName(ref errors, nameof(topic.Name), topic.Name, MaxEntityNameLength, isPath: true);
+        AddNameProblem(ref errors, nameof(topic.Name), topic.Name, EntityName.CheckQueueOrTopic(topic.Name));
         CheckValues(ref errors, topic);
 
         return errors.ToResult();
@@ -71,7 +68,7 @@ public static class EntityValidation
     public static IReadOnlyList<EntityPropertyError> Validate(SubscriptionDescription subscription)
     {
         var errors = new Errors();
-        CheckName(ref errors, nameof(subscription.Name), subscription.Name, MaxSubscriptionOrRuleNameLength, isPath: false);
+        AddNameProblem(ref errors, nameof(subscription.Name), subscription.Name, EntityName.CheckSubscription(subscription.Name));
         CheckReceivable(ref errors, subscription);
 
         return errors.ToResult();
@@ -83,10 +80,7 @@ public static class EntityValidation
     public static IReadOnlyList<EntityPropertyError> Validate(RuleDescription rule)
     {
         var errors = new Errors();
-        if (!string.Equals(rule.Name, DefaultRuleName, StringComparison.OrdinalIgnoreCase))
-        {
-            CheckName(ref errors, nameof(rule.Name), rule.Name, MaxSubscriptionOrRuleNameLength, isPath: false);
-        }
+        AddNameProblem(ref errors, nameof(rule.Name), rule.Name, EntityName.CheckRule(rule.Name));
 
         if (rule.Filter is SqlFilter filter)
         {
@@ -307,7 +301,7 @@ public static class EntityValidation
 
         if (EntityPath.TryGetForwardingTarget(value, out var name))
         {
-            CheckName(ref errors, property, name, MaxEntityNameLength, isPath: true);
+            AddNameProblem(ref errors, property, name, EntityName.CheckQueueOrTopic(name));
         }
         else
         {
@@ -316,45 +310,29 @@ public static class EntityValidation
         }
     }
 
-    /// <summary>Checks a name.</summary>
-    /// <param name="errors">Receives the error.</param>
-    /// <param name="property">The property that holds the name.</param>
-    /// <param name="name">The name.</param>
-    /// <param name="maxLength">The largest number of characters.</param>
-    /// <param name="isPath">Whether the name can have several segments with <c>/</c> between them.</param>
-    private static void CheckName(ref Errors errors, string property, string? name, int maxLength, bool isPath)
+    /// <summary>Adds the error of a name, with the details that the management API returns.</summary>
+    private static void AddNameProblem(ref Errors errors, string property, string? name, EntityNameProblem? problem)
     {
-        if (string.IsNullOrEmpty(name))
+        if (problem is not { Kind: var kind, Reason: var reason })
         {
-            AddEmpty(ref errors, property);
             return;
         }
 
-        if (name.Length > maxLength)
+        switch (kind)
         {
-            CheckLength(ref errors, property, name, maxLength);
-            return;
-        }
-
-        foreach (var c in name)
-        {
-            if (c is '@' or '?' or '#' or '*' or '\\' || char.IsControl(c) || (c == '/' && !isPath))
-            {
-                errors.Add(
-                    property, BrokerErrorCode.InvalidArgument,
-                    $"'{name}' contains characters that aren't allowed by Service Bus. Entity segments can contain only letters, numbers, periods(.), hyphens(-), and underscores(_). ");
-                return;
-            }
-        }
-
-        Rune.DecodeFromUtf16(name, out var first, out _);
-        var problem = !Rune.IsLetterOrDigit(first) ? "The value supplied must start with a letter or a digit."
-            : EntityPath.HasEmptySegment(name) ? "The value supplied must not end with '/' or have two '/' in a row."
-            : EntityPath.HasReservedSegment(name) ? "The value supplied must not have 'Subscriptions' or a name that starts with '$' after a '/', because these are reserved."
-            : null;
-        if (problem is not null)
-        {
-            errors.Add(property, BrokerErrorCode.InvalidArgument, WithValue(problem, property, name));
+            case EntityNameProblemKind.Empty:
+                AddEmpty(ref errors, property);
+                break;
+            case EntityNameProblemKind.TooLong:
+                errors.Add(property, BrokerErrorCode.ArgumentOutOfRange, Invariant(
+                    $"{reason}\r\nParameter name: {property}\r\nActual length was {name!.Length}."));
+                break;
+            case EntityNameProblemKind.Character:
+                errors.Add(property, BrokerErrorCode.InvalidArgument, reason);
+                break;
+            default:
+                errors.Add(property, BrokerErrorCode.InvalidArgument, WithValue(reason, property, name));
+                break;
         }
     }
 

@@ -99,7 +99,10 @@ public static class Route127ServiceBusExtensions
     /// with a SQL filter. It cannot be used with <see cref="WithConfigurationFile"/>.
     /// </summary>
     /// <param name="builder">The container.</param>
-    /// <param name="configure">Changes the document. It runs when the container is created.</param>
+    /// <param name="configure">
+    /// Changes the document. It runs when the application starts, to check the names of the entities, and again when the container
+    /// is created. Each time it gets a new document.
+    /// </param>
     /// <returns>The same builder.</returns>
     public static IResourceBuilder<Route127ServiceBusEmulatorResource> WithConfiguration(
         this IResourceBuilder<Route127ServiceBusEmulatorResource> builder, Action<JsonNode> configure)
