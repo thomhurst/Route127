@@ -1,9 +1,11 @@
 name: Release
 
-# Publishes the Docker image. docs/releasing.md describes the steps and the settings that this needs.
+# Publishes the Docker image and the NuGet package when a person publishes the draft that release-draft.yml keeps. The tag of
+# the release is the version. docs/releasing.md describes the steps and the settings that this needs.
+# The trusted publishing policy on nuget.org names this file and the environment `release`.
 on:
-  push:
-    tags: ['v*']
+  release:
+    types: [published]
   # A dry run: it builds, pushes without a tag, and tests, but publishes nothing.
   workflow_dispatch:
     inputs:
@@ -30,9 +32,6 @@ jobs:
   validate:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      actions: read
-      contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       image: ${{ env.IMAGE }}
@@ -50,28 +49,63 @@ jobs:
       - name: Read the version
         id: version
         env:
-          TAG: ${{ github.event_name == 'push' && github.ref_name || format('v{0}', inputs.version) }}
+          TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || format('v{0}', inputs.version) }}
         run: |
           version=$(python3 scripts/workflows/ReleaseTags.py validate "$TAG")
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Require a commit on main
-        if: github.event_name == 'push'
+        if: github.event_name == 'release'
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::The tag is not on main."; exit 1; }
 
-      # GitHub creates a missing environment without protection, so the release would not wait for an approval.
-      - name: Require an environment that needs an approval
-        if: github.event_name == 'push'
+  # Before the long jobs, because a missing setting would otherwise stop the release halfway.
+  settings:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    permissions: {}
+    steps:
+      - name: Require the settings of the environment
         env:
-          GH_TOKEN: ${{ github.token }}
+          NUGET_USER: ${{ vars.NUGET_USER }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/environments/release" --jq '.protection_rules[].type' | grep -qx required_reviewers \
-            || { echo "::error::The environment release has no required reviewers. See docs/releasing.md."; exit 1; }
+          for name in NUGET_USER DOCKERHUB_USERNAME DOCKERHUB_TOKEN; do
+            [[ -n ${!name} ]] || { echo "::error::The environment release has no $name. See docs/releasing.md."; exit 1; }
+          done
 
   # CI has never seen this commit, because a squash merge creates a new one.
   build-test:
     needs: validate
     uses: ./.github/workflows/build-test.yml
+
+  package:
+    needs: [validate, build-test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          # Provides the runtimes for the net10.0 tests.
+          dotnet-version: 10.0.x
+
+      - name: Pack Route127.Azure and test the package
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: tests/Route127.Azure.PackageConsumer/test.sh --version "$VERSION"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuget-package
+          path: artifacts/package/*.nupkg
+          if-no-files-found: error
 
   build:
     needs: [validate, build-test]
@@ -205,12 +239,10 @@ jobs:
       image: ${{ needs.validate.outputs.image }}@${{ needs.build.outputs[matrix.architecture] }}
 
   publish:
-    if: github.event_name == 'push'
-    needs: [validate, build, test, integrations]
+    if: github.event_name == 'release'
+    needs: [validate, settings, build, test, integrations, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # A maintainer approves this job.
-    environment: release
     permissions:
       attestations: write
       contents: write
@@ -292,44 +324,79 @@ jobs:
           read -ra tags <<< "$TAGS"
           docker/publish.sh move "$IMAGE" "$DIGEST" "${tags[@]}"
 
-      - name: Create the GitHub release
+      # The draft was named for the suggested version, but its tag can have been changed before it was published.
+      - name: Complete the GitHub release
         env:
           DIGEST: ${{ steps.join.outputs.digest }}
           TAGS: ${{ steps.tags.outputs.tags }}
+          RELEASE_ID: ${{ github.event.release.id }}
         run: |
-          if gh release view "v$VERSION" > /dev/null 2>&1; then
-            echo "The release exists already."
-            exit
-          fi
-          cat > notes.md <<EOF
+          gh release upload "v$VERSION" sbom.cdx.json --clobber --repo "$GITHUB_REPOSITORY"
+          cat > install.md <<EOF
+          <!-- install:start -->
+          ## Install
+
           \`\`\`bash
           docker pull $IMAGE:$VERSION
+          docker pull ${DOCKER_HUB_IMAGE#docker.io/}:$VERSION
+          dotnet add package Route127.Azure --version $VERSION
           \`\`\`
 
-          The same image is on Docker Hub, as \`${DOCKER_HUB_IMAGE#docker.io/}:$VERSION\`. It runs on \`linux/amd64\` and \`linux/arm64\`. On amd64, .NET 11 needs a CPU with \`x86-64-v2\`.
+          Both images are the same, and run on \`linux/amd64\` and \`linux/arm64\`. On amd64, .NET 11 needs a CPU with \`x86-64-v2\`. The digest is \`$DIGEST\`.
 
-          Digest: \`$DIGEST\`
-
-          Check that this repository built it:
+          Check that this repository built the image:
 
           \`\`\`bash
           gh attestation verify oci://$IMAGE:$VERSION --owner $GITHUB_REPOSITORY_OWNER
           \`\`\`
 
           \`sbom.cdx.json\` lists the software in the image, including the packages that are compiled into the server.
+          <!-- install:end -->
           EOF
-          options=(--latest=false)
-          [[ " $TAGS " != *" latest "* ]] || options=(--latest)
-          [[ $VERSION != *-* ]] || options+=(--prerelease)
-          gh release create "v$VERSION" sbom.cdx.json --repo "$GITHUB_REPOSITORY" --verify-tag --title "v$VERSION" \
-            --notes-file notes.md --generate-notes "${options[@]}"
+          # Replaces what an earlier attempt wrote, and keeps everything that a person wrote.
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '.body // ""' | tr -d '\r' \
+            | sed -e '/^<!-- install:start -->$/,/^<!-- install:end -->$/d' -e '/<!-- release-draft -->/d' \
+              -e "/^\*\*Full Changelog\*\*: /s#\(/compare/[^ ]*\)\.\.\.[^ ]*#\1...v$VERSION#" > body.md
+          cat install.md >> body.md
+          prerelease=false latest=false
+          [[ $VERSION != *-* ]] || prerelease=true
+          [[ " $TAGS " != *" latest "* ]] || latest=true
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -f name="$VERSION" -F prerelease="$prerelease" \
+            -f make_latest="$latest" -F body=@body.md --silent
 
-  # A job of its own, because it is the only one that can read the token of Docker Hub.
+  nuget:
+    needs: [validate, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuget-package
+          path: package
+
+      # Exchanges the identity of this workflow for a key that is valid for a short time.
+      - uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        id: login
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      # The version can exist only from an earlier attempt, because nuget.org never replaces one.
+      - name: Push the package
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          dotnet nuget push "package/Route127.Azure.$VERSION.nupkg" --skip-duplicate \
+            --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY"
+
   docker-hub:
     needs: [validate, publish]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    environment: docker-hub
+    environment: release
     permissions:
       contents: read
       packages: read

@@ -61,7 +61,7 @@ jobs:
       - name: Pack Route127.Azure and test the package
         run: tests/Route127.Azure.PackageConsumer/test.sh "ci.${{ github.run_number }}"
 
-      # Nothing publishes it. Publishing to nuget.org is a manual step of a release.
+      # Nothing publishes it. A release packs its own in release.yml.
       - name: Upload the package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -1,6 +1,6 @@
 import unittest
 
-from ReleaseTags import select, validate
+from ReleaseTags import draft, precedence, select, validate
 
 
 class ReleaseTagsTests(unittest.TestCase):
@@ -39,6 +39,25 @@ class ReleaseTagsTests(unittest.TestCase):
     def test_resume_allows_the_existing_version(self):
         self.assertEqual(select("1.2.3", {"1.2.3"}, resume=True), ["1.2", "1", "latest"])
         self.assertEqual(select("1.2.3", {"1.2.3", "1.3.0"}, resume=True), ["1.2"])
+
+    def test_draft_is_one_step_above_the_last_release(self):
+        for last, expected in {"": "v0.1.0", "v0.1.0": "v0.1.1", "v1.9.9": "v1.9.10", "v1.0.0-rc.9": "v1.0.0-rc.10",
+                               "v1.0.0-rc": "v1.0.0-rc.1"}.items():
+            self.assertEqual(draft(last, ""), expected)
+
+    def test_draft_keeps_only_a_higher_version(self):
+        for current, expected in {"v1.3.0": "v1.3.0", "v2.0.0-rc.1": "v2.0.0-rc.1", "v1.2.4": "v1.2.4",
+                                  "v1.2.3": "v1.2.4", "v1.2.4-rc.1": "v1.2.4", "next": "v1.2.4"}.items():
+            self.assertEqual(draft("v1.2.3", current), expected)
+
+    def test_draft_rejects_a_last_release_that_is_not_a_version(self):
+        with self.assertRaises(ValueError):
+            draft("nightly", "")
+
+    def test_precedence_of_the_specification(self):
+        versions = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11",
+                    "1.0.0-rc.1", "1.0.0", "1.0.1"]
+        self.assertEqual(sorted(reversed(versions), key=precedence), versions)
 
     def test_valid_git_tags(self):
         for tag in ("v1.2.3", "v0.4.0", "v1.3.0-rc.1", "v1.0.0-0a.b-c"):

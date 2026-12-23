@@ -1,7 +1,9 @@
-"""Choose the image tags of a release. docs/releasing.md describes the rules.
+"""Choose the version and the image tags of a release. docs/releasing.md describes the rules.
 
 Usage: ReleaseTags.py validate <git tag>
          prints the version
+       ReleaseTags.py draft <last git tag, or ''> <git tag of the draft, or ''>
+         prints the git tag for the draft: one step above the last release, or the one that it has when that is higher
        ReleaseTags.py select <version> [--resume]
          reads the existing tags of the registry from standard input, one on each line, and prints the tags to move
 
@@ -31,6 +33,33 @@ def validate(git_tag):
     if not git_tag.startswith("v") or parse(version) is None:
         raise ValueError(f"{git_tag!r} is not a tag such as v1.2.3 or v1.3.0-rc.1")
     return version
+
+
+def precedence(version):
+    """Return a sort key for https://semver.org/#spec-item-11."""
+    numbers, prerelease = parse(version)
+    if not prerelease:
+        return numbers, 1, ()
+    identifiers = version.split("-", 1)[1].split(".")
+    return numbers, 0, tuple((0, int(i), "") if i.isdecimal() else (1, 0, i) for i in identifiers)
+
+
+def following(version):
+    """Return 1.2.4 for 1.2.3, and 1.2.3-rc.2 for 1.2.3-rc.1."""
+    (major, minor, patch), prerelease = parse(version)
+    if not prerelease:
+        return f"{major}.{minor}.{patch + 1}"
+    head, _, last = version.rpartition(".")
+    return f"{head}.{int(last) + 1}" if last.isdecimal() and "-" in head else f"{version}.1"
+
+
+def draft(last_tag, draft_tag):
+    suggested = following(validate(last_tag)) if last_tag else "0.1.0"
+    try:
+        current = validate(draft_tag)
+    except ValueError:
+        return f"v{suggested}"
+    return f"v{max(suggested, current, key=precedence)}"
 
 
 def select(version, existing, resume=False):
@@ -65,6 +94,8 @@ def main(arguments):
         match arguments:
             case ["validate", git_tag]:
                 print(validate(git_tag))
+            case ["draft", last_tag, draft_tag]:
+                print(draft(last_tag, draft_tag))
             case ["select", version, *rest] if rest in ([], ["--resume"]):
                 print("\n".join(select(version, set(sys.stdin.read().split()), bool(rest))))
             case _:

@@ -1,0 +1,79 @@
+name: Release draft
+
+# Keeps one draft release for main, as in thomhurst/Respire. Publishing it starts release.yml. docs/releasing.md explains it.
+# The marker, a hidden comment, tells which draft belongs to this workflow.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-draft
+  cancel-in-progress: true
+
+jobs:
+  draft:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/workflows
+
+      - name: Test the release scripts
+        run: python3 -B -m unittest discover -s scripts/workflows -p 'Release*Tests.py'
+
+      - name: Update the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MARKER: '<!-- release-draft -->'
+        run: |
+          set -o pipefail
+          shopt -s inherit_errexit
+          repo=repos/$GITHUB_REPOSITORY
+
+          # A re-run of an old run must not move the draft back.
+          tip=$(git ls-remote --exit-code origin refs/heads/main | cut -f 1)
+          if [[ $tip != "$GITHUB_SHA" ]]; then
+            echo "main is now at $tip, so the run of that commit updates the draft." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit
+          fi
+
+          gh api --paginate "$repo/releases?per_page=100" --jq '.[]' | jq -s . > releases.json
+          # The newest published version, including prereleases.
+          previous=$(jq -r '[.[] | select((.draft | not) and (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+(-|$)")))]
+            | sort_by(.published_at) | last | .tag_name // ""' releases.json)
+          draft=$(jq '[.[] | select(.draft and ((.body // "") | contains(env.MARKER)))] | sort_by(.created_at) | last' releases.json)
+          id=$(jq -r '.id // ""' <<< "$draft")
+          current=$(jq -r '.tag_name // ""' <<< "$draft")
+
+          tag=$(python3 scripts/workflows/ReleaseTags.py draft "$previous" "$current")
+          if [[ -n $(git ls-remote origin "refs/tags/$tag") ]]; then
+            echo "::warning::The tag $tag exists without a release, so the draft is unchanged. Change its version by hand."
+            exit
+          fi
+
+          options=(-f "tag_name=$tag" -f "target_commitish=$GITHUB_SHA")
+          notes=("${options[@]}")
+          [[ -z $previous ]] || notes+=(-f "previous_tag_name=$previous")
+          body=$(gh api -X POST "$repo/releases/generate-notes" "${notes[@]}" --jq .body)
+          prerelease=false
+          [[ $tag != *-* ]] || prerelease=true
+          options+=(-f "name=${tag#v}" -F "prerelease=$prerelease" -f "body=$body"$'\n\n'"$MARKER")
+
+          if [[ -z $id ]]; then
+            url=$(gh api -X POST "$repo/releases" "${options[@]}" -F draft=true --jq .html_url)
+          elif [[ $(gh api "$repo/releases/$id" --jq .draft) == true ]]; then
+            # Never sends `draft`, so it cannot turn a release that was just published back into a draft.
+            url=$(gh api -X PATCH "$repo/releases/$id" "${options[@]}" --jq .html_url)
+          else
+            echo "The draft was just published." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit
+          fi
+          echo "Draft $tag for $GITHUB_SHA, after ${previous:-no release}: $url" | tee -a "$GITHUB_STEP_SUMMARY"

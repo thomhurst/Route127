@@ -16,7 +16,7 @@ internal static class ServerVersion
             return ("unknown", "unknown");
         }
 
-        var plus = informationalVersion.IndexOf('+');
+        var plus = informationalVersion.IndexOf('+', StringComparison.Ordinal);
         return plus < 0
             ? (informationalVersion, "unknown")
             : (informationalVersion[..plus], informationalVersion[(plus + 1)..]);
