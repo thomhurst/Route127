@@ -22,6 +22,9 @@ internal sealed record LoadOptions
 
     public required string Entity { get; init; }
 
+    /// <summary>One of <see cref="ClientTypes"/>.</summary>
+    public string Client { get; init; } = ClientTypes.Sdk;
+
     public int MessageBytes { get; init; } = 1_024;
 
     /// <summary>Ends the measurement after this many messages. Null means that <see cref="Duration"/> ends it.</summary>

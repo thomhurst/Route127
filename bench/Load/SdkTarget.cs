@@ -6,7 +6,7 @@ namespace Route127.Bench.Load;
 /// <summary>Uses the official .NET SDK, with its default settings. This is what users see.</summary>
 internal sealed class SdkTarget(string connectionString) : ILoadTarget
 {
-    public string ClientType => "sdk";
+    public string ClientType => ClientTypes.Sdk;
 
     public Task<ILoadConnection> ConnectAsync(CancellationToken cancellationToken) =>
         Task.FromResult<ILoadConnection>(new Connection(new ServiceBusClient(connectionString)));

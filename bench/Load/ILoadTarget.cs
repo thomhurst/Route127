@@ -1,13 +1,29 @@
+using Route127.Bench.Load.Raw;
+
 namespace Route127.Bench.Load;
 
-/// <summary>
-/// Something that messages can be sent through. The SDK client is one. The raw AMQP client and the in-process engine
-/// are to be added as others when the code that they need exists.
-/// </summary>
+/// <summary>The values of <c>--client</c>, which are also in the result file.</summary>
+internal static class ClientTypes
+{
+    /// <summary>The official .NET SDK.</summary>
+    public const string Sdk = "sdk";
+
+    /// <summary>The small AMQP client of this tool.</summary>
+    public const string Raw = "raw";
+
+    /// <summary>Creates a target for a server that is reached over TCP.</summary>
+    public static ILoadTarget Create(string client, string connectionString) =>
+        client == Raw ? RawTarget.FromConnectionString(connectionString) : new SdkTarget(connectionString);
+}
+
+/// <summary>Something that messages can be sent through: a client and the way to a server.</summary>
 internal interface ILoadTarget
 {
     /// <summary>The name for the result file.</summary>
     string ClientType { get; }
+
+    /// <summary>Whether the server runs in this process, so that the CPU time and memory of the tool include it.</summary>
+    bool ContainsServer => false;
 
     /// <summary>Opens one connection. The run asks for one for each client.</summary>
     Task<ILoadConnection> ConnectAsync(CancellationToken cancellationToken);
@@ -26,7 +42,7 @@ internal interface ILoadConnection : IAsyncDisposable
 
     /// <summary>
     /// Receives until it is cancelled, and calls <paramref name="onReceived"/> with each body after the message is
-    /// settled. The calls can be concurrent.
+    /// settled. The calls can be concurrent, and the memory can be reused after each of them.
     /// </summary>
     Task ReceiveAsync(ReceiveRequest request, Action<ReadOnlyMemory<byte>> onReceived, CancellationToken cancellationToken);
 }

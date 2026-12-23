@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.Text.Json;
 using Route127.Bench.Common;
+using Route127.Bench.Load.Raw;
 
 namespace Route127.Bench.Load;
 
@@ -39,9 +40,9 @@ internal static class Program
     {
         var image = new Option<string?>("--image") { Description = "Start this server image with the limits below, and the client in a second container." };
         var target = new Option<string?>("--target") { Description = "The connection string of a Route127 server that is running already." };
-        var inProcess = new Option<bool>("--in-process") { Description = "Run the engine in this process, over in-memory pipes." };
-        var client = new Option<string>("--client") { Description = "sdk is the official .NET SDK. raw is a small AMQP generator.", DefaultValueFactory = _ => "sdk" };
-        client.AcceptOnlyFromAmong("sdk", "raw");
+        var inProcess = new Option<bool>("--in-process") { Description = "Run the AMQP engine and the broker in this process, without sockets. Uses the raw client." };
+        var client = new Option<string?>("--client") { Description = "sdk is the official .NET SDK, and the default. raw is a small AMQP client that uses less CPU time." };
+        client.AcceptOnlyFromAmong(ClientTypes.Sdk, ClientTypes.Raw);
         var preset = new Option<string>("--preset") { Description = "The scenario.", Required = true };
         preset.AcceptOnlyFromAmong([.. Preset.All.Select(item => item.Name)]);
         var entity = new Option<string?>("--entity") { Description = "The queue or topic. Each preset has a default, see bench/README.md." };
@@ -79,18 +80,28 @@ internal static class Program
             {
                 result.AddError("Give exactly one of --image, --target and --in-process.");
             }
+
+            if (result.GetValue(inProcess))
+            {
+                if (result.GetValue(client) == ClientTypes.Sdk)
+                {
+                    result.AddError("--in-process works only with the raw client, because the SDK needs a socket.");
+                }
+
+                foreach (var name in server.FindGiven(result))
+                {
+                    result.AddError($"{name} is for the server container, so it has no effect with --in-process.");
+                }
+            }
         });
 
         command.SetAction(async (arguments, cancellationToken) =>
         {
-            if (arguments.GetValue(inProcess))
+            var clientType = arguments.GetValue(client) ?? (arguments.GetValue(inProcess) ? ClientTypes.Raw : ClientTypes.Sdk);
+            if (clientType == ClientTypes.Raw && !RawTarget.Presets.Contains(arguments.GetValue(preset)))
             {
-                throw new UnsupportedTargetException("--in-process needs the AMQP engine and the broker, which do not exist yet. Issue #25 adds this client.");
-            }
-
-            if (arguments.GetValue(client) == "raw")
-            {
-                throw new UnsupportedTargetException("--client raw needs the AMQP codec and engine, which do not exist yet. Issue #25 adds this client.");
+                throw new UnsupportedTargetException(
+                    $"The raw client does not support the preset {arguments.GetValue(preset)}. It supports {string.Join(", ", RawTarget.Presets)}.");
             }
 
             var options = new LoadOptions
@@ -98,6 +109,7 @@ internal static class Program
                 Mode = mode,
                 Preset = arguments.GetValue(preset)!,
                 Entity = arguments.GetValue(entity) ?? Preset.All.Single(item => item.Name == arguments.GetValue(preset)).DefaultEntity,
+                Client = clientType,
                 MessageBytes = arguments.GetValue(size),
                 Messages = arguments.GetValue(messages),
                 Duration = TimeSpan.FromSeconds(arguments.GetValue(duration)),
@@ -109,13 +121,15 @@ internal static class Program
 
             var result = arguments.GetValue(image) is { } reference
                 ? await ContainerSetup.RunAsync(await server.ReadAsync(arguments, reference, cancellationToken), options, cancellationToken)
-                : await LoadResult.RunAsync(
-                    new SdkTarget(arguments.GetValue(target)!),
-                    options,
-                    ServerModes.External,
-                    await EnvironmentFacts.ReadHostAsync(cancellationToken),
-                    () => null,
-                    cancellationToken);
+                : arguments.GetValue(target) is { } connectionString
+                    ? await LoadResult.RunAsync(
+                        ClientTypes.Create(clientType, connectionString),
+                        options,
+                        ServerModes.External,
+                        await EnvironmentFacts.ReadHostAsync(cancellationToken),
+                        () => null,
+                        cancellationToken)
+                    : await LoadResult.RunInProcessAsync(options, cancellationToken);
 
             result.Write(arguments.GetValue(output)!);
             Console.Write(ResultTable.Format(result));

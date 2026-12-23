@@ -33,6 +33,24 @@ internal static class LoadResult
         };
     }
 
+    /// <summary>Runs the load against the engine and the broker in this process.</summary>
+    public static async Task<BenchResult> RunInProcessAsync(LoadOptions options, CancellationToken cancellationToken)
+    {
+        var tool = EnvironmentFacts.ReadLocal();
+        var facts = await EnvironmentFacts.ReadHostAsync(cancellationToken) with
+        {
+            ServerDotnetVersion = tool.ToolDotnetVersion,
+            ServerGcMode = tool.ToolGcMode,
+        };
+        return await RunAsync(
+            new InProcessTarget(options.Entity),
+            options,
+            EnvironmentFacts.IsNativeAot ? ServerModes.InProcessNativeAot : ServerModes.InProcessJit,
+            facts,
+            () => null,
+            cancellationToken);
+    }
+
     private static SortedDictionary<string, string> CreateParameters(ILoadTarget target, LoadOptions options)
     {
         var parameters = new SortedDictionary<string, string>(StringComparer.Ordinal)

@@ -5,7 +5,7 @@ Tools that measure the speed, start time, memory and size of Route127. They meas
 | Project | What it does |
 |---|---|
 | `Micro` | BenchmarkDotNet benchmarks for small pieces of code, on the normal runtime and on Native AOT |
-| `Load` | Throughput, latency and long runs through a real client. Also compares result files |
+| `Load` | Throughput, latency and long runs through the .NET SDK or a small AMQP client. Also compares result files |
 | `Footprint` | Binary size, image size, start time and memory |
 | `Common` | The result format, the comparison and the Docker code that the tools share |
 
@@ -16,14 +16,14 @@ docker/build.sh route127-azure:local
 ```
 
 > [!NOTE]
-> Route127 has no broker yet. Until it does, `Footprint` gives `null` for the rows that need AMQP, and `Load` ends with exit code 3. To try them, build the sample image:
->
-> ```shell
-> dotnet build tests/Route127.Bench.SampleServer -c Release
-> docker build -t route127-bench-sample:local tests/Route127.Bench.SampleServer/bin/Release/net11.0
-> ```
->
-> It is a small fake that only tests the tools, and is not a benchmark target. It supports every preset except `sessions`. Use it as `--image route127-bench-sample:local`.
+> The server does not support sessions and topics yet, so `Load` ends with exit code 3 for the presets `sessions` and `fan-out-10`. The other presets and every row of `Footprint` work.
+
+The tests of the tools use a sample image with a small fake server. It is not a benchmark target. It supports every preset except `sessions`, so you can use it to try `fan-out-10`:
+
+```shell
+dotnet build tests/Route127.Bench.SampleServer -c Release
+docker build -t route127-bench-sample:local tests/Route127.Bench.SampleServer/bin/Release/net11.0
+```
 
 ## Micro benchmarks
 
@@ -53,7 +53,7 @@ To add a benchmark, create a class in the folder of its component, for example `
 
 ## Load
 
-Each command starts the server with 4 CPUs and 512 MB, and the client in a second container on the same Docker network.
+Each command in this table starts the server with 4 CPUs and 512 MB, and the client in a second container on the same Docker network.
 
 | Preset | What is measured | Command |
 |---|---|---|
@@ -89,7 +89,38 @@ dotnet run --project bench/Load -c Release -- soak --image route127-azure:local 
 
 With 64 clients and large messages, lower `--in-flight`. Up to twice `clients × in-flight` messages can wait in the server, and its memory limit is 512 MB.
 
-`--client raw` and `--in-process` are reserved for a small AMQP generator and for the engine without sockets. They need code that does not exist yet, so they end with a message. Issue #25 adds them.
+### Clients
+
+`--client` chooses what sends and receives. The result file has it as the parameter `client`, and `compare` never compares results of different clients.
+
+| Client | What it is | Use it to measure |
+|---|---|---|
+| `sdk`, the default | The official .NET SDK with its default settings | What users see. The SDK often needs more CPU time than the server, and is then the limit |
+| `raw` | A small AMQP client in `bench/Load/Raw` | The server, with much less work in the client |
+
+```shell
+dotnet run --project bench/Load -c Release -- throughput --image route127-azure:local --server-config bench/Config.json --client raw --preset peek-lock-complete --output results/raw.json
+```
+
+The raw client supports `send-single`, `receive-and-delete` and `peek-lock-complete`, in every mode. Other presets end with exit code 3. It sends and completes each message on its own, and waits for the answer of the server, as the SDK does. It differs from the SDK in these ways:
+
+- Each connection has one AMQP session with one link for sending and one for receiving. The credit of the receiving link is `--in-flight`.
+- Its messages have a body and nothing else.
+- It does not send a token, because Route127 accepts everybody.
+
+To see which side was the limit, compare `tool-cpu` with `server-cpu`. They are the CPUs that the client and the server used on average. When `server-cpu` is near `--server-cpus`, the result measures the server. When both are low, something else was the limit, for example waiting for answers. Then use more `--in-flight` or `--clients`, or a machine that is less busy.
+
+### In this process
+
+`--in-process` runs the AMQP engine and the broker in the process of the tool, and connects the raw client to them through memory. There is no container, socket or Kestrel. Use it for profiles, and to see what the network costs:
+
+```shell
+dotnet run --project bench/Load -c Release -- throughput --in-process --preset peek-lock-complete --output results/in-process.json
+```
+
+- It creates the queue itself, with the settings in `bench/Config.json`. The `--server-*` options are refused, because they are for the container.
+- The client and the server share the CPUs of the machine, without a limit. `tool-cpu` covers both, and `server-cpu` is `null`.
+- The server runs on the normal runtime with the garbage collector mode of the tool, not on Native AOT. `serverMode` is therefore `in-process-jit`, and `compare` never compares these results with those of a container.
 
 ### When a run fails
 
@@ -148,7 +179,7 @@ Only runs with the same tool, scenario, server mode and parameters are compared.
 The [Benchmarks workflow](../.github/workflows/bench.yml) runs the tools on amd64 and arm64 and uploads the JSON files. Start it by hand:
 
 ```shell
-gh workflow run bench.yml -f presets='send-single peek-lock-complete'
+gh workflow run bench.yml -f presets='send-single peek-lock-complete' -f clients='sdk raw'
 ```
 
 Hosted runners are shared, so do not trust their absolute numbers. The results are labelled with the runner.

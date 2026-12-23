@@ -1,0 +1,75 @@
+using Route127.Bench.Common;
+
+namespace Route127.Bench.Tests;
+
+/// <summary>Runs the command line of the load tool in this process.</summary>
+public class LoadCommandTests
+{
+    [Test]
+    public async Task In_process_writes_a_result_that_names_the_client_and_the_mode()
+    {
+        var output = Path.GetTempFileName();
+        try
+        {
+            var exitCode = await RunAsync("--in-process", "--preset", "peek-lock-complete", "--messages", "100", "--warm-up", "0", "--output", output);
+
+            await Assert.That(exitCode).IsEqualTo(0);
+            var result = BenchResult.Read(output);
+            await Assert.That(result.Failure).IsNull();
+            await Assert.That(result.ServerMode).IsEqualTo(ServerModes.InProcessJit);
+            await Assert.That(result.Parameters["client"]).IsEqualTo("raw");
+            await Assert.That(result.Environment.ServerGcMode).IsEqualTo(result.Environment.ToolGcMode);
+
+            // One process has one CPU time, so the result has to say what it covers.
+            var toolCpu = result.Metrics.Single(metric => metric.Name == "tool-cpu");
+            await Assert.That(toolCpu.Note!).Contains("Includes the server");
+            await Assert.That(result.Metrics.Single(metric => metric.Name == "server-cpu").Value).IsNull();
+        }
+        finally
+        {
+            File.Delete(output);
+        }
+    }
+
+    [Test]
+    [Arguments("--client", "sdk")]
+    [Arguments("--server-memory", "1g")]
+    [Arguments("--target", "Endpoint=sb://localhost")]
+    public async Task In_process_refuses_options_that_it_cannot_use(string option, string value)
+    {
+        await Assert.That(await RunAsync("--in-process", "--preset", "send-single", "--output", "unused.json", option, value)).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("--in-process")]
+    [Arguments("--image", "unused", "--client", "raw")]
+    public async Task The_raw_client_refuses_a_preset_that_it_does_not_have(params string[] options)
+    {
+        // 3 means that something is not supported.
+        await Assert.That(await RunAsync(["--preset", "processor", "--output", "unused.json", .. options])).IsEqualTo(3);
+    }
+
+    [Test]
+    public async Task Results_of_different_clients_are_not_compared()
+    {
+        var sdk = ResultWith("sdk");
+        var raw = ResultWith("raw");
+
+        await Assert.That(() => ResultComparer.Compare([sdk], [raw])).Throws<InvalidDataException>().WithMessageContaining("no runs in common");
+    }
+
+    private static BenchResult ResultWith(string client) => new()
+    {
+        SchemaVersion = BenchResult.CurrentSchemaVersion,
+        Tool = "load",
+        Scenario = "throughput/send-single",
+        ServerMode = ServerModes.ContainerNativeAot,
+        StartedAt = DateTimeOffset.UnixEpoch,
+        Failure = null,
+        Environment = new EnvironmentFacts(),
+        Parameters = new(StringComparer.Ordinal) { ["client"] = client },
+        Metrics = [new Metric("throughput", "messages/s", 1, Better.Higher)],
+    };
+
+    private static Task<int> RunAsync(params string[] arguments) => Load.Program.Main(["throughput", .. arguments]);
+}

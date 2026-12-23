@@ -7,6 +7,9 @@ on:
       presets:
         description: Load presets, separated by spaces
         default: send-single receive-and-delete peek-lock-complete
+      clients:
+        description: Load clients, separated by spaces
+        default: sdk raw
       duration:
         description: Seconds to measure each load preset
         default: '30'
@@ -30,6 +33,7 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     env:
       PRESETS: ${{ inputs.presets }}
+      CLIENTS: ${{ inputs.clients }}
       DURATION: ${{ inputs.duration }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,16 +72,19 @@ jobs:
           set -o pipefail
           failed=0
           read -ra presets <<< "$PRESETS"
+          read -ra clients <<< "$CLIENTS"
           for preset in "${presets[@]}"; do
-            code=0
-            dotnet run --project bench/Load -c Release --no-build -- throughput \
-              --image route127-azure:local --server-config bench/Config.json --preset "$preset" --duration "$DURATION" \
-              --output "results/throughput-$preset.json" | tee -a "$GITHUB_STEP_SUMMARY" || code=$?
-            if [ "$code" -eq 3 ]; then
-              echo "::warning::The server does not support the preset $preset yet."
-            elif [ "$code" -ne 0 ]; then
-              failed=1
-            fi
+            for client in "${clients[@]}"; do
+              code=0
+              dotnet run --project bench/Load -c Release --no-build -- throughput \
+                --image route127-azure:local --server-config bench/Config.json --client "$client" --preset "$preset" --duration "$DURATION" \
+                --output "results/throughput-$preset-$client.json" | tee -a "$GITHUB_STEP_SUMMARY" || code=$?
+              if [ "$code" -eq 3 ]; then
+                echo "::warning::The server or the client $client does not support the preset $preset yet."
+              elif [ "$code" -ne 0 ]; then
+                failed=1
+              fi
+            done
           done
           exit "$failed"
 

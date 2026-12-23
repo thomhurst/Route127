@@ -1,4 +1,5 @@
 using System.CommandLine;
+using System.CommandLine.Parsing;
 using System.Globalization;
 
 namespace Route127.Bench.Common;
@@ -76,15 +77,19 @@ public sealed class ServerContainerOptions
         Description = $"The garbage collector mode of the server, for the result file. Read from the image label {Docker.GcModeLabel} by default.",
     };
 
+    private Option[] All => [_cpus, _memory, _environment, _config, _dotnetVersion, _gcMode];
+
     public void AddTo(Command command)
     {
-        command.Add(_cpus);
-        command.Add(_memory);
-        command.Add(_environment);
-        command.Add(_config);
-        command.Add(_dotnetVersion);
-        command.Add(_gcMode);
+        foreach (var option in All)
+        {
+            command.Add(option);
+        }
     }
+
+    /// <summary>Returns the names of the options that the user has given.</summary>
+    public IEnumerable<string> FindGiven(CommandResult command) =>
+        All.Where(option => command.GetResult(option) is { Implicit: false }).Select(option => option.Name);
 
     public async Task<ServerContainer> ReadAsync(ParseResult arguments, string image, CancellationToken cancellationToken)
     {

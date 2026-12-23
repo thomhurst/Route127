@@ -16,6 +16,7 @@
     <ProjectReference Include="../../bench/Footprint/Route127.Bench.Footprint.csproj" />
     <ProjectReference Include="../../bench/Load/Route127.Bench.Load.csproj" />
     <ProjectReference Include="../../bench/Micro/Route127.Bench.Micro.csproj" />
+    <ProjectReference Include="../../src/Route127.Azure/Route127.Azure.csproj" />
     <ProjectReference Include="../Route127.Bench.SampleServer/Route127.Bench.SampleServer.csproj" />
   </ItemGroup>
 
