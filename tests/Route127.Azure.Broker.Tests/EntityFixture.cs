@@ -33,16 +33,20 @@ internal sealed class EntityFixture
         TimeProvider clock, IMessageRewriter rewriter, int maxDeliveryCount = 10, IExpiryObserver? expiryObserver = null)
     {
         var description = new QueueDescription("queue") { LockDuration = LockDuration, MaxDeliveryCount = maxDeliveryCount };
+        var clocks = new BrokerClocks(clock, new FakeTimeProvider());
 
         return new MessageEntity(
             id: 1, "queue", EntityKind.Queue, new EntitySettings(EntityDefaults.Fill(description, maxMessageSizeInKilobytes: 256)),
-            new BrokerClocks(clock, new FakeTimeProvider()), rewriter, EntityTimes.GetTicks(clock), TestSize.Create(),
-            expiryObserver: expiryObserver);
+            clocks, rewriter, CreateForwarding(clocks), EntityTimes.GetTicks(clock), TestSize.Create(), expiryObserver: expiryObserver);
     }
+
+    /// <summary>Creates what an entity without a broker needs. It finds no destination, so such an entity cannot forward.</summary>
+    public static Forwarding CreateForwarding(BrokerClocks clocks) =>
+        new(new EntityRegistry(), new FakeMessagePropertyReaderFactory(), BrokerFixture.CreateRewriter(), clocks, new MemoryBudget(long.MaxValue));
 
     /// <summary>Changes the settings of the queue.</summary>
     public void Update(Func<QueueDescription, QueueDescription> change) =>
-        Entity.Update(new EntitySettings(change((QueueDescription)Entity.Description)), EntityTimes.GetTicks(Clock));
+        Entity.Update(new EntitySettings(change((QueueDescription)Entity.Description)), EntityTimes.GetTicks(Clock)).Finish();
 
     public long Send(string body = "body") => Send(TestMessages.CreateText(body));
 

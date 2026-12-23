@@ -23,8 +23,13 @@ internal sealed class EntitySettings
 
         DefaultMessageTimeToLive = description.DefaultMessageTimeToLive ?? TimeSpan.MaxValue;
         DeadLettersExpired = description is ReceivableDescription { DeadLetteringOnMessageExpiration: true };
-        IsForwarding = description is ReceivableDescription { ForwardTo: not null };
-        IdleTimeout = !IsForwarding && description.AutoDeleteOnIdle < TimeSpan.MaxValue ? description.AutoDeleteOnIdle : null;
+        if (description is ReceivableDescription receivable)
+        {
+            ForwardTo = GetTarget(receivable.ForwardTo);
+            ForwardDeadLetteredMessagesTo = GetTarget(receivable.ForwardDeadLetteredMessagesTo);
+        }
+
+        IdleTimeout = ForwardTo is null && description.AutoDeleteOnIdle < TimeSpan.MaxValue ? description.AutoDeleteOnIdle : null;
         RequiresSession = description is ReceivableDescription { RequiresSession: true };
         DuplicateDetectionWindow = description switch
         {
@@ -67,8 +72,11 @@ internal sealed class EntitySettings
     /// <summary>Whether expired messages are dead-lettered instead of removed. False for a topic.</summary>
     public bool DeadLettersExpired { get; }
 
-    /// <summary>Whether another entity gets the messages.</summary>
-    public bool IsForwarding { get; }
+    /// <summary>The name of the queue or topic that gets every message, or null.</summary>
+    public string? ForwardTo { get; }
+
+    /// <summary>The name of the queue or topic that gets every dead-lettered message, or null.</summary>
+    public string? ForwardDeadLetteredMessagesTo { get; }
 
     /// <summary>
     /// How long nobody may use the entity before it is deleted. Null when it is never deleted, as one that forwards its messages.
@@ -86,4 +94,8 @@ internal sealed class EntitySettings
 
     /// <summary>The size limit of one message. Zero for a subscription, whose topic has it.</summary>
     public long MaxMessageSizeInBytes { get; }
+
+    // Validation has already refused a value that is not a name or a URI.
+    private static string? GetTarget(string? value) =>
+        !string.IsNullOrEmpty(value) && EntityPath.TryGetForwardingTarget(value, out var name) ? name : null;
 }

@@ -49,6 +49,42 @@ public class MemoryBudgetTests
     }
 
     [Test]
+    public async Task Large_forward_can_go_above_the_limit_once()
+    {
+        var budget = new MemoryBudget(1000);
+        budget.Add(1000);
+
+        await Assert.That(budget.TryReserve(500)).IsFalse();
+        await Assert.That(budget.TryReserve(1001, new ForwardingCredit(0))).IsFalse();
+        await Assert.That(budget.TryReserve(500, new ForwardingCredit(0))).IsTrue();
+        await Assert.That(budget.TryReserve(500, new ForwardingCredit(0))).IsFalse();
+        await Assert.That(budget.UsedInBytes).IsEqualTo(1500);
+
+        budget.Release(500);
+
+        await Assert.That(budget.TryReserve(500, new ForwardingCredit(0))).IsTrue();
+    }
+
+    [Test]
+    public async Task Reservations_of_one_forward_are_judged_together()
+    {
+        var budget = new MemoryBudget(1000);
+        budget.Add(1000);
+        var credit = new ForwardingCredit(Returned: 400);
+
+        // The source gives the first one back, and the others are what the forward adds: as much as the limit, but no more.
+        await Assert.That(budget.TryReserve(400, credit)).IsTrue();
+        await Assert.That(budget.TryReserve(600, credit.Use(400))).IsTrue();
+        await Assert.That(budget.TryReserve(401, credit.Use(1000))).IsFalse();
+        await Assert.That(budget.TryReserve(400, credit.Use(1000))).IsTrue();
+        await Assert.That(budget.UsedInBytes).IsEqualTo(2400);
+
+        // Another forward that has reserved little cannot go on meanwhile, except with what its source gives back.
+        await Assert.That(budget.TryReserve(100, credit.Use(400))).IsFalse();
+        await Assert.That(budget.TryReserve(300, credit.Use(100))).IsTrue();
+    }
+
+    [Test]
     [Arguments(1000)]
     [Arguments(1100)]
     public async Task Budget_has_no_room_at_its_limit_before_a_reservation_fails(long used)

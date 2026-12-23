@@ -181,35 +181,50 @@ internal sealed class IdleDeletion
     }
 
     /// <summary>
-    /// Holds the locks of several entities with their dead-letter subqueues. They are taken in ascending internal id: a topic has
-    /// a lower one than its subscriptions, and a subqueue has the one after that of its parent.
+    /// Holds the locks of several entities with their subqueues. They are taken in ascending internal id: a topic has a lower one
+    /// than its subscriptions, and the subqueues have the ones after that of their parent.
     /// </summary>
     private readonly ref struct EntityLocks
     {
-        private readonly TopicEntity? _topic;
-        private readonly MessageEntity[] _entities;
+        private readonly List<Lock> _locks = [];
 
         public EntityLocks(TopicEntity? topic, MessageEntity[] entities)
         {
-            _topic = topic;
-            _entities = entities;
-            topic?.SyncRoot.Enter();
+            if (topic is not null)
+            {
+                Enter(topic.SyncRoot);
+                EnterIfCreated(topic.CreatedTransferDeadLetterQueue);
+            }
+
             foreach (var entity in entities)
             {
-                entity.SyncRoot.Enter();
-                entity.DeadLetterQueue!.SyncRoot.Enter();
+                Enter(entity.SyncRoot);
+                Enter(entity.DeadLetterQueue!.SyncRoot);
+                EnterIfCreated(entity.CreatedTransferDeadLetterQueue);
             }
         }
 
         public void Dispose()
         {
-            foreach (var entity in _entities)
+            foreach (var held in _locks)
             {
-                entity.DeadLetterQueue!.SyncRoot.Exit();
-                entity.SyncRoot.Exit();
+                held.Exit();
             }
+        }
 
-            _topic?.SyncRoot.Exit();
+        // The lock of its parent is held, so it cannot be created before the deletion.
+        private void EnterIfCreated(MessageEntity? transferDeadLetterQueue)
+        {
+            if (transferDeadLetterQueue is not null)
+            {
+                Enter(transferDeadLetterQueue.SyncRoot);
+            }
+        }
+
+        private void Enter(Lock entityLock)
+        {
+            entityLock.Enter();
+            _locks.Add(entityLock);
         }
     }
 }

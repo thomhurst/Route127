@@ -35,6 +35,9 @@ internal sealed class MessageStore(EntitySize size)
     /// <summary>The number of ready messages.</summary>
     public long ReadyCount { get; private set; }
 
+    /// <summary>The number of messages on their way to another entity.</summary>
+    public long TransferringCount { get; private set; }
+
     /// <summary>The encoded size of all messages, without the overhead of storing them.</summary>
     public long SizeInBytes { get; private set; }
 
@@ -293,6 +296,10 @@ internal sealed class MessageStore(EntitySize size)
         {
             DeferredCount++;
         }
+        else if (state == StoredState.Transferring)
+        {
+            TransferringCount++;
+        }
     }
 
     private void CountLeft(StoredState state)
@@ -308,6 +315,10 @@ internal sealed class MessageStore(EntitySize size)
         else if (state == StoredState.Deferred)
         {
             DeferredCount--;
+        }
+        else if (state == StoredState.Transferring)
+        {
+            TransferringCount--;
         }
     }
 

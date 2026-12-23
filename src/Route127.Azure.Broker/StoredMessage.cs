@@ -14,6 +14,9 @@ internal enum StoredState : byte
 
     /// <summary>Waiting for its scheduled time.</summary>
     Scheduled,
+
+    /// <summary>On its way to another entity. Nobody can receive or peek it.</summary>
+    Transferring,
 }
 
 /// <summary>
@@ -26,7 +29,8 @@ internal enum StoredState : byte
 /// </remarks>
 internal struct StoredMessage
 {
-    // An EncodedMessage, or a TopicPayload in a subscription. One field for both, because only messages of topics need the second.
+    // An EncodedMessage, or a TopicPayload in a subscription, or a SourcedContent around one of them. One field for all, because
+    // only messages of topics and forwarded dead letters need the others.
     private object _content;
 
     /// <summary>The overhead of a record that does not share its message.</summary>
@@ -38,7 +42,7 @@ internal struct StoredMessage
     /// <summary>Creates a record for a message of a topic. The record takes over the caller's hold on it.</summary>
     public StoredMessage(TopicPayload payload) => _content = payload;
 
-    public readonly EncodedMessage Message => _content as EncodedMessage ?? ((TopicPayload)_content).Message;
+    public readonly EncodedMessage Message => _content as EncodedMessage ?? Content as EncodedMessage ?? ((TopicPayload)Content).Message;
 
     /// <summary>The enqueued time in UTC ticks, in whole milliseconds.</summary>
     public long EnqueuedTicks;
@@ -58,6 +62,25 @@ internal struct StoredMessage
     /// <summary>Whether the message has a time-to-live of its own, and not only that of the entity. A peek shows only the first.</summary>
     public bool HasOwnTimeToLive;
 
+    /// <summary>How often the message was forwarded to get here.</summary>
+    public byte HopCount;
+
+    /// <summary>The entity from whose dead-letter subqueue the message was forwarded, or null.</summary>
+    public string? DeadLetterSource
+    {
+        readonly get => (_content as SourcedContent)?.Source;
+        private set => _content = Wrap(Content, value);
+    }
+
+    /// <summary>The values that the message brought from another entity. For a message from a client: the default value.</summary>
+    public ForwardedValues Forwarded
+    {
+        readonly get => new(EnqueuedSequenceNumber, HopCount, DeadLetterSource);
+        set => (EnqueuedSequenceNumber, HopCount, DeadLetterSource, _) = value;
+    }
+
+    private readonly object Content => _content is SourcedContent sourced ? sourced.Content : _content;
+
     /// <summary>
     /// Returns a record with another message, or the same one, and with the other values of this one. Both records hold their
     /// messages afterwards, and both count.
@@ -65,14 +88,14 @@ internal struct StoredMessage
     public readonly StoredMessage CopyWith(EncodedMessage message, EntitySize size)
     {
         var copy = this;
-        if (_content is TopicPayload payload)
+        if (Content is TopicPayload payload)
         {
-            copy._content = payload.HoldFor(message);
+            copy._content = Wrap(payload.HoldFor(message), DeadLetterSource);
             size.Add(0, MemoryOverhead.Record);
         }
         else
         {
-            copy._content = message;
+            copy._content = Wrap(message, DeadLetterSource);
             size.Add(message.Bytes.Length, OwnedOverhead);
         }
 
@@ -82,7 +105,7 @@ internal struct StoredMessage
     /// <summary>Lets go of the message when the record is removed or replaced, and stops counting both.</summary>
     public readonly void Release(EntitySize size)
     {
-        if (_content is TopicPayload payload)
+        if (Content is TopicPayload payload)
         {
             payload.Release();
             size.Release(0, MemoryOverhead.Record);
@@ -93,6 +116,13 @@ internal struct StoredMessage
         }
     }
 
+    /// <summary>
+    /// What <see cref="Release"/> gives back to the memory budget. Less than that when other subscriptions share the message and let
+    /// go of it first.
+    /// </summary>
+    public readonly long ReleasedBytes =>
+        Content is TopicPayload payload ? MemoryOverhead.Record + payload.ReleasedBytes : Message.Bytes.Length + OwnedOverhead;
+
     /// <summary>Describes the message for a consumer or a peek, without a lock.</summary>
     public readonly OutgoingDelivery ToDelivery(long sequenceNumber, StoredState state, long expiryTicks) => new()
     {
@@ -102,6 +132,12 @@ internal struct StoredMessage
         EnqueuedTime = new DateTimeOffset(EnqueuedTicks, TimeSpan.Zero),
         ExpiresAt = expiryTicks == ExpiryTime.Never ? null : new DateTimeOffset(expiryTicks, TimeSpan.Zero),
         DeliveryCount = DeliveryCount,
+        DeadLetterSource = DeadLetterSource,
         State = IsDeferred ? MessageState.Deferred : state == StoredState.Scheduled ? MessageState.Scheduled : MessageState.Active,
     };
+
+    private static object Wrap(object content, string? source) => source is null ? content : new SourcedContent(content, source);
+
+    /// <summary>The content of a forwarded dead letter. An object, so that other messages have no field for the source.</summary>
+    private sealed record SourcedContent(object Content, string Source);
 }

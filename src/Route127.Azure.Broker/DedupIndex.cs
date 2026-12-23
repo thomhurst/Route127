@@ -106,11 +106,14 @@ internal sealed class DedupIndex
     /// <remarks>
     /// Removes expired entries only when it needs their room. There are few of them, because the caller also removes them.
     /// </remarks>
-    public DedupResult Add(string id, long nowTicks)
+    /// <param name="id">The id.</param>
+    /// <param name="nowTicks">The current time.</param>
+    /// <param name="credit">See <see cref="MemoryBudget.TryReserve(long, ForwardingCredit?)"/>.</param>
+    public DedupResult Add(string id, long nowTicks, ForwardingCredit? credit = null)
     {
         ArgumentNullException.ThrowIfNull(id);
         var charge = ChargeOf(id);
-        while (!_memory.TryReserve(charge))
+        while (!_memory.TryReserve(charge, credit))
         {
             if (!IsFirstExpired(nowTicks))
             {

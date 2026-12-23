@@ -32,8 +32,10 @@ internal sealed class TopicPublisher(
     /// <summary>Publishes all messages, or none when it returns an error. Called without a lock.</summary>
     /// <param name="items">The messages, in order.</param>
     /// <param name="sequenceNumbers">Receives the number of each message in the topic.</param>
+    /// <param name="forwarded">What the messages bring from another entity. The default value for those of clients.</param>
     /// <param name="transaction">The transaction, or null.</param>
-    public BrokerError Publish(ReadOnlySpan<EnqueueItem> items, Span<long> sequenceNumbers, IBrokerTransaction? transaction)
+    public BrokerError Publish(
+        ReadOnlySpan<EnqueueItem> items, Span<long> sequenceNumbers, in ForwardedValues forwarded, IBrokerTransaction? transaction)
     {
         var now = clock.GetUtcNow().UtcTicks;
         var error = topic.CheckCanSend();
@@ -51,7 +53,7 @@ internal sealed class TopicPublisher(
         // An exception, for example of a rule, leaves the lists to the garbage collector.
         var lists = Interlocked.Exchange(ref _spare, null) ?? new Lists();
         var isDuplicate = lists.StartDuplicates(items.Length);
-        var reservation = new TopicReservation(topic.Size, topic.MaxSizeInBytes);
+        var reservation = new TopicReservation(topic.Size, topic.MaxSizeInBytes, forwarded.Credit);
         try
         {
             if (topic.Duplicates is not null)
@@ -60,7 +62,7 @@ internal sealed class TopicPublisher(
                 topic.FindDuplicates(items, isDuplicate, now);
             }
 
-            error = StoreUnique(items, isDuplicate, hasHeld ? now : NoneHeld, sequenceNumbers, lists, ref reservation);
+            error = StoreUnique(items, isDuplicate, hasHeld ? now : NoneHeld, sequenceNumbers, forwarded, lists, ref reservation);
         }
         finally
         {
@@ -87,7 +89,7 @@ internal sealed class TopicPublisher(
             var error = Collect(due.Items, lists.StartDuplicates(due.Count), NoneHeld, lists, ref reservation);
             Debug.Assert(error.IsSuccess, "A message that was accepted is refused.");
             reservation.Commit();
-            Append(lists, due.FirstNumber, clock.GetUtcNow().UtcTicks, due.EnqueuedTicks);
+            Append(lists, due.FirstNumber, forwarded: default, clock.GetUtcNow().UtcTicks, due.Values);
         }
         finally
         {
@@ -160,8 +162,8 @@ internal sealed class TopicPublisher(
     /// again for as long as expired messages can make room.
     /// </summary>
     private BrokerError StoreUnique(
-        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long sentAt, Span<long> sequenceNumbers, Lists lists,
-        ref TopicReservation reservation)
+        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long sentAt, Span<long> sequenceNumbers, in ForwardedValues forwarded,
+        Lists lists, ref TopicReservation reservation)
     {
         while (true)
         {
@@ -169,7 +171,7 @@ internal sealed class TopicPublisher(
             var error = Collect(items, isDuplicate, sentAt, lists, ref reservation);
             if (error.IsSuccess)
             {
-                error = Store(items, isDuplicate, sentAt, sequenceNumbers, lists, ref reservation);
+                error = Store(items, isDuplicate, sentAt, sequenceNumbers, forwarded, lists, ref reservation);
             }
 
             if (error.Code is not (BrokerErrorCode.QuotaExceeded or BrokerErrorCode.ServerBusy))
@@ -353,14 +355,14 @@ internal sealed class TopicPublisher(
 
     /// <summary>Accepts the messages and appends their copies, or stores nothing when it returns an error.</summary>
     private BrokerError Store(
-        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long sentAt, Span<long> sequenceNumbers, Lists lists,
-        ref TopicReservation reservation)
+        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long sentAt, Span<long> sequenceNumbers, in ForwardedValues forwarded,
+        Lists lists, ref TopicReservation reservation)
     {
         var reserved = topic.Duplicates is null ? default : GetHeldCharge(items, isDuplicate, sentAt);
 
         // Read after the rules, because it also starts the locks of messages that are delivered at once.
         var now = clock.GetUtcNow().UtcTicks;
-        var error = topic.Accept(items, isDuplicate, sentAt, now, out var firstNumber);
+        var error = topic.Accept(items, isDuplicate, sentAt, now, forwarded, reservation.Credit, out var firstNumber);
         if (!error.IsSuccess)
         {
             return error;
@@ -378,7 +380,7 @@ internal sealed class TopicPublisher(
             }
         }
 
-        Append(lists, firstNumber, now, enqueuedTicks: default);
+        Append(lists, firstNumber, forwarded, now, activated: default);
         for (var i = 0; i < items.Length; i++)
         {
             sequenceNumbers[i] = firstNumber + i;
@@ -388,12 +390,13 @@ internal sealed class TopicPublisher(
     }
 
     /// <summary>Appends the copies to their subscriptions.</summary>
-    private static void Append(Lists lists, long firstNumber, long now, ReadOnlySpan<long> enqueuedTicks)
+    private static void Append(
+        Lists lists, long firstNumber, in ForwardedValues forwarded, long now, ReadOnlySpan<ActivatedValues> activated)
     {
         var copies = CollectionsMarshal.AsSpan(lists.Copies);
         foreach (ref readonly var target in CollectionsMarshal.AsSpan(lists.Targets))
         {
-            target.Entity.AddCopies(copies.Slice(target.Start, target.Count), firstNumber, now, enqueuedTicks);
+            target.Entity.AddCopies(copies.Slice(target.Start, target.Count), firstNumber, forwarded, now, activated);
         }
     }
 

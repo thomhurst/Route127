@@ -1,0 +1,39 @@
+namespace Route127.Azure.Broker;
+
+/// <summary>What a message keeps when it moves to another entity. The default value is that of a message from a client.</summary>
+/// <param name="EnqueuedSequenceNumber">Its number in the entity to which it was first sent, or 0 when that is the new entity.</param>
+/// <param name="HopCount">How often it was forwarded, with this time.</param>
+/// <param name="DeadLetterSource">The entity whose dead-letter subqueue it came from, or null.</param>
+/// <param name="Credit">
+/// The memory that its source gives back once it has left, for <see cref="MemoryBudget.TryReserve(long, ForwardingCredit?)"/>. Not stored with the message.
+/// Null when no source counts it.
+/// </param>
+internal readonly record struct ForwardedValues(
+    long EnqueuedSequenceNumber, byte HopCount, string? DeadLetterSource, ForwardingCredit? Credit = null);
+
+/// <summary>What one attempt to forward a message does to the memory budget, so that its reservations are judged together.</summary>
+/// <param name="Returned">The bytes that the source gives back once the message has left.</param>
+/// <param name="Reserved">The bytes that the attempt has reserved so far.</param>
+internal readonly record struct ForwardingCredit(long Returned, long Reserved = 0)
+{
+    /// <summary>Returns the credit after another reservation of the same attempt.</summary>
+    public ForwardingCredit Use(long bytes) => this with { Reserved = Reserved + bytes };
+}
+
+/// <summary>A message that a <see cref="Forwarder"/> has claimed. Nobody else can receive or remove it.</summary>
+/// <param name="Number">Its number in the source. Zero in a <see cref="TransferList"/>.</param>
+/// <param name="Message">The message.</param>
+/// <param name="Destination">The name of the queue or topic that gets it.</param>
+/// <param name="Values">Its values before this hop, except that the dead-letter source is already the one for the destination.</param>
+/// <param name="Options">What the sender asked for. Null when only the message itself still tells.</param>
+internal readonly record struct ClaimedMessage(
+    long Number, EncodedMessage Message, string Destination, ForwardedValues Values, SendOptions? Options);
+
+/// <summary>Why a message could not be forwarded.</summary>
+/// <param name="Reason">The dead-letter reason.</param>
+/// <param name="Description">The dead-letter description.</param>
+/// <param name="IsUndeliverable">
+/// Whether the message itself is the problem, and not its destination. It then belongs in the dead-letter subqueue of the source,
+/// and otherwise in the subqueue for transfers.
+/// </param>
+internal readonly record struct TransferFailure(string Reason, string? Description, bool IsUndeliverable);

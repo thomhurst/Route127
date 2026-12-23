@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Testing;
 
@@ -6,16 +7,33 @@ namespace Route127.Azure.Broker.Tests;
 /// <summary>An empty broker on a clock that the test controls, with short forms of the calls that most tests make.</summary>
 internal sealed class BrokerFixture
 {
+    private readonly ConcurrentQueue<IThreadPoolWorkItem> _forwarders = new();
+
+    /// <param name="ruleCompiler">Compiles the rules.</param>
+    /// <param name="rewriter">Changes the properties of messages.</param>
+    /// <param name="memoryBudgetInBytes">The memory budget.</param>
+    /// <param name="runForwarders">Whether messages are forwarded on the thread pool. If not, <see cref="Forward"/> does it.</param>
+    /// <param name="expiryObserver">Learns how many messages expire, or null.</param>
     public BrokerFixture(
-        IRuleCompiler? ruleCompiler = null, IMessageRewriter? rewriter = null, long memoryBudgetInBytes = long.MaxValue)
+        IRuleCompiler? ruleCompiler = null, IMessageRewriter? rewriter = null, long memoryBudgetInBytes = long.MaxValue,
+        bool runForwarders = false, IExpiryObserver? expiryObserver = null)
     {
         Timers = new RecordingTimers(Clock);
+        ConnectionTimers = new RecordingTimers(ConnectionClock);
         Broker = new Broker(
-            new BrokerClocks(Timers, new FakeTimeProvider()), rewriter ?? new FakeMessageRewriter(Properties), Properties,
-            ruleCompiler ?? CreateRuleCompiler(), memoryBudgetInBytes: memoryBudgetInBytes);
+            new BrokerClocks(Timers, ConnectionTimers), rewriter ?? new FakeMessageRewriter(Properties), Properties,
+            ruleCompiler ?? CreateRuleCompiler(), maxMessageSizeInKilobytes: 256, memoryBudgetInBytes, expiryObserver,
+            runForwarders ? null : _forwarders.Enqueue);
     }
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
+
+    public FakeTimeProvider ConnectionClock { get; } = new();
+
+    public RecordingTimers ConnectionTimers { get; }
+
+    /// <summary>The number of forwarders that want to run.</summary>
+    public int WaitingForwarders => _forwarders.Count;
 
     /// <summary>The timers of all entities. Each is created when its entity first locks or schedules a message, or stores one that expires.</summary>
     public RecordingTimers Timers { get; }
@@ -37,6 +55,19 @@ internal sealed class BrokerFixture
 
     public IMessageEntity GetEntity(string path = "queue") =>
         Broker.TryGetEntity(path, out var entity) ? entity : throw new InvalidOperationException($"There is no entity {path}.");
+
+    /// <summary>Runs forwarders on this thread until none has anything to do, and returns how many runs that took.</summary>
+    public int Forward()
+    {
+        var runs = 0;
+        while (_forwarders.TryDequeue(out var forwarder))
+        {
+            runs++;
+            forwarder.Execute();
+        }
+
+        return runs;
+    }
 
     public static IMessageRewriter CreateRewriter() => new FakeMessageRewriter(new FakeMessagePropertyReaderFactory());
 

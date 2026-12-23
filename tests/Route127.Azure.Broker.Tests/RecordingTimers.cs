@@ -6,6 +6,7 @@ internal sealed class RecordingTimers(TimeProvider clock) : TimeProvider
     // Two entities can create their timers at the same time.
     private readonly Lock _lock = new();
     private readonly List<RecordedTimer> _timers = [];
+    private Action? _onNextRead;
 
     public IReadOnlyList<RecordedTimer> Created
     {
@@ -21,7 +22,19 @@ internal sealed class RecordingTimers(TimeProvider clock) : TimeProvider
     /// </summary>
     public Action<Exception>? OnException { get; set; }
 
-    public override DateTimeOffset GetUtcNow() => clock.GetUtcNow();
+    /// <summary>Called once, when the clock is read next. The broker never does that under a lock.</summary>
+    public Action? OnNextRead
+    {
+        get => _onNextRead;
+        set => _onNextRead = value;
+    }
+
+    public override DateTimeOffset GetUtcNow()
+    {
+        Interlocked.Exchange(ref _onNextRead, null)?.Invoke();
+
+        return clock.GetUtcNow();
+    }
 
     public override long TimestampFrequency => clock.TimestampFrequency;
 

@@ -6,6 +6,9 @@ namespace Route127.Azure.Broker;
 /// </summary>
 internal readonly record struct ClosedConsumers(Consumer[] Consumers, BrokerError Reason)
 {
+    /// <summary>No consumers.</summary>
+    public static ClosedConsumers None => new([], default);
+
     /// <summary>Tells each sink that its consumer is gone. Called without any broker lock.</summary>
     public void Notify()
     {

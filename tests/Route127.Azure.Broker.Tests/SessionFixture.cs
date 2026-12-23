@@ -19,10 +19,11 @@ internal sealed class SessionFixture
             MaxDeliveryCount = maxDeliveryCount,
             RequiresSession = true,
         };
+        var clocks = new BrokerClocks(Timers, ConnectionTimers);
         Entity = new MessageEntity(
             id: 1, "queue", EntityKind.Queue, new EntitySettings(EntityDefaults.Fill(description, maxMessageSizeInKilobytes: 256)),
-            new BrokerClocks(Timers, ConnectionTimers), rewriter ?? new FakeMessageRewriter(Properties),
-            EntityTimes.GetTicks(Timers), TestSize.Create());
+            clocks, rewriter ?? new FakeMessageRewriter(Properties), EntityFixture.CreateForwarding(clocks), EntityTimes.GetTicks(Timers),
+            TestSize.Create());
     }
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
@@ -42,7 +43,7 @@ internal sealed class SessionFixture
     public MessageEntity DeadLetterQueue => Entity.DeadLetterQueue!;
 
     public void Update(Func<QueueDescription, QueueDescription> change) =>
-        Entity.Update(new EntitySettings(change((QueueDescription)Entity.Description)), EntityTimes.GetTicks(Clock)).Notify();
+        Entity.Update(new EntitySettings(change((QueueDescription)Entity.Description)), EntityTimes.GetTicks(Clock)).Finish();
 
     public long Send(string? sessionId = "session", EncodedMessage? message = null)
     {

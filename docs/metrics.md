@@ -33,8 +33,10 @@ All of them belong to the meter `Route127.Azure`.
 | `state` | `active`, `scheduled`, `deferred` or `deadletter` |
 
 - **Dead-letter queues** use the name of their entity, so a message that is received from one counts as delivered for that entity.
-- **`active` includes locked messages.** A deferred message is active while a client has it locked.
-- **A topic** only holds scheduled messages. Its subscriptions hold the others.
+- **`active` includes locked messages** and those that wait to be forwarded. A deferred message is active while a client has it locked.
+- **`deadletter` includes the transfer dead-letter queue**, which has the messages that could not be forwarded.
+- **Forwarding a message** counts neither as delivered by the source nor as received by the destination, because no client takes part.
+- **A topic** only holds scheduled messages, and those in its transfer dead-letter queue. Its subscriptions hold the others.
 - **Only the first 1,000 entities have a name of their own**, until the server stops. All others share the name `$other`, which no entity can have.
 - **Several servers in one process** each have their own meter. Its tag `route127.broker.id` tells them apart.
 

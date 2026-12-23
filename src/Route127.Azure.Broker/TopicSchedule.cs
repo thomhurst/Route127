@@ -44,9 +44,12 @@ internal sealed class TopicSchedule
     public static int GetOverhead(string? sessionId) => MemoryOverhead.GetHeldMessage(sessionId);
 
     /// <summary>Holds a message until its scheduled time.</summary>
-    public void Add(long number, in EnqueueItem item)
+    /// <param name="number">Its number in the topic.</param>
+    /// <param name="item">The message.</param>
+    /// <param name="hopCount">See <see cref="ForwardedValues.HopCount"/>.</param>
+    public void Add(long number, in EnqueueItem item, byte hopCount)
     {
-        _messages.Add(number, new HeldMessage(item.Message, item.Options.SessionId, item.Options.TimeToLive));
+        _messages.Add(number, new HeldMessage(item.Message, item.Options.SessionId, item.Options.TimeToLive, hopCount));
         Count++;
         _bytes += item.Message.Bytes.Length;
         _overhead += GetOverhead(item.Options.SessionId);
@@ -129,21 +132,30 @@ internal sealed class TopicSchedule
 /// <param name="Message">The message.</param>
 /// <param name="SessionId">Its session id, or null.</param>
 /// <param name="TimeToLive">Its own time-to-live, or null. It starts at the scheduled time.</param>
-internal readonly record struct HeldMessage(EncodedMessage Message, string? SessionId, TimeSpan? TimeToLive);
+/// <param name="HopCount">
+/// See <see cref="ForwardedValues.HopCount"/>. The other values are never set: only a message that was sent via another entity can
+/// still be scheduled when it is forwarded, and its number comes from this topic.
+/// </param>
+internal readonly record struct HeldMessage(EncodedMessage Message, string? SessionId, TimeSpan? TimeToLive, byte HopCount);
+
+/// <summary>What a scheduled message keeps when it becomes active.</summary>
+/// <param name="EnqueuedTicks">Its enqueued time.</param>
+/// <param name="HopCount">See <see cref="ForwardedValues.HopCount"/>.</param>
+internal readonly record struct ActivatedValues(long EnqueuedTicks, byte HopCount);
 
 /// <summary>Messages that a <see cref="TopicSchedule"/> gave up because their time has come. Used by one thread.</summary>
 internal sealed class DueMessages
 {
     private readonly List<EnqueueItem> _items = [];
-    private readonly List<long> _enqueuedTicks = [];
+    private readonly List<ActivatedValues> _values = [];
 
     public int Count => _items.Count;
 
     /// <summary>The messages, without their scheduled time.</summary>
     public ReadOnlySpan<EnqueueItem> Items => CollectionsMarshal.AsSpan(_items);
 
-    /// <summary>The enqueued time of each message.</summary>
-    public ReadOnlySpan<long> EnqueuedTicks => CollectionsMarshal.AsSpan(_enqueuedTicks);
+    /// <summary>What each message keeps.</summary>
+    public ReadOnlySpan<ActivatedValues> Values => CollectionsMarshal.AsSpan(_values);
 
     /// <summary>The number of the first message in the topic. The others follow it.</summary>
     public long FirstNumber { get; set; }
@@ -157,13 +169,13 @@ internal sealed class DueMessages
     public void Add(in HeldMessage message, long enqueuedTicks)
     {
         _items.Add(new EnqueueItem(message.Message, new SendOptions { SessionId = message.SessionId, TimeToLive = message.TimeToLive }));
-        _enqueuedTicks.Add(enqueuedTicks);
+        _values.Add(new ActivatedValues(enqueuedTicks, message.HopCount));
     }
 
     /// <summary>Lets go of the messages, so that the next group can use the list.</summary>
     public void Clear()
     {
         _items.Clear();
-        _enqueuedTicks.Clear();
+        _values.Clear();
     }
 }

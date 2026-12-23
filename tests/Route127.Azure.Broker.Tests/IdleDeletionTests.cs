@@ -13,6 +13,7 @@ public class IdleDeletionTests
 {
     private const string SubscriptionPath = "topic/Subscriptions/sub";
     private const string DeadLetterPath = "queue/$DeadLetterQueue";
+    private const string TransferDeadLetterSuffix = "/$Transfer/$DeadLetterQueue";
 
     private static readonly TimeSpan Idle = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan Part = TimeSpan.FromMinutes(3);
@@ -33,14 +34,20 @@ public class IdleDeletionTests
         ["queue: update"] = f => BrokerFixture.Require(f.Namespace.UpdateQueue(new QueueDescription("queue") { MaxDeliveryCount = 3 })),
         ["queue: peek at the dead-letter subqueue"] = f => BrokerFixture.Peek(f.GetEntity(DeadLetterPath)),
         ["queue: receive from the dead-letter subqueue"] = f => ReceiveNothing(f.GetEntity(DeadLetterPath)),
+        ["queue: peek at the transfer dead-letter subqueue"] = f => BrokerFixture.Peek(f.GetEntity("queue" + TransferDeadLetterSuffix)),
+        ["queue: receive from the transfer dead-letter subqueue"] = f => ReceiveNothing(f.GetEntity("queue" + TransferDeadLetterSuffix)),
         ["topic: send"] = f => BrokerFixture.Require(BrokerFixture.Send(f.GetEntity("topic"))),
         ["topic: schedule"] = f => BrokerFixture.Require(f.GetEntity("topic").Enqueue(
             TestMessages.CreateText(), new SendOptions { ScheduledEnqueueTime = f.Clock.GetUtcNow().AddDays(1) }).Error),
         ["topic: update"] = f => BrokerFixture.Require(f.Namespace.UpdateTopic(new TopicDescription("topic") { UserMetadata = "new" })),
         ["topic: create a subscription"] = f => f.CreateSubscription(name: "other"),
+        ["topic: peek at the transfer dead-letter subqueue"] = f => BrokerFixture.Peek(f.GetEntity("topic" + TransferDeadLetterSuffix)),
+        ["topic: receive from the transfer dead-letter subqueue"] = f => ReceiveNothing(f.GetEntity("topic" + TransferDeadLetterSuffix)),
         ["subscription: receive nothing"] = f => ReceiveNothing(f.GetEntity(SubscriptionPath)),
         ["subscription: delete messages in a batch"] = f => DeleteNothing(f.GetEntity(SubscriptionPath)),
         ["subscription: peek"] = f => BrokerFixture.Peek(f.GetEntity(SubscriptionPath)),
+        ["subscription: peek at the transfer dead-letter subqueue"] = f => BrokerFixture.Peek(f.GetEntity(SubscriptionPath + TransferDeadLetterSuffix)),
+        ["subscription: receive from the transfer dead-letter subqueue"] = f => ReceiveNothing(f.GetEntity(SubscriptionPath + TransferDeadLetterSuffix)),
         ["subscription: update"] = f => BrokerFixture.Require(
             f.Namespace.UpdateSubscription(new SubscriptionDescription("topic", "sub") { MaxDeliveryCount = 3 })),
         ["subscription: add a rule"] = f => BrokerFixture.Require(
@@ -207,6 +214,10 @@ public class IdleDeletionTests
     [Arguments("queue", DeadLetterPath)]
     [Arguments(SubscriptionPath, SubscriptionPath)]
     [Arguments("topic", SubscriptionPath)]
+    [Arguments("queue", "queue" + TransferDeadLetterSuffix)]
+    [Arguments("topic", "topic" + TransferDeadLetterSuffix)]
+    [Arguments(SubscriptionPath, SubscriptionPath + TransferDeadLetterSuffix)]
+    [Arguments("topic", SubscriptionPath + TransferDeadLetterSuffix)]
     public async Task Consumer_with_credit_keeps_the_entity(string path, string consumerPath)
     {
         var fixture = CreateEntities(path);
@@ -483,6 +494,41 @@ public class IdleDeletionTests
     }
 
     [Test]
+    [Arguments("queue")]
+    [Arguments("topic")]
+    public async Task Forwarded_message_keeps_its_destination(string destination)
+    {
+        var fixture = CreateEntities(destination);
+        BrokerFixture.Require(fixture.Namespace.CreateQueue(new QueueDescription("source") { ForwardTo = destination }));
+
+        fixture.Clock.Advance(Part);
+        BrokerFixture.Require(BrokerFixture.Send(fixture.GetEntity("source")));
+        fixture.Forward();
+        fixture.Clock.Advance(Idle - Moment);
+        await Assert.That(Exists(fixture, destination)).IsTrue();
+
+        fixture.Clock.Advance(Moment);
+        await Assert.That(Exists(fixture, destination)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("queue")]
+    [Arguments("topic")]
+    [Arguments(SubscriptionPath)]
+    public async Task Deletion_closes_the_consumers_of_the_transfer_dead_letter_subqueue(string path)
+    {
+        var fixture = CreateEntities(path);
+        var failed = fixture.GetEntity(path + TransferDeadLetterSuffix);
+        var (sink, _) = BrokerFixture.Receive(failed, credit: 0);
+
+        fixture.Clock.Advance(Idle);
+
+        await Assert.That(sink.ClosedReasons.Single().Code).IsEqualTo(BrokerErrorCode.EntityNotFound);
+        await Assert.That(failed.Peek(0, null, new OutgoingDelivery[1]).Error.Code).IsEqualTo(BrokerErrorCode.EntityNotFound);
+        await Assert.That(Exists(fixture, path + TransferDeadLetterSuffix)).IsFalse();
+    }
+
+    [Test]
     public async Task Forwarding_subscription_keeps_its_topic()
     {
         var fixture = CreateEntities("topic");
@@ -592,12 +638,15 @@ public class IdleDeletionTests
             var subscription = fixture.GetEntity(SubscriptionPath);
             fixture.Clock.Advance(Idle - Moment);
 
-            using var start = new Barrier(4);
+            using var start = new Barrier(5);
             var advance = Run(() => { fixture.Clock.Advance(Moment); return default; });
             var send = Run(() => BrokerFixture.Send(topic));
             var peek = Run(() => subscription.Peek(0, null, new OutgoingDelivery[1]).Error);
             var update = Run(() => fixture.Namespace.UpdateSubscription(new SubscriptionDescription("topic", "other")).Error);
-            var errors = await Task.WhenAll(advance, send, peek, update).WaitAsync(ct);
+            var peekFailed = Run(() => fixture.Broker.TryGetEntity("topic" + TransferDeadLetterSuffix, out var failed)
+                ? failed.Peek(0, null, new OutgoingDelivery[1]).Error
+                : new BrokerError(BrokerErrorCode.EntityNotFound));
+            var errors = await Task.WhenAll(advance, send, peek, update, peekFailed).WaitAsync(ct);
 
             // An operation finds the entity, or finds that it is deleted. It never finds a part of it.
             foreach (var error in errors)
@@ -607,6 +656,11 @@ public class IdleDeletionTests
 
             var isDeleted = fixture.Namespace.GetTopic("topic") is null;
             await Assert.That(BrokerFixture.Send(topic).IsSuccess).IsEqualTo(!isDeleted);
+            if (peekFailed.Result.IsSuccess)
+            {
+                await Assert.That(isDeleted).IsFalse();
+            }
+
             if (send.Result.Code == BrokerErrorCode.EntityNotFound)
             {
                 await Assert.That(isDeleted).IsTrue();
