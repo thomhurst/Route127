@@ -14,7 +14,7 @@ internal sealed class LinkRegistry(AmqpSession session, ILinkEndpointResolver re
 
     // The attached links. A Java client uses one name for both links of a pair, so the direction belongs to the key.
     private readonly Dictionary<(string Name, LinkDirection Direction), Link> _links = [];
-    private readonly DeliveryTracker _incoming = new();
+    private readonly DeliveryTracker _incoming = new(session.Memory.UnsettledIncoming);
 
     public AmqpSession Session { get; } = session;
 
@@ -96,12 +96,14 @@ internal sealed class LinkRegistry(AmqpSession session, ILinkEndpointResolver re
         }
     }
 
-    /// <summary>Remembers a delivery of the client until it is settled. Returns false when there are too many.</summary>
+    /// <summary>
+    /// Remembers a delivery of the client until it is settled. Returns false when the session or the connection has too many.
+    /// </summary>
     public bool TryTrackIncoming(uint deliveryId, IncomingLink link)
     {
         lock (Session.Outbox.Lock)
         {
-            if (_incoming.Count >= MaxUnsettledIncoming)
+            if (_incoming.Count >= MaxUnsettledIncoming || Session.Memory.UnsettledIncoming.IsFull)
             {
                 return false;
             }
@@ -136,10 +138,18 @@ internal sealed class LinkRegistry(AmqpSession session, ILinkEndpointResolver re
     /// <summary>Forgets all deliveries at once, which is faster than doing it for each link.</summary>
     public void OnSessionEnded()
     {
+        bool wasFull;
         lock (Session.Outbox.Lock)
         {
+            wasFull = Session.Window.IsUnsettledFull;
             _incoming.Clear();
             Session.Window.Unsettled.Clear();
+        }
+
+        if (wasFull)
+        {
+            // Another session can have waited for the limit of the connection.
+            Session.Outbox.WakeRefused();
         }
     }
 

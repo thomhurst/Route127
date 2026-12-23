@@ -1,4 +1,5 @@
 using Route127.Amqp.Server.Links;
+using Route127.Testing;
 
 namespace Route127.Amqp.Server.Tests.Links;
 
@@ -64,7 +65,7 @@ public class UnsettledLimitTests
     {
         var wakes = 0;
         var outbox = new ConnectionOutbox(TimeProvider.System, () => Interlocked.Increment(ref wakes));
-        var session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: 100);
+        var session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: 100, new UnsettledTotal(new FakeMemoryBudget()));
         var first = new Queue(session, 0);
         var second = new Queue(session, 1);
         var third = new Queue(session, 2);

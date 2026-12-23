@@ -26,6 +26,7 @@ internal sealed class ResponseLink : IOutgoingLink
     private readonly RequestResponseNode _node;
     private readonly LinkGroup _group;
     private readonly IAmqpLink _link;
+    private readonly ConnectionResponses _connection;
     private readonly bool _sendsSettled;
     private readonly CancellationTokenSource _ended = new();
 
@@ -37,11 +38,12 @@ internal sealed class ResponseLink : IOutgoingLink
     private ulong _lastTag;
     private bool _hasEnded;
 
-    public ResponseLink(RequestResponseNode node, LinkGroup group, AttachContext context)
+    public ResponseLink(RequestResponseNode node, LinkGroup group, AttachContext context, ConnectionResponses connection)
     {
         _node = node;
         _group = group;
         _link = context.Link;
+        _connection = connection;
         _sendsSettled = context.SenderSettleMode == SenderSettleMode.Settled;
         Name = Encoding.UTF8.GetBytes(context.Name);
         PeerAddress = context.PeerAddress is { } address ? Encoding.UTF8.GetBytes(address) : null;
@@ -59,12 +61,12 @@ internal sealed class ResponseLink : IOutgoingLink
     /// <summary>
     /// Makes room for one response. Follow it with exactly one call to <see cref="Send"/> or <see cref="Release"/>.
     /// </summary>
-    /// <returns>False when too many responses are pending, or too many bytes wait for credit.</returns>
+    /// <returns>False when too many responses are pending, or too many bytes wait on the link or on the whole connection.</returns>
     public bool TryReserve()
     {
         lock (_lock)
         {
-            if (_pending == MaxPending || _waitingBytes >= MaxWaitingBytes)
+            if (_pending == MaxPending || _waitingBytes >= MaxWaitingBytes || _connection.IsFull)
             {
                 return false;
             }
@@ -91,12 +93,21 @@ internal sealed class ResponseLink : IOutgoingLink
     {
         lock (_lock)
         {
-            if (!_hasEnded)
+            if (_hasEnded)
             {
-                _responses.Enqueue(response);
-                _waitingBytes += response.Length;
-                Flush();
+                return;
             }
+
+            // The usual case is that nothing waits, so the response is not counted at all.
+            Flush();
+            if (_responses.Count == 0 && TrySend(response))
+            {
+                return;
+            }
+
+            _responses.Enqueue(response);
+            _waitingBytes += response.Length;
+            _connection.Add(response);
         }
     }
 
@@ -135,7 +146,11 @@ internal sealed class ResponseLink : IOutgoingLink
         lock (_lock)
         {
             _hasEnded = true;
-            _responses.Clear();
+            while (_responses.TryDequeue(out var response))
+            {
+                _connection.Release(response);
+            }
+
             _waitingBytes = 0;
         }
 
@@ -145,19 +160,26 @@ internal sealed class ResponseLink : IOutgoingLink
 
     private void Flush()
     {
-        Span<byte> tag = stackalloc byte[sizeof(ulong)];
-        while (_responses.TryPeek(out var response))
+        while (_responses.TryPeek(out var response) && TrySend(response))
         {
-            BinaryPrimitives.WriteUInt64BigEndian(tag, _lastTag + 1);
-            if (!_link.TrySend(new LinkTransfer { DeliveryTag = tag, Settled = _sendsSettled, Payload = response }))
-            {
-                return;
-            }
-
-            _lastTag++;
             _responses.Dequeue();
             _waitingBytes -= response.Length;
-            _pending--;
+            _connection.Release(response);
         }
+    }
+
+    /// <summary>Passes a response to the link, which ends its reservation. Returns false when the link cannot take it now.</summary>
+    private bool TrySend(ReadOnlyMemory<byte> response)
+    {
+        Span<byte> tag = stackalloc byte[sizeof(ulong)];
+        BinaryPrimitives.WriteUInt64BigEndian(tag, _lastTag + 1);
+        if (!_link.TrySend(new LinkTransfer { DeliveryTag = tag, Settled = _sendsSettled, Payload = response }))
+        {
+            return false;
+        }
+
+        _lastTag++;
+        _pending--;
+        return true;
     }
 }

@@ -1,7 +1,7 @@
 namespace Route127.Amqp.Server;
 
-/// <summary>Counts the partly received messages of one connection, for its own limit and for the budget of the server.</summary>
-/// <remarks>Used only by the read loop.</remarks>
+/// <summary>Counts what one connection makes the engine keep, for its own limits and for the budget of the server.</summary>
+/// <remarks>Used only by the read loop, except for the unsettled deliveries.</remarks>
 internal sealed class ConnectionMemory(IMemoryBudget budget)
 {
     /// <summary>
@@ -11,6 +11,12 @@ internal sealed class ConnectionMemory(IMemoryBudget budget)
     public const int MaxPartialBytes = 8 * 1024 * 1024;
 
     private long _partialBytes;
+
+    /// <summary>The deliveries to the client that it still has to settle. Only for code that holds the outbox lock.</summary>
+    public UnsettledTotal UnsettledOutgoing { get; } = new(budget);
+
+    /// <summary>The deliveries of the client that wait for an outcome. Only for code that holds the outbox lock.</summary>
+    public UnsettledTotal UnsettledIncoming { get; } = new(budget);
 
     /// <summary>Counts bytes of a partly received message. Returns the limit that they would pass, or null.</summary>
     /// <param name="bytes">The bytes that arrived.</param>

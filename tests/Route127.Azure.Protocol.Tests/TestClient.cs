@@ -11,7 +11,7 @@ internal sealed class TestClient(Func<AttachContext, LinkAttachResult> attach)
     /// <summary>The host name of the open frame.</summary>
     public string? HostName { get; init; }
 
-    public ConnectionInfo Connection { get; } = new("connection-1", null, false, false);
+    public ConnectionInfo Connection { get; init; } = new("connection-1", null, false, false);
 
     public static TestClient For(ILinkEndpointResolver resolver) => new(context =>
     {

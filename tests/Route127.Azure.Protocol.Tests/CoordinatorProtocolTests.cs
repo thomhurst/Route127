@@ -21,7 +21,7 @@ public class CoordinatorProtocolTests
     public CoordinatorProtocolTests()
     {
         var node = new CoordinatorNode(_broker.Transactions, new FakeTimeProvider(DateTimeOffset.UnixEpoch), new RecordingLogger());
-        _server = new ProtocolServer(new ServiceBusLinkResolver(_broker, new FakeTimeProvider(), new RecordingLogger(), [node]));
+        _server = new ProtocolServer(new ServiceBusLinkResolver(_broker, new MemoryBudget(long.MaxValue), new FakeTimeProvider(), new RecordingLogger(), [node]));
     }
 
     private FakeTransactionManager Transactions => _broker.Transactions;

@@ -39,7 +39,7 @@ internal sealed class ManagementFixture
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
         var handler = new ManagementRequestHandler(
             broker, clock, Logger, [.. ManagementOperations.CreateAll(broker.Namespace, SessionLinks), .. furtherOperations]);
-        var node = new RequestResponseNode(handler, new RequestResponseOptions("statusCode", "statusDescription", 1 << 20), clock, Logger);
+        var node = new RequestResponseNode(handler, new RequestResponseOptions("statusCode", "statusDescription", 1 << 20), new WaitingResponses(new MemoryBudget(long.MaxValue)), clock, Logger);
         Client = new TestClient(context => node.Attach(context, path)) { HostName = "bus.example" };
         var session = new object();
         Sender = Client.OpenSender(session);

@@ -133,7 +133,7 @@ internal sealed partial class AmqpConnection
 
     public ConnectionOutbox Outbox { get; }
 
-    /// <summary>Counts the partly received messages of all links. Used only by the read loop.</summary>
+    /// <summary>Counts what the client makes the engine keep.</summary>
     public ConnectionMemory Memory { get; }
 
     /// <summary>The links of all sessions, with those that wait for the client's detach. Used only by the read loop.</summary>

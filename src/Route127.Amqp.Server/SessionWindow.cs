@@ -24,12 +24,20 @@ internal sealed class SessionWindow
     /// </summary>
     public const int MaxUnsettledDeliveries = 65_536;
 
+    private readonly UnsettledTotal _total;
+    private int _queuedUnsettled;
     private uint _nextIncomingId;
     private uint _framesReceived;
     private uint _framesAtLastFlow;
 
-    public SessionWindow(ushort channel, uint nextIncomingId, uint remoteIncomingWindow)
+    /// <param name="channel">The channel of the session.</param>
+    /// <param name="nextIncomingId">The id of the client's first transfer frame.</param>
+    /// <param name="remoteIncomingWindow">The number of transfer frames that the client accepts.</param>
+    /// <param name="total">The unsettled deliveries to the client in all sessions of the connection.</param>
+    public SessionWindow(ushort channel, uint nextIncomingId, uint remoteIncomingWindow, UnsettledTotal total)
     {
+        _total = total;
+        Unsettled = new DeliveryTracker(total);
         Channel = channel;
         RemoteWindow = remoteIncomingWindow;
         _nextIncomingId = nextIncomingId;
@@ -50,13 +58,24 @@ internal sealed class SessionWindow
     public int QueuedDeliveries { get; set; }
 
     /// <summary>The part of <see cref="QueuedDeliveries"/> that is unsettled and has not started. Only for code that holds the outbox lock.</summary>
-    public int QueuedUnsettled { get; set; }
+    public int QueuedUnsettled
+    {
+        get => _queuedUnsettled;
+        set
+        {
+            _total.Change(value - _queuedUnsettled);
+            _queuedUnsettled = value;
+        }
+    }
 
     /// <summary>The deliveries that have started and that the client still has to settle. Only for code that holds the outbox lock.</summary>
-    public DeliveryTracker Unsettled { get; } = new();
+    public DeliveryTracker Unsettled { get; }
 
-    /// <summary>Whether no more unsettled deliveries are accepted. Only for code that holds the outbox lock.</summary>
-    public bool IsUnsettledFull => QueuedUnsettled + Unsettled.Count >= MaxUnsettledDeliveries;
+    /// <summary>
+    /// Whether no more unsettled deliveries are accepted, because of this session or of all sessions together. Only for code that
+    /// holds the outbox lock.
+    /// </summary>
+    public bool IsUnsettledFull => QueuedUnsettled + Unsettled.Count >= MaxUnsettledDeliveries || _total.IsFull;
 
     /// <summary>Whether the session has ended, so that nothing may be sent for it. Only for code that holds the outbox lock.</summary>
     public bool IsEnded { get; set; }

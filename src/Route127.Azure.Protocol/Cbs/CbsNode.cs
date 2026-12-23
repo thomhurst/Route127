@@ -36,11 +36,11 @@ internal sealed partial class CbsNode : ILinkNode, IRequestHandler
     private readonly ConcurrentDictionary<ConnectionInfo, ConnectionTokens> _tokens = new(ReferenceEqualityComparer.Instance);
     private readonly Func<ConnectionInfo, ConnectionTokens> _createTokens;
 
-    public CbsNode(TimeProvider connectionClock, ILogger logger)
+    public CbsNode(WaitingResponses waitingResponses, TimeProvider connectionClock, ILogger logger)
     {
         _logger = logger;
         _createTokens = connection => new ConnectionTokens(connection.ConnectionId, connectionClock, logger);
-        _requests = new RequestResponseNode(this, Options, connectionClock, logger);
+        _requests = new RequestResponseNode(this, Options, waitingResponses, connectionClock, logger);
     }
 
     /// <summary>The number of AMQP sessions that have an open link to the node.</summary>

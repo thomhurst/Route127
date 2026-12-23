@@ -314,7 +314,7 @@ internal sealed class IncomingLink(LinkRegistry registry, uint handle, AttachReq
 
         if (!delivery.Settled && !Registry.TryTrackIncoming(delivery.DeliveryId, this))
         {
-            End(new AmqpErrorInfo(AmqpErrorConditions.ResourceLimitExceeded, "The session has too many unsettled deliveries."));
+            End(new AmqpErrorInfo(AmqpErrorConditions.ResourceLimitExceeded, "The session or the connection has too many unsettled deliveries."));
             return;
         }
 

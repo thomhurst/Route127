@@ -70,7 +70,7 @@ One lock per entity was chosen over a mailbox or channel per entity because it w
 - **State.** The read loop owns a link. What `IAmqpLink` needs on other threads, such as credit and unsettled deliveries, is guarded by the lock of the connection outbox. A link can therefore check its credit and queue a delivery in one step, and there is no further lock in the lock order.
 - **End.** A link ends when either side detaches, when a new link takes its name, or with its session or connection. Each way leads to one `OnDetached` call. When the client detaches, ends the session or closes the connection, that call comes before our answer, so the client can use at once what the link held, also on another connection. The same holds when the engine ends a session or closes a connection with an error. From the moment at which a session or connection starts to end, its links can send nothing more, and the transfers that wait are dropped.
 - **Waiting attaches.** A connection does not finish before the resolver has answered every attach, because an endpoint that arrives late must still be released. A resolver that ignores its cancellation token keeps the connection from finishing. An attach counts until the resolver has answered, also when its link has ended before that. A connection has at most 10,000 of them, and the next attach ends its session.
-- **Unsettled deliveries.** They are in a dictionary, not in a ring buffer over their ids. A client can leave a message unsettled for ever, for example when its lock has expired, and a ring buffer would then grow with every later delivery. One AMQP session has at most 65,536 of them in each direction. At the limit, a link of a client that sends is detached, and unsettled deliveries to a client are refused, as with a full outbox, until it settles one.
+- **Unsettled deliveries.** They are in a dictionary, not in a ring buffer over their ids. A client can leave a message unsettled for ever, for example when its lock has expired, and a ring buffer would then grow with every later delivery. One AMQP session has at most 65,536 of them in each direction. At the limit, a link of a client that sends is detached, and unsettled deliveries to a client are refused, as with a full outbox, until it settles one. All sessions of a connection together have a [limit](#memory) too.
 
 ## Listeners
 
@@ -156,7 +156,12 @@ The engine counts partly received messages through its own contract, `IMemoryBud
 - **Requests.** `LinkAttachResult.IgnoresMemoryBudget` is set for `$management` and `$cbs`: their messages count, but only the limit of the connection refuses them.
 - **Completion.** The bytes go back just before the endpoint gets the message. Otherwise the broker would need room for it twice.
 
-Unsettled deliveries and waiting responses are not counted yet: [#182](https://github.com/thomhurst/Route127/issues/182).
+Two more things grow with what a client does. Both count with `Add`, which never refuses, because a client frees memory by receiving, settling and sending requests. Their limits are per connection.
+
+- **Unsettled deliveries.** `UnsettledTotal` counts them for all sessions of a connection, one instance for each direction, under the outbox lock. It tells the budget only about blocks of 64, because all connections share that counter. At 262,144 a connection behaves as one AMQP session does at its own limit.
+- **Tables shrink.** A `DeliveryTracker` gives memory back when less than a quarter of it is used. Otherwise a client could fill one session after the other, and what it has settled would stay in memory uncounted.
+- **Waiting responses.** `WaitingResponses` counts what the `ResponseLink`s of a connection hold, for all nodes together. From 64 MiB on, further requests are refused as at the limit of one link. A response that can be sent at once is not counted.
+- **Not counted.** What is in the outbox of a connection, apart from its unsettled deliveries. The marks of the outbox limit it to 256 KB and one message or response. Empty queues and small tables also keep some memory: [#223](https://github.com/thomhurst/Route127/issues/223).
 
 ## Buffer ownership
 

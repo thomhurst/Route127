@@ -93,6 +93,9 @@ internal sealed class ProtocolClient(IDuplexPipe transport, TimeProvider? clock 
         }
     }
 
+    /// <summary>Reads the next frame, whatever it is.</summary>
+    public Task<RawFrame> ReadAnyAsync() => ReadFrameAsync("a frame");
+
     public async Task ExpectEmptyFrameAsync()
     {
         var frame = await ReadFrameAsync("an empty frame");

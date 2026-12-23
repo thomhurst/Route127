@@ -24,7 +24,7 @@ public class BrokerBoundaryTests
             new BrokerClocks(clock, clock), new MessageRewriter(), new MessagePropertyReaderFactory(), new FakeRuleCompiler());
         _broker.Namespace.CreateQueue(new QueueDescription("orders"));
         _broker.Namespace.CreateQueue(new QueueDescription("sessions") { RequiresSession = true });
-        _client = TestClient.For(new ServiceBusLinkResolver(_broker, clock, new RecordingLogger()));
+        _client = TestClient.For(new ServiceBusLinkResolver(_broker, new MemoryBudget(long.MaxValue), clock, new RecordingLogger()));
     }
 
     [Test]

@@ -342,8 +342,9 @@ internal sealed class ConnectionOutbox
             queue.IsClosed = true;
             queue.Session.Parked.Remove(queue);
             _refused.Remove(queue);
+            var wasFull = queue.Session.IsUnsettledFull;
             DropItems(queue);
-            wake = LeaveHighWaterMark();
+            wake = LeaveHighWaterMark() | (wasFull && _refused.Count > 0);
         }
 
         if (wake)
@@ -388,8 +389,12 @@ internal sealed class ConnectionOutbox
             }
 
             session.IsEnded = true;
+            var wasFull = session.IsUnsettledFull;
             DropSession(session);
-            wake = LeaveHighWaterMark();
+
+            // What is left was queued when the whole connection stopped.
+            session.QueuedUnsettled = 0;
+            wake = LeaveHighWaterMark() | (wasFull && _refused.Count > 0);
         }
 
         if (wake)
@@ -947,7 +952,7 @@ internal sealed class ConnectionOutbox
 
     private void DropAll()
     {
-        // The sessions end together with the connection, so their own counts no longer matter.
+        // The sessions end together with the connection. StopSession corrects the counts that still matter then.
         _ready.Clear();
         _refused.Clear();
         _queuedBytes = 0;

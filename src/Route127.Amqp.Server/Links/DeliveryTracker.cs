@@ -39,11 +39,18 @@ internal struct TrackedDelivery
 /// example when their message lock has expired, and a ring buffer would grow with every delivery after them. The ids of
 /// incoming deliveries come from the client, which can choose any.
 /// </remarks>
-internal sealed class DeliveryTracker
+/// <param name="total">The deliveries of all sessions of the connection in this direction.</param>
+internal sealed class DeliveryTracker(UnsettledTotal total)
 {
+    /// <summary>A table up to this size is kept when it is empty, so that a client with a usual prefetch count causes no garbage.</summary>
+    public const int KeptCapacity = 1024;
+
     private readonly Dictionary<uint, TrackedDelivery> _deliveries = [];
 
     public int Count => _deliveries.Count;
+
+    /// <summary>The number of deliveries for which there is memory.</summary>
+    public int Capacity => _deliveries.Capacity;
 
     /// <summary>Adds a delivery. It replaces one with the same id, which only a client that repeats an id can cause.</summary>
     public void Add(uint id, Link link, ReadOnlySpan<byte> tag)
@@ -52,6 +59,10 @@ internal sealed class DeliveryTracker
         if (exists)
         {
             entry.Link.TrackedDeliveries--;
+        }
+        else
+        {
+            total.Change(1);
         }
 
         entry = new TrackedDelivery(link, tag);
@@ -91,6 +102,8 @@ internal sealed class DeliveryTracker
 
         _deliveries.Remove(id);
         link.TrackedDeliveries--;
+        total.Change(-1);
+        Shrink();
         return true;
     }
 
@@ -101,6 +114,7 @@ internal sealed class DeliveryTracker
             return;
         }
 
+        var before = _deliveries.Count;
         foreach (var (id, delivery) in _deliveries)
         {
             if (delivery.Link == link)
@@ -110,9 +124,16 @@ internal sealed class DeliveryTracker
         }
 
         link.TrackedDeliveries = 0;
+        total.Change(_deliveries.Count - before);
+        Shrink();
     }
 
-    public void Clear() => _deliveries.Clear();
+    public void Clear()
+    {
+        total.Change(-_deliveries.Count);
+        _deliveries.Clear();
+        Shrink();
+    }
 
     /// <summary>
     /// Finds the deliveries from <paramref name="first"/> to <paramref name="first"/> + <paramref name="distance"/>. The cost
@@ -133,5 +154,15 @@ internal sealed class DeliveryTracker
         }
 
         return new ArraySegment<uint>(found, 0, count);
+    }
+
+    // A dictionary never gives memory back by itself. A client could otherwise fill one session after the other, and what it has
+    // settled would stay in memory without being counted. Half of the new table is free, so this does not repeat soon.
+    private void Shrink()
+    {
+        if (_deliveries.Capacity > KeptCapacity && _deliveries.Count < _deliveries.Capacity / 4)
+        {
+            _deliveries.TrimExcess(Math.Max(_deliveries.Count * 2, KeptCapacity / 2));
+        }
     }
 }

@@ -29,7 +29,7 @@ internal sealed class ManagementHarness
         Broker.Namespace.CreateQueue(new QueueDescription("sessions") { LockDuration = TimeSpan.FromMinutes(1), RequiresSession = true });
         Broker.Namespace.CreateTopic(new TopicDescription("events"));
         Broker.Namespace.CreateSubscription(new SubscriptionDescription("events", "audit"), new RuleDescription("$Default", new TrueFilter()));
-        Server = new ProtocolServer(new ServiceBusLinkResolver(Broker, new FakeTimeProvider(), NullLoggerFactory.Instance));
+        Server = new ProtocolServer(new ServiceBusLinkResolver(Broker, Broker.Memory, new FakeTimeProvider(), NullLoggerFactory.Instance));
     }
 
     /// <summary>Starts at a time that is easy to find in encoded values: 0x0190_0000_0000 milliseconds.</summary>
