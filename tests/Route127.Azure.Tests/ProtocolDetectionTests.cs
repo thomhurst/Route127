@@ -240,6 +240,24 @@ public class ProtocolDetectionTests
         await Assert.That(async () => await connection.Closed.WaitAsync(HangLimit)).Throws<IOException>().WithMessage("From the handler.");
     }
 
+    // The engine recognises a pipe by the types of its ends. Only then can it find a read loop that the pipe has lost.
+    [Test]
+    public async Task Kestrel_passes_on_the_ends_of_a_pipe()
+    {
+        var types = new TaskCompletionSource<(Type, Type)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = await SocketServer.StartAsync(connection =>
+        {
+            types.SetResult((connection.Transport.Input.GetType(), connection.Transport.Output.GetType()));
+            return Task.CompletedTask;
+        });
+        using var hang = new CancellationTokenSource(HangLimit);
+        using var client = await ConnectAsync(server.Port, hang.Token);
+        await client.GetStream().WriteAsync(AmqpHeader, hang.Token);
+
+        var pipe = new Pipe();
+        await Assert.That(await types.Task.WaitAsync(hang.Token)).IsEqualTo((pipe.Reader.GetType(), pipe.Writer.GetType()));
+    }
+
     [Test]
     public async Task One_port_serves_HTTP_and_AMQP_at_the_same_time()
     {
@@ -481,7 +499,7 @@ public class ProtocolDetectionTests
 
         public TimerSignalTimeProvider Time => time;
 
-        public static async Task<SocketServer> StartAsync()
+        public static async Task<SocketServer> StartAsync(ConnectionDelegate? amqp = null)
         {
             var time = new TimerSignalTimeProvider();
             ListenOptions? endpoint = null;
@@ -491,7 +509,7 @@ public class ProtocolDetectionTests
             {
                 endpoint = listener;
                 listener.Protocols = HttpProtocols.Http1;
-                listener.UseRoute127ProtocolDetection(EchoAsync, time, ProtocolDetection.DefaultTimeLimit);
+                listener.UseRoute127ProtocolDetection(amqp ?? EchoAsync, time, ProtocolDetection.DefaultTimeLimit);
             }));
 
             var app = builder.Build();

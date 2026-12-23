@@ -66,6 +66,7 @@ internal sealed class ConnectionOutbox
     private const int MaxFlushesOnReadLoop = 2;
 
     private readonly Lock _lock = new();
+    private readonly Func<IThreadPoolWorkItem, bool>? _writerQueue;
     private readonly AsyncSignal _writerSignal;
     private readonly TimeProvider _clock;
     private readonly Action _wakeReadLoop;
@@ -87,6 +88,7 @@ internal sealed class ConnectionOutbox
     private List<TransferQueue>? _unreported;
 
     private PipeWriter? _output;
+    private volatile PipeWait<FlushResult>? _flushes;
     private int _maxFrameSize = MinMaxFrameSize;
     private int _queuedBytes;
     private int _queuedDeliveries;
@@ -128,6 +130,7 @@ internal sealed class ConnectionOutbox
     public ConnectionOutbox(
         TimeProvider clock, IMemoryBudget budget, Action wakeReadLoop, ILogger logger, string connectionId, Func<IThreadPoolWorkItem, bool>? writerQueue = null)
     {
+        _writerQueue = writerQueue;
         _writerSignal = new AsyncSignal(writerQueue);
         _logger = logger;
         _connectionId = connectionId;
@@ -701,13 +704,18 @@ internal sealed class ConnectionOutbox
             // CancellationTokenSource that this call cancels. That source allows both at the same time. A lock cannot prevent
             // this, because completing the output can wait for the client, and only this call ends that wait.
         }
+        catch (OutOfMemoryException)
+        {
+            // The flush has ended, but the transport could not queue the writer. RetryLostWake does that.
+            _isWakeLost = true;
+        }
 
         WakeWriter();
     }
 
     /// <summary>
-    /// Wakes the writer when there was no memory for that before. The timer of the connection calls it, because nothing else may be
-    /// queued. Returns false when there is still no memory.
+    /// Wakes the writer when there was no memory for that before, also when the transport had none after a flush. The timer of the
+    /// connection calls it, because nothing else may be queued. Returns false when there is still no memory.
     /// </summary>
     public bool RetryLostWake()
     {
@@ -718,7 +726,8 @@ internal sealed class ConnectionOutbox
             WakeWriter();
         }
 
-        return !_isWakeLost;
+        // Always, because nobody tells us when the transport loses the writer.
+        return _flushes?.Retry() != false && !_isWakeLost;
     }
 
     /// <summary>Writes until <see cref="Complete"/>, <see cref="Abort"/> or the client is gone. Then completes the output.</summary>
@@ -730,13 +739,15 @@ internal sealed class ConnectionOutbox
         var flushesOnReadLoop = 0;
         try
         {
+            var flushes = PipeWait.ForFlushes(output, _writerQueue);
+            _flushes = flushes;
             while (!_isAborted)
             {
                 if (WriteQueued(output))
                 {
                     Volatile.Write(ref _lastSent, _clock.GetTimestamp());
                     ReportDeliveries();
-                    var flush = await output.FlushAsync().ConfigureAwait(false);
+                    var flush = await flushes.WaitAsync(output.FlushAsync()).ConfigureAwait(false);
                     if (flush.IsCompleted)
                     {
                         break;

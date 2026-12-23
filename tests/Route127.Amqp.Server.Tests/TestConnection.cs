@@ -23,10 +23,11 @@ internal sealed class TestConnection
     private readonly IDuplexPipe _client;
 
     public TestConnection(Func<AmqpSession, ISessionHandler>? createHandler = null, PipeOptions? pipeOptions = null, ILogger? logger = null, AmqpServerIdentity? identity = null,
-        FakeMemoryBudget? memory = null, Func<IThreadPoolWorkItem, bool>? wakeQueue = null, Func<IThreadPoolWorkItem, bool>? writerQueue = null)
+        FakeMemoryBudget? memory = null, Func<IThreadPoolWorkItem, bool>? wakeQueue = null, Func<IThreadPoolWorkItem, bool>? writerQueue = null,
+        PipeScheduler? readScheduler = null)
     {
         Memory = memory ?? new FakeMemoryBudget();
-        var pair = new DuplexPipePair(pipeOptions);
+        var pair = new DuplexPipePair(pipeOptions, readScheduler is null ? null : new PipeOptions(readerScheduler: readScheduler));
         _client = pair.Client;
         Received = new FrameStream(_client.Input);
         Host = new AmqpConnectionHost(
@@ -56,9 +57,11 @@ internal sealed class TestConnection
     /// <summary>Creates a connection on which AMQP is open, without SASL.</summary>
     public static async Task<TestConnection> OpenAsync(
         Func<AmqpSession, ISessionHandler>? createHandler = null, PipeOptions? pipeOptions = null, byte[]? open = null, ILogger? logger = null,
-        FakeMemoryBudget? memory = null, Func<IThreadPoolWorkItem, bool>? wakeQueue = null, Func<IThreadPoolWorkItem, bool>? writerQueue = null)
+        FakeMemoryBudget? memory = null, Func<IThreadPoolWorkItem, bool>? wakeQueue = null, Func<IThreadPoolWorkItem, bool>? writerQueue = null,
+        PipeScheduler? readScheduler = null)
     {
-        var connection = new TestConnection(createHandler, pipeOptions, logger, memory: memory, wakeQueue: wakeQueue, writerQueue: writerQueue);
+        var connection = new TestConnection(
+            createHandler, pipeOptions, logger, memory: memory, wakeQueue: wakeQueue, writerQueue: writerQueue, readScheduler: readScheduler);
         await connection.SendAsync(Frames.AmqpHeader, open ?? Frames.Open());
         await connection.Received.ReadBytesAsync(8);
         await connection.Received.ReadAsync(AmqpDescriptor.Open);
