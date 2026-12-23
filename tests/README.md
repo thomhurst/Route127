@@ -104,6 +104,7 @@ await proxied.AssertServerHoldsNoConnectionAsync(ct);
 - The proxy can also close connections cleanly, delay them, stop forwarding, cut them inside a frame, and refuse new ones. An operation applies to the connections that are open at that moment.
 - End each fault test with `AssertServerHoldsNoConnectionAsync`. It reads the debug log of the server, and recognises the connections of the client by their idle timeout.
 - `proxied.WaitForReconnectAsync` shows that the client has connected again. The client may not have noticed a reset yet when the next line of the test runs.
+- A new connection does not show that a receiver has given up its old link. Before a test settles a message that it received before a reset, it waits for [`ReceiveLinkClosed`](Route127.Azure.Conformance/Recovery/ReceiveLinkClosed.cs).
 - Do not use reflection to break a connection inside the SDK, as its own live tests do.
 - Assertions in a handler of a processor do not fail the test by themselves. Use [`ProcessorErrors`](Route127.Azure.Conformance/Recovery/ProcessorErrors.cs), which reports them.
 - A test that calls `Route127Container.RestartAsync` starts its container with `CanRestart`, so that the server keeps its ports. Without it, Docker can give them to the container of another test.
