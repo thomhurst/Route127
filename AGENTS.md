@@ -76,7 +76,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Run all tests | `dotnet test --solution Route127.slnx -c Release` |
 | Run one test project | `dotnet test --project tests/Route127.Amqp.Tests -c Release` |
 | Publish the server with Native AOT | `dotnet publish src/Route127.Azure.Server -c Release -r linux-x64` |
-| Publish the AMQP tests with Native AOT | `dotnet publish tests/Route127.Amqp.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true` |
+| Publish a test project with Native AOT | `dotnet publish tests/Route127.Amqp.Tests -c Release -f net11.0 -r linux-x64 -p:PublishAot=true -p:TrimmerSingleWarn=false` |
 | Build the Docker image | `docker build -f docker/Dockerfile -t route127-azure:local .` |
 | Test the Docker image | `docker/test.sh` |
 | Check the allocations of the micro benchmarks | `dotnet run --project bench/Micro -c Release -- allocations` |
@@ -96,6 +96,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 - Add the label `performance` to a pull request that can change the speed of the server, before you mark it ready. CI then compares it with its base, as [bench/README.md](bench/README.md#pull-requests) explains.
 - Native AOT cannot cross-compile between operating systems. Replace `linux-x64` with the identifier of your own system, for example `osx-arm64`.
 - Warnings are errors, including trimming and AOT warnings.
+- The `aot` job in `ci.yml` also publishes and runs test projects with Native AOT. After changing one of those, publish it locally too, because a normal build does not report every trimming warning. TUnit's `IsEquivalentTo` is one cause.
 - Package versions live only in `Directory.Packages.props`.
 - Shared settings live in the `Directory.Build.props` files in the root, `src/` and `tests/`. Do not repeat them in project files.
 - `website/` is the Docusaurus site. Its pages are the Markdown files in `docs/`, so do not copy them into `website/`. Add a new page to `website/sidebars.js`.

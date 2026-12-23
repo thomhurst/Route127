@@ -119,7 +119,7 @@ public class PartialMessageMemoryTests
         // The rest would fit, but the message is no longer complete.
         await server.SendAsync(Next(0, 10, more: true), Next(0, 10, more: false));
         await ExpectRefusalAsync(server, 0);
-        await Assert.That(server.Memory.Refusals).IsEquivalentTo([MemoryLimit.Budget]);
+        await Assert.That(server.Memory.Refusals.Single()).IsEqualTo(MemoryLimit.Budget);
 
         await server.SendAsync(First(0, 1, 100), Next(0, 50, more: false));
         await Assert.That((await server.Received.ReadAsync(AmqpDescriptor.Disposition)).Disposition().First).IsEqualTo(1u);
@@ -190,7 +190,7 @@ public class PartialMessageMemoryTests
         var last = (uint)links - 1;
         await server.SendAsync(Next(last, 1, more: false));
         await ExpectRefusalAsync(server, last);
-        await Assert.That(memory.Refusals).IsEquivalentTo([MemoryLimit.Connection]);
+        await Assert.That(memory.Refusals.Single()).IsEqualTo(MemoryLimit.Connection);
 
         await other.SendAsync(First(0, 0, FrameLength), Next(0, 1, more: false));
         await other.Received.ReadAsync(AmqpDescriptor.Disposition);
