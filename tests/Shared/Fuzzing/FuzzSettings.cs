@@ -23,6 +23,9 @@ internal static class FuzzSettings
             ? directory
             : Path.Combine(AppContext.BaseDirectory, "fuzz-failures");
 
+    /// <summary>How long each fuzz test runs, or null for a fixed number of mutations.</summary>
+    public static TimeSpan? Duration => Read(SecondsVariable) is { } seconds ? TimeSpan.FromSeconds(seconds) : null;
+
     /// <summary>Runs the inputs and their mutations with the settings of this run, and saves an input that fails.</summary>
     /// <returns>The number of mutations that ran. What a test expects of them has to depend on it, not on the usual number.</returns>
     public static async Task<int> RunWithSettingsAsync(this FuzzRunner runner, IReadOnlyList<FuzzInput> inputs, ulong seed, int mutations)
@@ -33,8 +36,8 @@ internal static class FuzzSettings
             seed = otherSeed;
         }
 
-        var count = Read(SecondsVariable) is { } seconds
-            ? await runner.RunAsync(inputs, seed, TimeSpan.FromSeconds(seconds))
+        var count = Duration is { } duration
+            ? await runner.RunAsync(inputs, seed, duration)
             : await runner.RunAsync(inputs, seed, mutations);
         Console.WriteLine($"{inputs.Count} inputs and {count} mutations ran with seed {seed}.");
         return count;
