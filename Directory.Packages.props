@@ -23,7 +23,7 @@
     <PackageVersion Include="Microsoft.Diagnostics.NETCore.Client" Version="0.2.750501" />
     <PackageVersion Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.2" />
     <!-- The lowest version that supports every target framework, so that an embedding application can use its own. -->
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
     <!-- For tests/Route127.Azure.PackageConsumer only. Its test.sh sets the version to the one that it packed. -->
     <PackageVersion Include="Route127.Azure" Version="[$(Route127PackageVersion)]" Condition="'$(Route127PackageVersion)' != ''" />
