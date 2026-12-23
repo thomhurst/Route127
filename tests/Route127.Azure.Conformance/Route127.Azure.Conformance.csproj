@@ -9,8 +9,13 @@
 
   <ItemGroup>
     <PackageReference Include="Azure.Messaging.ServiceBus" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" />
     <PackageReference Include="Testcontainers" />
     <PackageReference Include="TUnit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Route127.Azure.Tests/Tls/TestCertificates.cs" LinkBase="Configuration" />
   </ItemGroup>
 
 </Project>

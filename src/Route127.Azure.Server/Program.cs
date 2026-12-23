@@ -1,4 +1,5 @@
 using Route127.Azure.Server.Logging;
+using Route127.Azure.Tls;
 
 namespace Route127.Azure.Server;
 
@@ -33,9 +34,18 @@ internal static class Program
             return Fail(error);
         }
 
+        if (!TlsSettings.TryParse(Environment.GetEnvironmentVariable, httpPort, out var tls, out error))
+        {
+            return Fail(error);
+        }
+
         try
         {
-            return await ServerCommand.RunAsync(httpPort, logLevel, memoryBudget);
+            return await ServerCommand.RunAsync(httpPort, logLevel, memoryBudget, tls);
+        }
+        catch (TlsOptionsException exception)
+        {
+            return Fail(TlsSettings.Describe(exception));
         }
         catch (ConfigFileException exception)
         {

@@ -1,10 +1,11 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
 using System.Security.Cryptography.X509Certificates;
 
 namespace Route127.Azure.Tests.Tls;
 
-/// <summary>A root, an intermediate and a server certificate for <c>localhost</c>, and files made from them. All are created for one test.</summary>
+/// <summary>A root, an intermediate and a server certificate for this machine, and files made from them. All are created for one test.</summary>
 internal sealed class TestCertificates : IDisposable
 {
     public const string Password = "correct horse battery staple";
@@ -106,6 +107,7 @@ internal sealed class TestCertificates : IDisposable
         {
             var names = new SubjectAlternativeNameBuilder();
             names.AddDnsName("localhost");
+            names.AddIpAddress(IPAddress.Loopback);
             request.CertificateExtensions.Add(names.Build());
         }
 

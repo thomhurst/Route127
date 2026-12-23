@@ -27,7 +27,7 @@ internal static partial class ServerCommand
     // Only a blocked output needs this long.
     private static readonly TimeSpan ReadyFlushLimit = TimeSpan.FromSeconds(1);
 
-    public static async Task<int> RunAsync(int httpPort, LogLevel logLevel, long? memoryBudgetInBytes)
+    public static async Task<int> RunAsync(int httpPort, LogLevel logLevel, long? memoryBudgetInBytes, TlsSettings tls)
     {
         // Not disposed, because a second signal can still arrive while the process ends.
         var shutdown = new CancellationTokenSource();
@@ -47,7 +47,7 @@ internal static partial class ServerCommand
         try
         {
             server = await EmulatorServer.StartAsync(
-                CreateOptions(httpPort, memoryBudgetInBytes, loggerFactory, logging =>
+                CreateOptions(httpPort, memoryBudgetInBytes, tls, loggerFactory, logging =>
                 {
                     // The console always has the log, whatever the file says.
                     if (logging.HasFlag(ConfigFileLogging.File))
@@ -87,12 +87,14 @@ internal static partial class ServerCommand
 
     /// <summary>How the container runs the emulator. Visible for tests.</summary>
     internal static EmulatorServerOptions CreateOptions(
-        int httpPort, long? memoryBudgetInBytes, ILoggerFactory loggerFactory, Action<ConfigFileLogging> loggingConfigured) =>
+        int httpPort, long? memoryBudgetInBytes, TlsSettings tls, ILoggerFactory loggerFactory, Action<ConfigFileLogging> loggingConfigured) =>
         new()
         {
             ListenAddress = IPAddress.IPv6Any,
             AmqpPort = EmulatorPorts.Amqp,
             HttpPort = httpPort,
+            TlsPort = tls.Port,
+            Tls = tls.Options,
             ConfigPath = ConfigPath,
             MemoryBudgetInBytes = memoryBudgetInBytes,
             TrimMemory = true,

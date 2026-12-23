@@ -8,10 +8,10 @@ A budget is the worst of 5 rounds with a margin of at least 10%, rounded. The co
 
 | Item | Client | Measured, amd64 | Measured, arm64 | Budget, amd64 | Budget, arm64 |
 |---|---|---:|---:|---:|---:|
-| Compressed image, MB | | 12.9 | 11.9 | 13.1 or less | 12.1 or less |
+| Compressed image, MB | | 14.6 | 13.6 | 14.9 or less | 13.9 or less |
 | Process start to ready, p50, ms | | 26.9 (21.6 to 30.3) | 21.3 (20.6 to 23.1) | 34 or less | 26 or less |
 | `docker run` to ready, p50, ms | | 171 (130 to 185) | 142 (131 to 151) | 210 or less | 170 or less |
-| Memory when idle, MB | | 21.7 | 23.5 (23.4 to 23.5) | 23.1 or less | 25.3 or less |
+| Memory when idle, MB | | 25.2 (25.2 to 25.3) | 26.9 (26.8 to 26.9) | 27.8 or less | 29.5 or less |
 | Memory holding 100,000 messages, MB | .NET SDK | 140.6 (140.3 to 141.0) | 142.4 (142.4 to 143.9) | 160 or less | 160 or less |
 | Memory 30 seconds after they are settled, MB | .NET SDK | 20.4 | 22.1 (22.0 to 22.2) | 25 or less | 25 or less |
 | Latency at 500 messages/s, p50, ms | Raw | 0.24 (0.23 to 0.25) | 0.32 (0.31 to 0.34) | 0.28 or less | 0.38 or less |
@@ -24,6 +24,8 @@ A budget is the worst of 5 rounds with a margin of at least 10%, rounded. The co
 The memory after the messages are settled is from [a later run with 3 rounds](#memory-after-a-load-peak), because the server did not give memory back before.
 
 "Ready" is the first `200` from `/health`, not the first AMQP `open`. The allocation was measured once, on the normal .NET runtime and an arm64 laptop, because Native AOT has no allocation profile. 97% of it is byte arrays, nearly all of them the stored copy of the message.
+
+The image and idle memory were measured again when [TLS](#the-cost-of-tls) was added, in 3 rounds. The memory after the messages are settled was not. On an arm64 laptop, TLS that is off added about 2.4 MB to it (2 rounds), so less of the margin is left than the table shows.
 
 The budgets for speed and start time apply to these GitHub-hosted runners. Do not compare them with a run on another machine.
 
@@ -60,6 +62,23 @@ Measure the budgets again before each release, and after a change that moves one
 - **Idle threads use CPU time.** In a CPU profile of peek-lock and complete, 17% to 19% of the server's samples are thread pool threads that wait for work, most of them spinning. Sending on the sockets is 15% to 19%, and receiving is 14% to 16%.
 
 [#41](https://github.com/thomhurst/Route127/issues/41) works on the largest costs.
+
+## The cost of TLS
+
+[TLS](https://github.com/thomhurst/Route127/blob/main/README.md#tls) is off by default, but its code is in the executable, and .NET on Linux adds an HTTP client that can download certificates. The median of 3 rounds in [one workflow run](https://github.com/thomhurst/Route127/actions/runs/51254287188), with the lowest and highest round in brackets:
+
+| Metric | Machine | Before TLS was added | TLS off | TLS on, with a generated certificate |
+|---|---|---:|---:|---:|
+| Binary, MB | amd64 | 12.3 | 15.7 | 15.7 |
+| | arm64 | 12.5 | 16.1 | 16.1 |
+| Compressed image, MB | amd64 | 12.9 | 14.6 | 14.6 |
+| | arm64 | 12.0 | 13.6 | 13.6 |
+| Process start to ready, p50, ms | amd64 | 31.2 (29.4 to 32.3) | 32.1 (31.5 to 32.2) | 50.9 (48.5 to 51.7) |
+| | arm64 | 22.2 (21.2 to 23.2) | 21.9 (20.2 to 22.5) | 31.6 (30.6 to 31.6) |
+| Memory when idle, MB | amd64 | 21.8 (21.8 to 21.8) | 25.2 (25.2 to 25.3) | 32.3 (32.1 to 32.4) |
+| | arm64 | 23.5 (23.4 to 23.5) | 26.9 (26.8 to 26.9) | 32.4 (32.4 to 32.5) |
+
+Throughput over TLS was not measured.
 
 ## Measurements
 

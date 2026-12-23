@@ -50,6 +50,7 @@ ENV GLIBC_TUNABLES=glibc.malloc.arena_max=1
 ARG SERVER_DOTNET_VERSION
 LABEL route127.dotnet-version="$SERVER_DOTNET_VERSION" route127.gc-mode="server, concurrent"
 
+# Not the port for TLS, which is off by default. Some tools wait until every exposed port accepts connections.
 EXPOSE 5672 5300
 HEALTHCHECK --interval=30s --timeout=3s --start-period=30s --start-interval=500ms CMD ["/app/route127-azure", "healthcheck"]
 ENTRYPOINT ["/app/route127-azure"]

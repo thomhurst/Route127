@@ -1,6 +1,7 @@
 using System.IO.Pipelines;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Connections.Features;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
 using Route127.Amqp.Server;
 using Route127.Azure.Broker;
@@ -35,7 +36,8 @@ internal sealed class AmqpConnectionHandler
     {
         // Kestrel requests this when the server stops. The engine then tells the client why the connection closes.
         var closeRequested = connection.Features.Get<IConnectionLifetimeNotificationFeature>()?.ConnectionClosedRequested ?? CancellationToken.None;
-        var info = new ConnectionInfo(connection.ConnectionId, connection.RemoteEndPoint?.ToString(), IsTls: false, IsWebSocket: false);
+        var isTls = connection.Features.Get<ITlsConnectionFeature>() is not null;
+        var info = new ConnectionInfo(connection.ConnectionId, connection.RemoteEndPoint?.ToString(), isTls, IsWebSocket: false);
         return RunAsync(connection.Transport, info, closeRequested);
     }
 

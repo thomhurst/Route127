@@ -6,8 +6,14 @@ namespace Route127.Azure;
 /// <remarks>
 /// Not with the routing of ASP.NET Core, because the name of an entity can contain <c>/</c> and must be read from the raw target.
 /// </remarks>
-internal sealed class HttpEndpoints(ReadinessState readiness, ManagementEndpoint management)
+/// <param name="readiness">What <c>/health</c> reports.</param>
+/// <param name="management">Answers everything that is not for Route127 itself.</param>
+/// <param name="certificatePem">The public part of the generated certificate, or null when there is none.</param>
+internal sealed class HttpEndpoints(ReadinessState readiness, ManagementEndpoint management, string? certificatePem)
 {
+    /// <summary>Where clients get the generated certificate, to trust it.</summary>
+    public const string CertificatePath = "/.route127/certificate.pem";
+
     /// <summary>Paths under this one belong to Route127, and never to an entity.</summary>
     private static readonly PathString OwnPath = "/.route127";
 
@@ -38,6 +44,14 @@ internal sealed class HttpEndpoints(ReadinessState readiness, ManagementEndpoint
 
         if (request.Path.StartsWithSegments(OwnPath, StringComparison.OrdinalIgnoreCase))
         {
+            if (certificatePem is not null
+                && HttpMethods.IsGet(request.Method)
+                && request.Path.Equals(CertificatePath, StringComparison.OrdinalIgnoreCase))
+            {
+                context.Response.ContentType = "application/x-pem-file";
+                return context.Response.WriteAsync(certificatePem, context.RequestAborted);
+            }
+
             context.Response.StatusCode = StatusCodes.Status404NotFound;
             return Task.CompletedTask;
         }
