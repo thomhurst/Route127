@@ -62,6 +62,7 @@ public sealed class AmqpConnectionHost : IAmqpConnectionHost
         ArgumentNullException.ThrowIfNull(logger);
 
         _memory = memory;
+        SharedMemory = new SharedConnectionMemory(memory);
         _connectionClock = connectionClock;
         _logger = logger;
         _createHandler = createHandler;
@@ -109,6 +110,9 @@ public sealed class AmqpConnectionHost : IAmqpConnectionHost
     internal LogLimit DeliveryWarnings { get; } = new(WarningsPerMinute);
 
     internal IMemoryBudget Memory => _memory;
+
+    /// <summary>Limits what all connections together make the engine keep.</summary>
+    internal SharedConnectionMemory SharedMemory { get; }
 
     internal ReadOnlySpan<byte> ContainerId => _containerId;
 

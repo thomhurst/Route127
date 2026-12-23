@@ -131,6 +131,12 @@ internal sealed class ConnectionOutbox
     /// </summary>
     public Lock Lock => _lock;
 
+    /// <summary>
+    /// Whether <see cref="SharedConnectionMemory"/> has this outbox in its list, or is about to wake it. Only for code that holds
+    /// the lock.
+    /// </summary>
+    public bool IsWaitingForOthers { get; set; }
+
     /// <summary>The time at which something was last written, as a timestamp of the connection clock.</summary>
     public long LastSent => Volatile.Read(ref _lastSent);
 
@@ -590,6 +596,25 @@ internal sealed class ConnectionOutbox
         }
     }
 
+    /// <summary>
+    /// Does the same when <see cref="SharedConnectionMemory"/> has taken this outbox from its list. A link that has to wait again
+    /// puts it back.
+    /// </summary>
+    public void OnOthersMadeRoom()
+    {
+        bool wake;
+        lock (_lock)
+        {
+            IsWaitingForOthers = false;
+            wake = _refused.Count > 0;
+        }
+
+        if (wake)
+        {
+            _wakeReadLoop();
+        }
+    }
+
     /// <summary>Makes the writer stop after it has written the control frames that are queued.</summary>
     public void Complete()
     {
@@ -991,7 +1016,7 @@ internal sealed class ConnectionOutbox
     // Counting whole deliveries is enough to keep them out of the outbox while the window is closed. The writer checks the
     // window again for every frame.
     private bool CanAccept(SessionWindow session, bool isUnsettled) =>
-        !_isAboveMark && session.RemoteWindow > (uint)session.QueuedDeliveries && !(isUnsettled && session.IsUnsettledFull);
+        !_isAboveMark && session.RemoteWindow > (uint)session.QueuedDeliveries && !(isUnsettled && session.MustWaitForUnsettled(this));
 
     private void Schedule(TransferQueue queue)
     {

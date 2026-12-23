@@ -28,7 +28,7 @@ public class IdleSessionMemoryTests
         var most = 0;
         for (var direction = 0; direction < 2; direction++)
         {
-            var total = new UnsettledTotal(new FakeMemoryBudget());
+            var total = new UnsettledTotal(new SharedConnectionMemory(new FakeMemoryBudget()));
             var trackers = Enumerable.Range(0, Sessions).Select(_ => new DeliveryTracker(total)).ToArray();
             foreach (var (tracker, link) in trackers.Zip(links))
             {
@@ -66,7 +66,7 @@ public class IdleSessionMemoryTests
         const int Active = 20;
         const uint Prefetch = 100;
         var link = CreateLink();
-        var total = new UnsettledTotal(new FakeMemoryBudget());
+        var total = new UnsettledTotal(new SharedConnectionMemory(new FakeMemoryBudget()));
         var trackers = Enumerable.Range(0, Active).Select(_ => new DeliveryTracker(total)).ToArray();
         Cycle();
 
@@ -95,7 +95,7 @@ public class IdleSessionMemoryTests
     public async Task A_table_that_fills_again_no_longer_counts_as_unused()
     {
         var link = CreateLink();
-        var total = new UnsettledTotal(new FakeMemoryBudget());
+        var total = new UnsettledTotal(new SharedConnectionMemory(new FakeMemoryBudget()));
         var tracker = new DeliveryTracker(total);
         Fill(tracker, link, 100);
         for (var id = 1u; id < 100; id++)
@@ -137,7 +137,7 @@ public class IdleSessionMemoryTests
     [Test]
     public async Task A_session_keeps_no_large_list_of_links_that_waited_for_its_window()
     {
-        var window = new SessionWindow(0, 0, 0, new UnsettledTotal(new FakeMemoryBudget()));
+        var window = new SessionWindow(0, 0, 0, new UnsettledTotal(new SharedConnectionMemory(new FakeMemoryBudget())));
         var queues = Enumerable.Range(0, 500).Select(_ => new Queue(window)).ToArray();
         window.Parked.AddRange(queues);
         window.Unpark(queues[0]);
