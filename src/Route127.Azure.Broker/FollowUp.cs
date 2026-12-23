@@ -11,7 +11,27 @@ internal struct FollowUp
     /// <summary>Consumers that were removed because their session lock ended, or null.</summary>
     public List<Consumer>? Closed { get; private set; }
 
-    public void DeadLetter(in ExhaustedMessage message) => (Exhausted ??= []).Add(message);
+    /// <summary>Gets the memory for calls to <see cref="DeadLetter"/>, so that they cannot fail.</summary>
+    public void Reserve(int exhausted)
+    {
+        var messages = Exhausted;
+        Room.Ensure(ref messages, exhausted);
+        Exhausted = messages;
+    }
 
-    public void NotifyClosed(Consumer consumer) => (Closed ??= []).Add(consumer);
+    /// <summary>Adds a message. Changes nothing when there is no memory for it.</summary>
+    public void DeadLetter(in ExhaustedMessage message)
+    {
+        Reserve(1);
+        Exhausted!.Add(message);
+    }
+
+    /// <summary>Adds a consumer. Changes nothing when there is no memory for it.</summary>
+    public void NotifyClosed(Consumer consumer)
+    {
+        var consumers = Closed;
+        Room.Ensure(ref consumers);
+        consumers.Add(consumer);
+        Closed = consumers;
+    }
 }

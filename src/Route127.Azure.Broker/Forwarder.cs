@@ -8,7 +8,11 @@ namespace Route127.Azure.Broker;
 /// It claims a message under the lock of the source, delivers it without that lock, and then takes the lock again to remove it.
 /// It therefore needs one entity lock at a time, also when entities forward to each other in a circle. All state is in memory, so
 /// nothing can stop it between two steps and deliver a message twice.
-/// <para>When there is no memory for a step, it returns the message and waits, as when the destination has no room.</para>
+/// <para>
+/// When there is no memory for a step, it returns the message and waits, as when the destination has no room. When there is no memory
+/// for that either, it keeps the message and starts the next run with it. It does the same with a message that some subscriptions can
+/// have already: the next run then only dead-letters it, so that nobody gets it twice.
+/// </para>
 /// </remarks>
 internal abstract class Forwarder : IThreadPoolWorkItem
 {
@@ -26,10 +30,11 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     private readonly string _sourcePath;
     private readonly ReasonLog _reasonLog;
 
-    // These three change under the lock of the source.
+    // These four change under the lock of the source. The last one is the message that the next run starts with.
     private ForwarderState _state;
     private bool _hasNewSettings;
     private TimeSpan _nextRetry = FirstRetry;
+    private Claim _kept;
 
     /// <summary>Creates a forwarder that does nothing until <see cref="Wake"/>.</summary>
     /// <param name="forwarding">Delivers the messages.</param>
@@ -77,11 +82,25 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     public void OnSettingsChanged()
     {
         _hasNewSettings = true;
-        Stop();
+        EndWait();
+        if (_kept.IsHeld)
+        {
+            // Nobody else returns it, wherever the messages go now.
+            Wake();
+        }
     }
 
-    /// <summary>Ends a wait. Called under the lock of the source, and followed by <see cref="UpdateTimer"/>.</summary>
+    /// <summary>
+    /// Ends a wait, and forgets the message that it kept, because the source is deleted. Called under the lock of the source, and
+    /// followed by <see cref="UpdateTimer"/>.
+    /// </summary>
     public void Stop()
+    {
+        _kept = default;
+        EndWait();
+    }
+
+    private void EndWait()
     {
         // Whatever the state is: it stays there when the timer ends a wait.
         Forwarding.MemoryWaiters.Remove(this);
@@ -103,7 +122,7 @@ internal abstract class Forwarder : IThreadPoolWorkItem
         {
             if (_state == ForwarderState.Waiting)
             {
-                EndWait(Now);
+                StartAfterWait(Now);
             }
         }
 
@@ -113,9 +132,10 @@ internal abstract class Forwarder : IThreadPoolWorkItem
     /// <summary>Forwards messages until there is none, or until it is the turn of other work.</summary>
     public void Execute()
     {
-        var claim = default(Claim);
+        var claim = new Claim { HasTurn = true };
         try
         {
+            FinishKept(ref claim);
             for (var i = 0; i < GroupSize; i++)
             {
                 if (!TryClaimNext(ref claim) || !Forward(ref claim))
@@ -203,6 +223,7 @@ internal abstract class Forwarder : IThreadPoolWorkItem
                 else
                 {
                     _state = ForwarderState.Idle;
+                    claim.HasTurn = false;
                 }
             }
 
@@ -233,16 +254,18 @@ internal abstract class Forwarder : IThreadPoolWorkItem
             return false;
         }
 
-        // Trying again could deliver the message twice, unless the destination refused it. Then it goes back when there is no memory to
+        // Sending again could deliver the message twice, unless the destination refused it. Then it goes back when there is no memory to
         // dead-letter it.
-        claim.IsHeld = !error.IsSuccess && !failure.IsPartlySent;
-        if (!error.IsSuccess
-            && Fail(transfer, Forwarding.AddReason(transfer.Message, failure, _reasonLog), failure.IsUndeliverable))
+        if (error.IsSuccess)
         {
-            BrokerLog.ForwardingFailed(Forwarding.Logger, transfer.Number, _sourcePath, transfer.Destination, failure.Reason);
+            claim.IsHeld = false;
+        }
+        else
+        {
+            claim.Failure = failure.IsPartlySent ? failure : null;
+            Fail(ref claim, failure);
         }
 
-        claim.IsHeld = false;
         lock (_lock)
         {
             _nextRetry = FirstRetry;
@@ -260,6 +283,49 @@ internal abstract class Forwarder : IThreadPoolWorkItem
         return true;
     }
 
+    /// <summary>Moves a claimed message to a subqueue. It stays claimed when there is no memory for that.</summary>
+    private void Fail(ref Claim claim, in TransferFailure failure)
+    {
+        ref readonly var transfer = ref claim.Transfer;
+        if (Fail(transfer, Forwarding.AddReason(transfer.Message, failure, _reasonLog), failure.IsUndeliverable))
+        {
+            BrokerLog.ForwardingFailed(Forwarding.Logger, transfer.Number, _sourcePath, transfer.Destination, failure.Reason);
+        }
+
+        claim.IsHeld = false;
+        claim.Failure = null;
+    }
+
+    /// <summary>Does what an earlier run had no memory for: returns its message, or dead-letters it. Called without a lock.</summary>
+    private void FinishKept(ref Claim claim)
+    {
+        lock (_lock)
+        {
+            if (!_kept.IsHeld)
+            {
+                return;
+            }
+
+            claim = _kept;
+            _kept = default;
+        }
+
+        if (claim.Failure is { } failure)
+        {
+            Fail(ref claim, failure);
+            return;
+        }
+
+        var now = Forwarding.GetNow();
+        lock (_lock)
+        {
+            Return(claim.Transfer, now);
+            claim.IsHeld = false;
+        }
+
+        UpdateSourceTimers();
+    }
+
     /// <summary>Returns a message that its destination has no memory for, and tries again later.</summary>
     /// <param name="claim">The message.</param>
     /// <param name="hop">The value of <see cref="ForwardingCredit.Hop"/>.</param>
@@ -274,14 +340,17 @@ internal abstract class Forwarder : IThreadPoolWorkItem
         var retryNow = Forwarding.RetryClock.GetUtcNow().UtcTicks;
         lock (_lock)
         {
-            if (_hasNewSettings)
+            // First, because it can fail for lack of memory. The run then still has its turn.
+            var isReturned = Return(claim.Transfer, now);
+            claim.IsHeld = false;
+            if (!isReturned)
             {
-                // The answer can be that of an old destination. Returning the message wakes the forwarder if it still has one.
                 _state = ForwarderState.Idle;
+                Stop();
             }
-            else if (isMemoryUsed && !Forwarding.MemoryWaiters.Add(this, hop, memoryVersion))
+            else if (_hasNewSettings || (isMemoryUsed && !Forwarding.MemoryWaiters.Add(this, hop, memoryVersion)))
             {
-                // Memory was freed during the attempt.
+                // The answer can be that of an old destination, or memory was freed during the attempt.
                 Start(retryNow + FirstRetry.Ticks);
             }
             else
@@ -291,12 +360,7 @@ internal abstract class Forwarder : IThreadPoolWorkItem
                 _nextRetry = _nextRetry * 2 < LastRetry ? _nextRetry * 2 : LastRetry;
             }
 
-            // Not a second time, when there is no memory for this one.
-            claim.IsHeld = false;
-            if (!Return(claim.Transfer, now))
-            {
-                Stop();
-            }
+            claim.HasTurn = false;
         }
 
         // A receiver can have locked the message as soon as it was back.
@@ -317,7 +381,7 @@ internal abstract class Forwarder : IThreadPoolWorkItem
                 }
                 else
                 {
-                    EndWait(now + FirstRetry.Ticks);
+                    StartAfterWait(now + FirstRetry.Ticks);
                 }
             }
         }
@@ -325,7 +389,7 @@ internal abstract class Forwarder : IThreadPoolWorkItem
         UpdateTimer();
     }
 
-    private void EndWait(long retryTicks)
+    private void StartAfterWait(long retryTicks)
     {
         _retryTimer.Request(LockTimer.Never);
         Start(retryTicks);
@@ -346,7 +410,10 @@ internal abstract class Forwarder : IThreadPoolWorkItem
         }
     }
 
-    /// <summary>Returns the claimed message, if there is one, and tries again later. Never throws for a lack of memory.</summary>
+    /// <summary>
+    /// Returns the claimed message, if there is one, or keeps it for the next run, and tries again later. Never throws for a lack of
+    /// memory.
+    /// </summary>
     private void WaitAfterFailure(in Claim claim)
     {
         try
@@ -355,15 +422,25 @@ internal abstract class Forwarder : IThreadPoolWorkItem
             var retryNow = Forwarding.RetryClock.GetUtcNow().UtcTicks;
             lock (_lock)
             {
-                if (_state == ForwarderState.Running)
+                // Otherwise another run can have started, or the source was deleted.
+                if (claim.HasTurn)
                 {
                     _state = ForwarderState.Waiting;
                     _retryTimer.Request(retryNow + FirstRetry.Ticks);
                 }
 
-                if (claim.IsHeld && !Return(claim.Transfer, now))
+                if (claim.IsHeld)
                 {
-                    Stop();
+                    _kept = claim;
+                    if (claim.Failure is null)
+                    {
+                        if (!Return(claim.Transfer, now))
+                        {
+                            Stop();
+                        }
+
+                        _kept = default;
+                    }
                 }
             }
 
@@ -384,6 +461,14 @@ internal abstract class Forwarder : IThreadPoolWorkItem
 
         /// <summary>Whether the message has to go back when the run fails.</summary>
         public bool IsHeld;
+
+        /// <summary>
+        /// Why the message has to be dead-lettered instead, because some subscriptions can have it already. Otherwise null.
+        /// </summary>
+        public TransferFailure? Failure;
+
+        /// <summary>Whether the run is the only one. Afterwards, the next one can start before it has returned.</summary>
+        public bool HasTurn;
     }
 }
 

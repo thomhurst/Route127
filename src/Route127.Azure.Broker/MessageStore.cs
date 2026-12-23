@@ -1,3 +1,5 @@
+using Route127.Memory;
+
 namespace Route127.Azure.Broker;
 
 /// <summary>
@@ -53,6 +55,30 @@ internal sealed class MessageStore(EntitySize size)
     /// <summary>The slot of a stored message. Do not keep the reference after the message is removed.</summary>
     /// <exception cref="InvalidOperationException">There is no message with this number.</exception>
     public ref StoredMessage this[long sequenceNumber] => ref GetSegment(sequenceNumber)[SlotOf(sequenceNumber)];
+
+    /// <summary>
+    /// Gets the memory for one more message at the end that never expires, so that adding it cannot fail. Keeps it as the spare
+    /// segment and block.
+    /// </summary>
+    public void Reserve()
+    {
+        var hasSegment = _segments.Count > 0 && _segments[_segments.Count - 1].FirstNumber == FirstNumberOf(_nextNumber);
+        if (!hasSegment)
+        {
+            _segments.Reserve();
+            if (_spareSegment is null)
+            {
+                AllocationFaults.BeforeAllocation();
+                _spareSegment = new MessageSegment();
+            }
+        }
+
+        if (_spareBlock is null && !(hasSegment && _segments[_segments.Count - 1].HasBlock(SlotOf(_nextNumber))))
+        {
+            AllocationFaults.BeforeAllocation();
+            _spareBlock = new StoredMessage[MessageSegment.BlockSize];
+        }
+    }
 
     /// <summary>Stores a message under the next sequence number and returns that number.</summary>
     public long Add(EncodedMessage message, long enqueuedTicks, StoredState state) =>
@@ -195,9 +221,11 @@ internal sealed class MessageStore(EntitySize size)
     public void Replace(long sequenceNumber, EncodedMessage message)
     {
         ref var stored = ref this[sequenceNumber];
-        SizeInBytes += message.Length - stored.Message.Length;
         var previous = stored;
+
+        // First, because it can fail for lack of memory.
         stored = previous.CopyWith(message, size);
+        SizeInBytes += message.Length - previous.Message.Length;
         previous.Release(size);
     }
 

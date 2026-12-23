@@ -19,7 +19,7 @@ public class LockSuspensionTests
         _locks.Suspend(token);
         _clock.Advance(TimeSpan.FromSeconds(20));
 
-        await Assert.That(_locks.TryTakeEnded(Now, out _)).IsFalse();
+        await Assert.That(TryTakeEnded(Now, out _)).IsFalse();
         await Assert.That(_locks.TryGet(token, out _)).IsFalse();
         await Assert.That(_locks.IsSuspended(token)).IsTrue();
         await Assert.That(_locks.Count).IsEqualTo(1);
@@ -27,7 +27,7 @@ public class LockSuspensionTests
         await Assert.That(_locks.Resume(token).SequenceNumber).IsEqualTo(1);
         await Assert.That(_locks.IsSuspended(token)).IsFalse();
         await Assert.That(_locks.EntryCount).IsEqualTo(1);
-        await Assert.That(_locks.TryTakeEnded(Now, out var number)).IsTrue();
+        await Assert.That(TryTakeEnded(Now, out var number)).IsTrue();
         await Assert.That(number).IsEqualTo(1);
         await Assert.That(_locks.Count).IsEqualTo(0);
     }
@@ -56,10 +56,10 @@ public class LockSuspensionTests
 
         await Assert.That(_locks.Resume(token).EndTicks).IsEqualTo(end);
         _clock.Advance(TimeSpan.FromSeconds(29));
-        await Assert.That(_locks.TryTakeEnded(Now, out _)).IsFalse();
+        await Assert.That(TryTakeEnded(Now, out _)).IsFalse();
         _clock.Advance(TimeSpan.FromSeconds(1));
-        await Assert.That(_locks.TryTakeEnded(Now, out _)).IsTrue();
-        await Assert.That(_locks.TryTakeEnded(Now, out _)).IsFalse();
+        await Assert.That(TryTakeEnded(Now, out _)).IsTrue();
+        await Assert.That(TryTakeEnded(Now, out _)).IsFalse();
     }
 
     [Test]
@@ -89,7 +89,19 @@ public class LockSuspensionTests
         }
 
         await Assert.That(_locks.EntryCount).IsLessThan(1_000);
-        await Assert.That(_locks.TryTakeEnded(Now + 9_999, out _)).IsTrue();
+        await Assert.That(TryTakeEnded(Now + 9_999, out _)).IsTrue();
+    }
+
+    private bool TryTakeEnded(long now, out long number)
+    {
+        if (!_locks.TryGetEnded(now, out var token, out number))
+        {
+            return false;
+        }
+
+        _locks.Remove(token);
+
+        return true;
     }
 
     private Guid Add(long number, TimeSpan duration)

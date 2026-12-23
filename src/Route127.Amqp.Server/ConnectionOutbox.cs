@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.IO.Pipelines;
 using System.Runtime.InteropServices;
+using Route127.Memory;
 using Microsoft.Extensions.Logging;
 using Route127.Amqp.Server.Links;
 

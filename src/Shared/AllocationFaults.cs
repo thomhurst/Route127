@@ -1,7 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
-namespace Route127.Amqp.Server;
+namespace Route127.Memory;
 
 /// <summary>
 /// Lets tests make an allocation fail in code whose order of statements matters then. A call to <see cref="BeforeAllocation"/>
@@ -9,12 +9,13 @@ namespace Route127.Amqp.Server;
 /// </summary>
 /// <remarks>
 /// Off unless the project of the process turns the switch on. The JIT compiler and Native AOT then treat
-/// <see cref="IsSupported"/> as a constant and remove the calls, so they cost nothing.
+/// <see cref="IsSupported"/> as a constant and remove the calls, so they cost nothing. This file is compiled into every library that
+/// needs it, and one switch is for all of them.
 /// </remarks>
 internal static class AllocationFaults
 {
     /// <summary>The name of the switch.</summary>
-    public const string SwitchName = "Route127.Amqp.Server.AllocationFaults";
+    public const string SwitchName = "Route127.AllocationFaults";
 
     /// <summary>The name of the application data with the <see cref="Action"/> that can throw. Set it before the first call.</summary>
     public const string ActionName = SwitchName + ".Action";

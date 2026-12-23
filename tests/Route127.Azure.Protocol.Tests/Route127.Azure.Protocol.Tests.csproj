@@ -12,4 +12,10 @@
     <Compile Include="../Route127.Amqp.ProtocolTests/Harness/*.cs" Exclude="../Route127.Amqp.ProtocolTests/Harness/*Tests.cs" LinkBase="Harness" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Makes allocations fail. The switch turns the marks for it on. -->
+    <Compile Include="../Route127.Amqp.Server.Tests/AllocationFault.cs" Link="AllocationFault.cs" />
+    <RuntimeHostConfigurationOption Include="Route127.AllocationFaults" Value="true" Trim="true" />
+  </ItemGroup>
+
 </Project>

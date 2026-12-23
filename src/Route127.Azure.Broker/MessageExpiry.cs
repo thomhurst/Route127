@@ -86,10 +86,14 @@ internal sealed class MessageExpiry
         }
     }
 
+    /// <summary>Gets the memory for calls to <see cref="SetAside"/>, so that they cannot fail. Called under the lock.</summary>
+    public void ReserveSetAside(int count) => Room.Ensure(ref _setAside, count);
+
     /// <summary>Leaves a message that nobody can receive any more to <see cref="Complete"/>. Called under the lock.</summary>
     public void SetAside(in ExpiredMessage message)
     {
-        (_setAside ??= []).Add(message);
+        ReserveSetAside(1);
+        _setAside!.Add(message);
         _hasFollowUp = true;
     }
 

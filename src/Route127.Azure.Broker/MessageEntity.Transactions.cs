@@ -185,13 +185,21 @@ internal sealed partial class MessageEntity : ITransactionTarget
 
                 if (error.IsSuccess)
                 {
-                    var held = _sessions?.Pin(lockToken);
+                    // Everything that needs memory comes before the first change, because nothing would return the lock.
+                    var held = _sessions?.GetLock(lockToken);
+                    var operation = new PendingSettlement(this, lockToken, number, settlement.Kind, changed, held);
+                    entry.Reserve();
                     if (held is null)
                     {
                         _locks.Suspend(lockToken);
                     }
+                    else
+                    {
+                        _sessions!.Pin(lockToken, held);
+                    }
 
-                    entry.Add(new PendingSettlement(this, lockToken, number, settlement.Kind, changed, held));
+                    operation.HoldChanged();
+                    entry.Add(operation);
                 }
             }
         }
@@ -270,18 +278,23 @@ internal sealed partial class MessageEntity : ITransactionTarget
             _kind = kind;
             _changed = changed;
             _held = held;
-            if (changed is not null)
-            {
-                // As without a transaction, whatever the limit is.
-                entity._size.Memory.Add(ChangedCharge);
-
-                // The entity can be deleted before the transaction ends.
-                changed.HoldChunks(entity._size.Memory, isReserved: false);
-            }
         }
 
         // Without the chunks of a large message.
         private long ChangedCharge => _changed is null ? 0 : _changed.Bytes.Length + MemoryOverhead.Message;
+
+        /// <summary>Counts the changed message. Called once, when the operation becomes part of the transaction.</summary>
+        public void HoldChanged()
+        {
+            if (_changed is not null)
+            {
+                // As without a transaction, whatever the limit is.
+                _entity._size.Memory.Add(ChangedCharge);
+
+                // The entity can be deleted before the transaction ends.
+                _changed.HoldChunks(_entity._size.Memory, isReserved: false);
+            }
+        }
 
         public override void Include(TransactionCommit commit) => commit.Include(_entity);
 
@@ -325,7 +338,7 @@ internal sealed partial class MessageEntity : ITransactionTarget
             ReleaseChanged();
         }
 
-        /// <summary>Lets the lock end again, at once when its time is over.</summary>
+        /// <summary>Lets the lock end again, at once when its time is over. Without memory for that, the timer ends it.</summary>
         private void Return(long now, ref FollowUp followUp)
         {
             if (_held is not null)
@@ -334,8 +347,15 @@ internal sealed partial class MessageEntity : ITransactionTarget
             }
             else if (_entity._locks.Resume(_lockToken).EndTicks <= now)
             {
-                _entity._locks.Remove(_lockToken);
-                _entity.CountFailedDelivery(_number, now, ref followUp);
+                try
+                {
+                    _entity.CountFailedDelivery(_number, now, ref followUp);
+                    _entity._locks.Remove(_lockToken);
+                }
+                catch (OutOfMemoryException)
+                {
+                    // The other operations of the transaction still have to return.
+                }
             }
         }
 

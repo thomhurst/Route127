@@ -3,6 +3,7 @@
   <ItemGroup>
     <!-- Part of the ASP.NET Core shared framework, so the server image and its memory use do not grow. -->
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <Compile Include="../Shared/AllocationFaults.cs" LinkBase="Shared" />
     <Compile Include="../Shared/ContentAllocator.cs" LinkBase="Shared" />
     <Compile Include="../Shared/ContentSegment.cs" LinkBase="Shared" />
     <Compile Include="../Shared/LogAddress.cs" LinkBase="Shared" />

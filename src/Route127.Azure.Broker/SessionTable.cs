@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
+using Route127.Memory;
 
 namespace Route127.Azure.Broker;
 
@@ -10,6 +11,10 @@ namespace Route127.Azure.Broker;
 /// decides what happens. Not thread-safe: every member is called under the entity lock.
 /// </summary>
 /// <param name="size">Counts the sessions, their messages and their state.</param>
+/// <remarks>
+/// <see cref="Reserve"/> gets the memory for <see cref="Deliver"/> and <see cref="DeliverDeferred"/>. The members that end or remove
+/// something need none.
+/// </remarks>
 internal sealed class SessionTable(EntitySize size)
 {
     // Memory for this many entries is never given back, so that common use does not allocate it again and again.
@@ -110,11 +115,15 @@ internal sealed class SessionTable(EntitySize size)
         }
     }
 
+    /// <summary>Gets the memory for more delivered messages, so that marking them cannot fail.</summary>
+    public void Reserve(int deliveries) => Room.Ensure(_delivered, _delivered.Count + deliveries);
+
     /// <summary>Marks the first ready message of a locked session as delivered.</summary>
     /// <param name="sessionLock">The lock of the session.</param>
     /// <param name="token">A token from <see cref="CreateToken"/>.</param>
     public void Deliver(SessionLock sessionLock, Guid token)
     {
+        Reserve(1);
         var message = sessionLock.Session!.Ready.First!;
         LeaveGroup(message);
         message.Token = token;
@@ -128,6 +137,7 @@ internal sealed class SessionTable(EntitySize size)
     /// <param name="token">A token from <see cref="CreateToken"/>.</param>
     public void DeliverDeferred(SessionLock sessionLock, long number, Guid token)
     {
+        Reserve(1);
         var message = _messages[number];
         message.Token = token;
         message.Group = SessionMessageGroup.Fetched;
@@ -179,11 +189,14 @@ internal sealed class SessionTable(EntitySize size)
         }
     }
 
-    /// <summary>Locks a session that is not locked.</summary>
+    /// <summary>Locks a session that is not locked. Changes nothing when there is no memory for it.</summary>
     public SessionLock Lock(Session session, SessionManager manager, long endTicks)
     {
+        Room.Ensure(_locks, _locks.Count + 1);
+        AllocationFaults.BeforeAllocation();
+        var added = new SessionLock(manager, session, _lastLock + 1, endTicks);
+        _lastLock++;
         MakeUnavailable(session);
-        var added = new SessionLock(manager, session, ++_lastLock, endTicks);
         session.Lock = added;
         _locks.Add(added.Id, added);
 
@@ -445,7 +458,7 @@ internal sealed class SessionTable(EntitySize size)
         var enough = Math.Max(entries.Count, KeptEntries);
         if (entries.Capacity > 8 * enough)
         {
-            entries.TrimExcess(2 * enough);
+            Room.Trim(entries, 2 * enough);
         }
     }
 
@@ -521,7 +534,8 @@ internal sealed class SessionTable(EntitySize size)
         }
     }
 
-    private void RemoveIfUnused(Session session)
+    /// <summary>Removes a session that has no message, no state and no lock.</summary>
+    public void RemoveIfUnused(Session session)
     {
         if (session.MessageCount == 0 && session.State is null && session.Lock is null)
         {
