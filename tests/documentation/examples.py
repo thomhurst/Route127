@@ -27,7 +27,21 @@ README = "README.md"
 SWITCHING = "docs/switching.md"
 PAGES = [README, "docs/intro.md", "docs/run-from-source.md", SWITCHING]
 # These pages only have to use the right name of the image. Other tests check their examples.
-IMAGE_PAGES = [*PAGES, "docs/configuration.md", "docs/connecting.md", "docs/metrics.md"]
+IMAGE_PAGES = [
+    *PAGES,
+    "docs/aspire.md",
+    "docs/configuration.md",
+    "docs/connecting.md",
+    "docs/metrics.md",
+    "docs/testcontainers.md",
+]
+# What a sentence can call the image: its name, or that of the copy on Docker Hub, whose account has no second "h".
+NAMES_WITHOUT_TAG = (IMAGE.removesuffix(":latest"), "docker.io/tomhurst/route127-azure")
+# Other images that a page explains.
+OTHER_IMAGES = {
+    "docs/run-from-source.md": "route127-azure:local",
+    "docs/testcontainers.md": "tomhurst/route127-azure:latest",
+}
 # A title names a file in one of these directories.
 EXAMPLES = [ROOT / "tests" / "integrations", ROOT / "tests" / "interop" / "connecting"]
 # The tests use an image that is not published, so these parts of their code differ from the page.
@@ -37,7 +51,8 @@ REPLACEMENTS = {
     '"thomhurst/route127-azure", "local"': '"thomhurst/route127-azure", "latest"',
     "route127-azure:local": IMAGE,
 }
-IMAGE_NAME = re.compile(r"(?:[\w.-]+/)*route127-azure:[\w.-]+")
+# With a tag, or with a registry, as in a sentence that gives the name without a tag.
+IMAGE_NAME = re.compile(r"(?:[\w.-]+/)*route127-azure:[\w.-]+|[\w-]+\.[\w.-]+/(?:[\w.-]+/)*route127-azure(?![\w-])")
 LOCAL_BUILD = "docker build -f docker/Dockerfile -t route127-azure:local ."
 # The name of the container and the host ports in the examples. A run uses others, so that it shares nothing with another
 # run or with a server of the user.
@@ -121,7 +136,7 @@ def find_wrong_images(pages: dict[str, str]) -> list[str]:
         f"{name}: the image is {image}, and must be {IMAGE}"
         for name, page in pages.items()
         for image in IMAGE_NAME.findall(page.replace(LOCAL_BUILD, ""))
-        if image != IMAGE and not (name == "docs/run-from-source.md" and image == "route127-azure:local")
+        if image not in (IMAGE, *NAMES_WITHOUT_TAG, OTHER_IMAGES.get(name))
     ]
 
 

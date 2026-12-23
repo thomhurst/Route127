@@ -6,7 +6,7 @@ using Aspire.Hosting.ApplicationModel;
 
 namespace Route127.Azure.ContainerPackageConsumer.Examples;
 
-/// <summary>The SQL filter example of the Aspire package. It is only compiled, because tests/integrations starts the containers. <see cref="DocumentationTests"/> compares its regions with the README.</summary>
+/// <summary>The SQL filter example of the Aspire package. It is only compiled, because tests/integrations starts the containers. <see cref="DocumentationTests"/> compares its regions with the README and the documentation.</summary>
 internal static class AppHostSqlFilter
 {
     public static void Configure(IResourceBuilder<Route127ServiceBusEmulatorResource> container)

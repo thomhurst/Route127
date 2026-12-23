@@ -6,7 +6,7 @@ using Route127.Azure.Testcontainers;
 
 namespace Route127.Azure.ContainerPackageConsumer.Examples;
 
-/// <summary>The example of the Testcontainers package. It is only compiled, because tests/integrations starts the containers. <see cref="DocumentationTests"/> compares its regions with the README.</summary>
+/// <summary>The example of the Testcontainers package. It is only compiled, because tests/integrations starts the containers. <see cref="DocumentationTests"/> compares its regions with the README and the documentation.</summary>
 internal static class StartAContainer
 {
     public static async Task Run()

@@ -14,4 +14,4 @@ python3 -B tests/documentation/examples_tests.py
 
 The pages have the name of the published image, and the tests use the one that you built. `IMAGE` in [`examples.py`](examples.py) is the published name. After a change there, the check names each page that differs. `run` also adds the version of the SDK from `Directory.Packages.props`, so that a new release of the SDK cannot fail a pull request.
 
-Other pages have checks of their own: [`docs/connecting.md`](../interop/README.md), and the C# code of `docs/in-process.md` in `tests/Route127.Azure.PackageConsumer`.
+Other pages have checks of their own: [`docs/connecting.md`](../interop/README.md), the C# code of `docs/in-process.md` in `tests/Route127.Azure.PackageConsumer`, and the C# code of `docs/aspire.md` and `docs/testcontainers.md` in `tests/Route127.Azure.ContainerPackageConsumer`. For those that name the image, `check` only compares the name.
