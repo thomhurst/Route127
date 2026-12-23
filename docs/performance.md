@@ -51,7 +51,7 @@ These come from the first targets of the project, which were estimates. They sta
 
 | Goal | amd64 | arm64 | Notes |
 |---|---|---|---|
-| 200,000 messages/s or more, peek-lock and complete, raw client | **Not met:** 173,000 | **Not met:** 85,000 | With 64 clients on 64 queues it is 195,000 and 122,000. With [CPUs of its own](#cpus-for-the-server-alone), the server reaches it on two of seven processors. [#325](https://github.com/thomhurst/Route127/issues/325) is to reduce its CPU time |
+| 200,000 messages/s or more, peek-lock and complete, raw client | **Not met:** 173,000 | **Not met:** 85,000 | With 64 clients on 64 queues it is 195,000 and 122,000. With [CPUs of its own](#cpus-for-the-server-alone), the server reaches it on two of seven processors, so the goal stays. On the others, [the client is close to its limit too](#why-a-message-costs-more-with-2-cpus) |
 | 100,000 messages/s or more, sent in batches by the .NET SDK | **Not met:** 98,000 | **Not met:** 36,000 | It depends on the machine, and [a server that used less CPU time was not clearly faster](#batches-of-the-net-sdk) |
 | p50 latency of 0.3 ms or less at a low rate | Met: 0.19 ms | **Not met:** 0.36 ms | Raw client. With the .NET SDK it is 0.20 and 0.48 ms. The server is almost idle at this rate, so it is not a lack of CPU time. It depends on the processor, and [some amd64 machines miss it too](#where-the-time-goes-at-a-low-rate). [Writing on the thread of the read loop](#what-wakes-the-threads-of-the-server) has since made it 8% to 9% lower on the arm64 machines that miss it, to 0.31 to 0.34 ms. What is left is mostly in .NET and the kernel |
 
@@ -108,7 +108,7 @@ The hosted machines do not all have the same processor, and a budget comes from 
 ## Known weak points
 
 - **Latency rises early.** At 30% of the peak, the raw client has a p99 of 4 to 5 ms. At 60%, the .NET SDK client has a p99 of about 1 second, and at 90% a queue builds up with both clients. The server and the client together use about 3.5 of the 4 CPUs in these runs, so this can be the machine and not the server.
-- **More CPUs give little more throughput on one queue.** Peek-lock and complete reaches 136,000 messages/s on amd64 with 1 CPU for the server, and 173,000 with 4. On arm64 it is 80,000 and 85,000. The shared machine has a part in this too, because the client needs about 2 CPUs. But [with CPUs of its own](#cpus-for-the-server-alone), each message also costs the server over 50% more CPU time with 2 CPUs than with 1. [#325](https://github.com/thomhurst/Route127/issues/325)
+- **More CPUs give little more throughput on one queue.** Peek-lock and complete reaches 136,000 messages/s on amd64 with 1 CPU for the server, and 173,000 with 4. On arm64 it is 80,000 and 85,000. The shared machine has a part in this too, because the client needs about 2 CPUs. But [with CPUs of its own](#cpus-for-the-server-alone), each message also costs the server over 50% more CPU time with 2 CPUs than with 1, [partly because it then works in smaller pieces](#why-a-message-costs-more-with-2-cpus).
 - **The sockets use much of the CPU time.** See [the profiles](#where-the-cpu-time-goes).
 - **The server can run out of memory** when clients keep a full budget busy. It is more likely with a larger budget than [the default](#the-default-memory-budget). A [limit for the number of heaps](#the-number-of-heaps) made it rare: it happened in 1 of 180 runs, with a budget of 60%. When it happens in a small object, the client loses its connection. [#349](https://github.com/thomhurst/Route127/issues/349)
 - **Expiry costs memory.** A message in a queue with a time-to-live needs about 70 bytes more. [#304](https://github.com/thomhurst/Route127/issues/304)
@@ -339,9 +339,50 @@ In the other measurements the client and the server share 4 CPUs. Here each has 
 
 - **With 1 CPU, the server is the limit.** It uses 98% to 100% of its CPU, and the client 1.6 to 2.1 of its 3. This is what one CPU of the server reaches.
 - **With 2 CPUs, both are close to their limit.** The server uses 1.6 to 1.8 CPUs and the client 1.8 to 2.0. The value is the least that the server reaches, because a faster client could get more. A machine with 4 CPUs cannot show how much more. With 3 CPUs for the server, the client has only 1 and is the limit, at 15,000 to 60,000 messages/s.
-- **A second CPU helps little.** With 8 clients, throughput is 6% to 16% higher, but a message costs the server 54% to 65% more CPU time. [#325](https://github.com/thomhurst/Route127/issues/325) is to find out why.
+- **A second CPU helps little.** With 8 clients, throughput is 6% to 16% higher, but a message costs the server 54% to 65% more CPU time. The [next section](#why-a-message-costs-more-with-2-cpus) says why.
 - **Other processors are similar.** [A second run](https://github.com/thomhurst/Route127/actions/runs/51352080373) had five arm64 machines with part 0xd49, and three other amd64 processors. With 2 CPUs and 8 clients, the server reached 200,000 messages/s on an Intel Xeon 6975P-C, 136,000 on an Intel Xeon 8573C and 112,000 on an AMD EPYC 9V74. The second CPU gave -2% to +4% on arm64 and +13% to +26% on amd64, for 45% to 73% more CPU time of the server for each message.
 - **The sockets cost more than the broker.** With 8 clients in one process, a message costs 6 to 11 µs of CPU time for the client and the server together, against 19 to 43 µs with shared CPUs and sockets. The first runs on the normal runtime and the second has a server with Native AOT, so this is not only the difference of the sockets.
+
+#### Why a message costs more with 2 CPUs
+
+**The server works in smaller pieces when it is not always busy.** With 1 CPU it is the limit, so work piles up while it runs, and each system call then handles more messages. With 2 CPUs it uses only 1.5 to 1.8 of them, so it takes most work as soon as it arrives.
+
+[`limits.sh`](https://github.com/thomhurst/Route127/blob/main/bench/README.md#what-limits-peek-lock-and-complete) counts what the server does for each message. Peek-lock and complete, raw client, 8 clients on one queue, 1 KB, with 1 and 2 CPUs for the server, means of the machines:
+
+| For each message | amd64, AMD EPYC 9V45 | amd64, AMD EPYC 7763 | arm64, part 0xd49 | arm64, part 0xd84 |
+|---|---:|---:|---:|---:|
+| Machines | 2 | 1 | 3 | 1 |
+| CPU time while counting, µs | 8.4 and 13.2 | 14.4 and 25.0 | 10.6 and 18.3 | 5.7 and 8.8 |
+| Sends on the sockets | 0.12 and 0.23 | 0.13 and 0.21 | 0.14 and 0.28 | 0.13 and 0.19 |
+| Receives from the sockets | 1.13 and 1.28 | 1.17 and 1.27 | 1.15 and 1.30 | 1.16 and 1.18 |
+| Waits of the event loop | 0.28 and 0.44 | 0.28 and 0.37 | 0.31 and 0.45 | 0.34 and 0.40 |
+| `futex` calls, which wake or stop a thread | 0.03 and 0.08 | 0.01 and 0.07 | 0.01 and 0.13 | 0.01 and 0.08 |
+| Thread switches | 0.47 and 0.65 | 0.46 and 0.67 | 0.52 and 0.75 | 0.59 and 0.64 |
+
+The first three processors are from [a run before](https://github.com/thomhurst/Route127/actions/runs/51362726673) the server [wrote on the thread of the read loop](#what-wakes-the-threads-of-the-server), and part 0xd84 is from [a run after](https://github.com/thomhurst/Route127/actions/runs/51362641478) it.
+
+- **Sends grow most**, by 1.4 to 2.2 times on all 12 machines of the two runs. A message always has the same frames, so each send has about half as many.
+- **The kernel has 26% to 74% of the extra time**, in sends, receives, the scheduler, `epoll` and `futex`. The share is lowest on part 0xd84. The rest is in code that was not split up. It was not measured whether that code does more, or runs slower because data moves between the CPUs. Smaller pieces are not the only cause: in one short run on an Apple M5 Pro, the sends hardly grew (0.14 and 0.15), and a message still cost 27% more CPU time.
+- **The same happens with 1 CPU that is not busy.** This was checked on a laptop that other work used too, so it only shows a direction. At a fixed rate, with 1 and 2 CPUs, from one or two runs of 3 to 5 seconds each:
+
+| Messages/s | CPU time for each message, µs | Sends for each message |
+|---:|---:|---:|
+| 20,000 | 34 to 35, and 47 | 2.5 to 2.6, and 2.7 |
+| 40,000 | 19 to 22, and 32 | 1.2 to 2.0, and 2.0 to 2.3 |
+| 60,000 | 15, and 24 | 1.4, and 1.8 |
+| 80,000 | 11, and 14 to 19 | 0.7, and 0.7 to 1.2 |
+
+One run with 1 CPU at 80,000 messages/s is left out, because it fell behind its rate.
+
+This suggests that much of the extra CPU time is the price of answering at once, and that it becomes smaller as the load grows. At the same rate, 2 CPUs still cost more than 1, but each of them is then less busy too, so these runs cannot separate the two causes.
+
+What was tried to reduce it:
+
+- **Writing on the thread of the read loop** saves a wake-up, but not CPU time with 2 CPUs. [Both servers took turns](https://github.com/thomhurst/Route127/actions/runs/51362633243) in 8 rounds, on an AMD EPYC 7763 and on arm64 part 0xd49. For peek-lock and complete, the CPU time for each message changed by -0.8% to +0.6%, and throughput by -0.3% to +1.9%. The change stays, because it makes [the latency at a low rate](#what-wakes-the-threads-of-the-server) lower.
+- **One wake-up of the writer for each received buffer, and larger socket buffers**, did not help either. See [the rejected settings](#rejected-settings).
+- **Waiting for more frames before each send** was not tried. It needs a timer, and would make the latency longer.
+
+**The goal of 200,000 messages/s** was measured again in the same two runs. With 2 CPUs for each side, part 0xd84 reached 200,000 with 8 clients and 221,000 with 64. The other five processors reached 82,000 to 135,000 with 8 clients. There the client used 1.8 to 1.9 of its own 2 CPUs, so a machine with 4 CPUs cannot show what the server alone would reach.
 
 #### Many queues
 
