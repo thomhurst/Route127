@@ -112,18 +112,26 @@ internal static class DeadLettering
             return changes is { Count: > 0 } ? changes : null;
         }
 
-        var result = new List<PropertyChange>(changes ?? []);
-        AddText(result, ReasonProperty, reason);
-        AddText(result, DescriptionProperty, description);
+        var count = changes?.Count ?? 0;
+        var result = new PropertyChange[count + (reason is null ? 0 : 1) + (description is null ? 0 : 1)];
+        for (var i = 0; i < count; i++)
+        {
+            result[i] = changes![i];
+        }
+
+        if (reason is not null)
+        {
+            result[count++] = CreateText(ReasonProperty, reason);
+        }
+
+        if (description is not null)
+        {
+            result[count] = CreateText(DescriptionProperty, description);
+        }
 
         return result;
     }
 
-    private static void AddText(List<PropertyChange> changes, string name, string? value)
-    {
-        if (value is not null)
-        {
-            changes.Add(new PropertyChange(name, IsSystem: false, IsRemoval: false, PropertyValue.FromString(value)));
-        }
-    }
+    private static PropertyChange CreateText(string name, string value) =>
+        new(name, IsSystem: false, IsRemoval: false, PropertyValue.FromString(value));
 }
