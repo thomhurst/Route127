@@ -8,15 +8,18 @@ on:
     paths:
       - .github/workflows/interop-tls.yml
       - docker/**
-      - src/Route127.Azure/**
-      - src/Route127.Azure.Server/**
+      - src/**
       - tests/interop/tls/**
       # Files that the containers share with other tests.
       - tests/interop/java/settings.xml
       - tests/interop/java/smoke/pom.xml
       - tests/interop/python/requirements-*.txt
+      # Files that decide the build of the image.
+      - .dockerignore
+      - Directory.Build.props
       - Directory.Packages.props
       - global.json
+      - nuget.config
 
 permissions:
   contents: read

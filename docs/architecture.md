@@ -82,6 +82,7 @@ Kestrel stops counting a connection for the limit of its listener when it become
 `TlsListener` in `Route127.Azure` puts the TLS middleware of Kestrel before the detection, so everything after it sees a decrypted connection.
 
 - **Reads.** The engine cancels reads to wake its read loop, which here cancels a read of `SslStream`. That loses nothing, because `SslStream` keeps an incomplete record for the next read ([source](https://github.com/dotnet/runtime/blob/v11.0.1/src/libraries/System.Net.Security/src/System/Net/Security/SslStream.IO.cs)). `TlsListenerTests` checks this.
+- **ALPN.** The port offers only `http/1.1`. It accepts a client that names no protocol, as AMQP clients do, and refuses one that offers only others, such as `h2` or `amqp`.
 - **No downloads.** The certificate chain is built only from the files. Kestrel's usual options would look for missing intermediates on the network when the server starts.
 - **Memory.** The buffers of `SslStream` are not counted in the [memory budget](#memory). `MaxConnectionsPerListener` limits how many connections can have them, and `MaxWebSocketConnections` those that became WebSockets.
 - **Size.** TLS adds about 3.6 MB to the binary, also when it is off. Some of that is an HTTP client, which .NET on Linux includes to download certificates and which cannot be left out.
