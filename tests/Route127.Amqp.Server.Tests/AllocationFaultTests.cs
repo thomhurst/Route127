@@ -73,6 +73,39 @@ public class AllocationFaultTests
     }
 
     [Test]
+    public async Task Message_that_cannot_become_large_stays_counted_for_its_connection()
+    {
+        const int Bytes = 1024 * 1024;
+        var failures = 0;
+        for (var number = 1; ; number++)
+        {
+            var budget = new FakeMemoryBudget();
+            var shared = new SharedConnectionMemory(budget);
+            var connection = new ConnectionMemory(shared);
+            await Assert.That(connection.AddPartial(Bytes, ignoresBudget: false)).IsNull();
+            if (!AllocationFault.Run(number, () => connection.StartLarge(Bytes)))
+            {
+                break;
+            }
+
+            failures++;
+            await Assert.That(shared.LargeMessages.Bytes).IsEqualTo(0);
+            await Assert.That(budget.Used).IsEqualTo(Bytes);
+
+            // The link still has the message as a partly received one, and gives it back when its session ends.
+            connection.ReleasePartial(Bytes);
+            await Assert.That(budget.Used).IsEqualTo(0);
+
+            // The connection has exactly its limit again.
+            await Assert.That(connection.AddPartial(connection.MaxPartialBytes + 1, ignoresBudget: false)).IsEqualTo(MemoryLimit.Connection);
+            await Assert.That(connection.AddPartial(connection.MaxPartialBytes, ignoresBudget: false)).IsNull();
+        }
+
+        // The message, and its place in the set.
+        await Assert.That(failures).IsEqualTo(2);
+    }
+
+    [Test]
     public async Task Tracked_deliveries_stay_counted_right()
     {
         // Enough to make the table grow and shrink again.

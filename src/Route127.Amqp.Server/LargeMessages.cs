@@ -38,9 +38,11 @@ internal sealed class LargeMessages(IMemoryBudget budget)
     /// <summary>Adds a message that has become large. The budget counts its bytes already, and the message takes them over.</summary>
     public LargeMessage Start(long bytes)
     {
+        AllocationFaults.BeforeAllocation();
         var message = new LargeMessage { Bytes = bytes };
         lock (_lock)
         {
+            AllocationFaults.BeforeAllocation();
             _messages.Add(message);
             _bytes += bytes;
         }

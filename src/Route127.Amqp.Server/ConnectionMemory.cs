@@ -80,8 +80,9 @@ internal sealed class ConnectionMemory(SharedConnectionMemory shared)
     /// <param name="bytes">What <see cref="AddPartial"/> has counted for it.</param>
     public LargeMessage StartLarge(long bytes)
     {
-        _partialBytes -= bytes;
+        // First, because it can throw when there is no memory. The message then stays a partly received one of the connection.
         var message = shared.LargeMessages.Start(bytes);
+        _partialBytes -= bytes;
         shared.Forget(bytes);
         return message;
     }
