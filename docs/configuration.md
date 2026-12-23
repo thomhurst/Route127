@@ -58,7 +58,7 @@ The container reads the same `Config.json` as Microsoft's emulator, from `/Servi
 
 ```shell
 docker run --rm --name route127 -p 5672:5672 -p 5300:5300 \
-  -v "$PWD/Config.json:/ServiceBus_Emulator/ConfigFiles/Config.json:ro" route127-azure:local
+  -v "$PWD/Config.json:/ServiceBus_Emulator/ConfigFiles/Config.json:ro" ghcr.io/thomhurst/route127-azure:latest
 ```
 
 User 1654 must be able to read the file. The server uses the same path when it runs outside a container.
@@ -316,7 +316,7 @@ TLS is off by default. The port for it accepts AMQP, AMQP over WebSockets, the m
 The quickest way is a certificate that the server creates when it starts:
 
 ```shell
-docker run --rm --name route127 -p 5672:5672 -p 5300:5300 -p 5671:5671 -e ROUTE127_TLS_SELF_SIGNED=true route127-azure:local
+docker run --rm --name route127 -p 5672:5672 -p 5300:5300 -p 5671:5671 -e ROUTE127_TLS_SELF_SIGNED=true ghcr.io/thomhurst/route127-azure:latest
 curl -o route127.pem http://localhost:5300/.route127/certificate.pem
 ```
 

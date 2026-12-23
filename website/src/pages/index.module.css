@@ -77,6 +77,8 @@
   font-size: 0.92rem;
 }
 
+.status a { color: inherit; text-decoration: underline; }
+
 /* The strip map above a bus window: one line, one ring for each stop. */
 .map { padding-block: 1.75rem 1.5rem; }
 .map h2 { margin: 0 0 1.1rem; font-size: 1.45rem; font-weight: 850; letter-spacing: -0.015em; }

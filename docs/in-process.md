@@ -9,21 +9,17 @@ The package `Route127.Azure` runs the emulator inside a .NET 10 or .NET 11 proce
 
 | Use | When |
 |---|---|
-| The container | For any language, and for most tests. It runs as a separate process with fixed ports, as Microsoft's emulator does. See [Run from source](run-from-source.md#docker-image) |
+| The container | For any language, and for most tests. It runs as a separate process with fixed ports, as Microsoft's emulator does. See the [quick start](intro.md#quick-start) |
 | The package | For .NET tests that cannot use Docker, that each need a server of their own, or that control time |
+
+To start the container from .NET, use [Testcontainers](testcontainers.md) or [Aspire](aspire.md).
 
 ## Install
 
-The package is not on nuget.org yet, so create it from [the repository](https://github.com/thomhurst/Route127):
+Add the package, and the official SDK, which it does not bring with it:
 
 ```shell
-dotnet pack src/Route127.Azure -c Release -p:Version=0.0.0-local -o <directory>
-```
-
-Add that directory as a [package source](https://learn.microsoft.com/en-us/nuget/reference/nuget-config-file#packagesources) of your project. Then add the package, and the official SDK, which it does not bring with it:
-
-```shell
-dotnet add package Route127.Azure --version 0.0.0-local
+dotnet add package Route127.Azure
 dotnet add package Azure.Messaging.ServiceBus
 ```
 

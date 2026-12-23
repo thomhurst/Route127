@@ -5,7 +5,7 @@ description: The connection string of Route127.Azure, and a tested program for t
 
 Each section below has a complete program for one of the official Azure Service Bus SDKs. CI runs all of them against the Docker image, without changes.
 
-First [start the server](run-from-source.md#docker-image). The programs use `queue.1`, which is in the default `Config.json`.
+First [start the server](intro.md#quick-start). The programs use `queue.1`, which is in the default `Config.json`.
 
 ## Connection string
 
