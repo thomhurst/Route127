@@ -90,14 +90,15 @@ internal static class Frames
         ushort channel = 0,
         AmqpReceiverSettleMode receiverSettleMode = AmqpReceiverSettleMode.First,
         ReadOnlySpan<byte> source = default,
-        ReadOnlySpan<byte> unsettled = default) => Encode(
+        ReadOnlySpan<byte> unsettled = default,
+        string address = "queue") => Encode(
         new AmqpAttach
         {
             Name = Encoding.UTF8.GetBytes(name ?? $"sender-{handle}"),
             Handle = handle,
             ReceiverSettleMode = receiverSettleMode,
             Source = source,
-            Target = Target("queue"),
+            Target = Target(address),
             Unsettled = unsettled,
             InitialDeliveryCount = 0,
         },
@@ -111,7 +112,8 @@ internal static class Frames
         AmqpSenderSettleMode senderSettleMode = AmqpSenderSettleMode.Mixed,
         AmqpReceiverSettleMode receiverSettleMode = AmqpReceiverSettleMode.First,
         ReadOnlySpan<byte> target = default,
-        ReadOnlySpan<byte> unsettled = default) => Encode(
+        ReadOnlySpan<byte> unsettled = default,
+        string address = "queue") => Encode(
         new AmqpAttach
         {
             Name = Encoding.UTF8.GetBytes(name ?? $"receiver-{handle}"),
@@ -119,7 +121,7 @@ internal static class Frames
             IsReceiver = true,
             SenderSettleMode = senderSettleMode,
             ReceiverSettleMode = receiverSettleMode,
-            Source = Source("queue"),
+            Source = Source(address),
             Target = target,
             Unsettled = unsettled,
         },

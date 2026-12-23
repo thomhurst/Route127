@@ -149,8 +149,12 @@ public sealed class Route127Container : IAsyncDisposable
 
     /// <summary>Creates a client behind a proxy of its own, for a test that breaks connections.</summary>
     public ProxiedClient CreateProxiedClient(ServiceBusClientOptions options) =>
+        new(AmqpEndPoint, options, GetLogSinceAsync);
+
+    /// <summary>Returns the log since a moment on the clock of the tests.</summary>
+    internal Task<string> GetLogSinceAsync(DateTimeOffset since, CancellationToken cancellationToken) =>
         // The extra second allows for the error of the comparison of the clocks.
-        new(AmqpEndPoint, options, (since, token) => GetLogAsync(_clock.ToServerTime(since).AddSeconds(-1), token));
+        GetLogAsync(_clock.ToServerTime(since).AddSeconds(-1), cancellationToken);
 
     /// <summary>Returns the standard output and standard error of the server.</summary>
     /// <param name="since">Leaves out older lines.</param>
