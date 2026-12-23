@@ -30,6 +30,12 @@ dotnet run --project bench/Micro -c Release -- --filter '*'
 
 The arguments are those of BenchmarkDotNet, for example `--list flat` or `--filter '*Histogram*'`. Native AOT needs the [platform tools](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites). The result files are `BenchmarkDotNet.Artifacts/micro-*.json`, one for each runtime. `--artifacts <directory>` puts them in another directory.
 
+Write `jit` or `native-aot` before the arguments to measure one runtime only. Without Native AOT there is little to compile, so a run is much shorter:
+
+```shell
+dotnet run --project bench/Micro -c Release -- jit --filter '*Queue*'
+```
+
 The Native AOT code is compiled for the default instruction set, as the server is, and not for the processor of your machine.
 
 ### Allocations
@@ -248,6 +254,15 @@ It runs three throughput presets and one latency preset with the raw client, in 
 
 [In CI](#two-commits) can run all groups on amd64 and arm64.
 
+A change that saves a few nanoseconds does not show in these scenarios. To compare the micro benchmarks of two commits, make a checkout of the base for it, because the script copies the `bench` directory into it:
+
+```shell
+git worktree add --detach ../route127-base <base commit>
+RUNTIME=jit FILTER='*DuplicateDetection*' bench/compare-micro.sh ../route127-base results/micro
+```
+
+`RUNTIME=native-aot` measures the code of the container. Each run then compiles for about a minute first. Do not edit either checkout meanwhile, because every run builds the benchmarks from the source.
+
 ## Budgets
 
 `baseline.sh` measures everything that the [performance page](../docs/performance.md) has a budget for, except allocations: throughput for each size, number of clients and client, latency at a low rate and at 30%, 60% and 90% of the peak, and the footprint. Give it an image, the number of the round and a directory. `summary` needs `jq`:
@@ -313,7 +328,11 @@ To compare the last commit of a branch with another commit, also while its pull 
 gh workflow run bench.yml --ref <branch> -f compare-base=main
 ```
 
-Each [group](#comparing) runs on a machine of its own, on amd64 and on arm64, with both commits in turns. The summary of the run has the tables, and the artifacts `compare-<group>-<runner>` have the JSON files. A job fails when the change is clearly more than 10% slower. `compare-groups` limits the groups, for example to `'["contention"]'`, and `compare-rounds` changes the 5 rounds.
+Each [group](#comparing) runs on a machine of its own, on amd64 and on arm64, with both commits in turns. The summary of the run has the tables, and the artifacts `compare-<group>-<runner>` have the JSON files. A job fails when the change is clearly more than 10% slower. `compare-groups` limits the groups, for example to `'["contention"]'`, and `compare-rounds` changes the 5 rounds. The group `micro` is not in the default. It compares the micro benchmarks in `compare-filter` on Native AOT. It only reports the results, so its job also passes when the change is slower. Read the table:
+
+```shell
+gh workflow run bench.yml --ref <branch> -f compare-base=main -f compare-groups='["micro"]' -f compare-filter='*DuplicateDetection*'
+```
 
 If the base is a branch, it can have commits that yours does not. Give the commit that you started from to measure only your change.
 

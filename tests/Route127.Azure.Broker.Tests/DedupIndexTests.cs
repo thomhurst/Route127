@@ -430,4 +430,50 @@ public class DedupIndexTests
             index.Add(i.ToString("D36", CultureInfo.InvariantCulture), nowTicks);
         }
     }
+
+    /// <summary>The caller can reserve the memory of an id before, or leave that to the history. Both must end in the same state.</summary>
+    [Test]
+    [Arguments(1)]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task Reserved_id_gives_the_same_result_as_one_that_reserves_its_own_memory(int seed)
+    {
+        var random = new Random(seed);
+        var ownMemory = new MemoryBudget(long.MaxValue);
+        var reservedMemory = new MemoryBudget(long.MaxValue);
+        var own = new DedupIndex(Window, ownMemory);
+        var reserved = new DedupIndex(Window, reservedMemory);
+        var now = Start;
+        for (var step = 0; step < 5_000; step++)
+        {
+            now += random.Next(3) * TimeSpan.TicksPerSecond;
+            var id = $"{new string('x', random.Next(4))}{random.Next(60)}";
+            var position = own.NextPosition;
+            var expected = own.Add(id, now);
+
+            await Assert.That(reservedMemory.TryReserve(DedupIndex.ChargeOf(id))).IsTrue();
+            var result = reserved.Add(id, now, isReserved: true);
+            if (result != DedupResult.Added)
+            {
+                reservedMemory.Release(DedupIndex.ChargeOf(id));
+            }
+
+            await Assert.That(result).IsEqualTo(expected);
+            if (random.Next(8) == 0)
+            {
+                own.Undo(position);
+                reserved.Undo(position);
+            }
+
+            if (random.Next(4) == 0)
+            {
+                var count = random.Next(5);
+                await Assert.That(reserved.RemoveExpired(now, count)).IsEqualTo(own.RemoveExpired(now, count));
+            }
+
+            await Assert.That((reserved.Count, reserved.SizeInBytes, reserved.NextExpiryTicks)).IsEqualTo((own.Count, own.SizeInBytes, own.NextExpiryTicks));
+            await Assert.That(ownMemory.UsedInBytes).IsEqualTo(own.SizeInBytes);
+            await Assert.That(reservedMemory.UsedInBytes).IsEqualTo(reserved.SizeInBytes);
+        }
+    }
 }

@@ -237,7 +237,7 @@ internal sealed class TopicEntity : IMessageEntity, IIdleEntity
             var error = CheckCanSend();
             if (error.IsSuccess && Duplicates is not null)
             {
-                error = Duplicates.Add(items, isDuplicate, now, credit);
+                error = Duplicates.Add(items, isDuplicate, now, credit, isReserved: false, out _);
             }
 
             firstNumber = _lastSequenceNumber + 1;

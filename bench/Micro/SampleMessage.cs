@@ -9,10 +9,26 @@ internal static class SampleMessage
 
     /// <summary>Returns the message as a client sends it.</summary>
     /// <param name="hasId">Whether the client set a message id.</param>
-    public static byte[] Encode(bool hasId = true)
+    /// <param name="wasReceived">Whether the client received the message before, so that it still has annotations of the broker.</param>
+    public static byte[] Encode(bool hasId = true, bool wasReceived = false)
     {
         var buffer = new byte[BodyLength + 512];
         var writer = new AmqpWriter(buffer);
+
+        if (wasReceived)
+        {
+            writer.WriteDescriptor(AmqpDescriptor.MessageAnnotations);
+            var annotations = writer.BeginMap();
+            writer.WriteSymbol("x-opt-partition-key");
+            writer.WriteString("contoso");
+            writer.WriteSymbol("x-opt-sequence-number");
+            writer.WriteInt64(1_000);
+            writer.WriteSymbol("x-opt-enqueued-time");
+            writer.WriteTimestamp(1_767_225_600_000);
+            writer.WriteSymbol("x-opt-locked-until");
+            writer.WriteTimestamp(1_767_225_660_000);
+            writer.EndMap(annotations, 4);
+        }
 
         writer.WriteDescriptor(AmqpDescriptor.Properties);
         var properties = writer.BeginList();

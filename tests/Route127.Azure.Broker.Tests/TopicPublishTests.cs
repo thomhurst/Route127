@@ -294,6 +294,27 @@ public class TopicPublishTests
         await Assert.That(BrokerFixture.Send(fixture.Topic).Code).IsEqualTo(BrokerErrorCode.QuotaExceeded);
     }
 
+    // An unchanged message is reserved after all rules, so a refused send evaluates the rules of every subscription.
+    [Test]
+    [Arguments(false, BrokerErrorCode.QuotaExceeded)]
+    [Arguments(true, BrokerErrorCode.ServerBusy)]
+    public async Task Unchanged_message_that_does_not_fit_is_refused_after_all_rules_and_leaves_nothing_behind(
+        bool isBudgetUsed, BrokerErrorCode expected)
+    {
+        var fixture = new TopicFixture(memoryBudgetInBytes: isBudgetUsed ? 10_000 : long.MaxValue);
+        var evaluations = 0;
+        var subscriptions = new[] { "first", "second" }
+            .Select(name => fixture.Subscribe(name, ("r", FakeRuleEvaluator.MatchWhen(_ => ++evaluations > 0)))).ToArray();
+        var message = isBudgetUsed ? new EncodedMessage(new byte[10_000], default) : TopicFixture.CreateLarge(1025);
+
+        await Assert.That(fixture.Topic.Enqueue(message, default).Error.Code).IsEqualTo(expected);
+
+        await Assert.That(evaluations).IsEqualTo(2);
+        await AssertNothingStored(subscriptions);
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
+    }
+
     [Test]
     [Arguments(1, 5, 1)]
     [Arguments(5, 1, 1)]

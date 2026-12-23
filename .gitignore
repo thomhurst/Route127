@@ -91,3 +91,6 @@ __pycache__/
 # Checks of tools for other languages
 tests/integrations/testcontainers-node/node_modules/
 tests/integrations/testcontainers-java/target/
+
+# What BenchmarkDotNet generates, when a run is stopped
+.bdn/

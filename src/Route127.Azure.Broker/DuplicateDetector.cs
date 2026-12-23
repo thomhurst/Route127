@@ -66,9 +66,15 @@ internal sealed class DuplicateDetector
     /// </param>
     /// <param name="now">The time in UTC ticks.</param>
     /// <param name="credit">For one forwarded message: its credit after what is reserved for it. Otherwise null.</param>
-    public BrokerError Add(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now, ForwardingCredit? credit = null)
+    /// <param name="isReserved">
+    /// Whether the caller has reserved <see cref="GetCharge"/>. It then cannot fail, and the caller releases the part of the
+    /// duplicates that it finds. Otherwise each id reserves its own part here.
+    /// </param>
+    /// <param name="found">How many duplicates it found, also when it returns an error.</param>
+    public BrokerError Add(
+        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now, ForwardingCredit? credit, bool isReserved, out int found)
     {
-        var error = AddIds(items, isDuplicate, now, credit);
+        var error = AddIds(items, isDuplicate, now, credit, isReserved, out found);
 
         // A set timer rings early enough, because the ids expire in the order in which they were added.
         if (_timer.RequestedTicks == LockTimer.Never && _ids.NextExpiryTicks is { } next)
@@ -77,6 +83,23 @@ internal sealed class DuplicateDetector
         }
 
         return error;
+    }
+
+    /// <summary>
+    /// Returns the memory for the ids of the messages that are not duplicates. Called without a lock.
+    /// </summary>
+    public static long GetCharge(ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<bool> isDuplicate)
+    {
+        var charge = 0L;
+        for (var i = 0; i < items.Length; i++)
+        {
+            if (!isDuplicate[i] && items[i].Options.MessageId is { Length: > 0 } id)
+            {
+                charge += DedupIndex.ChargeOf(id);
+            }
+        }
+
+        return charge;
     }
 
     /// <summary>
@@ -158,8 +181,10 @@ internal sealed class DuplicateDetector
     /// <summary>Passes a change to the timer. Every call that can change the ids ends with it, after releasing the entity lock.</summary>
     public void UpdateTimer() => _timer.Apply();
 
-    private BrokerError AddIds(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now, ForwardingCredit? credit)
+    private BrokerError AddIds(
+        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now, ForwardingCredit? credit, bool isReserved, out int found)
     {
+        found = 0;
         _ids.RemoveExpired(now, RemovalGroupSize);
         var position = _ids.NextPosition;
         for (var i = 0; i < items.Length; i++)
@@ -169,10 +194,11 @@ internal sealed class DuplicateDetector
                 continue;
             }
 
-            switch (_ids.Add(id, now, credit))
+            switch (_ids.Add(id, now, credit, isReserved))
             {
                 case DedupResult.Duplicate:
                     isDuplicate[i] = true;
+                    found++;
                     break;
 
                 case DedupResult.NoRoom:

@@ -81,7 +81,17 @@ internal sealed class LockTimer
             _timer = _clock.CreateTimer(static state => ((Action)state!)(), _ring, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         }
 
-        _timer.Change(GetWait(ticks), Timeout.InfiniteTimeSpan);
+        // A clock that a test controls can advance between reading it and setting the timer. The timer then counts from the later
+        // time and rings too late, or never, so check that the wait is still the same.
+        var wait = GetWait(ticks);
+        TimeSpan previous;
+        do
+        {
+            _timer.Change(wait, Timeout.InfiniteTimeSpan);
+            previous = wait;
+            wait = GetWait(ticks);
+        }
+        while (wait != previous);
     }
 
     private TimeSpan GetWait(long ticks)

@@ -251,6 +251,56 @@ public class DuplicateDetectionTests
         await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(ChargeOf("new"));
     }
 
+    // The message fits, but its id does not until the send removes the expired one. So both cannot be reserved in one step.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task New_id_takes_the_room_of_an_expired_one(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic, memoryBudgetInBytes: 50_000);
+        BrokerFixture.Receive(fixture.Store, credit: uint.MaxValue);
+        var expired = new string('x', 20_000);
+        var added = new string('y', 10_000);
+        fixture.Send("a");
+        var gap = TimeSpan.FromMilliseconds(500);
+        fixture.Clock.Advance(gap);
+        fixture.Send(expired);
+
+        // The timer removes the first id on time, and then waits a second before it removes the next one.
+        fixture.Clock.Advance(Window - gap);
+        fixture.Clock.Advance(gap);
+        await Assert.That(fixture.Detector.SizeInBytes).IsEqualTo(ChargeOf(expired));
+
+        fixture.Send(added);
+
+        await Assert.That(fixture.Detector.SizeInBytes).IsEqualTo(ChargeOf(added));
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(ChargeOf(added));
+        await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(0);
+    }
+
+    // The same for a batch: its messages fit, but its ids only do once the expired one is gone.
+    [Test]
+    public async Task New_ids_of_a_batch_take_the_room_of_an_expired_one()
+    {
+        var fixture = new Fixture(isTopic: false, memoryBudgetInBytes: 50_000);
+        BrokerFixture.Receive(fixture.Store, credit: uint.MaxValue);
+        var expired = new string('x', 20_000);
+        string[] added = [new string('y', 5_000), new string('z', 5_000)];
+        fixture.Send("a");
+        var gap = TimeSpan.FromMilliseconds(500);
+        fixture.Clock.Advance(gap);
+        fixture.Send(expired);
+        fixture.Clock.Advance(Window - gap);
+        fixture.Clock.Advance(gap);
+        await Assert.That(fixture.Detector.SizeInBytes).IsEqualTo(ChargeOf(expired));
+
+        BrokerFixture.Require(fixture.Target.EnqueueBatch([CreateItem(added[0]), CreateItem(added[1])], new long[2]));
+
+        await Assert.That(fixture.Detector.SizeInBytes).IsEqualTo(added.Sum(ChargeOf));
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(added.Sum(ChargeOf));
+        await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(0);
+    }
+
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -651,6 +701,37 @@ public class DuplicateDetectionTests
         await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(queue.Duplicates.SizeInBytes);
     }
 
+    // There is room for everything, so the ids are reserved together with the messages, also that of the duplicate.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Message_that_becomes_a_duplicate_after_the_lookup_of_a_queue_gives_its_memory_back(bool isDuplicateLast)
+    {
+        var fixture = new Fixture(isTopic: false);
+        var queue = (MessageEntity)fixture.Target;
+        var message = new EncodedMessage(new byte[150], default);
+        var a = new EnqueueItem(message, new SendOptions { MessageId = "a" });
+        var b = new EnqueueItem(message, new SendOptions { MessageId = "b" });
+        fixture.Send("first", message);
+        var usedByOne = fixture.Broker.Memory.UsedInBytes - ChargeOf("first");
+        var lookups = 0;
+        queue.Duplicates!.AfterFind = () =>
+        {
+            if (++lookups == 1)
+            {
+                fixture.Send("a", message);
+            }
+        };
+
+        BrokerFixture.Require(queue.EnqueueBatch(isDuplicateLast ? [b, a] : [a, b], new long[2]));
+
+        // The first try succeeded.
+        await Assert.That(lookups).IsEqualTo(1);
+        await Assert.That(fixture.Stored().Length).IsEqualTo(3);
+        await Assert.That(queue.Duplicates.SizeInBytes).IsEqualTo(ChargeOf("first") + ChargeOf("a") + ChargeOf("b"));
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo((3 * usedByOne) + queue.Duplicates.SizeInBytes);
+    }
+
     [Test]
     public async Task Batch_of_a_queue_that_still_does_not_fit_is_refused_once_and_leaves_nothing_behind()
     {
@@ -739,6 +820,86 @@ public class DuplicateDetectionTests
         fixture.Clock.Advance(Window / 2);
         await Assert.That(fixture.ScheduledCount).IsEqualTo(0);
         await Assert.That(fixture.Stored()).IsEmpty();
+    }
+
+    /// <summary>
+    /// Sends the same random messages to an entity that looks for duplicates, and those that are not duplicates to one that does
+    /// not. Both must store the same messages and count the same bytes, apart from the ids.
+    /// </summary>
+    [Test]
+    [Arguments(false, 1)]
+    [Arguments(false, 2)]
+    [Arguments(true, 3)]
+    [Arguments(true, 4)]
+    public async Task Random_sends_count_the_same_as_without_duplicate_detection(bool isTopic, int seed)
+    {
+        var random = new Random(seed);
+        var fixture = new Fixture(isTopic);
+        var plain = new BrokerFixture();
+        _ = isTopic ? (object)plain.CreateTopic() : plain.CreateQueue();
+        if (isTopic)
+        {
+            foreach (var (broker, topic) in new[] { (fixture.Broker, "entity"), (plain, "topic") })
+            {
+                BrokerFixture.Require(broker.Namespace.CreateSubscription(new SubscriptionDescription(topic, "other"), null));
+            }
+
+            plain.CreateSubscription("topic");
+        }
+
+        var plainTarget = plain.GetEntity(isTopic ? "topic" : "queue");
+        string[] suffixes = isTopic ? ["/Subscriptions/sub", "/Subscriptions/other"] : [""];
+        var stores = suffixes.Select(suffix => fixture.Broker.GetEntity("entity" + suffix)).ToArray();
+        var plainStores = suffixes.Select(suffix => plain.GetEntity((isTopic ? "topic" : "queue") + suffix)).ToArray();
+        var known = new Dictionary<string, DateTimeOffset>();
+        for (var step = 0; step < 300; step++)
+        {
+            var items = Enumerable.Range(0, random.Next(4) == 0 ? random.Next(2, 20) : 1).Select(_ => new EnqueueItem(
+                new EncodedMessage(new byte[random.Next(200)], default),
+                new SendOptions { MessageId = random.Next(10) == 0 ? null : $"{new string('x', random.Next(3))}{random.Next(40)}" })).ToArray();
+            var now = fixture.Clock.GetUtcNow();
+            var unique = items.Where(item => item.Options.MessageId is not { } id || IsNew(id, now)).ToArray();
+
+            var numbers = new long[items.Length];
+            BrokerFixture.Require(items.Length == 1
+                ? fixture.Target.Enqueue(items[0].Message, items[0].Options).Error
+                : fixture.Target.EnqueueBatch(items, numbers));
+            BrokerFixture.Require(plainTarget.EnqueueBatch(unique, new long[unique.Length]));
+
+            await Assert.That(fixture.Broker.Memory.UsedInBytes - fixture.Detector.SizeInBytes).IsEqualTo(plain.Memory.UsedInBytes);
+            if (random.Next(5) == 0)
+            {
+                // One subscription can be behind the other, so a payload loses its records at different times.
+                var index = random.Next(stores.Length);
+                var credit = (uint)random.Next(1, 30);
+                var received = BrokerFixture.Receive((MessageEntity)stores[index], credit).Sink.Deliveries.Select(delivery => delivery.Message).ToArray();
+                var expected = BrokerFixture.Receive((MessageEntity)plainStores[index], credit).Sink.Deliveries.Select(delivery => delivery.Message).ToArray();
+                await Assert.That(received.SequenceEqual(expected)).IsTrue();
+            }
+
+            fixture.Clock.Advance(TimeSpan.FromSeconds(random.Next(4)));
+        }
+
+        for (var i = 0; i < stores.Length; i++)
+        {
+            BrokerFixture.Receive((MessageEntity)stores[i], credit: 10_000);
+            BrokerFixture.Receive((MessageEntity)plainStores[i], credit: 10_000);
+        }
+
+        await Assert.That(plain.Memory.UsedInBytes).IsEqualTo(0);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(fixture.Detector.SizeInBytes);
+
+        bool IsNew(string id, DateTimeOffset now)
+        {
+            if (known.TryGetValue(id, out var added) && now - added < Window)
+            {
+                return false;
+            }
+
+            known[id] = now;
+
+            return true;
+        }
     }
 
     private static long ChargeOf(string id) => (id.Length * sizeof(char)) + DedupIndex.EntryOverhead;

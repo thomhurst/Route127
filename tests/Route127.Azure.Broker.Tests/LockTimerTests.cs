@@ -55,6 +55,44 @@ public class LockTimerTests
         await Assert.That(clock.Waits).IsEquivalentTo([TimeSpan.FromMilliseconds(1), TimeSpan.Zero, TimeSpan.FromDays(1)]);
     }
 
+    [Test]
+    [Arguments(60, 0)]
+    [Arguments(90, 0)]
+    [Arguments(20, 40)]
+    public async Task Clock_that_advances_while_the_timer_is_set_does_not_delay_it(int during, int after)
+    {
+        var clock = new AdvancingClock();
+        var rings = 0;
+        var timer = new LockTimer(clock, () => rings++);
+        timer.Request(clock.GetUtcNow().UtcTicks + TimeSpan.TicksPerMinute);
+
+        // A client can have the message already, and its test advances the clock before the server has set the timer.
+        clock.AdvanceAfterNextRead = TimeSpan.FromSeconds(during);
+        timer.Apply();
+        clock.Advance(TimeSpan.FromSeconds(after));
+
+        await Assert.That(rings).IsEqualTo(1);
+    }
+
+    /// <summary>A clock that another thread advances just after it was read.</summary>
+    private sealed class AdvancingClock : FakeTimeProvider
+    {
+        public TimeSpan AdvanceAfterNextRead { get; set; }
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            var now = base.GetUtcNow();
+            var step = AdvanceAfterNextRead;
+            AdvanceAfterNextRead = TimeSpan.Zero;
+            if (step > TimeSpan.Zero)
+            {
+                Advance(step);
+            }
+
+            return now;
+        }
+    }
+
     /// <summary>A clock whose only timer never rings and calls the test each time it is set.</summary>
     private sealed class HookedClock : FakeTimeProvider
     {

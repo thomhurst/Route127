@@ -254,7 +254,7 @@ internal sealed class TopicPublisher(
                         return Refuse(reservation.Error);
                     }
 
-                    reservation.AddRecord(prepared.GetOverhead(entity.Sessions is not null));
+                    reservation.AddPending(0, prepared.GetOverhead(entity.Sessions is not null));
                     lists.Copies.Add(prepared);
                 }
             }
@@ -265,7 +265,7 @@ internal sealed class TopicPublisher(
             }
         }
 
-        return reservation.TryAddRecords() ? default : Refuse(reservation.Error);
+        return reservation.TryAddPending() ? default : Refuse(reservation.Error);
     }
 
     /// <summary>
@@ -332,19 +332,16 @@ internal sealed class TopicPublisher(
             return shared;
         }
 
-        var reserved = ReferenceEquals(decided, published.Message) ? 0 : decided.Bytes.Length;
-        if (!reservation.TryAdd(message.Bytes.Length - reserved, MemoryOverhead.Payload))
-        {
-            return null;
-        }
-
-        var payload = new TopicPayload(topic.Size, message);
         if (isUnchanged)
         {
-            published.Payload = payload;
+            reservation.AddPending(message.Bytes.Length, MemoryOverhead.Payload);
+
+            return published.Payload = new TopicPayload(topic.Size, message);
         }
 
-        return payload;
+        var reserved = ReferenceEquals(decided, published.Message) ? 0 : decided.Bytes.Length;
+
+        return reservation.TryAdd(message.Bytes.Length - reserved, MemoryOverhead.Payload) ? new TopicPayload(topic.Size, message) : null;
     }
 
     // A message without copies reserves nothing, so a full topic accepts it, and so does a broker without memory when the topic
