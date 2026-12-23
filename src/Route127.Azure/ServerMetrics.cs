@@ -63,6 +63,7 @@ internal sealed class ServerMetrics : IDisposable
         var hasOthers = false;
         foreach (var counts in broker.GetMessageCounts())
         {
+            // This also gives a new entity one of the limited names.
             var name = Messages.GetEntityName(counts.Path);
             if (name == MessageMetrics.OtherEntities)
             {
