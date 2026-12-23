@@ -1,7 +1,7 @@
 // Adapted from Azure/azure-sdk-for-net at 49790d3ee99e4327abe31819607cb6e2b62c3093
 //   sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/SessionReceiverLiveTests.cs
-//   (PeekSession, LockSameSessionShouldThrow, CompleteMessages, AbandonMessages, DeadLetterMessages, RenewSessionLock,
-//   ReceiverThrowsAfterSessionLockLost, ClientThrowsSessionCannotBeLockedWhenSessionLocked,
+//   (PeekSession, LockSameSessionShouldThrow, CompleteMessages, AbandonMessages, DeadLetterMessages, DeferMessages,
+//   RenewSessionLock, ReceiverThrowsAfterSessionLockLost, ClientThrowsSessionCannotBeLockedWhenSessionLocked,
 //   SessionReceiverThrowsWhenUsingNonSessionEntity, GetAndSetSessionStateTest, CancelingDoesNotBlockSubsequentReceives,
 //   OpenSessionIsNotClosedWhenAcceptNextSessionTimesOut, SessionOrderingIsGuaranteed)
 //   sdk/servicebus/Azure.Messaging.ServiceBus/tests/Client/ServiceBusClientLiveTests.cs
@@ -147,6 +147,36 @@ public sealed class SessionTests(Route127Session broker)
         }
 
         await Assert.That(await deadLetterReceiver.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
+    }
+
+    // The original only compares the message ids.
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/SessionReceiverLiveTests.cs#L961-L1006
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task DeferMessages(bool useSpecificSession, CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.SessionQueue, ct);
+        await using var client = broker.CreateClient();
+        var sent = await SendAsync(client, scope, "session", 10, ct);
+        await using var receiver = await AcceptAsync(client, scope, useSpecificSession ? "session" : null, ct);
+
+        var received = await receiver.ReceiveManyAsync(10, ct);
+        foreach (var message in received)
+        {
+            await receiver.DeferMessageAsync(message, cancellationToken: ct);
+        }
+
+        var deferred = await receiver.ReceiveDeferredMessagesAsync(received.Select(message => message.SequenceNumber), ct);
+
+        await MessagingExtensions.AssertSameAsync(deferred, sent);
+        await Assert.That(deferred.All(message => (message.SessionId, message.State) == ("session", ServiceBusMessageState.Deferred))).IsTrue();
+        foreach (var message in deferred)
+        {
+            await receiver.CompleteMessageAsync(message, ct);
+        }
+
+        await Assert.That(await receiver.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
     }
 
     // The original waits 10 seconds before it renews the lock. The broker clock moves on during any request.
