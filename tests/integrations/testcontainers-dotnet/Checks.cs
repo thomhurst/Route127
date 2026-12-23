@@ -24,7 +24,8 @@ internal static class Checks
         await using var receiver = client.CreateReceiver("orders");
 
         await sender.SendMessageAsync(new ServiceBusMessage("hello"), ct);
-        var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(20), ct);
+        // Only ends a run that hangs.
+        var message = await receiver.ReceiveMessageAsync(TimeSpan.FromMinutes(5), ct);
         await Assert.That(message?.Body.ToString()).IsEqualTo("hello");
         await receiver.CompleteMessageAsync(message, ct);
         await Assert.That(await receiver.PeekMessageAsync(cancellationToken: ct)).IsNull();

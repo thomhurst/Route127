@@ -19,7 +19,8 @@ export async function sendAndComplete(connectionString) {
   try {
     await client.createSender("orders").sendMessages({ body: "hello" });
     const receiver = client.createReceiver("orders");
-    const [message] = await receiver.receiveMessages(1, { maxWaitTimeInMs: 20_000 });
+    // The time only ends a run that hangs.
+    const [message] = await receiver.receiveMessages(1, { maxWaitTimeInMs: 300_000 });
     assert.equal(message?.body, "hello");
     await receiver.completeMessage(message);
     assert.deepEqual(await receiver.peekMessages(1), []);

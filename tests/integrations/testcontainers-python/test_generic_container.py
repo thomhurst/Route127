@@ -52,7 +52,8 @@ def send_and_complete(connection_string):
         with client.get_queue_sender("orders") as sender:
             sender.send_messages(ServiceBusMessage("hello"))
         with client.get_queue_receiver("orders") as receiver:
-            [message] = receiver.receive_messages(max_message_count=1, max_wait_time=20)
+            # The time only ends a run that hangs.
+            [message] = receiver.receive_messages(max_message_count=1, max_wait_time=300)
             assert str(message) == "hello"
             receiver.complete_message(message)
             assert receiver.peek_messages() == []

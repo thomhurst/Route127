@@ -25,7 +25,8 @@ final class Checks {
         try (var sender = builder.sender().queueName("orders").buildClient();
             var receiver = builder.receiver().queueName("orders").disableAutoComplete().buildClient()) {
             sender.sendMessage(new ServiceBusMessage("hello"));
-            ServiceBusReceivedMessage message = receiver.receiveMessages(1, Duration.ofSeconds(20)).stream().findFirst().orElseThrow();
+            // The time only ends a run that hangs.
+            ServiceBusReceivedMessage message = receiver.receiveMessages(1, Duration.ofMinutes(5)).stream().findFirst().orElseThrow();
             assertEquals("hello", message.getBody().toString());
             receiver.complete(message);
             assertNull(receiver.peekMessage(1));

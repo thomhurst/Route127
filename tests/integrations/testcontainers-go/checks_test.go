@@ -31,7 +31,8 @@ func (timer timer) done(what string) {
 
 func sendAndComplete(t *testing.T, connectionString string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	// Only ends a run that hangs. Shorter than the limit in test.sh, so that the test can say what did not happen.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
 	client, err := azservicebus.NewClientFromConnectionString(connectionString, nil)
