@@ -79,6 +79,7 @@ dotnet run --project bench/Load -c Release -- soak --image route127-azure:local 
 |---|---|---|
 | `--size` | 1024 | Body size in bytes. The standard sizes are 256, 1024, 65536 and 204800 |
 | `--clients` | 1 | Connections. The standard numbers are 1, 8 and 64 |
+| `--queues` | 1 | Queues that the clients share, at most one for each client. With more than one, they are named after the entity: `bench-queue-0`, `bench-queue-1` and so on. `--in-process` creates them. Another server must have them already, and `bench/Config.json` does not. Not for sessions or topics |
 | `--in-flight` | 16 | Operations in flight for each client |
 | `--duration`, `--messages` | 30 seconds | When the measurement ends |
 | `--held` | 0 | Messages that wait in `bench-held-queue` during the run, so that the server has a large heap. Needs `--image` |
@@ -202,6 +203,17 @@ bench/compare.sh route127-azure:base route127-azure:candidate results/comparison
 
 It runs three throughput presets and one latency preset with the raw client, in 5 rounds, and applies the limit of 10%. This takes about 12 minutes. `ROUNDS`, `DURATION` and `LIMIT` change it.
 
+`GROUP` chooses other scenarios. `contention` needs `jq`:
+
+| Group | Scenarios |
+|---|---|
+| `main`, the default | The four above, with 8 clients |
+| `limits` | The raw client with 1 CPU for the server, and the latency at 500 messages/s |
+| `contention` | 64 raw clients on one queue, and on 64 queues |
+| `sdk` | The .NET SDK with batches, processors, sessions, and a topic with 10 subscriptions |
+
+[In CI](#two-commits) can run all groups on amd64 and arm64.
+
 ## Budgets
 
 `baseline.sh` measures everything that the [performance page](../docs/performance.md) has a budget for, except allocations: throughput for each size, number of clients and client, latency at a low rate and at 30%, 60% and 90% of the peak, and the footprint. Give it an image, the number of the round and a directory. `summary` needs `jq`:
@@ -258,6 +270,18 @@ Add the label `performance` to a pull request that can change the speed of the s
 - Drafts are not measured. Add the label before you mark the pull request ready, so that auto-merge waits for the result.
 - Absolute numbers are never checked, because hosted runners are shared.
 - To accept a slower change, explain why in the pull request, remove the label and push again. A failed run counts until the next push.
+
+### Two commits
+
+To compare the last commit of a branch with another commit, also while its pull request is a draft, start the [Benchmarks workflow](../.github/workflows/bench.yml) by hand. The base can be a branch, a tag or a full commit SHA:
+
+```shell
+gh workflow run bench.yml --ref <branch> -f compare-base=main
+```
+
+Each [group](#comparing) runs on a machine of its own, on amd64 and on arm64, with both commits in turns. The summary of the run has the tables, and the artifacts `compare-<group>-<runner>` have the JSON files. A job fails when the change is clearly more than 10% slower. `compare-groups` limits the groups, for example to `'["contention"]'`, and `compare-rounds` changes the 5 rounds.
+
+If the base is a branch, it can have commits that yours does not. Give the commit that you started from to measure only your change.
 
 ### Every night
 

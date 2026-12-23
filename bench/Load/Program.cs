@@ -59,6 +59,7 @@ internal static class Program
         var duration = CreateNumber("--duration", "Seconds to measure.", mode == LoadMode.Soak ? 600.0 : 30.0, 0.1);
         var warmUp = CreateNumber("--warm-up", "Seconds to run before the measurement.", 5.0, 0.0);
         var clients = CreateNumber("--clients", "Connections. Each has its own senders and receivers.", 1, 1);
+        var queues = CreateNumber("--queues", "Queues that the clients share. With more than one, their names are the entity with -0, -1 and so on.", 1, 1);
         var inFlight = CreateNumber("--in-flight", "Operations in flight for each client.", 16, 1);
         var rate = CreateNumber("--rate", "Messages per second over all clients.", 1_000.0, 0.001);
         var held = CreateNumber("--held", $"Messages that wait in the queue {LoadOptions.HeldEntity} during the run.", 0, 0);
@@ -67,7 +68,7 @@ internal static class Program
 
         var command = new Command(mode.ToString().ToLowerInvariant(), description)
         {
-            image, target, inProcess, client, preset, entity, size, messages, duration, warmUp, clients, inFlight, held, output,
+            image, target, inProcess, client, preset, entity, size, messages, duration, warmUp, clients, queues, inFlight, held, output,
         };
         if (mode == LoadMode.Latency)
         {
@@ -87,6 +88,19 @@ internal static class Program
             {
                 // Nothing removes the held messages, so a second run against the same server would hold more than it reports.
                 result.AddError("--held needs --image, which starts a new server for each run.");
+            }
+
+            if (result.GetValue(queues) > 1)
+            {
+                if (result.GetValue(queues) > result.GetValue(clients))
+                {
+                    result.AddError("--queues cannot be more than --clients, because each client uses one queue.");
+                }
+
+                if (Preset.All.FirstOrDefault(item => item.Name == result.GetValue(preset)) is { Subscriptions: > 0 } or { Receive: ReceiveStyle.SessionProcessor })
+                {
+                    result.AddError("--queues works only with a preset for a queue without sessions.");
+                }
             }
 
             if (result.GetValue(inProcess))
@@ -123,6 +137,7 @@ internal static class Program
                 Duration = TimeSpan.FromSeconds(arguments.GetValue(duration)),
                 WarmUp = TimeSpan.FromSeconds(arguments.GetValue(warmUp)),
                 Clients = arguments.GetValue(clients),
+                Queues = arguments.GetValue(queues),
                 InFlight = arguments.GetValue(inFlight),
                 Held = arguments.GetValue(held),
                 Rate = mode == LoadMode.Latency ? arguments.GetValue(rate) : 0,

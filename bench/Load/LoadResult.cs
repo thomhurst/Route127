@@ -43,7 +43,7 @@ internal static class LoadResult
             ServerGcMode = tool.ToolGcMode,
         };
         return await RunAsync(
-            new InProcessTarget(options.Entity),
+            new InProcessTarget([.. Enumerable.Range(0, options.Queues).Select(options.EntityOf)]),
             options,
             EnvironmentFacts.IsNativeAot ? ServerModes.InProcessNativeAot : ServerModes.InProcessJit,
             facts,
@@ -70,6 +70,11 @@ internal static class LoadResult
         else
         {
             parameters["durationSeconds"] = Format(options.Duration.TotalSeconds);
+        }
+
+        if (options.Queues > 1)
+        {
+            parameters["queues"] = Format(options.Queues);
         }
 
         if (options.Held > 0)

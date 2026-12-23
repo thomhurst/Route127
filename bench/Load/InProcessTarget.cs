@@ -22,20 +22,23 @@ internal sealed class InProcessTarget : ILoadTarget
     private readonly AmqpConnectionHost _engine;
     private int _connections;
 
-    /// <summary>Creates a broker with one queue, which has the settings of the queue in <c>bench/Config.json</c>.</summary>
-    public InProcessTarget(string queue)
+    /// <summary>Creates a broker with queues that have the settings of the queue in <c>bench/Config.json</c>.</summary>
+    public InProcessTarget(params IReadOnlyList<string> queues)
     {
         var clock = TimeProvider.System;
         var broker = new Broker(new BrokerClocks(clock, clock), new MessageRewriter(), new MessagePropertyReaderFactory(), new RuleCompiler());
-        var created = broker.Namespace.CreateQueue(new QueueDescription(queue)
+        foreach (var queue in queues)
         {
-            DefaultMessageTimeToLive = TimeSpan.FromHours(1),
-            LockDuration = TimeSpan.FromMinutes(1),
-            MaxDeliveryCount = 10,
-        });
-        if (!created.IsSuccess)
-        {
-            throw new InvalidOperationException($"Cannot create the queue {queue}: {created.Error.Detail ?? created.Error.Code.ToString()}");
+            var created = broker.Namespace.CreateQueue(new QueueDescription(queue)
+            {
+                DefaultMessageTimeToLive = TimeSpan.FromHours(1),
+                LockDuration = TimeSpan.FromMinutes(1),
+                MaxDeliveryCount = 10,
+            });
+            if (!created.IsSuccess)
+            {
+                throw new InvalidOperationException($"Cannot create the queue {queue}: {created.Error.Detail ?? created.Error.Code.ToString()}");
+            }
         }
 
         _resolver = new ServiceBusLinkResolver(broker, broker.Memory, clock, NullLoggerFactory.Instance);

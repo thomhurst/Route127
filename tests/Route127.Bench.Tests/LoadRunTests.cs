@@ -28,6 +28,26 @@ public class LoadRunTests
     }
 
     [Test]
+    [Arguments(LoadMode.Throughput)]
+    [Arguments(LoadMode.Latency)]
+    public async Task Each_client_uses_one_of_the_queues(object mode)
+    {
+        var target = new InMemoryTarget();
+
+        var outcome = await RunAsync(target, CreateOptions("peek-lock-complete") with
+        {
+            Mode = (LoadMode)mode,
+            Messages = 1_000,
+            Rate = 5_000,
+            Clients = 6,
+            Queues = 3,
+        });
+
+        await Assert.That(outcome.Failure).IsNull();
+        await Assert.That(target.SentTo.Keys).IsEquivalentTo(["bench-queue-0", "bench-queue-1", "bench-queue-2"]);
+    }
+
+    [Test]
     public async Task Held_messages_are_sent_first_and_not_measured()
     {
         var heldAtFirstSend = -1;
