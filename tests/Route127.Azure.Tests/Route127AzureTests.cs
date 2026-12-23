@@ -332,6 +332,272 @@ public class Route127AzureTests
     }
 
     [Test]
+    public async Task Queue_in_code_has_every_setting_of_its_options(CancellationToken cancellationToken)
+    {
+        QueueOptions? given = null;
+        await using var bus = await Route127Azure.StartAsync(
+            options => options
+                .AddQueue("target")
+                .AddQueue("dead-letter-target")
+                .AddQueue("queue", queue =>
+                {
+                    queue.LockDuration = TimeSpan.FromSeconds(30);
+                    queue.MaxDeliveryCount = 3;
+                    queue.RequiresSession = true;
+                    queue.DefaultMessageTimeToLive = TimeSpan.FromDays(3);
+                    queue.DeadLetteringOnMessageExpiration = true;
+                    queue.ForwardTo = "target";
+                    queue.ForwardDeadLetteredMessagesTo = "dead-letter-target";
+                    queue.AutoDeleteOnIdle = TimeSpan.FromHours(7);
+                    queue.MaxSizeInMegabytes = 2048;
+                    queue.MaxMessageSizeInKilobytes = 512;
+                    queue.RequiresDuplicateDetection = true;
+                    queue.DuplicateDetectionHistoryTimeWindow = TimeSpan.FromMinutes(20);
+                    given = queue;
+                }),
+            cancellationToken);
+        var admin = new ServiceBusAdministrationClient(bus.AdministrationConnectionString);
+
+        QueueProperties queue = await admin.GetQueueAsync("queue", cancellationToken);
+
+        await AssertEverySettingAsync(given!, new QueueOptions(), new()
+        {
+            [nameof(QueueOptions.LockDuration)] = queue.LockDuration,
+            [nameof(QueueOptions.MaxDeliveryCount)] = queue.MaxDeliveryCount,
+            [nameof(QueueOptions.RequiresSession)] = queue.RequiresSession,
+            [nameof(QueueOptions.DefaultMessageTimeToLive)] = queue.DefaultMessageTimeToLive,
+            [nameof(QueueOptions.DeadLetteringOnMessageExpiration)] = queue.DeadLetteringOnMessageExpiration,
+            [nameof(QueueOptions.ForwardTo)] = GetEntityName(queue.ForwardTo),
+            [nameof(QueueOptions.ForwardDeadLetteredMessagesTo)] = GetEntityName(queue.ForwardDeadLetteredMessagesTo),
+            [nameof(QueueOptions.AutoDeleteOnIdle)] = queue.AutoDeleteOnIdle,
+            [nameof(QueueOptions.MaxSizeInMegabytes)] = queue.MaxSizeInMegabytes,
+            [nameof(QueueOptions.MaxMessageSizeInKilobytes)] = queue.MaxMessageSizeInKilobytes,
+            [nameof(QueueOptions.RequiresDuplicateDetection)] = queue.RequiresDuplicateDetection,
+            [nameof(QueueOptions.DuplicateDetectionHistoryTimeWindow)] = queue.DuplicateDetectionHistoryTimeWindow,
+        });
+    }
+
+    [Test]
+    public async Task Topic_in_code_has_every_setting_of_its_options(CancellationToken cancellationToken)
+    {
+        TopicOptions? given = null;
+        await using var bus = await Route127Azure.StartAsync(
+            options => options
+                .AddTopic("topic", topic =>
+                {
+                    topic.DefaultMessageTimeToLive = TimeSpan.FromDays(3);
+                    topic.AutoDeleteOnIdle = TimeSpan.FromHours(7);
+                    topic.MaxSizeInMegabytes = 2048;
+                    topic.MaxMessageSizeInKilobytes = 512;
+                    topic.RequiresDuplicateDetection = true;
+                    topic.DuplicateDetectionHistoryTimeWindow = TimeSpan.FromMinutes(20);
+                    given = topic;
+                }),
+            cancellationToken);
+        var admin = new ServiceBusAdministrationClient(bus.AdministrationConnectionString);
+
+        TopicProperties topic = await admin.GetTopicAsync("topic", cancellationToken);
+
+        await AssertEverySettingAsync(given!, new TopicOptions("topic"), new()
+        {
+            [nameof(TopicOptions.DefaultMessageTimeToLive)] = topic.DefaultMessageTimeToLive,
+            [nameof(TopicOptions.AutoDeleteOnIdle)] = topic.AutoDeleteOnIdle,
+            [nameof(TopicOptions.MaxSizeInMegabytes)] = topic.MaxSizeInMegabytes,
+            [nameof(TopicOptions.MaxMessageSizeInKilobytes)] = topic.MaxMessageSizeInKilobytes,
+            [nameof(TopicOptions.RequiresDuplicateDetection)] = topic.RequiresDuplicateDetection,
+            [nameof(TopicOptions.DuplicateDetectionHistoryTimeWindow)] = topic.DuplicateDetectionHistoryTimeWindow,
+        });
+    }
+
+    [Test]
+    public async Task Subscription_in_code_has_every_setting_of_its_options(CancellationToken cancellationToken)
+    {
+        SubscriptionOptions? given = null;
+        await using var bus = await Route127Azure.StartAsync(
+            options => options
+                .AddQueue("target")
+                .AddQueue("dead-letter-target")
+                .AddTopic("topic", topic => topic
+                    .AddSubscription("subscription", subscription =>
+                    {
+                        subscription.LockDuration = TimeSpan.FromSeconds(30);
+                        subscription.MaxDeliveryCount = 3;
+                        subscription.RequiresSession = true;
+                        subscription.DefaultMessageTimeToLive = TimeSpan.FromDays(3);
+                        subscription.DeadLetteringOnMessageExpiration = true;
+                        subscription.DeadLetteringOnFilterEvaluationExceptions = false;
+                        subscription.ForwardTo = "target";
+                        subscription.ForwardDeadLetteredMessagesTo = "dead-letter-target";
+                        subscription.AutoDeleteOnIdle = TimeSpan.FromHours(7);
+                        given = subscription;
+                    })),
+            cancellationToken);
+        var admin = new ServiceBusAdministrationClient(bus.AdministrationConnectionString);
+
+        SubscriptionProperties subscription = await admin.GetSubscriptionAsync("topic", "subscription", cancellationToken);
+
+        await AssertEverySettingAsync(given!, new SubscriptionOptions(), new()
+        {
+            [nameof(SubscriptionOptions.LockDuration)] = subscription.LockDuration,
+            [nameof(SubscriptionOptions.MaxDeliveryCount)] = subscription.MaxDeliveryCount,
+            [nameof(SubscriptionOptions.RequiresSession)] = subscription.RequiresSession,
+            [nameof(SubscriptionOptions.DefaultMessageTimeToLive)] = subscription.DefaultMessageTimeToLive,
+            [nameof(SubscriptionOptions.DeadLetteringOnMessageExpiration)] = subscription.DeadLetteringOnMessageExpiration,
+            [nameof(SubscriptionOptions.DeadLetteringOnFilterEvaluationExceptions)] =
+                subscription.EnableDeadLetteringOnFilterEvaluationExceptions,
+            [nameof(SubscriptionOptions.ForwardTo)] = GetEntityName(subscription.ForwardTo),
+            [nameof(SubscriptionOptions.ForwardDeadLetteredMessagesTo)] = GetEntityName(subscription.ForwardDeadLetteredMessagesTo),
+            [nameof(SubscriptionOptions.AutoDeleteOnIdle)] = subscription.AutoDeleteOnIdle,
+        });
+    }
+
+    [Test]
+    public async Task Correlation_rule_in_code_has_every_value_of_its_options(CancellationToken cancellationToken)
+    {
+        CorrelationRuleOptions? given = null;
+        await using var bus = await StartWithCorrelationRuleAsync(
+            rule =>
+            {
+                // All different, so that a mix-up of two of them fails.
+                rule.CorrelationId = "correlation id";
+                rule.MessageId = "message id";
+                rule.To = "to";
+                rule.ReplyTo = "reply to";
+                rule.Subject = "subject";
+                rule.SessionId = "session id";
+                rule.ReplyToSessionId = "reply to session id";
+                rule.ContentType = "content type";
+                rule.ApplicationProperties["name"] = "application property";
+                given = rule;
+            },
+            cancellationToken);
+        var admin = new ServiceBusAdministrationClient(bus.AdministrationConnectionString);
+
+        RuleProperties rule = await admin.GetRuleAsync("topic", "subscription", "rule", cancellationToken);
+
+        var filter = (CorrelationRuleFilter)rule.Filter;
+        await AssertEverySettingAsync(
+            given!,
+            new CorrelationRuleOptions(),
+            new()
+            {
+                [nameof(CorrelationRuleOptions.CorrelationId)] = filter.CorrelationId,
+                [nameof(CorrelationRuleOptions.MessageId)] = filter.MessageId,
+                [nameof(CorrelationRuleOptions.To)] = filter.To,
+                [nameof(CorrelationRuleOptions.ReplyTo)] = filter.ReplyTo,
+                [nameof(CorrelationRuleOptions.Subject)] = filter.Subject,
+                [nameof(CorrelationRuleOptions.SessionId)] = filter.SessionId,
+                [nameof(CorrelationRuleOptions.ReplyToSessionId)] = filter.ReplyToSessionId,
+                [nameof(CorrelationRuleOptions.ContentType)] = filter.ContentType,
+            },
+            // Compared below, because dictionaries are equal only when they are the same one.
+            except: nameof(CorrelationRuleOptions.ApplicationProperties));
+        await Assert.That(filter.ApplicationProperties.Count).IsEqualTo(1);
+        await Assert.That(filter.ApplicationProperties["name"]).IsEqualTo("application property");
+    }
+
+    [Test]
+    public async Task Application_property_of_a_correlation_rule_keeps_its_type_and_value(CancellationToken cancellationToken)
+    {
+        var time = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        (string Name, object Given, object Listed)[] values =
+        [
+            ("string", "text", "text"),
+            ("boolean", true, true),
+            ("int", 5, 5),
+            ("long", 6L, 6L),
+            ("double", 1.5, 1.5),
+            // A rule has one type for a time, which the SDK returns as a DateTime.
+            ("DateTimeOffset", new DateTimeOffset(time).ToOffset(TimeSpan.FromHours(2)), time),
+            ("DateTime", time.AddDays(1), time.AddDays(1)),
+            ("TimeSpan", TimeSpan.FromMinutes(7), TimeSpan.FromMinutes(7)),
+        ];
+        await using var bus = await StartWithCorrelationRuleAsync(
+            rule =>
+            {
+                foreach (var (name, given, _) in values)
+                {
+                    rule.ApplicationProperties[name] = given;
+                }
+            },
+            cancellationToken);
+        var admin = new ServiceBusAdministrationClient(bus.AdministrationConnectionString);
+
+        RuleProperties listed = await admin.GetRuleAsync("topic", "subscription", "rule", cancellationToken);
+
+        var properties = ((CorrelationRuleFilter)listed.Filter).ApplicationProperties;
+        await Assert.That(properties.Count).IsEqualTo(values.Length);
+        foreach (var (name, _, expected) in values)
+        {
+            // Equals of a boxed value is false for another type.
+            await Assert.That(properties[name]).IsEqualTo(expected).Because($"the property has the type {name}");
+        }
+    }
+
+    // The administration client returns these types as text, so this test checks what the rule matches. In Route127, text
+    // is never equal to a Guid or a Uri.
+    [Test]
+    public async Task Guid_and_uri_of_a_correlation_rule_keep_their_type_and_value(CancellationToken cancellationToken)
+    {
+        var id = Guid.NewGuid();
+        var uri = new Uri("https://example.com/path");
+        await using var bus = await StartWithCorrelationRuleAsync(
+            rule =>
+            {
+                rule.ApplicationProperties["id"] = id;
+                rule.ApplicationProperties["uri"] = uri;
+            },
+            cancellationToken);
+        await using var client = new ServiceBusClient(bus.ConnectionString);
+        var admin = new ServiceBusAdministrationClient(bus.AdministrationConnectionString);
+
+        await SendAsync("text id", id.ToString(), uri);
+        await SendAsync("text uri", id, uri.OriginalString);
+        await SendAsync("other id", Guid.NewGuid(), uri);
+        await SendAsync("other uri", id, new Uri("https://example.com/other"));
+        await SendAsync("same", id, uri);
+
+        SubscriptionRuntimeProperties runtime = await admin.GetSubscriptionRuntimePropertiesAsync("topic", "subscription", cancellationToken);
+        await Assert.That(runtime.TotalMessageCount).IsEqualTo(1);
+        var message = await client.CreateReceiver("topic", "subscription").ReceiveMessageAsync(cancellationToken: cancellationToken);
+        await Assert.That(message.Body.ToString()).IsEqualTo("same");
+
+        Task SendAsync(string body, object idValue, object uriValue) => Route127AzureTests.SendAsync(
+            client,
+            "topic",
+            new ServiceBusMessage(body) { ApplicationProperties = { ["id"] = idValue, ["uri"] = uriValue } },
+            cancellationToken);
+    }
+
+    [Test]
+    public async Task Start_refuses_an_application_property_of_a_type_that_is_not_documented()
+    {
+        object[] values =
+        [
+            (short)1,
+            1.5F,
+            1.5M,
+            'c',
+            new byte[] { 1 },
+            new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Local),
+            new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Unspecified),
+        ];
+        foreach (var value in values)
+        {
+            var exception = await Assert.That(async () => await StartWithCorrelationRuleAsync(
+                rule =>
+                {
+                    rule.ApplicationProperties["valid"] = 1;
+                    rule.ApplicationProperties["colour"] = value;
+                },
+                CancellationToken.None))
+                .ThrowsExactly<ArgumentException>().Because($"{value.GetType().Name} is not documented");
+
+            await Assert.That(exception!.Message).Contains("'colour'");
+        }
+    }
+
+    [Test]
     public async Task Entities_in_code_can_use_those_of_the_configuration_file()
     {
         const string Json = """{ "UserConfig": { "Namespaces": [{ "Name": "n", "Queues": [{ "Name": "target" }] }] } }""";
@@ -495,6 +761,38 @@ public class Route127AzureTests
         options.TimeProvider = clock;
         configure(options);
     });
+
+    /// <summary>Starts a server with one topic, whose only subscription has one rule.</summary>
+    private static Task<Route127Server> StartWithCorrelationRuleAsync(Action<CorrelationRuleOptions> configure, CancellationToken cancellationToken) =>
+        Route127Azure.StartAsync(
+            options => options.AddTopic("topic", topic => topic
+                .AddSubscription("subscription", subscription => subscription.AddCorrelationRule("rule", configure))),
+            cancellationToken);
+
+    /// <summary>
+    /// Checks that the server returned the value of every public property of the options. Fails for a property that is new, until
+    /// the test gives it a value that is not the default and reads it back.
+    /// </summary>
+    /// <param name="given">The options of the entity.</param>
+    /// <param name="defaults">Options that nothing changed.</param>
+    /// <param name="actual">What the server returned, by the name of the property of the options.</param>
+    /// <param name="except">A property that the test compares itself.</param>
+    private static async Task AssertEverySettingAsync<T>(T given, T defaults, Dictionary<string, object?> actual, string? except = null)
+        where T : class
+    {
+        var properties = typeof(T).GetProperties().Where(property => property.Name != except).ToList();
+        await Assert.That(string.Join(',', actual.Keys.Order(StringComparer.Ordinal)))
+            .IsEqualTo(string.Join(',', properties.Select(property => property.Name).Order(StringComparer.Ordinal)));
+        foreach (var property in properties)
+        {
+            var value = property.GetValue(given);
+            await Assert.That(Equals(value, property.GetValue(defaults))).IsFalse().Because($"{property.Name} needs a value that is not the default");
+            await Assert.That(actual[property.Name]).IsEqualTo(value).Because($"{property.Name} was given");
+        }
+    }
+
+    /// <summary>Returns the name of the entity in a forwarding address, which the service returns as a URL.</summary>
+    private static string GetEntityName(string address) => new Uri(address).AbsolutePath.Trim('/');
 
     private static async Task SendAsync(ServiceBusClient client, string queue, ServiceBusMessage message, CancellationToken cancellationToken)
     {
