@@ -205,21 +205,70 @@ jobs:
         run: |
           set -o pipefail
           dotnet build bench/Footprint -c Release
-          measure() {
-            dotnet run --project bench/Footprint -c Release --no-build -- measure \
-              --image route127-azure:local --server-config bench/Config.json "$@"
-          }
           {
-            echo "## Image on ${{ matrix.runner }}"
+            echo "## Image on ${{ matrix.runner }}, with GLIBC_TUNABLES (the default)"
             echo
-            echo "### With GLIBC_TUNABLES (the default)"
-            echo
-            measure --output results/footprint.json
-            echo
-            echo "### Without GLIBC_TUNABLES"
-            echo
-            measure --server-env GLIBC_TUNABLES= --idle-runs 1 --output results/footprint-without-tunables.json
+            dotnet run --project bench/Footprint -c Release --no-build -- measure \
+              --image route127-azure:local --server-config bench/Config.json --output results/footprint.json
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Compare the sizes and the idle memory with the stored values
+        run: |
+          set -o pipefail
+          dotnet run --project bench/Footprint -c Release --no-build -- check --result results/footprint.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Beside the image job, because its measurements already take the longest. Nothing compares these values with a budget.
+  image-without-tunables:
+    if: github.event.pull_request.draft == false
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Build the image
+        run: docker/build.sh route127-azure:local
+
+      - name: Measure the image without GLIBC_TUNABLES
+        run: |
+          set -o pipefail
+          dotnet build bench/Footprint -c Release
+          {
+            echo "## Image on ${{ matrix.runner }}, without GLIBC_TUNABLES"
+            echo
+            dotnet run --project bench/Footprint -c Release --no-build -- measure \
+              --image route127-azure:local --server-config bench/Config.json \
+              --server-env GLIBC_TUNABLES= --idle-runs 1 --output results/footprint-without-tunables.json
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  image-soak:
+    if: github.event.pull_request.draft == false
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Build the image
+        run: docker/build.sh route127-azure:local
 
       # Too short to say anything about memory. It shows that the tool can still read the metrics of the image, and that the
       # server loses no message and keeps no connection. The full run is in bench.yml.
@@ -227,11 +276,6 @@ jobs:
         run: |
           dotnet run --project bench/Load -c Release -- mixed-soak --image route127-azure:local --server-config bench/Soak.json \
             --duration 20 --rate 1000 --memory-change 100 --output results/mixed-soak.json
-
-      - name: Compare the sizes and the idle memory with the stored values
-        run: |
-          set -o pipefail
-          dotnet run --project bench/Footprint -c Release --no-build -- check --result results/footprint.json | tee -a "$GITHUB_STEP_SUMMARY"
 
   conformance:
     if: github.event.pull_request.draft == false
@@ -295,7 +339,7 @@ jobs:
     # The name is an expression on purpose. A skipped job with a fixed name reports a skipped check, which satisfies
     # a required check. With an expression, the skipped run of a draft reports the expression text instead.
     name: ${{ github.event.pull_request.draft && 'CI (draft)' || 'CI Passed' }}
-    needs: [build-test, windows-tls, aot, package, allocations, image, conformance, conformance-in-process]
+    needs: [build-test, windows-tls, aot, package, allocations, image, image-without-tunables, image-soak, conformance, conformance-in-process]
     if: always() && github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
