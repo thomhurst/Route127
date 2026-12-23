@@ -10,6 +10,19 @@ internal sealed class ResponseLink : IOutgoingLink
     /// <summary>The number of requests that can wait for their response, or for credit to send it.</summary>
     public const int MaxPending = 1000;
 
+    /// <summary>
+    /// The encoded bytes of waiting responses from which on no more requests are accepted. Twice the largest reply of a
+    /// management operation.
+    /// </summary>
+    /// <remarks>
+    /// The size of a response is not known when its request arrives, and a response is never dropped after its operation has
+    /// run. The most that can wait is therefore less than this limit plus the responses of all operations that were running when
+    /// it was reached. The read loop starts operations one at a time, so that is one response while every operation completes
+    /// before its handler returns, as all of them do today. Operations that complete later can add one response each, and
+    /// <see cref="MaxPending"/> limits their number. Give such an operation a small reply, or a limit of its own.
+    /// </remarks>
+    public const int MaxWaitingBytes = 32 * 1024 * 1024;
+
     private readonly RequestResponseNode _node;
     private readonly LinkGroup _group;
     private readonly IAmqpLink _link;
@@ -20,6 +33,7 @@ internal sealed class ResponseLink : IOutgoingLink
     private readonly Lock _lock = new();
     private readonly Queue<ReadOnlyMemory<byte>> _responses = new();
     private int _pending;
+    private long _waitingBytes;
     private ulong _lastTag;
     private bool _hasEnded;
 
@@ -45,12 +59,12 @@ internal sealed class ResponseLink : IOutgoingLink
     /// <summary>
     /// Makes room for one response. Follow it with exactly one call to <see cref="Send"/> or <see cref="Release"/>.
     /// </summary>
-    /// <returns>False when too many responses are pending.</returns>
+    /// <returns>False when too many responses are pending, or too many bytes wait for credit.</returns>
     public bool TryReserve()
     {
         lock (_lock)
         {
-            if (_pending == MaxPending)
+            if (_pending == MaxPending || _waitingBytes >= MaxWaitingBytes)
             {
                 return false;
             }
@@ -80,6 +94,7 @@ internal sealed class ResponseLink : IOutgoingLink
             if (!_hasEnded)
             {
                 _responses.Enqueue(response);
+                _waitingBytes += response.Length;
                 Flush();
             }
         }
@@ -121,6 +136,7 @@ internal sealed class ResponseLink : IOutgoingLink
         {
             _hasEnded = true;
             _responses.Clear();
+            _waitingBytes = 0;
         }
 
         // The callbacks belong to the handlers, so they must not run on the read loop.
@@ -140,6 +156,7 @@ internal sealed class ResponseLink : IOutgoingLink
 
             _lastTag++;
             _responses.Dequeue();
+            _waitingBytes -= response.Length;
             _pending--;
         }
     }
