@@ -23,15 +23,22 @@ internal sealed class EntitySize(MemoryBudget memory)
     /// <see cref="BrokerErrorCode.QuotaExceeded"/> when they do not fit in the entity, or
     /// <see cref="BrokerErrorCode.ServerBusy"/> when they do not fit in the budget of the broker.
     /// </summary>
-    /// <param name="bytes">The encoded size.</param>
+    /// <param name="bytes">The encoded size. Negative when a message that is already counted becomes smaller.</param>
     /// <param name="overhead">The bytes of <see cref="MemoryOverhead"/>.</param>
     /// <param name="limit">The size limit of the entity.</param>
     public BrokerError TryReserve(long bytes, long overhead, long limit)
     {
-        // Overhead alone always fits in the entity, also when it is over its limit.
-        if (bytes > 0 && !TryCount(bytes, limit))
+        // Overhead alone, or fewer bytes, always fit in the entity, also when it is over its limit.
+        if (bytes > 0)
         {
-            return new BrokerError(BrokerErrorCode.QuotaExceeded);
+            if (!TryCount(bytes, limit))
+            {
+                return new BrokerError(BrokerErrorCode.QuotaExceeded);
+            }
+        }
+        else if (bytes < 0)
+        {
+            Interlocked.Add(ref _bytes, bytes);
         }
 
         if (Memory.TryReserve(bytes + overhead))
@@ -120,9 +127,10 @@ internal struct TopicReservation(EntitySize size, long limit)
     /// <summary>Leaves the bytes to the payloads and records, which return them when they are gone.</summary>
     public void Commit() => _bytes = _overhead = 0;
 
-    /// <summary>Returns what was reserved and not committed.</summary>
+    /// <summary>Returns what was reserved and not committed, and forgets the records, so that another try can start.</summary>
     public void Release()
     {
+        _recordOverhead = 0;
         if ((_bytes | _overhead) != 0)
         {
             size.Release(_bytes, _overhead);

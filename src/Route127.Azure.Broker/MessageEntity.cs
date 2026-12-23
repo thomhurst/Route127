@@ -265,6 +265,7 @@ internal sealed class MessageEntity : IMessageEntity
 
         // Empty when the entity does not look for duplicates.
         var isDuplicate = Duplicates is null ? [] : items.Length <= StackedFlags ? stackalloc bool[items.Length] : new bool[items.Length];
+        Duplicates?.FindRepetitions(items, isDuplicate);
         var (bytes, overhead) = GetCharge(items, isDuplicate, now);
         var isChecked = error.IsSuccess;
         var isReserved = TryReserve(bytes, overhead, ref error);

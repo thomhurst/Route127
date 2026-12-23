@@ -31,6 +31,23 @@ public class MemoryBudgetTests
     }
 
     [Test]
+    [Arguments(1000)]
+    [Arguments(1100)]
+    public async Task Budget_has_no_room_at_its_limit_before_a_reservation_fails(long used)
+    {
+        var budget = new MemoryBudget(1000);
+        budget.Add(used);
+
+        await Assert.That(budget.HasRoom()).IsFalse();
+        budget.Release(used - 900);
+        await Assert.That(budget.HasRoom()).IsFalse();
+        budget.Release(1);
+
+        await Assert.That(budget.HasRoom()).IsTrue();
+        await Assert.That(budget.RefusalCount).IsEqualTo(2);
+    }
+
+    [Test]
     public async Task Reservation_that_is_too_large_does_not_block_smaller_ones()
     {
         var budget = new MemoryBudget(1000);
@@ -179,6 +196,29 @@ public class MemoryBudgetTests
         var bytes = TopicFixture.Peek(changed)[0].Message.Bytes.Length + TestMessages.CreateText().Bytes.Length;
         await Assert.That(fixture.Broker.Memory.UsedInBytes)
             .IsEqualTo(bytes + (2 * (MemoryOverhead.Payload + MemoryOverhead.Record)));
+    }
+
+    // The subscription cannot offer the copy, because it has no session. The reason for that replaces a longer one that the
+    // rule set.
+    [Test]
+    public async Task Copy_that_a_shorter_reason_makes_smaller_releases_everything()
+    {
+        var rewriter = new CallbackRewriter();
+        rewriter.OnApply = () => rewriter.Result = new EncodedMessage(new byte[rewriter.Calls == 1 ? 1000 : 100], default);
+        var fixture = new TopicFixture(rewriter);
+        var subscription = fixture.Subscribe(
+            new SubscriptionDescription("topic", "sessions") { RequiresSession = true },
+            ("rule", TopicFixture.Set("DeadLetterReason", "long")));
+
+        fixture.Send();
+
+        await Assert.That(TopicFixture.Peek(subscription.DeadLetterQueue!).Single().Message.Bytes.Length).IsEqualTo(100);
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(100);
+
+        BrokerFixture.Receive(subscription.DeadLetterQueue!, credit: 1);
+
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
     }
 
     [Test]

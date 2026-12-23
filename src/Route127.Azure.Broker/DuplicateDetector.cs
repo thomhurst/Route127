@@ -16,12 +16,18 @@ internal sealed class DuplicateDetector
     // Ids expire one by one, at the rate at which they were sent. The timer waits at least this long to take many at once.
     private const long MinimumWaitTicks = TimeSpan.TicksPerSecond;
 
+    // A larger set is not kept for the next batch.
+    private const int KeptIds = 4_096;
+
     private readonly TimeProvider _clock;
     private readonly Lock _lock;
     private readonly MemoryBudget _memory;
     private readonly LockTimer _timer;
     private DedupIndex _ids;
     private TimeSpan _window;
+
+    // The empty set of the last batch. A batch takes it, so that one that runs at the same time creates its own.
+    private HashSet<string>? _spareIds;
 
     /// <summary>Creates a detector that knows no ids.</summary>
     /// <param name="window">How long an id is remembered.</param>
@@ -47,8 +53,7 @@ internal sealed class DuplicateDetector
     /// <summary>
     /// Remembers the ids of messages that are about to be stored, and finds the duplicates among them. Remembers none of them
     /// when it returns an error. A message without an id is never a duplicate. Called under the entity lock, when nothing else
-    /// can refuse the messages. <see cref="TopicPublisher"/> also compares the messages of a batch with each other, and must
-    /// treat ids in the same way.
+    /// can refuse the messages. <see cref="FindRepetitions"/> must treat ids in the same way.
     /// </summary>
     /// <param name="items">The messages, in order. A later one can be a duplicate of an earlier one.</param>
     /// <param name="isDuplicate">
@@ -66,6 +71,33 @@ internal sealed class DuplicateDetector
         }
 
         return error;
+    }
+
+    /// <summary>
+    /// Finds the messages of a batch that repeat the id of an earlier one in it. They are duplicates whether or not the id is
+    /// known, so no room is reserved for them. Called without a lock.
+    /// </summary>
+    /// <param name="items">The messages, in order.</param>
+    /// <param name="isDuplicate">One value per message, all false. Receives true for a repetition.</param>
+    public void FindRepetitions(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate)
+    {
+        if (items.Length < 2)
+        {
+            return;
+        }
+
+        var ids = Interlocked.Exchange(ref _spareIds, null) ?? new HashSet<string>(StringComparer.Ordinal);
+        ids.EnsureCapacity(items.Length);
+        for (var i = 0; i < items.Length; i++)
+        {
+            isDuplicate[i] = items[i].Options.MessageId is { Length: > 0 } id && !ids.Add(id);
+        }
+
+        ids.Clear();
+        if (ids.Capacity <= KeptIds)
+        {
+            Volatile.Write(ref _spareIds, ids);
+        }
     }
 
     /// <summary>

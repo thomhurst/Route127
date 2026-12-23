@@ -85,11 +85,14 @@ public sealed class MemoryBudget
     /// </summary>
     internal bool HasRoom()
     {
-        if (!IsFullAt(UsedInBytes))
+        var used = UsedInBytes;
+        if (used < LimitInBytes && !IsFullAt(used))
         {
             return true;
         }
 
+        // Like a reservation that fails, because usage can reach the limit without one.
+        _isFull = true;
         Interlocked.Increment(ref _refusals);
 
         return false;

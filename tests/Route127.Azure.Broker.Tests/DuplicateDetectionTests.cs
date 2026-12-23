@@ -275,6 +275,23 @@ public class DuplicateDetectionTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    public async Task Repeated_id_in_a_batch_needs_no_memory(bool isTopic)
+    {
+        var fixture = new Fixture(isTopic, memoryBudgetInBytes: 100_000);
+        var item = new EnqueueItem(new EncodedMessage(new byte[60_000], default), new SendOptions { MessageId = "a" });
+
+        BrokerFixture.Require(fixture.Target.EnqueueBatch([item, item], new long[2]));
+
+        await Assert.That(fixture.Stored().Length).IsEqualTo(1);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsBetween(60_000, 61_000);
+
+        // Not even a first try was refused: it would block every sender until usage is below 90%.
+        await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     public async Task Duplicate_and_deletion_give_everything_back(bool isTopic)
     {
         var fixture = new Fixture(isTopic);
@@ -443,6 +460,32 @@ public class DuplicateDetectionTests
         BrokerFixture.Receive(first, credit: 3);
         BrokerFixture.Receive(second, credit: 3);
         await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(fixture.Topic.Duplicates!.SizeInBytes);
+    }
+
+    [Test]
+    public async Task Message_that_becomes_a_duplicate_during_a_publish_gives_the_memory_of_its_sessions_back()
+    {
+        var fixture = new TopicFixture(change: topic => topic with { RequiresDuplicateDetection = true });
+        var item = new EnqueueItem(TestMessages.CreateText(), new SendOptions { MessageId = "a", SessionId = "session" });
+        var isNested = false;
+        var evaluator = FakeRuleEvaluator.MatchWhen(_ =>
+        {
+            if (!isNested)
+            {
+                isNested = true;
+                BrokerFixture.Require(fixture.Topic.Enqueue(item.Message, item.Options).Error);
+            }
+
+            return true;
+        });
+        fixture.Subscribe(new SubscriptionDescription("topic", "sessions") { RequiresSession = true }, ("r", evaluator));
+
+        BrokerFixture.Require(fixture.Topic.Enqueue(item.Message, item.Options).Error);
+        await Assert.That(isNested).IsTrue();
+        BrokerFixture.Require(fixture.Namespace.DeleteSubscription("topic", "sessions"));
+
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(fixture.Topic.Duplicates!.SizeInBytes);
     }
 
     // The original arrives on another connection while the rules are evaluated for its repetition, and takes the last space.
@@ -486,6 +529,9 @@ public class DuplicateDetectionTests
         await Assert.That(TopicFixture.Peek(subscription).Length).IsEqualTo(2);
         BrokerFixture.Receive(subscription, credit: 2);
         await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
+
+        // Nothing is left of the first tries either.
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(fixture.Topic.Duplicates!.SizeInBytes);
     }
 
     [Test]
