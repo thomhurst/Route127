@@ -63,7 +63,7 @@ docker run --rm --name route127 -p 5672:5672 -p 5300:5300 route127-azure:local
 Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 ```
 
-`ServiceBusAdministrationClient` needs a port, `Endpoint=sb://localhost:5672;` or `Endpoint=sb://localhost:5300;`, with the same other parts. `ServiceBusClient` accepts the string with port 5672 too, so one string can serve both.
+[Connect with an SDK](docs/connecting.md) explains this string and when it needs a port, and has a complete program for .NET, Java, Python, JavaScript and Go.
 
 | Port | Use |
 |---|---|
@@ -73,35 +73,11 @@ Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAcce
 
 #### AMQP over WebSockets
 
-Every port also accepts AMQP over WebSockets, at `/$servicebus/websocket`. These settings are for a port without TLS, where the URL starts with `ws://`, except for Java, which needs the port with TLS:
-
-| SDK | Settings |
-|---|---|
-| .NET | `TransportType = ServiceBusTransportType.AmqpWebSockets`, and the port in the connection string: `Endpoint=sb://localhost:5672;...`. Without a port, the client uses 80 |
-| Java | The client always uses TLS, so turn on [TLS](#tls). Then `transportType(AmqpTransportType.AMQP_WEB_SOCKETS)`, and the port with TLS in the connection string: `Endpoint=sb://localhost:5671;...`. With `UseDevelopmentEmulator=true`, the client accepts any certificate |
-| Python | `transport_type=TransportType.AmqpOverWebsocket` and `custom_endpoint_address="sb://localhost:5672"`. The client ignores a port in the connection string and uses 80 |
-| Go | Open the WebSocket in `NewWebSocketConn`, with the URL `ws://localhost:5672/$servicebus/websocket`. The URL that the client passes to it is for TLS |
-| JavaScript | The client always asks for a `wss://` URL, so pass it a class that changes the URL, as [below](#websockets-in-javascript). Or turn on [TLS](#tls) |
-
-All of these SDKs are tested over WebSockets on every change to the server.
-
-##### WebSockets in JavaScript
-
-```js
-class PlainWebSocket extends WebSocket {
-  constructor(url, protocols) {
-    super(url.replace(/^wss:/, "ws:"), protocols);
-  }
-}
-
-const client = new ServiceBusClient(connectionString, { webSocketOptions: { webSocket: PlainWebSocket } });
-```
-
-The connection string needs the port: `Endpoint=sb://localhost:5672;...`. Node.js has had a `WebSocket` of its own since version 22.
+Every port also accepts AMQP over WebSockets, at `/$servicebus/websocket`. [Connect with an SDK](docs/connecting.md) has the settings for each SDK. All of them are tested over WebSockets on every change to the server.
 
 #### TLS
 
-Some clients never connect without TLS, even with `UseDevelopmentEmulator=true`: Java and JavaScript over WebSockets, and the administration clients of Java, Python, Go, and JavaScript before 7.10.0. For them, turn on a port with TLS. It accepts AMQP, AMQP over WebSockets, the management API and `/health`.
+Some clients use TLS even with `UseDevelopmentEmulator=true`, such as Java over WebSockets. For them, turn on a port with TLS. It accepts AMQP, AMQP over WebSockets, the management API and `/health`.
 
 The quickest way is a certificate that the server creates when it starts:
 
@@ -125,17 +101,7 @@ TLS needs more memory for each connection, so the port accepts fewer of them in 
 
 User 1654 must be able to read the mounted files. A setting that cannot be used, or that has no effect, stops the server with an error that names the variable. An expired certificate gives only a warning. The server reads the files once, when it starts.
 
-Then make the client trust the certificate, and leave out `UseDevelopmentEmulator=true` where the client would turn TLS off:
-
-| Client | Trust | Address |
-|---|---|---|
-| .NET | `CertificateValidationCallback`. Over WebSockets and for administration the machine must trust the certificate, on Linux for example with `SSL_CERT_FILE` | Port 5671. For another port, or with WebSockets, set `CustomEndpointAddress = new Uri("sb://localhost:5671")`. The administration client uses the port in the connection string |
-| Java | `-Djavax.net.ssl.trustStore` | The port in the connection string. The administration client always uses port 443, so publish it with `-p 443:5671` |
-| Python | `connection_verify="route127.pem"`, or `REQUESTS_CA_BUNDLE` for administration | Port 5671. The administration client uses the port in the connection string |
-| JavaScript | `NODE_EXTRA_CA_CERTS` | The port in the connection string: `Endpoint=sb://localhost:5671;...` |
-| Go | `SSL_CERT_FILE`, on Linux | The port in the connection string. For AMQP, also set `TLSConfig: &tls.Config{ServerName: "localhost"}` in the `ClientOptions`, because the client otherwise expects the port in the name of the certificate |
-
-[`tests/interop/tls`](tests/interop/tls) has a small program for each of these languages, which CI runs. They test .NET and JavaScript over WebSockets, Java, Python, Go and JavaScript over AMQP, and administration with Java, Python and Go. The conformance tests cover the other uses of .NET.
+Then [make the client trust the certificate](docs/connecting.md#tls).
 
 #### Configuration
 
