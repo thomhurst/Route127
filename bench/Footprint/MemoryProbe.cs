@@ -32,7 +32,9 @@ internal static class MemoryProbe
     private const string Host = "127.0.0.1";
     private const int AmqpPort = 5672;
 
-    private static readonly string ConnectionString = AmqpCheck.ConnectionString(Host, AmqpPort);
+    private static ServiceBusClient CreateClient(FootprintOptions options) => options.Tls
+        ? AmqpCheck.CreateTlsClient(Host, ServerContainer.TlsPort)
+        : new ServiceBusClient(AmqpCheck.ConnectionString(Host, AmqpPort));
 
     public static async Task<List<MemoryRow>> RunAsync(MemoryPhase phase, FootprintOptions options, CancellationToken cancellationToken)
     {
@@ -65,7 +67,7 @@ internal static class MemoryProbe
     private static async Task<MemoryRow> MeasureConnectionsAsync(FootprintOptions options, CancellationToken cancellationToken)
     {
         // Each client has a connection of its own.
-        var clients = Enumerable.Range(0, options.Connections).Select(_ => new ServiceBusClient(ConnectionString)).ToArray();
+        var clients = Enumerable.Range(0, options.Connections).Select(_ => CreateClient(options)).ToArray();
         try
         {
             await Parallel.ForEachAsync(
@@ -82,7 +84,7 @@ internal static class MemoryProbe
 
     private static async Task<List<MemoryRow>> MeasureMessagesAsync(FootprintOptions options, CancellationToken cancellationToken)
     {
-        await using var client = new ServiceBusClient(ConnectionString);
+        await using var client = CreateClient(options);
         await using var sender = client.CreateSender(options.Queue);
         var body = new byte[options.MessageBytes];
         Random.Shared.NextBytes(body);

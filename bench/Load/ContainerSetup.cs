@@ -90,7 +90,7 @@ internal static class ContainerSetup
     {
         await WaitUntilReadyAsync(host, $"the preset {options.Preset}", cancellationToken);
         return await LoadResult.RunAsync(
-            ClientTypes.Create(options.Client, ConnectionStringOf(host)),
+            ClientTypes.Create(options.Client, options.Tls ? TlsConnectionStringOf(host) : ConnectionStringOf(host), options.Tls),
             options,
             serverMode,
             facts,
@@ -114,6 +114,10 @@ internal static class ContainerSetup
 
     private static string ConnectionStringOf(string host) =>
         $"Endpoint=sb://{host};SharedAccessKeyName=bench;SharedAccessKey=bench;UseDevelopmentEmulator=true";
+
+    /// <summary>Without <c>UseDevelopmentEmulator=true</c>, because the SDK would not use TLS then.</summary>
+    private static string TlsConnectionStringOf(string host) =>
+        $"Endpoint=sb://{host}:{ServerContainer.TlsPort};SharedAccessKeyName=bench;SharedAccessKey=bench";
 
     private static async Task WaitUntilReadyAsync(string host, string load, CancellationToken cancellationToken)
     {

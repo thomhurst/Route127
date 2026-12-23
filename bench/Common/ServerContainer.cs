@@ -12,11 +12,18 @@ public sealed record ServerContainer(ImageFacts Image, double Cpus, string Memor
     /// </summary>
     private const string ConfigPath = "/ServiceBus_Emulator/ConfigFiles/Config.json";
 
+    /// <summary>The port with TLS inside the container.</summary>
+    public const int TlsPort = 5671;
+
+    /// <summary>Whether the server also listens on <see cref="TlsPort"/>, with a certificate that it creates, and the clients use that port.</summary>
+    public bool Tls { get; init; }
+
     public string[] RunArguments(string name, params string[] options) =>
     [
         "run", "--detach", "--name", name, "--label", Docker.Label,
         "--cpus", Cpus.ToString(CultureInfo.InvariantCulture), "--memory", Memory,
         .. Environment.SelectMany(variable => new[] { "--env", variable }),
+        .. Tls ? ["--env", "ROUTE127_TLS_SELF_SIGNED=true"] : Array.Empty<string>(),
         .. ConfigFile is null ? Array.Empty<string>() : ["--volume", $"{Path.GetFullPath(ConfigFile)}:{ConfigPath}:ro"],
         .. options,
         Image.Reference,
@@ -37,6 +44,7 @@ public sealed record ServerContainer(ImageFacts Image, double Cpus, string Memor
         ServerDotnetVersion = Image.DotnetVersion,
         ServerGcMode = Image.GcMode,
         ServerEnvironment = Environment.Count == 0 ? null : string.Join(" ", Environment),
+        Transport = Tls ? "tls" : "tcp",
         ContainerLimits = new ContainerLimits(Cpus, Memory),
     };
 }

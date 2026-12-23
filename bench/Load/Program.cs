@@ -66,12 +66,13 @@ internal static class Program
         var inFlight = CreateNumber("--in-flight", "Operations in flight for each client.", 16, 1);
         var rate = CreateNumber("--rate", "Messages per second over all clients.", 1_000.0, 0.001);
         var held = CreateNumber("--held", $"Messages that wait in the queue {LoadOptions.HeldEntity} during the run.", 0, 0);
+        var tls = new Option<bool>("--tls") { Description = "Turn TLS on in the server container, with a certificate that it creates, and use it. Needs --image." };
         var output = new Option<string>("--output") { Description = "Where to write the JSON result.", Required = true };
         var server = new ServerContainerOptions();
 
         var command = new Command(mode.ToString().ToLowerInvariant(), description)
         {
-            image, target, inProcess, client, preset, entity, size, messages, duration, warmUp, clients, queues, inFlight, held, output,
+            image, target, inProcess, client, preset, entity, size, messages, duration, warmUp, clients, queues, inFlight, held, tls, output,
         };
         if (mode == LoadMode.Latency)
         {
@@ -91,6 +92,12 @@ internal static class Program
             {
                 // Nothing removes the held messages, so a second run against the same server would hold more than it reports.
                 result.AddError("--held needs --image, which starts a new server for each run.");
+            }
+
+            if (result.GetValue(tls) && result.GetValue(image) is null)
+            {
+                // The clients accept every certificate, so they must only reach a server that the tool started.
+                result.AddError("--tls needs --image, which starts a server with a certificate.");
             }
 
             if (result.GetValue(queues) > 1)
@@ -143,11 +150,12 @@ internal static class Program
                 Queues = arguments.GetValue(queues),
                 InFlight = arguments.GetValue(inFlight),
                 Held = arguments.GetValue(held),
+                Tls = arguments.GetValue(tls),
                 Rate = mode == LoadMode.Latency ? arguments.GetValue(rate) : 0,
             };
 
             var result = arguments.GetValue(image) is { } reference
-                ? await ContainerSetup.RunAsync(await server.ReadAsync(arguments, reference, cancellationToken), options, cancellationToken)
+                ? await ContainerSetup.RunAsync(await server.ReadAsync(arguments, reference, cancellationToken) with { Tls = options.Tls }, options, cancellationToken)
                 : arguments.GetValue(target) is { } connectionString
                     ? await LoadResult.RunAsync(
                         ClientTypes.Create(clientType, connectionString),

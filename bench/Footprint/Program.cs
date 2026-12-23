@@ -41,17 +41,18 @@ internal static class Program
         var queue = new Option<string>("--entity") { Description = "The queue to use.", DefaultValueFactory = _ => defaults.Queue };
         var settle = CreateSeconds("--settle", "Seconds to wait before a memory reading.", defaults.Settle);
         var drainSettle = CreateSeconds("--drain-settle", "Seconds to wait after the last message is settled.", defaults.DrainSettle);
+        var tls = new Option<bool>("--tls") { Description = "Turn TLS on in the server, with a certificate that it creates, and use it for the connections." };
         var server = new ServerContainerOptions();
 
         var command = new Command("measure", "Measures every row and writes one result file.")
         {
-            image, output, processRuns, containerRuns, idleRuns, connections, messages, messageBytes, queue, settle, drainSettle,
+            image, output, processRuns, containerRuns, idleRuns, connections, messages, messageBytes, queue, settle, drainSettle, tls,
         };
         server.AddTo(command);
         command.SetAction(async (arguments, cancellationToken) =>
         {
             var result = await FootprintRun.MeasureAsync(
-                await server.ReadAsync(arguments, arguments.GetValue(image)!, cancellationToken),
+                await server.ReadAsync(arguments, arguments.GetValue(image)!, cancellationToken) with { Tls = arguments.GetValue(tls) },
                 new FootprintOptions
                 {
                     ProcessRuns = arguments.GetValue(processRuns),
@@ -63,6 +64,7 @@ internal static class Program
                     Queue = arguments.GetValue(queue)!,
                     Settle = TimeSpan.FromSeconds(arguments.GetValue(settle)),
                     DrainSettle = TimeSpan.FromSeconds(arguments.GetValue(drainSettle)),
+                    Tls = arguments.GetValue(tls),
                 },
                 Console.Error.WriteLine,
                 cancellationToken);

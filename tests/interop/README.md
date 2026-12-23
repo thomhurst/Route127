@@ -4,14 +4,14 @@ Small test programs that use the official Azure Service Bus SDKs of other langua
 
 The Java SDK is different: [java](java/README.md) builds and runs Microsoft's own tests, and has a smoke test that CI runs on every pull request.
 
-[tls](tls) tests the port with TLS, with a small program for each SDK. The certificate to trust is their only extra setting:
+[tls](tls) tests the port with TLS, with a small program for each SDK. The certificate to trust is their only extra setting, except that Go also needs the name of the server:
 
 ```bash
 docker build -f docker/Dockerfile -t route127-azure:local .
 tests/interop/tls/run.sh
 ```
 
-It covers the .NET and JavaScript SDKs over secure WebSockets, JavaScript over AMQP, and the administration clients of Java, Python and Go. Add names such as `go` to run only some, or `--image` first to test another image. The containers share a network without internet access, because their connection strings do not have `UseDevelopmentEmulator=true`.
+It covers the .NET and JavaScript SDKs over secure WebSockets, Java, Python, Go and JavaScript over AMQP, and the administration clients of Java, Python and Go. Add names such as `go` to run only some, or `--image` first to test another image. The containers share a network without internet access, because their connection strings do not have `UseDevelopmentEmulator=true`.
 
 ## Run
 

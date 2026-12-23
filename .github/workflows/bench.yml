@@ -30,7 +30,7 @@ on:
       compare-base:
         description: Compare the chosen branch with this branch, tag or full commit SHA instead. Empty runs the usual benchmarks
       compare-groups:
-        description: The groups of scenarios in bench/compare.sh to compare, as a JSON array. "micro" compares the micro benchmarks
+        description: The groups of scenarios in bench/compare.sh to compare, as a JSON array. "micro" compares the micro benchmarks, and "tls", "tls-limits" and "tls-connections" compare TLS with TCP
         default: '["main", "limits", "contention", "sdk"]'
       compare-filter:
         description: The micro benchmarks that the group "micro" compares

@@ -34,6 +34,9 @@ public sealed record EnvironmentFacts
     /// <summary>Environment variables that the run added to the server container.</summary>
     public string? ServerEnvironment { get; init; }
 
+    /// <summary><c>tcp</c>, or <c>tls</c> when the clients encrypt the connection to the server container.</summary>
+    public string? Transport { get; init; }
+
     public string? ToolDotnetVersion { get; init; }
 
     public string? ToolGcMode { get; init; }
@@ -100,6 +103,7 @@ public sealed record EnvironmentFacts
         ServerDotnetVersion = ServerDotnetVersion ?? other.ServerDotnetVersion,
         ServerGcMode = ServerGcMode ?? other.ServerGcMode,
         ServerEnvironment = ServerEnvironment ?? other.ServerEnvironment,
+        Transport = Transport ?? other.Transport,
         ToolDotnetVersion = ToolDotnetVersion ?? other.ToolDotnetVersion,
         ToolGcMode = ToolGcMode ?? other.ToolGcMode,
         CpuModel = CpuModel ?? other.CpuModel,

@@ -37,6 +37,18 @@ internal static class AmqpCheck
     public static string ConnectionString(string host, int port) =>
         $"Endpoint=sb://{host}:{port};SharedAccessKeyName=bench;SharedAccessKey=bench;UseDevelopmentEmulator=true";
 
+    /// <summary>
+    /// Creates a client that uses TLS and accepts every certificate. The SDK does not use TLS with
+    /// <c>UseDevelopmentEmulator=true</c>, and ignores the port of the connection string without it.
+    /// </summary>
+    public static ServiceBusClient CreateTlsClient(string host, int port) => new(
+        $"Endpoint=sb://{host};SharedAccessKeyName=bench;SharedAccessKey=bench",
+        new ServiceBusClientOptions
+        {
+            CustomEndpointAddress = new Uri($"sb://{host}:{port}"),
+            CertificateValidationCallback = (_, _, _, _) => true,
+        });
+
     /// <summary>The SDK connects on first use, and asking for a batch is the cheapest use: it opens one link.</summary>
     public static async Task OpenLinkAsync(ServiceBusClient client, string queue, CancellationToken cancellationToken)
     {

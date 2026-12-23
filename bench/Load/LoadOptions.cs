@@ -55,6 +55,9 @@ internal sealed record LoadOptions
     /// </summary>
     public int Held { get; init; }
 
+    /// <summary>Whether the clients use the port with TLS of the server container.</summary>
+    public bool Tls { get; init; }
+
     public const string HeldEntity = "bench-held-queue";
 
     /// <summary>How long the run waits for the remaining messages when none arrive. A pause of the tool itself hardly counts.</summary>

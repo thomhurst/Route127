@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests TLS with the official SDKs, which only get the certificate to trust. Needs only Docker. See README.md.
+# Tests TLS with the official SDKs, which get the certificate to trust. Needs only Docker. See README.md.
 # Usage: run.sh [--image IMAGE] [dotnet|go|java|javascript|python...]
 # ROUTE127_MAVEN_REPOSITORY can name a directory with the saved Maven downloads of ../java/smoke, for java.
 set -euo pipefail
