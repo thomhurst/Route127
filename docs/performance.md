@@ -760,3 +760,19 @@ The collection stops every thread. **Decision:** it stays aggressive. The longes
 Messages allocate too. A client that goes on after a load peak can therefore wait as long for such a collection, with or without the one that gives memory back.
 
 The server logs each collection with its duration. [The benchmark guide](https://github.com/thomhurst/Route127/blob/main/bench/README.md#pause-after-a-load-peak) explains how to repeat the measurement. The results are from GitHub-hosted runners, with a new machine for each round and all collections of a round on the same one. They are in the artifacts of [the workflow run](https://github.com/thomhurst/Route127/actions/runs/51361990909), until GitHub deletes them.
+
+### Near the lowest peak
+
+A collection needs a peak of more than 32 MB in the budget, which is between 25,000 and 28,000 messages of 1 KB. The [reasons](https://github.com/thomhurst/Route127/blob/main/docs/architecture.md#memory-after-a-load-peak) for this and the other conditions use these results. Resident memory is in MB. "Before" is right after the last message was settled, and "after" is 25 seconds later.
+
+| Messages | Left | Collection | Collection time, ms | Memory before | Memory after |
+|---:|---:|---|---:|---:|---:|
+| 7,000 | 0 | Only with a lower limit | 9.9 (6.9 to 10.3) | 33 | 24 |
+| 14,000 | 0 | Only with a lower limit | 11.5 (7.0 to 12.7) | 43 | 24 |
+| 14,000 | 0 | None | | 43 | 47 |
+| 25,000 | 0 | None | | 58 (58 to 60) | 61 (61 to 63) |
+| 28,000 | 0 | Yes | 13.3 (12.8 to 26.1) | 62 (61 to 62) | 25 (24 to 25) |
+| 28,000 | 6,000 | Yes | 22.8 (17.1 to 23.8) | 61 | 32 |
+| 56,000 | 0 | Yes | 36.7 (18.5 to 43.6) | 100 (99 to 100) | 25 (24 to 26) |
+
+Each value is the median of 3 rounds, with the lowest and highest value in brackets when they differ. The server was commit ef927d2, with 4 CPUs and 512 MB. The rows with a lower limit used a build with 1 MB instead of 32 MB. These results are from one arm64 machine, a Mac with Docker, on which other work ran at the same time. The memory hardly changed between rounds, but the times did, so do not compare them with those of the section above.

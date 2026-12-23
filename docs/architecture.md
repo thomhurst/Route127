@@ -248,6 +248,7 @@ What a connection keeps when its queues and tables are empty again is not counte
 | Waiting responses (`ResponseLink`) | 16 for each link | 3.9 MB |
 
 - **Shrinking.** A table that is above its size gives memory back when less than a quarter of it is used. Half of the new table is free, so this does not repeat for each message.
+- **Why 16,384 places.** They need 1.1 MB in each direction, at 68 bytes for each. That is enough for 83 sessions that had 100 unsettled deliveries each, because a table for 100 has 197 places, or for 17 tables of 919 places, the largest that a growing table has below 1,024. The .NET SDK usually opens one AMQP session for each link, and its session processor handles 8 message sessions at once by default, so a usual client stays far below that. Without the limit, 5,000 sessions could keep 312 MB in each direction. A client above the limit loses nothing: its tables shrink sooner, and grow again when it needs them.
 - **Steady use.** A client with a usual load keeps its tables, so that its messages need no new memory. `LinkAllocationTests` and `IdleSessionMemoryTests` check that.
 
 ### Memory after a load peak
@@ -258,6 +259,13 @@ What a connection keeps when its queues and tables are empty again is not counte
 - **Logged.** Each collection logs how long it took, so that users can see where a pause came from. [Performance](performance.md#memory-after-a-load-peak) has measurements.
 - **No clock on the hot paths.** Sending and delivering only set a flag, which the timer looks at every 10 seconds. The collection therefore comes 10 to 20 seconds after the last message.
 - **No timer when idle.** The release that brings the budget below 25% starts the timer. It does so on another thread, because its caller can hold an entity lock. The timer stops when there is nothing to trim.
+
+The reasons for the numbers:
+
+- **A peak over 32 MB.** Just above it, a collection takes resident memory from 62 to 25 MB, as [measured](performance.md#near-the-lowest-peak). Just below it, the server keeps about 61 MB, which is small next to the 512 MB that the measurements give it. A lower limit would give back less each time, 19 MB for half the peak, and would stop the server after many small test runs.
+- **Below 25% of the peak.** What is still in use makes the collection longer and cannot be given back. With this limit, at least three quarters of the counted memory is free when it runs. The longest pause that was measured close to 25% is 0.23 seconds, after a large peak.
+- **10 seconds without a message.** The .NET SDK [waits 10 seconds](https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Primitives/ServiceBusRetryPolicy.cs#L55) after a refusal, so a shorter gap does not show that the load is over. A longer time would only keep the memory for longer.
+- **Once a minute.** With load that comes and goes, the longest measured pause of 0.23 seconds is then at most 0.4% of the time.
 
 A new way to send or deliver messages calls `MemoryBudget.RecordTraffic`.
 

@@ -11,7 +11,7 @@ namespace Route127.Azure.Broker;
 /// delivered for a while. That stops every thread of the process, so it is off unless the host asks for it.
 /// The budget starts the timer when enough is released, so an idle broker has none that runs. Traffic only sets a flag, which the
 /// timer looks at: the hot paths read no clock. A collection therefore comes 10 to 20 seconds after the last message.
-/// All numbers are provisional.
+/// docs/architecture.md, section "Memory after a load peak", has the reason for each number.
 /// </remarks>
 public sealed class MemoryTrimmer : IThreadPoolWorkItem, IDisposable
 {
