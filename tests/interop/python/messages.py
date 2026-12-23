@@ -1,4 +1,8 @@
-"""Steps that several scenarios share."""
+"""Steps that several scenarios share.
+
+The loops have no time limit of their own. pytest ends a test that hangs, and shows the loop that it was in. It can only do that in
+the main thread, so do not call them in another one.
+"""
 
 import time
 import uuid
@@ -26,18 +30,15 @@ def wait_until_empty(receiver: ServiceBusReceiver) -> None:
     """Wait until the entity has no message, not even a locked one."""
     # Up to 7.14.3 the client does not wait until a message is settled.
     # Without a sequence number, peek starts after the last received message and would never return that one.
-    deadline = time.monotonic() + 10
     while receiver.peek_messages(sequence_number=1):
-        assert time.monotonic() < deadline, "the entity still has a message"
         time.sleep(0.1)
 
 
 def renew_until_later(renew: Callable[[], datetime], before: datetime) -> datetime:
     """Renew a lock until it ends later than before, and return the new time."""
     # Times have a precision of a millisecond, so a renewal in the millisecond of the lock gives the same time.
-    deadline = time.monotonic() + 10
     while (renewed := renew()) <= before:
-        assert time.monotonic() < deadline, "the lock does not end later after a renewal"
+        time.sleep(0.001)
     return renewed
 
 

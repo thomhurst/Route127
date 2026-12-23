@@ -80,7 +80,9 @@ func TestAcceptASessionThatIsNotAvailable(t *testing.T) {
 	} else {
 		require.Equal(t, azservicebus.CodeTimeout, timeout.Code)
 	}
-	require.InDelta(t, 2, time.Since(started).Seconds(), 0.5)
+	// A client that waits for longer than the context reaches the time limit of the scenario. The server answers after 65 seconds
+	// when the client passes no time.
+	require.Greater(t, time.Since(started), 1500*time.Millisecond)
 }
 
 func TestSessionStateAndLock(t *testing.T) {

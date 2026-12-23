@@ -46,7 +46,8 @@ def test_accept_a_session_that_is_not_available():
                     entity_name(12), session_id=NEXT_AVAILABLE_SESSION, max_wait_time=2
                 ) as receiver:
                     receiver.receive_messages(max_wait_time=2)
-            assert 1.5 < time.monotonic() - started < 15
+            # Without the wait of the receiver, the server answers after 65 seconds, which is longer than a test may take.
+            assert time.monotonic() - started > 1.5
 
 
 @pytest.mark.scenario(13)

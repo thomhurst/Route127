@@ -12,7 +12,7 @@ A result column is named after the language and SDK version in `languages.txt`. 
 | 1 | Send, receive and complete on a queue; body, ids, properties of every supported type | Values are equal, and the queue is then empty | runs | runs | runs | runs | runs | runs |
 | 2 | Send a batch of 100, receive in several calls | All arrive once, in order | runs | runs | runs | runs | runs | runs |
 | 3 | Abandon, defer, dead-letter with reason and description | Delivery count and dead-letter properties are right | runs | runs | runs | runs | runs | runs |
-| 4 | Receive with a wait of 2 seconds on an empty queue | Returns nothing after about 2 seconds, with no error | runs | runs | runs | runs | runs | runs |
+| 4 | Receive with a wait of 2 seconds on an empty queue | Returns nothing when the wait ends and not before, with no error | runs | runs | runs | runs | runs | runs |
 | 5 | Ask for 10 messages when 3 exist, twice on the same receiver, then send more | Second call works: the link survived the drain or release | runs | runs | runs | runs | runs | runs |
 | 6 | Receive-and-delete mode | Settling is refused by the client, and the queue is empty | runs | runs | runs | runs | runs | runs |
 | 7 | Settle after the lock expired | An error that names a lost lock, except in Python up to 7.14.3 | runs | runs | runs | runs | runs | runs |

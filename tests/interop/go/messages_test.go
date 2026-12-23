@@ -80,9 +80,9 @@ func receiveExactly(t *testing.T, ctx context.Context, receiver messageReceiver,
 // The client has no option for the wait. It ends with the context, and returns the error of the context.
 func requireNoMessage(t *testing.T, ctx context.Context, receiver messageReceiver, count int, wait time.Duration) time.Duration {
 	t.Helper()
+	started := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	started := time.Now()
 	received, err := receiver.ReceiveMessages(ctx, count, nil)
 	require.Empty(t, received)
 	require.ErrorIs(t, err, context.DeadlineExceeded)

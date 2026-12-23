@@ -80,6 +80,8 @@ The runner prints one table, scenario by SDK version, and also writes it to the 
 1. Write the test, and add its entities to `Config.json`: one queue or topic for each scenario, SDK and version, with every option written out.
 2. Change its cells in `scenarios.md` to `runs`, and raise the number in `languages.txt`.
 
+Do not limit how long a call took, because a busy machine can make every call slow. A test that takes longer than 60 seconds fails. To show that a wait ends when it should, make sure that a client that ignores it would wait for longer than that.
+
 If you adapt an existing test, name the source as [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md) describes.
 
 ## Add a language
