@@ -44,8 +44,8 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     env:
-      # A scheduled run has no inputs, and measures every preset that the server supports.
-      PRESETS: ${{ inputs.presets || 'send-single send-batch receive-and-delete peek-lock-complete processor fan-out-10' }}
+      # A scheduled run has no inputs, and measures every preset.
+      PRESETS: ${{ inputs.presets || 'send-single send-batch receive-and-delete peek-lock-complete processor sessions fan-out-10' }}
       CLIENTS: ${{ inputs.clients || 'sdk raw' }}
       DURATION: ${{ inputs.duration || '30' }}
     steps:

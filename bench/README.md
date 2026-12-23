@@ -15,9 +15,6 @@ You need the .NET SDK from `global.json`. `Load --image` and `Footprint` also ne
 docker/build.sh route127-azure:local
 ```
 
-> [!NOTE]
-> The server does not support sessions yet, so `Load` ends with exit code 3 for the preset `sessions`. The other presets and every row of `Footprint` work.
-
 The tests of the tools use a sample image with a small fake server. It is not a benchmark target. It supports every preset except `sessions`:
 
 ```shell
