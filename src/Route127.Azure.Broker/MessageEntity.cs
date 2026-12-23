@@ -232,6 +232,8 @@ internal sealed class MessageEntity : IMessageEntity
                 _size.Release(message.Bytes.Length, overhead);
             }
 
+            _size.Memory.RecordRefusal(error.Code);
+
             return new SendResult(error, 0);
         }
 
@@ -319,6 +321,8 @@ internal sealed class MessageEntity : IMessageEntity
 
         if (!error.IsSuccess)
         {
+            _size.Memory.RecordRefusal(error.Code);
+
             return error;
         }
 

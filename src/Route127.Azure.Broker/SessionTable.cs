@@ -249,6 +249,8 @@ internal sealed class SessionTable(EntitySize size)
             var error = size.TryReserve(growth, 0, limit);
             if (!error.IsSuccess)
             {
+                size.Memory.RecordRefusal(error.Code);
+
                 return error;
             }
         }

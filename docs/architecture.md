@@ -107,7 +107,7 @@ A queue or topic that requires it has a `DuplicateDetector`, which uses the lock
 
 - **When an id is recorded.** In the same lock as the acceptance of the message, and after everything else that can refuse it. A send that fails can therefore be repeated.
 - **Batches.** `FindRepetitions` marks the messages that repeat an id of their own batch before anything is reserved, for queues and topics alike. It needs no lock.
-- **Topics.** The topic checks before it evaluates rules, so that a duplicate costs no work and no space, but records nothing. It checks again when it accepts the messages, because the same id can arrive on another connection in between. The copies of such a message are dropped. A send that finds no space also checks once more, and tries again without the new duplicates, because the original can have filled the topic.
+- **Topics.** The topic checks before it evaluates rules, so that a duplicate costs no work and no space, but records nothing. It checks again when it accepts the messages, because the same id can arrive on another connection in between. The copies of such a message are dropped. A send that finds no space for its copies or its ids also checks once more, and tries again without the new duplicates, because the original can have filled the topic, and the copies of a duplicate can hold the memory that the other ids need.
 - **Removal.** Each send removes up to 64 expired ids. The timer removes the rest, at most once a second, so an entity without traffic gives its memory back.
 - **Limit.** The ids use the [memory budget](#memory) of the broker. When it is used, new ids are refused, and none is forgotten early. A duplicate needs no room, so a batch looks for known ids before it reserves any, and a send that finds no room looks once more before it is refused.
 
@@ -142,6 +142,7 @@ A pass does not prove that a library has no shared state. The test finds static 
 `MemoryBudget` limits what the entities of one broker hold for clients. `EntitySize` counts for one queue, or for one topic with its subscriptions, and passes each change on to the budget with the overhead from `MemoryOverhead`.
 
 - **Reserve, then store.** A send reserves the size of everything that it will store, without a lock and before it stores anything. If it is then refused for another reason, it gives the whole reservation back.
+- **A failed reservation is not a refusal.** A send can still succeed without it, because its message turns out to be a duplicate. Only an operation that ends with `server-busy` calls `RecordRefusal`, which refuses all others until usage is below 90%.
 - **Release where it goes.** `MessageStore`, `SessionTable`, `DedupIndex` and `TopicPayload` release what they let go of. Whoever adds something to them has reserved it, except that `DedupIndex` reserves its ids itself.
 - **Never refuse the way out.** Receiving, settling, dead-lettering and accepting a session count with `EntitySize.Add`, which has no limit. The budget can therefore be exceeded by a little.
 - **New features** that keep data of clients reserve it in the same way. `MemoryBudgetTests` checks that the budget returns to zero, and `MemoryChargeTests` compares the counted bytes with the heap.

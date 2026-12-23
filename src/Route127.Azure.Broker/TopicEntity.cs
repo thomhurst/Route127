@@ -137,17 +137,16 @@ internal sealed class TopicEntity : IMessageEntity
     /// <param name="items">The messages, in order.</param>
     /// <param name="isDuplicate">One value per message. Receives true for a duplicate. A message that has it already is skipped.</param>
     /// <param name="now">The time in UTC ticks.</param>
-    /// <returns>How many more duplicates there are now.</returns>
-    public int FindDuplicates(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now)
+    public void FindDuplicates(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now)
     {
         if (Duplicates is null)
         {
-            return 0;
+            return;
         }
 
         lock (_lock)
         {
-            return Duplicates.Find(items, isDuplicate, now);
+            Duplicates.Find(items, isDuplicate, now);
         }
     }
 
@@ -157,7 +156,8 @@ internal sealed class TopicEntity : IMessageEntity
     /// </summary>
     /// <param name="items">The messages, in order.</param>
     /// <param name="isDuplicate">
-    /// The result of <see cref="FindDuplicates"/>. Receives true for a message that has become a duplicate since then.
+    /// The result of <see cref="FindDuplicates"/>. Receives true for a message that has become a duplicate since then, also
+    /// when the messages are refused.
     /// </param>
     /// <param name="now">The time in UTC ticks. Passed in, because the clock must not be read under the lock.</param>
     /// <param name="firstNumber">The number of the first message. The others follow it.</param>

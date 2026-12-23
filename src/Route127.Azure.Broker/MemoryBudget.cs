@@ -7,8 +7,10 @@ namespace Route127.Azure.Broker;
 /// releases the same number when it lets go.
 /// </summary>
 /// <remarks>
-/// Any thread can use it without a lock. Once a reservation has failed, all of them fail until usage is below 90% of the limit.
-/// Otherwise, sends would succeed and fail in turns at the limit, and each failure makes a client wait for seconds.
+/// Any thread can use it without a lock. Once an operation was refused, all reservations fail until usage is below 90% of the
+/// limit. Otherwise, sends would succeed and fail in turns at the limit, and each failure makes a client wait for seconds.
+/// A reservation that fails is not a refusal yet: a send can still succeed without it, when it finds out that its message is a
+/// duplicate. Whoever returns the error to a client calls <see cref="RecordRefusal"/>.
 /// </remarks>
 public sealed class MemoryBudget
 {
@@ -52,32 +54,43 @@ public sealed class MemoryBudget
     /// <summary>The number of operations that were refused so far.</summary>
     public long RefusalCount => Interlocked.Read(ref _refusals);
 
-    /// <summary>The error for an operation that was refused.</summary>
+    /// <summary>The error for an operation that has to be refused.</summary>
     internal BrokerError Refusal => new(BrokerErrorCode.ServerBusy, _refusal);
 
-    /// <summary>Reserves bytes that are about to be stored, or returns false and reserves nothing.</summary>
+    /// <summary>Reserves bytes that are about to be stored, or returns false and changes nothing.</summary>
     internal bool TryReserve(long bytes)
     {
         var used = UsedInBytes;
-        if (!IsFullAt(used))
+        if (IsFullAt(used))
         {
-            while (bytes <= LimitInBytes - used)
-            {
-                var found = Interlocked.CompareExchange(ref _used, used + bytes, used);
-                if (found == used)
-                {
-                    return true;
-                }
-
-                used = found;
-            }
-
-            _isFull = true;
+            return false;
         }
 
-        Interlocked.Increment(ref _refusals);
+        while (bytes <= LimitInBytes - used)
+        {
+            var found = Interlocked.CompareExchange(ref _used, used + bytes, used);
+            if (found == used)
+            {
+                return true;
+            }
+
+            used = found;
+        }
 
         return false;
+    }
+
+    /// <summary>
+    /// Counts an operation that ends with this error, and refuses others until usage is below 90%. Does nothing unless the error
+    /// is <see cref="BrokerErrorCode.ServerBusy"/>. Called once for each operation, when it no longer tries again.
+    /// </summary>
+    internal void RecordRefusal(BrokerErrorCode code)
+    {
+        if (code == BrokerErrorCode.ServerBusy)
+        {
+            _isFull = true;
+            Interlocked.Increment(ref _refusals);
+        }
     }
 
     /// <summary>
@@ -91,9 +104,8 @@ public sealed class MemoryBudget
             return true;
         }
 
-        // Like a reservation that fails, because usage can reach the limit without one.
-        _isFull = true;
-        Interlocked.Increment(ref _refusals);
+        // Usage can reach the limit without a refusal.
+        RecordRefusal(BrokerErrorCode.ServerBusy);
 
         return false;
     }

@@ -53,17 +53,14 @@ internal sealed class TopicPublisher(
                 topic.FindDuplicates(items, isDuplicate, now);
             }
 
-            error = CollectUnique(items, isDuplicate, lists, ref reservation);
-            if (error.IsSuccess)
-            {
-                error = Store(items, isDuplicate, sequenceNumbers, lists, ref reservation);
-            }
+            error = StoreUnique(items, isDuplicate, sequenceNumbers, lists, ref reservation);
         }
         finally
         {
             reservation.Release();
         }
 
+        topic.Size.Memory.RecordRefusal(error.Code);
         lists.Clear();
         if (lists.Capacity <= KeptEntries)
         {
@@ -100,22 +97,30 @@ internal sealed class TopicPublisher(
     }
 
     /// <summary>
-    /// Decides which copies each subscription gets. When they do not fit, it looks for messages that became duplicates meanwhile,
-    /// and tries again without them. Each try has fewer messages, so it ends.
+    /// Decides which copies each subscription gets, and stores them. When they or the ids do not fit, it looks for messages that
+    /// became duplicates meanwhile, and tries again without them. Each try has fewer messages, so it ends.
     /// </summary>
-    private BrokerError CollectUnique(
-        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Lists lists, ref TopicReservation reservation)
+    private BrokerError StoreUnique(
+        ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Span<long> sequenceNumbers, Lists lists, ref TopicReservation reservation)
     {
         while (true)
         {
+            var duplicates = isDuplicate.Count(true);
             var error = Collect(items, isDuplicate, lists, ref reservation);
+            if (error.IsSuccess)
+            {
+                error = Store(items, isDuplicate, sequenceNumbers, lists, ref reservation);
+            }
+
             if (error.Code is not (BrokerErrorCode.QuotaExceeded or BrokerErrorCode.ServerBusy) || topic.Duplicates is null)
             {
                 return error;
             }
 
+            // A refused store can have found some of the duplicates already, so all of them are counted.
             reservation.Release();
-            if (topic.FindDuplicates(items, isDuplicate, clock.GetUtcNow().UtcTicks) == 0)
+            topic.FindDuplicates(items, isDuplicate, clock.GetUtcNow().UtcTicks);
+            if (isDuplicate.Count(true) == duplicates)
             {
                 return error;
             }

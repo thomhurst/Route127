@@ -306,8 +306,32 @@ public class DuplicateDetectionTests
         await Assert.That(fixture.Stored().Length).IsEqualTo(1);
         await Assert.That(fixture.Broker.Memory.UsedInBytes).IsBetween(60_000, 61_000);
 
-        // Not even a first try was refused: it would block every sender until usage is below 90%.
+        // A refusal would block every sender until usage is below 90%.
         await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(0);
+    }
+
+    // Between 90% and 100% of the budget, a refusal would block every sender. The sizes are of a duplicate that fits, of one that
+    // leaves no room for its id, and of one that does not fit itself.
+    [Test]
+    [Arguments(false, 300)]
+    [Arguments(false, 608)]
+    [Arguments(false, 2_000)]
+    [Arguments(true, 300)]
+    [Arguments(true, 608)]
+    [Arguments(true, 2_000)]
+    public async Task Accepted_duplicate_does_not_block_other_sends(bool isTopic, int size)
+    {
+        var fixture = new Fixture(isTopic, memoryBudgetInBytes: 10_000);
+        fixture.Send("a", new EncodedMessage(new byte[8_778], default));
+        var used = fixture.Broker.Memory.UsedInBytes;
+        await Assert.That(used).IsBetween(9_000, 9_300);
+
+        fixture.Send("a", new EncodedMessage(new byte[size], default));
+
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(used);
+        await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(0);
+        fixture.Send("b", new EncodedMessage(new byte[100], default));
+        await Assert.That(fixture.Stored().Length).IsEqualTo(2);
     }
 
     [Test]
@@ -552,6 +576,44 @@ public class DuplicateDetectionTests
         await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
 
         // Nothing is left of the first tries either.
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(fixture.Topic.Duplicates!.SizeInBytes);
+    }
+
+    // The copies of the batch fit, but leave no room for the id of the message that is not a duplicate.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Message_that_becomes_a_duplicate_during_a_publish_leaves_room_for_the_other_ids(bool isDuplicateLast)
+    {
+        var fixture = new TopicFixture(
+            change: topic => topic with { RequiresDuplicateDetection = true }, memoryBudgetInBytes: 1_200);
+        var original = new EncodedMessage(new byte[1], default);
+        var message = new EncodedMessage(new byte[150], default);
+        var a = new EnqueueItem(message, new SendOptions { MessageId = "a" });
+        var b = new EnqueueItem(message, new SendOptions { MessageId = "b" });
+        var evaluations = 0;
+        var subscription = fixture.Subscribe("sub", ("r", FakeRuleEvaluator.MatchWhen(_ =>
+        {
+            if (++evaluations == 1)
+            {
+                BrokerFixture.Require(fixture.Topic.Enqueue(original, a.Options).Error);
+            }
+
+            return true;
+        })));
+
+        BrokerFixture.Require(fixture.Topic.EnqueueBatch(isDuplicateLast ? [b, a] : [a, b], new long[2]));
+
+        // One for the original, two for the first try and one for the second, which no longer has the duplicate.
+        await Assert.That(evaluations).IsEqualTo(4);
+        await Assert.That(fixture.Broker.Memory.RefusalCount).IsEqualTo(0);
+        await Assert.That(TopicFixture.Peek(subscription).Select(delivery => delivery.Message))
+            .IsEquivalentTo([original, message], CollectionOrdering.Matching);
+        await Assert.That(fixture.Topic.Duplicates!.SizeInBytes).IsEqualTo(ChargeOf("a") + ChargeOf("b"));
+
+        // Nothing is left of the first try.
+        BrokerFixture.Receive(subscription, credit: 2);
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
         await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(fixture.Topic.Duplicates!.SizeInBytes);
     }
 

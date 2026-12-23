@@ -17,6 +17,7 @@ public class MemoryBudgetTests
 
         await Assert.That(budget.TryReserve(1000)).IsTrue();
         await Assert.That(budget.TryReserve(1)).IsFalse();
+        budget.RecordRefusal(budget.Refusal.Code);
         budget.Release(100);
         await Assert.That(budget.UsedInBytes).IsEqualTo(900);
         await Assert.That(budget.TryReserve(1)).IsFalse();
@@ -27,7 +28,24 @@ public class MemoryBudgetTests
         await Assert.That(budget.HasRoom()).IsTrue();
         await Assert.That(budget.TryReserve(101)).IsTrue();
         await Assert.That(budget.UsedInBytes).IsEqualTo(1000);
-        await Assert.That(budget.RefusalCount).IsEqualTo(3);
+        await Assert.That(budget.RefusalCount).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task Failed_reservation_blocks_nothing_until_an_operation_is_refused()
+    {
+        var budget = new MemoryBudget(1000);
+        budget.Add(950);
+
+        await Assert.That(budget.TryReserve(51)).IsFalse();
+        budget.RecordRefusal(BrokerErrorCode.QuotaExceeded);
+        await Assert.That(budget.TryReserve(1)).IsTrue();
+        await Assert.That(budget.RefusalCount).IsEqualTo(0);
+
+        budget.RecordRefusal(BrokerErrorCode.ServerBusy);
+
+        await Assert.That(budget.TryReserve(1)).IsFalse();
+        await Assert.That(budget.RefusalCount).IsEqualTo(1);
     }
 
     [Test]
@@ -53,6 +71,7 @@ public class MemoryBudgetTests
         var budget = new MemoryBudget(1000);
 
         await Assert.That(budget.TryReserve(1001)).IsFalse();
+        budget.RecordRefusal(BrokerErrorCode.ServerBusy);
 
         await Assert.That(budget.TryReserve(500)).IsTrue();
     }
@@ -76,6 +95,8 @@ public class MemoryBudgetTests
 
         await Assert.That(BrokerFixture.Send(queue).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
         await Assert.That(BrokerFixture.Send(fixture.GetEntity("topic")).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+        await Assert.That(queue.EnqueueBatch([new(Create(), default)], new long[1]).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+        await Assert.That(fixture.Memory.RefusalCount).IsEqualTo(3);
         await Assert.That(fixture.Namespace.CreateQueue(new QueueDescription("new")).Error.Code).IsEqualTo(BrokerErrorCode.ServerBusy);
         await Assert.That(fixture.Namespace.CreateTopic(new TopicDescription("new")).Error.Code).IsEqualTo(BrokerErrorCode.ServerBusy);
         await Assert.That(fixture.Namespace.CreateSubscription(new SubscriptionDescription("topic", "new"), null).Error.Code)
@@ -451,7 +472,9 @@ public class MemoryBudgetTests
         {
         }
 
+        var refusals = fixture.Memory.RefusalCount;
         await Assert.That(queue.Sessions.SetState("a", new byte[101], held).Code).IsEqualTo(BrokerErrorCode.ServerBusy);
+        await Assert.That(fixture.Memory.RefusalCount).IsEqualTo(refusals + 1);
         await Assert.That(queue.Sessions.GetState("a", held).State!.Value.Length).IsEqualTo(100);
         await Assert.That(queue.Sessions.SetState("a", new byte[100], held).IsSuccess).IsTrue();
         await Assert.That(queue.Sessions.SetState("a", new byte[99], held).IsSuccess).IsTrue();
