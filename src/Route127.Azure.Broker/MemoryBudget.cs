@@ -289,14 +289,21 @@ public sealed class MemoryBudget
     /// <summary>Notes that messages with this number of hops can now hold as much, so that the next hop can still start then.</summary>
     private void RaiseCeilings(int hop, long used)
     {
-        // Each one is at least as high as the one before.
-        if (used <= Volatile.Read(ref _ceilings[hop]))
+        // Not even a reset sets one below this. A higher ceiling is only compared under the lock, because another thread can be about
+        // to reset it, after it read the usage without this reservation.
+        if (used <= _forwardingLimit)
         {
             return;
         }
 
         lock (_ceilingLock)
         {
+            // Each one is at least as high as the one before. Waking the others for no change would let them wake each other.
+            if (used <= _ceilings[hop])
+            {
+                return;
+            }
+
             for (var i = hop; i < _ceilings.Length; i++)
             {
                 Volatile.Write(ref _ceilings[i], Math.Max(used, _ceilings[i]));
@@ -336,7 +343,8 @@ public sealed class MemoryBudget
         {
             lock (_ceilingLock)
             {
-                // Others can have used more since. A ceiling that is reset then could be below what they hold.
+                // Others can have used more since. A ceiling that is reset then could be below what they hold. A forward that reserves
+                // after this check raises it again, once it gets the lock.
                 if (UsedInBytes <= LimitInBytes)
                 {
                     ResetCeilings();
