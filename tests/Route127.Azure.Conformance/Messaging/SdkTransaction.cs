@@ -5,8 +5,9 @@ namespace Route127.Azure.Conformance.Messaging;
 /// <summary>Runs transactions of the .NET SDK, which rarely fails to start one that the server has started.</summary>
 /// <remarks>
 /// <para>
-/// The SDK starts a transaction with the first operation in it. When the answer of the server arrives before the sending thread has
-/// finished, that thread replaces <c>declared</c> with <c>accepted</c>, and the cast of the answer fails:
+/// The SDK starts a transaction with the first operation in it. Rarely, it reads <c>accepted</c> instead of <c>declared</c>, and the
+/// cast of the answer fails. The probable cause, not confirmed with a debugger, is that the answer arrives before the sending thread
+/// has finished, and that thread then replaces it:
 /// https://github.com/Azure/azure-amqp/blob/v2.7.0/Microsoft.Azure.Amqp/Amqp/AmqpLink.cs#L706-L710
 /// https://github.com/Azure/azure-amqp/blob/v2.7.0/Microsoft.Azure.Amqp/Amqp/Transaction/Controller.cs#L65
 /// </para>
