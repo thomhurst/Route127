@@ -189,7 +189,9 @@ public class TlsListenerTests
 
         await Assert.That(server.TlsPort).IsNull();
         await Assert.That(await GetCertificateStatusAsync(server)).IsEqualTo(HttpStatusCode.NotFound);
-        await Assert.That(loggerFactory.Entries.Where(entry => entry.Contains("TLS", StringComparison.Ordinal))).IsEmpty();
+
+        // The spaces matter: the connection IDs that Kestrel logs are random letters and digits, and can contain "TLS".
+        await Assert.That(loggerFactory.Entries.Where(entry => entry.Contains(" TLS ", StringComparison.Ordinal))).IsEmpty();
     }
 
     [Test]

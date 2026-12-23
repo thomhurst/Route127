@@ -150,6 +150,11 @@ public sealed class ReceiverTests(Route127Session broker)
         }
     }
 
+    // The original cancels after 500 ms, whatever the client does then. That can lose a message in the client: when a message
+    // arrives, the client completes the receive call on another thread, and a cancellation can complete the call before that.
+    // With receive-and-delete, the server no longer has the message. So this test cancels only when no message is on its way.
+    // https://github.com/Azure/azure-amqp/blob/v2.7.0/Microsoft.Azure.Amqp/Amqp/ReceivingAmqpLink.cs#L566-L635
+    // https://github.com/Azure/azure-amqp/blob/v2.7.0/Microsoft.Azure.Amqp/Amqp/ReceivingAmqpLink.cs#L758-L766
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L367-L411
     [Test]
     [Arguments(true)]
@@ -158,30 +163,29 @@ public sealed class ReceiverTests(Route127Session broker)
     {
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
         await using var client = broker.CreateClient();
-        var sent = await client.CreateSender(scope["queue"]).SendManyAsync(10, ct);
+        await using var sender = client.CreateSender(scope["queue"]);
+        var sent = await sender.SendManyAsync(10, ct);
         await using var receiver = client.CreateReceiver(scope["queue"], new ServiceBusReceiverOptions
         {
             ReceiveMode = ServiceBusReceiveMode.ReceiveAndDelete, PrefetchCount = prefetch ? 10 : 0,
         });
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cancellation.CancelAfter(500);
-        var received = new List<ServiceBusReceivedMessage>();
 
-        try
-        {
-            while (received.Count < 10)
-            {
-                received.Add(await receiver.ReceiveMessageAsync(cancellationToken: cancellation.Token));
-                // As in the original, so that the cancellation comes before the last message.
-                await Task.Delay(100, ct);
-            }
-        }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
-        {
-        }
-
-        await Assert.That(received.Count).IsLessThan(10);
-        received.AddRange(await receiver.ReceiveManyAsync(10 - received.Count, ct));
+        // As in the original: a call with a cancelled token, while the other messages wait in the client or on the server.
+        var received = new List<ServiceBusReceivedMessage>(await receiver.ReceiveManyAsync(5, ct));
+        await Assert.That(async () => await receiver.ReceiveMessageAsync(cancellationToken: new CancellationToken(canceled: true)))
+            .Throws<TaskCanceledException>();
+        received.AddRange(await receiver.ReceiveManyAsync(5, ct));
         await MessagingExtensions.AssertSameAsync(received, sent);
+
+        // A call that waits. The queue is empty, so no message can arrive while it is cancelled. The link is open, so the call
+        // waits on it when it returns its task, and without prefetch it has asked the server for a message. The server can then
+        // send the next message while no call waits, and the client keeps it for the next call.
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var waiting = receiver.ReceiveMessageAsync(cancellationToken: cancellation.Token);
+        await cancellation.CancelAsync();
+        await Assert.That(async () => await waiting).Throws<TaskCanceledException>();
+
+        var sentLater = await sender.SendManyAsync(10, ct);
+        await MessagingExtensions.AssertSameAsync(await receiver.ReceiveManyAsync(10, ct), sentLater);
     }
 }

@@ -5,6 +5,11 @@ namespace Route127.Azure.Conformance.Messaging;
 /// <summary>Steps that many messaging tests share.</summary>
 internal static class MessagingExtensions
 {
+    /// <summary>
+    /// How long <see cref="ReceiveManyAsync"/> waits for the next message. It only ends a test that would wait forever.
+    /// </summary>
+    private static readonly TimeSpan NextMessageLimit = TimeSpan.FromMinutes(5);
+
     /// <summary>Sends messages with different ids and bodies, in one batch, and returns them.</summary>
     public static async Task<IReadOnlyList<ServiceBusMessage>> SendManyAsync(
         this ServiceBusSender sender, int count, CancellationToken cancellationToken)
@@ -20,7 +25,10 @@ internal static class MessagingExtensions
         return messages;
     }
 
-    /// <summary>Receives until there are <paramref name="count"/> messages. The token of the test ends the wait.</summary>
+    /// <summary>
+    /// Receives until there are <paramref name="count"/> messages. Fails when no message arrives for
+    /// <paramref name="nextMessageLimit"/>, which is 5 minutes by default.
+    /// </summary>
     /// <remarks>
     /// The messages can be in another order than in the queue when <paramref name="receiver"/> uses peek-lock without
     /// prefetch, unless it is a session receiver. A receive call returns 20 ms after its first message, also with fewer
@@ -36,12 +44,29 @@ internal static class MessagingExtensions
     /// more. Otherwise the client has no credit left, and the check passes even when the entity has another message.
     /// </remarks>
     public static async Task<IReadOnlyList<ServiceBusReceivedMessage>> ReceiveManyAsync(
-        this ServiceBusReceiver receiver, int count, CancellationToken cancellationToken)
+        this ServiceBusReceiver receiver, int count, CancellationToken cancellationToken, TimeSpan? nextMessageLimit = null)
     {
+        var limit = nextMessageLimit ?? NextMessageLimit;
         var messages = new List<ServiceBusReceivedMessage>(count);
-        while (messages.Count < count)
+        using var end = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        end.CancelAfter(limit);
+        try
         {
-            messages.AddRange(await receiver.ReceiveMessagesAsync(count - messages.Count, cancellationToken: cancellationToken));
+            while (messages.Count < count)
+            {
+                var received = await receiver.ReceiveMessagesAsync(count - messages.Count, cancellationToken: end.Token);
+                if (received.Count > 0)
+                {
+                    messages.AddRange(received);
+                    end.CancelAfter(limit);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (end.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"Received {messages.Count} of {count} messages from {receiver.EntityPath}, and then none for {limit}. "
+                + $"The sequence numbers are [{string.Join(", ", messages.Select(message => message.SequenceNumber))}].");
         }
 
         return messages;
