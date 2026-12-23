@@ -26,6 +26,7 @@ public sealed class RunAsRoute127Tests
             queue.DefaultMessageTimeToLive = TimeSpan.FromHours(2);
             queue.DuplicateDetectionHistoryTimeWindow = TimeSpan.FromMinutes(5);
             queue.ForwardDeadLetteredMessagesTo = "plain";
+            queue.ForwardTo = "events-topic";
             queue.LockDuration = TimeSpan.FromSeconds(30.5);
             queue.MaxDeliveryCount = 7;
             queue.RequiresDuplicateDetection = true;
@@ -40,10 +41,10 @@ public sealed class RunAsRoute127Tests
         });
         topic.AddServiceBusSubscription("audit", "audit-subscription").WithProperties(subscription =>
         {
-            subscription.DeadLetteringOnMessageExpiration = false;
+            subscription.DeadLetteringOnMessageExpiration = true;
             subscription.DefaultMessageTimeToLive = TimeSpan.FromMinutes(5);
             subscription.ForwardDeadLetteredMessagesTo = "plain";
-            subscription.ForwardTo = "plain";
+            subscription.ForwardTo = "orders-queue";
             subscription.LockDuration = TimeSpan.FromMinutes(2);
             subscription.MaxDeliveryCount = 4;
             subscription.RequiresSession = false;
@@ -66,13 +67,47 @@ public sealed class RunAsRoute127Tests
         });
         topic.AddServiceBusSubscription("everything");
 
-        // Another namespace has a file of its own.
-        builder.AddAzureServiceBus("other").RunAsRoute127().AddServiceBusQueue("elsewhere");
-
         var actual = JsonNode.Parse(await ReadConfigurationAsync(messaging.Resource));
         var approved = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Approved.json")));
 
         await Assert.That(actual!.ToJsonString()).IsEqualTo(approved!.ToJsonString());
+    }
+
+    [Test]
+    public async Task Each_resource_has_a_file_with_only_its_own_entities()
+    {
+        var builder = CreateBuilder();
+        var sales = builder.AddAzureServiceBus("sales").RunAsRoute127();
+        var support = builder.AddAzureServiceBus("support").RunAsRoute127();
+
+        // One switch for each queue, because the approved file sets all of them and cannot show that two are swapped.
+        sales.AddServiceBusQueue("orders").WithProperties(queue => queue.DeadLetteringOnMessageExpiration = true);
+        support.AddServiceBusQueue("tickets").WithProperties(queue => queue.RequiresDuplicateDetection = true);
+        sales.AddServiceBusTopic("sold").AddServiceBusSubscription("invoicing");
+        support.AddServiceBusTopic("solved").AddServiceBusSubscription("survey");
+
+        await Assert.That(await ReadNamespaceAsync(sales.Resource))
+            .IsEqualTo(Expected("sales", "orders", "DeadLetteringOnMessageExpiration", "sold", "invoicing"));
+        await Assert.That(await ReadNamespaceAsync(support.Resource))
+            .IsEqualTo(Expected("support", "tickets", "RequiresDuplicateDetection", "solved", "survey"));
+
+        static async Task<string> ReadNamespaceAsync(IResource resource) =>
+            JsonNode.Parse(await ReadConfigurationAsync(resource))!["UserConfig"]!["Namespaces"]!.AsArray().Single()!.ToJsonString();
+
+        static string Expected(string name, string queue, string queueSwitch, string topic, string subscription) => JsonNode.Parse(
+            $$"""
+            {
+              "Name": "{{name}}",
+              "Queues": [{ "Name": "{{queue}}", "Properties": { "{{queueSwitch}}": true } }],
+              "Topics": [
+                {
+                  "Name": "{{topic}}",
+                  "Properties": {},
+                  "Subscriptions": [{ "Name": "{{subscription}}", "Properties": {}, "Rules": [] }]
+                }
+              ]
+            }
+            """)!.ToJsonString();
     }
 
     [Test]
@@ -154,9 +189,13 @@ public sealed class RunAsRoute127Tests
     [Arguments("queue", "'messaging' uses WithConfigurationFile, but 'orders' is declared in code.")]
     [Arguments("topic", "'messaging' uses WithConfigurationFile, but 'orders' is declared in code.")]
     [Arguments("configuration", "'messaging' uses WithConfigurationFile and WithConfiguration.")]
-    public async Task Refuses_a_file_together_with_code(string code, string expected)
+    public async Task Does_not_start_with_a_file_together_with_code(string code, string expected)
     {
         var builder = CreateBuilder();
+
+        // Aspire reads these paths before the event that checks the file. It runs neither program before that, so any file will do.
+        builder.Configuration["DcpPublisher:CliPath"] = typeof(RunAsRoute127Tests).Assembly.Location;
+        builder.Configuration["DcpPublisher:DashboardPath"] = typeof(RunAsRoute127Tests).Assembly.Location;
         var messaging = builder.AddAzureServiceBus("messaging").RunAsRoute127(container =>
         {
             container.WithConfigurationFile(Path.Combine(AppContext.BaseDirectory, "Approved.json"));
@@ -174,11 +213,11 @@ public sealed class RunAsRoute127Tests
             messaging.AddServiceBusTopic("orders");
         }
 
-        // It runs in BeforeStartEvent, which needs Aspire's orchestrator. The integration check starts a real application.
-        var exception = await Assert.That(() => EmulatorConfiguration.Validate(messaging.Resource, builder.Resources))
-            .Throws<InvalidOperationException>();
+        await using var app = builder.Build();
+        var exception = await Assert.That(async () => await app.StartAsync()).Throws<Exception>();
 
-        await Assert.That(exception!.Message).StartsWith(expected);
+        // Aspire can wrap the exception.
+        await Assert.That(exception!.ToString()).Contains(expected);
     }
 
     private static IDistributedApplicationBuilder CreateBuilder(params string[] arguments) =>
