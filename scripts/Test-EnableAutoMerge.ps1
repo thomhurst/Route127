@@ -3,6 +3,7 @@
 # GitHub responses: arming must wait for nothing but the review, and must refuse drafts,
 # failures, a missing or running review, a blocking review, and conflicts. It must also refuse
 # when nothing on GitHub would hold the merge back until CI passes.
+# A run that was cancelled before the promotion must not stop it, but a real failure must.
 # A CodeRabbit review with a finding heading passes only once a writer's marked comment links it.
 $ErrorActionPreference = 'Stop'
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) "enable-auto-merge-$([guid]::NewGuid().ToString('N'))"
@@ -19,7 +20,8 @@ function global:gh {
     if ($args[0] -eq 'pr' -and $args[1] -eq 'view') {
         if ($args -contains 'headRefOid' -and $args -contains '--jq') { return $data.Head }
         return @{
-            headRefOid = $data.Head; state = 'OPEN'; isDraft = $data.IsDraft
+            headRefOid = $data.Head; state = 'OPEN'; baseRefName = 'main'
+            isDraft = if ($data.Promote) { -not (Test-Path -LiteralPath $data.Promoted) } else { $data.IsDraft }
             mergeable = $data.Mergeable; mergeStateStatus = $data.MergeState
             statusCheckRollup = $data.Checks; latestReviews = @($data.LatestReviews | Where-Object { $_ }); commits = @()
             author = @{ login = 'maintainer' }
@@ -30,8 +32,26 @@ function global:gh {
     }
     if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/actions/runs?head_sha=*') {
         # Every fixture run is a pull request event unless listed in ManualRuns.
+        if ($data.RunsFail) { $global:LASTEXITCODE = 1; return }
         $ids = @($data.Checks | Where-Object { "$($_.detailsUrl)" -match '/actions/runs/(\d+)' } | ForEach-Object { [long]($_.detailsUrl -replace '^.*/actions/runs/(\d+).*$', '$1') })
-        return @($ids | Sort-Object -Unique | Where-Object { @($data.ManualRuns) -notcontains $_ })
+        return @($ids | Sort-Object -Unique | Where-Object { @($data.ManualRuns) -notcontains $_ } | ForEach-Object {
+                $conclusion = if (@($data.CancelledRuns) -contains $_) { 'cancelled' } else { 'null' }
+                "$_ $conclusion 2026-01-01T09:00:00Z"
+            })
+    }
+    if ($args[0] -eq 'api' -and $args[1] -eq 'graphql' -and "$args" -match 'READY_FOR_REVIEW_EVENT') { return $data.ReadyAt }
+    if ($args[0] -eq 'api' -and $args[1] -eq 'graphql' -and $args -contains '--slurp') {
+        return '[{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}]'
+    }
+    if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/pulls/*/comments') { return }
+    if ($args[0] -eq 'pr' -and $args[1] -eq 'checks') {
+        return ConvertTo-Json -Compress -InputObject @($data.Checks | ForEach-Object {
+                @{ name = $_.name; link = "$($_.detailsUrl)"; state = $(if ($_.status -eq 'COMPLETED') { $_.conclusion } else { $_.status }) }
+            })
+    }
+    if ($args[0] -eq 'pr' -and $args[1] -eq 'ready') {
+        Set-Content -LiteralPath $data.Promoted -Value 'ready'
+        return
     }
     if ($args[0] -eq 'api' -and $args[1] -eq 'graphql') {
         return '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}'
@@ -62,7 +82,11 @@ if ($Gate) {
     if ($ExpectedHead) { $parameters.ExpectedHead = $ExpectedHead }
     & (Join-Path $Scripts 'Assert-PrGreen.ps1') @parameters
 } else {
-    & (Join-Path $Scripts 'Enable-AutoMerge.ps1') -Pr 1 -Repo 'fixture/repo'
+    $parameters = @{ Pr = 1; Repo = 'fixture/repo' }
+    if ((Get-Content -LiteralPath $DataPath -Raw | ConvertFrom-Json).Promote) {
+        $parameters.ReviewedSnapshot = (& (Join-Path $Scripts 'Read-PrFeedback.ps1') @parameters -PassThru).Snapshot
+    }
+    & (Join-Path $Scripts 'Enable-AutoMerge.ps1') @parameters
 }
 exit $LASTEXITCODE
 '@ | Set-Content -LiteralPath $runner
@@ -89,6 +113,14 @@ exit $LASTEXITCODE
         (New-RunCheck 'CI' 10 'CI Passed' 'COMPLETED' 'FAILURE'),
         (New-RunCheck 'CI' 11 'build' 'COMPLETED' 'SKIPPED')
     )
+    # The same head just after its second promotion, before GitHub adds the checks of the new runs.
+    # `CI Passed` always runs, so it reports the cancellation of its run as a failure.
+    function New-Promotion([hashtable]$Overrides = @{}) {
+        $scenario = @{ Checks = @($reviewDone) + $cancelledRun; CancelledRuns = @(10); ReadyAt = '2026-01-01T09:05:00Z' }
+        foreach ($key in $Overrides.Keys) { $scenario[$key] = $Overrides[$key] }
+        $scenario
+    }
+    $cancelledDocs = New-RunCheck 'Docs' 9 'build' 'COMPLETED' 'CANCELLED'
     # CodeRabbit is not a required reviewer. Its top-level review with a finding heading
     # blocks until a writer's REVIEW_DISPOSITION comment, posted after it, links the review.
     $rabbitBody = "**Actionable comments posted: 0**`n`n#### Architecture Findings`n`n- Repeat layout split (trivial)."
@@ -120,6 +152,19 @@ exit $LASTEXITCODE
         'skipped run keeps failure' = @{ Checks = @($reviewDone) + $cancelledRun }
         'manual run kept'       = @{ Checks = @($reviewDone, $ciPending, (New-RunCheck 'Benchmarks' 30 'measure' 'COMPLETED' 'FAILURE'), (New-RunCheck 'Benchmarks' 31 'measure' 'COMPLETED' 'SUCCESS')); ManualRuns = @(30, 31) }
         'other workflow failed' = @{ Checks = @($reviewDone) + $cancelledRun + @((New-RunCheck 'CI' 12 'build' 'IN_PROGRESS' $null), (New-RunCheck 'Docs' 9 'build' 'COMPLETED' 'FAILURE')) }
+        'run cancelled before promotion arms' = New-Promotion @{ Arms = $true }
+        'one call promotes and arms' = New-Promotion @{ Promote = $true; Arms = $true }
+        'first promotion arms' = @{ Promote = $true; Checks = @($reviewDone, (New-RunCheck 'CI' 11 'build' 'COMPLETED' 'SKIPPED')); Arms = $true }
+        'failure in a cancelled run' = New-Promotion @{ Checks = @($reviewDone) + $cancelledRun + @(New-RunCheck 'CI' 10 'aot' 'COMPLETED' 'FAILURE') }
+        'failure stops the promotion' = New-Promotion @{ Promote = $true; Refusal = 'cannot verify draft checks'; Checks = @($reviewDone) + $cancelledRun + @(New-RunCheck 'CI' 10 'aot' 'COMPLETED' 'FAILURE') }
+        'cancelled check in a run that was not cancelled' = New-Promotion @{ CancelledRuns = @() }
+        'run cancelled after promotion' = New-Promotion @{ ReadyAt = '2026-01-01T08:55:00Z' }
+        'cancelled run without a promotion time' = New-Promotion @{ ReadyAt = $null }
+        'cancelled run without the list of runs' = New-Promotion @{ RunsFail = $true }
+        'cancelled manual run' = New-Promotion @{ ManualRuns = @(10) }
+        'cancelled review' = New-Promotion @{ Checks = @((New-RunCheck 'Review' 9 'claude-review' 'COMPLETED' 'CANCELLED'), $ciPending); CancelledRuns = @(9) }
+        'cancelled run when nothing holds the merge' = New-Promotion @{ MergeState = 'UNSTABLE' }
+        'cancelled run beside an earlier CI Passed' = New-Promotion @{ Checks = @($reviewDone, $cancelledDocs, (New-Check 'CI Passed' 'COMPLETED' 'SUCCESS')); CancelledRuns = @(9) }
         'conflicts'             = @{ Mergeable = 'CONFLICTING'; MergeState = 'DIRTY' }
         'undispositioned CodeRabbit review' = New-Rabbit @{ Comments = @() }
         'linked CodeRabbit disposition arms' = New-Rabbit @{ Arms = $true }
@@ -137,6 +182,8 @@ exit $LASTEXITCODE
         $armed = Join-Path $testRoot "$slug.armed"
         $dataPath = Join-Path $testRoot "$slug.json"
         @{
+            Promote = [bool]$scenario.Promote; Promoted = (Join-Path $testRoot "$slug.promoted"); ReadyAt = $scenario.ReadyAt
+            CancelledRuns = @($scenario.CancelledRuns); RunsFail = [bool]$scenario.RunsFail
             Head = $head; IsDraft = $scenario.IsDraft; Mergeable = $scenario.Mergeable; MergeState = $scenario.MergeState
             Checks = $scenario.Checks; Armed = $armed; ManualRuns = @($scenario.ManualRuns)
             Writers = @($scenario.Writers)
@@ -144,7 +191,8 @@ exit $LASTEXITCODE
             ReviewBody = if ($scenario.Verdict) { New-Review $scenario.Verdict }
         } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $dataPath
 
-        @{ Name = $name; Arms = [bool]$scenario.Arms; Armed = $armed; DataPath = $dataPath }
+        $refusal = if ($scenario.Refusal) { $scenario.Refusal } else { 'DO NOT MERGE' }
+        @{ Name = $name; Arms = [bool]$scenario.Arms; Armed = $armed; DataPath = $dataPath; Refusal = $refusal }
     }
     $scripts = $PSScriptRoot
     $wrong = @($fixtures | ForEach-Object -ThrottleLimit 4 -Parallel {
@@ -156,7 +204,7 @@ exit $LASTEXITCODE
                 if ($code -ne 0 -or $missing.Count -gt 0) { "$($_.Name) must arm auto-merge: $call $output" }
             }
             # A refusal must come from the gate, not from a broken fixture.
-            elseif ($code -eq 0 -or $call -or $output -notmatch 'DO NOT MERGE') { "$($_.Name) must not arm auto-merge: $output" }
+            elseif ($code -eq 0 -or $call -or $output -notmatch $_.Refusal) { "$($_.Name) must not arm auto-merge: $output" }
         })
     if ($wrong.Count -gt 0) { throw ($wrong -join "`n") }
 

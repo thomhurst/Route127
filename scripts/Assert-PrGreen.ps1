@@ -28,7 +28,9 @@
 # -ForAutoMerge is the gate for arming auto-merge (Enable-AutoMerge.ps1). GitHub then waits
 # for `CI Passed` itself, so checks may still be queued or running, and mergeStateStatus may
 # be BLOCKED by them. When nothing blocks the merge, `gh pr merge --auto` merges at once, so
-# `CI Passed` must then have succeeded already.
+# `CI Passed` must then have succeeded already. While GitHub waits, a run that was cancelled
+# before the pull request was last marked ready does not count: marking it ready started new runs,
+# and `CI Passed` fails if one of them is missing.
 #
 # Usage: pwsh scripts/Assert-PrGreen.ps1 -Pr 1234 [-Repo owner/name] [-ForAutoMerge]
 # Exit:  0 = safe to merge (or to arm auto-merge); 1 = DO NOT MERGE (reason printed to stderr).
@@ -43,6 +45,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'AssertPrGreenReviewHeuristics.ps1')
+. (Join-Path $PSScriptRoot 'PrWorkflowRuns.ps1')
 
 function Deny([string]$reason) {
     [Console]::Error.WriteLine("DO NOT MERGE #${Pr} -- $reason")
@@ -94,15 +97,8 @@ else {
 
 $prEventRuns = @{}
 if (@($checks | Where-Object { $_.workflowName -and "$($_.detailsUrl)" -match '/actions/runs/\d+' }).Count -gt 0) {
-    $runLines = gh api "repos/$owner/$name/actions/runs?head_sha=$($view.headRefOid)&per_page=100" --paginate --jq '.workflow_runs[] | select(.event == "pull_request" or .event == "pull_request_target") | .id' 2>$null
     # On failure nothing is superseded: every check run counts, which can only deny more.
-    if ($LASTEXITCODE -eq 0) {
-        foreach ($line in @($runLines)) {
-            if ("$line" -match '^\s*(\d+)\s*$') {
-                $prEventRuns[[long]$Matches[1]] = $true
-            }
-        }
-    }
+    $prEventRuns = Get-PullRequestRuns -Repo "$owner/$name" -Head $view.headRefOid
 }
 
 function Get-CheckWorkflowRunId($check) {
@@ -134,6 +130,26 @@ $checks = @($checks | Where-Object {
         $runId = Get-CheckWorkflowRunId $_
         $null -eq $runId -or $decidingRuns[$_.workflowName] -eq $runId
     })
+
+# Only a merge that GitHub itself holds back may go without a result: that is what arming is for.
+$githubWaits = $ForAutoMerge -and $view.mergeStateStatus -in @('BLOCKED', 'BEHIND')
+
+# Ignore the runs that were cancelled before the PR was last marked ready (PrWorkflowRuns.ps1).
+# An earlier success of `CI Passed` could let GitHub merge before the new runs finish.
+$ciPassedBefore = @($view.statusCheckRollup | Where-Object { $_.name -eq 'CI Passed' -and $_.conclusion -eq 'SUCCESS' }).Count -gt 0
+if ($githubWaits -and -not $ciPassedBefore) {
+    $cancelled = @($checks | Where-Object { Test-CancelledRunCheck -Runs $prEventRuns -Name $_.name -Conclusion $_.conclusion -Url $_.detailsUrl })
+    if ($cancelled.Count -gt 0) {
+        $readyQuery = 'query($owner:String!,$repo:String!,$pr:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$pr){timelineItems(itemTypes:[READY_FOR_REVIEW_EVENT],last:1){nodes{... on ReadyForReviewEvent{createdAt}}}}}}'
+        $readyAt = gh api graphql -f "query=$readyQuery" -F "owner=$owner" -F "repo=$name" -F "pr=$Pr" --jq '.data.repository.pullRequest.timelineItems.nodes[].createdAt' 2>$null
+        $readyAt = if ($LASTEXITCODE -eq 0 -and $readyAt) { ConvertTo-UtcDateTimeOffset $readyAt }
+        if ($readyAt) {
+            $checks = @($checks | Where-Object {
+                    $cancelled -notcontains $_ -or $prEventRuns[(Get-CheckWorkflowRunId $_)].StartedAt -ge $readyAt
+                })
+        }
+    }
+}
 
 $allowedConclusions = @('SUCCESS', 'SKIPPED', 'NEUTRAL')
 $bad = @()
@@ -167,8 +183,6 @@ if ($bad.Count -gt 0) {
 
 # ci.yml skips its jobs on a draft, and those skipped checks stay on the head when the PR is
 # marked ready. Until the ready run registers they are all there is, so require a real success.
-# Only a merge that GitHub itself holds back may go without: that is what arming is for.
-$githubWaits = $ForAutoMerge -and $view.mergeStateStatus -in @('BLOCKED', 'BEHIND')
 $ciPassed = @($checks | Where-Object { $_.name -eq 'CI Passed' -and $_.conclusion -eq 'SUCCESS' })
 if (-not $githubWaits -and $ciPassed.Count -eq 0) { Deny 'CI Passed has not succeeded on this head' }
 
