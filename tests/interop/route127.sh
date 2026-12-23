@@ -53,7 +53,8 @@ docker start "$server" >/dev/null
 deadline=$((SECONDS + 30))
 until [[ $(docker inspect -f '{{.State.Health.Status}}' "$server") == healthy ]]; do
   if ((SECONDS >= deadline)) || [[ $(docker inspect -f '{{.State.Running}}' "$server") != true ]]; then
-    docker logs "$server" >&2
+    docker logs "$server" >"$results/server.log" 2>&1
+    cat "$results/server.log" >&2
     fail "the server did not become healthy"
   fi
   sleep 0.1

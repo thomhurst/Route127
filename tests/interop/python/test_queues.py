@@ -116,7 +116,10 @@ def test_ask_for_more_messages_than_exist():
             client.get_queue_receiver(entity_name(5)) as receiver,
         ):
             sender.send_messages([ServiceBusMessage(str(number)) for number in range(3)])
-            received = receive_exactly(receiver, 3)
+            received = receiver.receive_messages(max_message_count=10, max_wait_time=10)
+            assert received
+            # The first call can return before all three have arrived.
+            received += receive_exactly(receiver, 3 - len(received))
             assert receiver.receive_messages(max_message_count=10, max_wait_time=1) == []
             assert receiver.receive_messages(max_message_count=10, max_wait_time=1) == []
 
