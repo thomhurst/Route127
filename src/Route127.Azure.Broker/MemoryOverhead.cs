@@ -31,7 +31,7 @@ internal static class MemoryOverhead
     private const int Session = 320;
 
     /// <summary>One operation of a transaction that sets the state of a session, with its place in the list of operations.</summary>
-    private const int StateOperation = 72;
+    private const int StateOperation = 56;
 
     /// <summary>One operation of a transaction that cancels scheduled messages, with its place in the list of operations.</summary>
     private const int CancelOperation = 48;

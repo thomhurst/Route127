@@ -45,6 +45,18 @@ internal sealed class SessionLock(SessionManager manager, Session session, long 
     /// </summary>
     public int PendingCount { get; set; }
 
+    /// <summary>
+    /// How many states wait for the commit of a transaction. Each is part of <see cref="PendingCount"/> as well. Changes under the
+    /// entity lock.
+    /// </summary>
+    public int PendingStates { get; set; }
+
+    /// <summary>
+    /// The bytes that count for the entity in addition to the current state, so that every state that waits for a commit fits
+    /// whatever happens to the current one. Zero without <see cref="PendingStates"/>. Changes under the entity lock.
+    /// </summary>
+    public long StateRoom { get; set; }
+
     /// <summary>Whether the receiver gave the lock up while <see cref="PendingCount"/> kept it. Changes under the entity lock.</summary>
     public bool IsReleased { get; set; }
 

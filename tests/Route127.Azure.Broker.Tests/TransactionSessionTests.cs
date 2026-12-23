@@ -58,6 +58,81 @@ public class TransactionSessionTests
     }
 
     [Test]
+    [Arguments(false, true)]
+    [Arguments(false, false)]
+    [Arguments(true, true)]
+    [Arguments(true, false)]
+    public async Task State_keeps_its_room_when_the_current_one_shrinks(bool isTopic, bool commits)
+    {
+        const int Megabyte = 1024 * 1024;
+        var fixture = new TransactionFixture();
+        var path = isTopic ? "topic" : "queue";
+        var sessions = CreateWithLargeStates(fixture, isTopic).Sessions!;
+        var entity = fixture.Broker.GetEntity(path);
+        var options = new SendOptions { SessionId = "other" };
+        var held = await AcceptAsync(sessions);
+        BrokerFixture.Require(entity.Enqueue(TopicFixture.CreateLarge(1023), options).Error);
+        var used = fixture.Broker.Memory.UsedInBytes;
+        BrokerFixture.Require(sessions.SetState(Session, new byte[Megabyte], held));
+        await Assert.That(Send()).IsEqualTo(BrokerErrorCode.QuotaExceeded);
+
+        // A state that is not larger fits in a full entity.
+        var transaction = fixture.Begin();
+        BrokerFixture.Require(sessions.SetState(Session, new byte[Megabyte], held, transaction));
+        BrokerFixture.Require(sessions.SetState(Session, null, held));
+
+        await Assert.That(Send()).IsEqualTo(BrokerErrorCode.QuotaExceeded);
+        await Assert.That(fixture.Entities.GetInfo(path).SizeInBytes).IsEqualTo(1023L * Megabyte);
+
+        // The current state can use the room meanwhile.
+        BrokerFixture.Require(sessions.SetState(Session, new byte[Megabyte], held));
+        BrokerFixture.Require(sessions.SetState(Session, null, held));
+        fixture.End(transaction, commits);
+
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(used + (commits ? Megabyte : 0));
+        await Assert.That(Send()).IsEqualTo(commits ? BrokerErrorCode.QuotaExceeded : BrokerErrorCode.None);
+
+        BrokerErrorCode Send() => entity.Enqueue(TestMessages.CreateText(), options).Error.Code;
+    }
+
+    [Test]
+    [Arguments(true, true)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(false, false)]
+    public async Task Room_for_states_is_kept_until_the_last_transaction_ends(bool firstCommits, bool secondCommits)
+    {
+        var fixture = new TransactionFixture();
+        var queue = Create(fixture);
+        var sessions = queue.Sessions!;
+        var size = ((ITransactionTarget)queue).Size;
+        var held = await AcceptAsync(sessions);
+        BrokerFixture.Require(sessions.SetState(Session, new byte[4], held));
+        var used = fixture.Broker.Memory.UsedInBytes - 4;
+        var first = fixture.Begin();
+        var second = fixture.Begin();
+        BrokerFixture.Require(sessions.SetState(Session, new byte[10], held, first));
+        BrokerFixture.Require(sessions.SetState(Session, new byte[7], held, second));
+
+        // They replace each other, so the largest one is enough for all.
+        await Assert.That((size.Bytes, size.PendingBytes)).IsEqualTo((10, 6));
+        BrokerFixture.Require(sessions.SetState(Session, new byte[12], held));
+        await Assert.That((size.Bytes, size.PendingBytes)).IsEqualTo((12, 0));
+        BrokerFixture.Require(sessions.SetState(Session, new byte[1], held));
+        await Assert.That((size.Bytes, size.PendingBytes)).IsEqualTo((12, 11));
+
+        fixture.End(first, firstCommits);
+        var current = firstCommits ? 10 : 1;
+        await Assert.That((size.Bytes, size.PendingBytes)).IsEqualTo((12, 12 - current));
+        fixture.End(second, secondCommits);
+
+        current = secondCommits ? 7 : current;
+        await Assert.That(sessions.GetState(Session, held).State!.Value.Length).IsEqualTo(current);
+        await Assert.That((size.Bytes, size.PendingBytes)).IsEqualTo((current, 0));
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(used + current);
+    }
+
+    [Test]
     public async Task State_can_be_cleared_and_is_checked_at_once()
     {
         var fixture = new TransactionFixture();
@@ -201,6 +276,42 @@ public class TransactionSessionTests
 
         await Assert.That(fixture.Commit(transaction)).IsEqualTo(BrokerErrorCode.TransactionRolledBack);
         await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Deleted_subscription_returns_the_room_for_a_state()
+    {
+        var fixture = new TransactionFixture();
+        var subscription = CreateWithLargeStates(fixture, isTopic: true);
+        var size = ((ITransactionTarget)subscription).Size;
+        var held = await AcceptAsync(subscription.Sessions!);
+        BrokerFixture.Require(subscription.Sessions!.SetState(Session, new byte[4], held));
+        var transaction = fixture.Begin();
+        BrokerFixture.Require(subscription.Sessions.SetState(Session, new byte[10], held, transaction));
+        BrokerFixture.Require(fixture.Namespace.DeleteSubscription("topic", "sub"));
+
+        await Assert.That(fixture.Commit(transaction)).IsEqualTo(BrokerErrorCode.TransactionRolledBack);
+        await Assert.That((size.Bytes, size.PendingBytes)).IsEqualTo((0, 0));
+        await Assert.That(fixture.Broker.Memory.UsedInBytes).IsEqualTo(0);
+    }
+
+    /// <summary>Creates a queue or a subscription with sessions, room for 1 GB, and states of up to 1 MB.</summary>
+    private static MessageEntity CreateWithLargeStates(TransactionFixture fixture, bool isTopic)
+    {
+        if (!isTopic)
+        {
+            return fixture.CreateQueue(change: queue => queue with
+            {
+                RequiresSession = true, MaxSizeInMegabytes = 1024, MaxMessageSizeInKilobytes = 1024,
+            });
+        }
+
+        BrokerFixture.Require(fixture.Namespace.CreateTopic(
+            new TopicDescription("topic") { MaxSizeInMegabytes = 1024, MaxMessageSizeInKilobytes = 1024 }));
+        BrokerFixture.Require(fixture.Namespace.CreateSubscription(
+            new SubscriptionDescription("topic", "sub") { RequiresSession = true }, defaultRule: null));
+
+        return (MessageEntity)fixture.Broker.GetEntity("topic/Subscriptions/sub");
     }
 
     private static MessageEntity Create(TransactionFixture fixture) =>

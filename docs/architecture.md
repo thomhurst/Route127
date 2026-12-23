@@ -273,12 +273,12 @@ A client can limit the size of a message on its response link. `NodeRequest` and
 `TransactionManager` has the active transactions of each owner. A `BrokerTransaction` is a list of operations that were checked and wait for the commit.
 
 - **Without a transaction.** Every operation has its own path, and pays one null check.
-- **An operation in a transaction.** It rewrites its message first, without a lock. Then it holds the lock of the transaction, and inside it that of the entity, for the checks. It reserves memory and entity size at once, so a commit cannot fail for lack of space.
+- **An operation in a transaction.** It rewrites its message first, without a lock. Then it holds the lock of the transaction, and inside it that of the entity, for the checks. It reserves memory and entity size at once, so a commit cannot fail for lack of space. The room for a session state must also outlast a change of the current state, so `SessionLock.StateRoom` keeps it until no transaction needs it.
 - **Nothing is stored before the commit.** So receivers, peeks and counts need no check for transactions. Only `EntitySize.PendingBytes` tells which bytes to leave out of the size of a topic.
 - **Settled messages.** They stay locked. `LockTracker.Suspend` keeps the lock from ending. For a session, `SessionLock.PendingCount` keeps the lock of the session.
 - **One end.** A discharge, the end of the owner and a time-out race for one change of the state under the lock of the transaction. The winner has the operations alone, so it needs that lock no more.
 - **Commit.** `TransactionCommit` works in steps, each for all operations: evaluate rules, take the entity locks in ascending id, check everything again, change everything, dispatch, release the locks. A failed check changes nothing, and the transaction is rolled back. What an operation does after the entity lock, such as dead-lettering a message that failed too often, comes after the commit as well.
-- **Time limit.** Two minutes from the first operation, on the broker clock. One timer serves all transactions of a broker, because all have the same limit. Every use also compares the time, so the timer may be late.
+- **Time limit.** Two minutes from the first operation, on the broker clock. One timer serves all transactions of a broker, because all have the same limit. The list that it serves is in the order of the deadlines, because operations can register in another order than they read the time. Every use also compares the time, so the timer may be late.
 
 To add an operation, derive from `TransactionOperation`. `Check` must cover everything that can change between the operation and the commit, and `Apply` must not fail. When nothing else limits how often one transaction can have the operation, reserve memory for the operation itself, as setting a session state and cancelling scheduled messages do.
 

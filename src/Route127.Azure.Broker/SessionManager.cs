@@ -181,22 +181,21 @@ internal sealed partial class SessionManager(MessageEntity entity, LockTracker e
         if (transaction is not null)
         {
             error = SetStateInTransaction(sessionId, copy, holder, refusal, transaction, now, ref followUp);
-            entity.Finish(followUp);
-
-            return error;
         }
-
-        lock (entity.SyncRoot)
+        else
         {
-            error = CheckHeld(sessionId, holder, now, ref followUp, out var session);
-            if (error.IsSuccess)
+            lock (entity.SyncRoot)
             {
-                error = refusal;
-            }
+                error = CheckHeld(sessionId, holder, now, ref followUp, out var session);
+                if (error.IsSuccess)
+                {
+                    error = refusal;
+                }
 
-            if (error.IsSuccess)
-            {
-                error = _table.SetState(session!, copy, entity.MaxSizeInBytes, now);
+                if (error.IsSuccess)
+                {
+                    error = _table.SetState(session!, copy, entity.MaxSizeInBytes, now);
+                }
             }
         }
 

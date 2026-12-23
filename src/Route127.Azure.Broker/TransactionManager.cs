@@ -22,8 +22,8 @@ internal sealed class TransactionManager : ITransactionManager
     // Guards the two fields below and the request of the timer.
     private readonly Lock _lock = new();
 
-    // The transactions that have an operation. All have the same time limit, so the first one ends first, unless the clock was set
-    // back. Every use of a transaction also compares the time, so the timer may be late.
+    // The transactions that have an operation, the one that ends first at the start. Every use of a transaction also compares the
+    // time, so the timer may be late.
     private LinkedItems<BrokerTransaction, BrokerTransaction.Watched> _watched;
     private bool _isClosed;
 
@@ -172,7 +172,17 @@ internal sealed class TransactionManager : ITransactionManager
                 return;
             }
 
-            _watched.AddLast(transaction);
+            // Nearly always the end. An operation reads the time before it gets here, so others can have passed it, and the clock
+            // can be set back.
+            BrokerTransaction? next = null;
+            for (var last = _watched.Last;
+                last is not null && last.DeadlineTicks > transaction.DeadlineTicks;
+                last = BrokerTransaction.Watched.Of(last).Previous)
+            {
+                next = last;
+            }
+
+            _watched.InsertBefore(next, transaction);
             if (transaction.DeadlineTicks < _timer.RequestedTicks)
             {
                 _timer.Request(transaction.DeadlineTicks);

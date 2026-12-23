@@ -91,29 +91,22 @@ internal sealed partial class SessionManager
                 return error;
             }
 
-            // Only what is new counts for the entity, but both states are in memory until the end.
-            var growth = Math.Max(SessionTable.GetGrowth(session!, state), 0);
-            var overhead = (state?.Length ?? 0) - growth + MemoryOverhead.GetPendingState(state);
-            error = size.TryReserve(growth, overhead, entity.MaxSizeInBytes);
+            var held = session!.Lock!;
+            error = _table.TryReserveState(held, state, entity.MaxSizeInBytes);
             if (!error.IsSuccess)
             {
-                size.Memory.RecordRefusal(error.Code);
-
                 return error;
             }
 
-            size.AddPending(growth);
-            var held = session!.Lock!;
             Pin(held);
-            entry.Add(new PendingState(this, held, state, growth, overhead));
+            entry.Add(new PendingState(this, held, state));
 
             return default;
         }
     }
 
     /// <summary>The state that a session gets when a transaction commits. The lock of the session does not end meanwhile.</summary>
-    private sealed class PendingState(SessionManager sessions, SessionLock held, byte[]? state, long growth, long overhead)
-        : TransactionOperation
+    private sealed class PendingState(SessionManager sessions, SessionLock held, byte[]? state) : TransactionOperation
     {
         public override void Include(TransactionCommit commit) => commit.Include(sessions.Entity);
 
@@ -121,9 +114,8 @@ internal sealed partial class SessionManager
 
         public override void Apply(TransactionCommit commit)
         {
-            sessions._table.SetReservedState(held.Session!, state, commit.Now);
-            Release();
-            sessions.Unpin(held, commit.Now, ref commit[sessions.Entity].FollowUp);
+            sessions._table.SetReservedState(held, state, commit.Now);
+            End(commit.Now, ref commit[sessions.Entity].FollowUp);
         }
 
         public override void Undo(long now)
@@ -131,21 +123,18 @@ internal sealed partial class SessionManager
             var followUp = default(FollowUp);
             lock (sessions.Entity.SyncRoot)
             {
-                sessions.Unpin(held, now, ref followUp);
+                End(now, ref followUp);
             }
 
             sessions.Entity.Finish(followUp);
-            Release();
         }
 
-        private void Release()
+        private void End(long now, ref FollowUp followUp)
         {
-            sessions.Size.AddPending(-growth);
-            sessions.Size.Release(growth, overhead);
+            sessions._table.EndReservedState(held, state);
+            sessions.Unpin(held, now, ref followUp);
         }
     }
 
     private MessageEntity Entity => entity;
-
-    private EntitySize Size => size;
 }

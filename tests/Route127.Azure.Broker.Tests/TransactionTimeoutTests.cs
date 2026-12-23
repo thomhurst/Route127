@@ -116,6 +116,32 @@ public class TransactionTimeoutTests
     }
 
     [Test]
+    public async Task Transactions_end_in_time_when_their_first_operations_register_out_of_order()
+    {
+        // An operation reads the time before it prepares its messages, so one that starts later can register first.
+        var fixture = new TransactionFixture();
+        var now = fixture.Broker.Clock.GetUtcNow().UtcTicks;
+        var group = new object();
+        foreach (var secondsAgo in new[] { 10, 30, 0, 20 })
+        {
+            BrokerTransaction.Enter(fixture.Begin(), group, messages: 0, now - TimeSpan.FromSeconds(secondsAgo).Ticks).Dispose();
+        }
+
+        fixture.Advance(TransactionTimeLimit - TimeSpan.FromSeconds(31));
+        await Assert.That(fixture.Transactions.Counts).IsEqualTo((4, 4));
+
+        // At 30, 20, 10 and 0 seconds before the limit. Nobody uses the transactions, so only the timer can end them.
+        fixture.Advance(TimeSpan.FromSeconds(1));
+        for (var left = 3; left > 0; left--)
+        {
+            await Assert.That(fixture.Transactions.Counts).IsEqualTo((left, left));
+            fixture.Advance(TimeSpan.FromSeconds(10));
+        }
+
+        await Assert.That(fixture.Transactions.Counts).IsEqualTo((0, 0));
+    }
+
+    [Test]
     public async Task Time_out_is_remembered_for_five_minutes_and_a_thousand_transactions()
     {
         var fixture = new TransactionFixture();

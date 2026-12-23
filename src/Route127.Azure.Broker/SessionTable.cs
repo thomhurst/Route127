@@ -261,44 +261,108 @@ internal sealed class SessionTable(EntitySize size)
     /// <param name="now">The time in UTC ticks.</param>
     public BrokerError SetState(Session session, byte[]? state, long limit, long now)
     {
-        var growth = GetGrowth(session, state);
-        if (growth > 0)
-        {
-            var error = size.TryReserve(growth, 0, limit);
-            if (!error.IsSuccess)
-            {
-                if (error.Code == BrokerErrorCode.ServerBusy)
-                {
-                    size.Memory.CountRefusal();
-                }
+        var held = session.Lock!;
+        var growth = GetLength(state) - GetLength(session.State);
 
-                return error;
-            }
-        }
-        else
+        // While states wait for a commit, what this one does not use stays reserved for them.
+        var room = held.PendingStates == 0 ? 0 : Math.Max(held.StateRoom - growth, 0);
+        var bytes = growth + room - held.StateRoom;
+        var error = size.TryReserve(bytes, growth - bytes, limit);
+        if (!error.IsSuccess)
         {
-            size.Release(-growth, 0);
+            CountRefusal(error);
+
+            return error;
         }
 
-        Store(session, state, growth, now);
+        SetRoom(held, room);
+        Store(session, state, now);
 
         return default;
     }
 
-    /// <summary>Replaces the state of a session whatever the limits are, because a transaction has reserved room for it.</summary>
-    public void SetReservedState(Session session, byte[]? state, long now)
+    /// <summary>
+    /// Reserves what a state needs until the commit of its transaction and after it, or returns why it does not fit. One that is not
+    /// larger than the current one always fits in the entity. Called under the lock, and followed by
+    /// <see cref="MemoryBudget.LogRefusal"/> when it fails.
+    /// </summary>
+    /// <remarks>
+    /// States of one session replace each other, so room for the largest one is enough for the entity. All of them are in memory
+    /// until their transactions end.
+    /// </remarks>
+    public BrokerError TryReserveState(SessionLock held, byte[]? state, long limit)
     {
-        var growth = GetGrowth(session, state);
-        size.Add(growth, 0);
-        Store(session, state, growth, now);
+        var room = Math.Max(held.StateRoom, GetLength(state) - GetLength(held.Session!.State));
+        var bytes = room - held.StateRoom;
+        var error = size.TryReserve(bytes, GetPendingCharge(state) - bytes, limit);
+        if (!error.IsSuccess)
+        {
+            CountRefusal(error);
+
+            return error;
+        }
+
+        held.PendingStates++;
+        SetRoom(held, room);
+
+        return default;
     }
 
-    /// <summary>Returns how many bytes larger a new state is than the current one.</summary>
-    public static int GetGrowth(Session session, byte[]? state) => (state?.Length ?? 0) - (session.State?.Length ?? 0);
-
-    private void Store(Session session, byte[]? state, int growth, long now)
+    /// <summary>
+    /// Replaces the state of a session with one that has room from <see cref="TryReserveState"/>. Followed by
+    /// <see cref="EndReservedState"/>.
+    /// </summary>
+    public void SetReservedState(SessionLock held, byte[]? state, long now)
     {
-        _stateSize += growth;
+        // The entity counts the same bytes as before.
+        var growth = GetLength(state) - GetLength(held.Session!.State);
+        size.Add(0, growth);
+        SetRoom(held, held.StateRoom - growth);
+        Store(held.Session, state, now);
+    }
+
+    /// <summary>
+    /// Returns what <see cref="TryReserveState"/> reserved. The room in the entity stays until no other state needs it. Also called
+    /// after <see cref="Clear"/>, which has returned that room.
+    /// </summary>
+    public void EndReservedState(SessionLock held, byte[]? state)
+    {
+        var bytes = 0L;
+        if (held.PendingStates > 0 && --held.PendingStates == 0)
+        {
+            bytes = held.StateRoom;
+            SetRoom(held, 0);
+        }
+
+        size.Release(bytes, GetPendingCharge(state) - bytes);
+    }
+
+    /// <summary>Counts a state that did not fit. The log event follows after the lock.</summary>
+    private void CountRefusal(BrokerError error)
+    {
+        if (error.Code == BrokerErrorCode.ServerBusy)
+        {
+            size.Memory.CountRefusal();
+        }
+    }
+
+    private static long GetLength(byte[]? state) => state?.Length ?? 0;
+
+    /// <summary>Returns the memory that a state takes while it waits for a commit.</summary>
+    private static long GetPendingCharge(byte[]? state) => GetLength(state) + MemoryOverhead.GetPendingState(state);
+
+    private void SetRoom(SessionLock held, long room)
+    {
+        if (room != held.StateRoom)
+        {
+            size.AddPending(room - held.StateRoom);
+            held.StateRoom = room;
+        }
+    }
+
+    private void Store(Session session, byte[]? state, long now)
+    {
+        _stateSize += GetLength(state) - GetLength(session.State);
         session.State = state;
         session.StateChangedTicks = now;
     }
@@ -312,7 +376,11 @@ internal sealed class SessionTable(EntitySize size)
             held.Consumer = null;
             held.Delivered = default;
             held.Fetched = default;
-            held.PendingCount = 0;
+            held.PendingCount = held.PendingStates = 0;
+
+            // The room counts for the entity only. The memory belongs to the states that wait, and goes back with them.
+            size.Release(held.StateRoom, -held.StateRoom);
+            SetRoom(held, 0);
         }
 
         size.Release(_stateSize, _sessionOverhead + ((long)_messages.Count * MemoryOverhead.SessionMessage));
