@@ -28,11 +28,9 @@ public class AmqpCheckTests
     [Test]
     public async Task A_port_that_nothing_listens_on_is_a_missing_feature()
     {
-        // Keeps the port, so that no other process can listen on it, but does not listen.
-        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        using var refusing = new RefusingPort();
 
-        await Assert.That(await CheckAsync(((IPEndPoint)socket.LocalEndPoint!).Port)).StartsWith("Needs AMQP");
+        await Assert.That(await CheckAsync(refusing.Port)).StartsWith("Needs AMQP");
     }
 
     [Test]
