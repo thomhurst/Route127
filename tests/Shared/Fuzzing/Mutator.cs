@@ -173,7 +173,8 @@ internal static class Mutator
         return result;
     }
 
-    private static ulong NextInteger(FuzzRandom random) => InterestingIntegers[random.Next(InterestingIntegers.Length)];
+    /// <summary>Returns an integer that is often a limit in code.</summary>
+    public static ulong NextInteger(FuzzRandom random) => InterestingIntegers[random.Next(InterestingIntegers.Length)];
 
     /// <summary>Returns a range with at least one byte. Short ranges are the most likely.</summary>
     private static (int Start, int Length) NextRange(byte[] bytes, FuzzRandom random)

@@ -89,6 +89,65 @@ public class FuzzRunnerTests
     }
 
     [Test]
+    public async Task A_failure_saves_the_input()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"route127-fuzz-{Guid.NewGuid():N}");
+        try
+        {
+            var runner = new FuzzRunner(static _ => throw new InvalidOperationException("Broken on purpose.")) { FailureDirectory = directory };
+
+            var exception = await Assert.That(() => runner.RunAsync([Input], seed: 1, mutations: 0)).Throws<FuzzFailureException>();
+
+            var file = Directory.GetFiles(directory).Single();
+            await Assert.That(exception!.Message).EndsWith($"\nSaved as {file}");
+            await Assert.That((await File.ReadAllBytesAsync(file)).SequenceEqual(Input.Bytes)).IsTrue();
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Runs_mutations_until_the_time_is_over()
+    {
+        // Every call takes one second. The input itself is the first.
+        var clock = new ManualClock();
+        var runner = new FuzzRunner(_ => clock.Seconds++) { Clock = clock };
+
+        await Assert.That(await runner.RunAsync([Input], seed: 1, TimeSpan.FromSeconds(5))).IsEqualTo(4);
+        await Assert.That(clock.Seconds).IsEqualTo(5);
+    }
+
+    [Test]
+    public async Task Another_mutator_can_be_used()
+    {
+        var inputs = new List<string>();
+        var runner = new FuzzRunner(bytes => inputs.Add(Convert.ToHexString(bytes))) { Mutate = static (_, seed, number) => [(byte)seed, (byte)number] };
+
+        await runner.RunAsync([Input], seed: 5, mutations: 2);
+
+        await Assert.That(string.Join(' ', inputs)).IsEqualTo($"{Convert.ToHexString(Input.Bytes)} 0500 0501");
+    }
+
+    [Test]
+    public async Task Memory_of_another_thread_counts_when_all_threads_are_measured()
+    {
+        static void AllocateElsewhere(byte[] input)
+        {
+            var thread = new Thread(static () => GC.KeepAlive(new byte[20_000_000]));
+            thread.Start();
+            thread.Join();
+        }
+
+        // Other tests run at the same time, so the number of bytes is not exact.
+        await new FuzzRunner(AllocateElsewhere).RunAsync([Input], seed: 1, mutations: 0);
+        await Assert.That(() => new FuzzRunner(AllocateElsewhere) { MeasuresAllThreads = true }.RunAsync([Input], seed: 1, mutations: 0))
+            .Throws<FuzzFailureException>()
+            .WithMessageMatching("Input 'list' with seed 1 allocated *");
+    }
+
+    [Test]
     public async Task Too_much_memory_fails_the_run()
     {
         var runner = new FuzzRunner(static _ => GC.KeepAlive(new byte[2_000_000])) { AllocationLimit = 1_000_000 };
@@ -133,5 +192,14 @@ public class FuzzRunnerTests
         }
 
         return Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
+
+    private sealed class ManualClock : TimeProvider
+    {
+        public long Seconds { get; set; }
+
+        public override long TimestampFrequency => 1;
+
+        public override long GetTimestamp() => Seconds;
     }
 }

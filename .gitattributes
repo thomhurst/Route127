@@ -3,4 +3,7 @@
 *.sh text eol=lf
 
 # Fuzz inputs are raw bytes, also when they look like text.
+tests/corpus/go-amqp/conn/* binary
 tests/corpus/go-amqp/marshal/* binary
+tests/corpus/regressions/** binary
+tests/corpus/sdk/*.bin binary

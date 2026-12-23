@@ -12,4 +12,10 @@
     <ProjectReference Include="../Route127.Testing/Route127.Testing.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="../corpus/go-amqp/conn/*" LogicalName="go-amqp/conn/%(Filename)%(Extension)" WithCulture="false" />
+    <EmbeddedResource Include="../corpus/regressions/connection/*" LogicalName="regressions/connection/%(Filename)%(Extension)" WithCulture="false" />
+    <EmbeddedResource Include="../corpus/sdk/*.bin" LogicalName="sdk/%(Filename)%(Extension)" WithCulture="false" />
+  </ItemGroup>
+
 </Project>
