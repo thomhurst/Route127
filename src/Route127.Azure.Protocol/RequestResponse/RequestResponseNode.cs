@@ -301,7 +301,7 @@ internal sealed partial class RequestResponseNode(
         TryLogFailed(link, exception, error.TrackingId);
         return new NodeResponse(error.StatusCode, error.Error.Description ?? "")
         {
-            WriteProperties = (ref writer) => ManagementErrorProperties.WriteCondition(ref writer, in error),
+            WriteProperties = (ref writer) => ManagementErrorProperties.WriteCondition(ref writer, error.Error.Condition),
         };
     }
 

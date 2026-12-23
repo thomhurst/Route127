@@ -62,8 +62,14 @@ internal readonly record struct ManagementResult
     /// <summary>Whether the operation succeeded but found nothing.</summary>
     public bool IsNothingFound { get; private init; }
 
+    /// <summary>The error condition that a reply with status 204 has all the same, or null.</summary>
+    public string? NothingFoundCondition { get; private init; }
+
     /// <summary>Writes the map in the body, or null for an empty one.</summary>
     public ResponseBodyWriter? WriteBody { get; private init; }
+
+    /// <summary>Creates a success that found nothing, with an error condition that says what is missing.</summary>
+    public static ManagementResult NothingFoundWith(string condition) => new() { IsNothingFound = true, NothingFoundCondition = condition };
 
     /// <summary>Creates a success with content. The writer must write a map.</summary>
     public static ManagementResult Ok(ResponseBodyWriter writeBody) => new() { WriteBody = writeBody };

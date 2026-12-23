@@ -24,7 +24,7 @@ public class ManagementErrorPropertiesTests
     [Test]
     public async Task Writes_only_the_condition()
     {
-        var pairs = Write(static (ref AmqpWriter writer) => ManagementErrorProperties.WriteCondition(ref writer, Error));
+        var pairs = Write(static (ref AmqpWriter writer) => ManagementErrorProperties.WriteCondition(ref writer, Error.Error.Condition));
 
         await Assert.That(pairs).IsEqualTo($"errorCondition={Condition};error-condition={Condition}");
     }

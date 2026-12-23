@@ -35,6 +35,30 @@ internal readonly ref struct ManagementBody(ReadOnlySpan<byte> map)
         return isInteger;
     }
 
+    /// <summary>
+    /// Reads a required timestamp as milliseconds since the Unix epoch. It can be outside the range of <see cref="DateTimeOffset"/>.
+    /// </summary>
+    public bool TryReadRequiredTimestamp(ReadOnlySpan<byte> key, out long milliseconds, out BrokerError error)
+    {
+        milliseconds = 0;
+        if (!TryFind(key, out var encoded))
+        {
+            error = Missing(key);
+            return false;
+        }
+
+        var reader = new AmqpReader(encoded);
+        if (reader.PeekType() != AmqpType.Timestamp)
+        {
+            error = WrongType(key, "a timestamp");
+            return false;
+        }
+
+        milliseconds = reader.ReadTimestamp();
+        error = default;
+        return true;
+    }
+
     /// <summary>Reads a required string.</summary>
     public bool TryReadRequiredText(ReadOnlySpan<byte> key, [NotNullWhen(true)] out string? value, out BrokerError error)
     {
