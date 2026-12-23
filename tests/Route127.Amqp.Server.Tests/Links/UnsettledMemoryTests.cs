@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using Microsoft.Extensions.Logging.Abstractions;
 using Route127.Amqp.Server.Links;
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Amqp.Server.Tests.Links;
 
@@ -282,7 +283,7 @@ public class UnsettledMemoryTests
             if (!isAccepted)
             {
                 // The limit only ends a test that would hang.
-                await woken.Task.WaitAsync(TimeSpan.FromMinutes(2));
+                await woken.Task.WaitAsync(TestWait.Limit);
             }
         }
     }

@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Azure.Tls;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Tests.Tls;
 
@@ -25,7 +26,7 @@ public class TlsListenerTests
         """{ "UserConfig": { "Namespaces": [{ "Name": "sbemulatorns", "Queues": [{ "Name": "queue" }] }] } }""";
 
     // Only stops a broken test from hanging. No assertion depends on its length.
-    private static readonly TimeSpan HangLimit = TimeSpan.FromSeconds(30);
+    private static TimeSpan HangLimit => TestWait.Limit;
 
     private static readonly byte[] SaslHeader = [.. "AMQP"u8, 3, 1, 0, 0];
 

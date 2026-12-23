@@ -392,7 +392,7 @@ public class MemoryTrimmerTests
         /// <summary>Another thread sets the timer, because the one that releases can hold a lock.</summary>
         public async Task WaitForTimerAsync(int changes)
         {
-            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var limit = new CancellationTokenSource(TestWait.Limit);
             while (Timer.Changes < changes || !Timer.IsSet)
             {
                 await Task.Delay(1, limit.Token);

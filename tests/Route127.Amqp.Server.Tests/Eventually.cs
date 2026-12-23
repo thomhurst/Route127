@@ -1,13 +1,12 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Time.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Amqp.Server.Tests;
 
 /// <summary>Waits for conditions that have no event to wait for.</summary>
 internal static class Eventually
 {
-    private static readonly TimeSpan HangLimit = TimeSpan.FromSeconds(30);
-
     /// <summary>
     /// Advances the clock in steps of one second. For timers that the engine starts at a moment that the test cannot see.
     /// </summary>
@@ -19,10 +18,11 @@ internal static class Eventually
 
     public static async Task IsTrueAsync(Func<bool> condition)
     {
+        var limit = TestWait.Limit;
         var start = Stopwatch.GetTimestamp();
         while (!condition())
         {
-            if (Stopwatch.GetElapsedTime(start) > HangLimit)
+            if (Stopwatch.GetElapsedTime(start) > limit)
             {
                 throw new TimeoutException("The condition was not met.");
             }

@@ -630,9 +630,7 @@ public class IdleDeletionTests
     [Test]
     public async Task Use_and_deletion_at_the_same_moment_do_not_block_each_other(CancellationToken ct)
     {
-        // Together less than the limit of every test, so that a round that hangs is reported here, with its number.
         var enough = TimeSpan.FromSeconds(30);
-        var hang = TimeSpan.FromSeconds(60);
         var started = Stopwatch.GetTimestamp();
         var round = 0;
         for (; round < 300 && (round == 0 || Stopwatch.GetElapsedTime(started) < enough); round++)
@@ -657,7 +655,7 @@ public class IdleDeletionTests
             var operations = Task.WhenAll(advance, send, peek, update, peekFailed);
             try
             {
-                await operations.WaitAsync(hang, ct);
+                await operations.WaitAsync(TestWait.Limit, ct);
             }
             catch (TimeoutException) when (!operations.IsCompleted)
             {

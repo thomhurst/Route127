@@ -1,4 +1,5 @@
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Broker.Tests;
 
@@ -38,7 +39,7 @@ public class MessageCountsTests
         EntityMessageCounts counts;
         lock (fixture.Entity.SyncRoot)
         {
-            counts = Task.Run(fixture.Entity.GetMessageCounts).WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+            counts = Task.Run(fixture.Entity.GetMessageCounts).WaitAsync(TestWait.Limit).GetAwaiter().GetResult();
         }
 
         await Assert.That(counts.Active).IsEqualTo(1);

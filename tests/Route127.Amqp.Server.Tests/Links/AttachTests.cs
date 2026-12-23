@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Amqp.Server.Tests.Links;
 
@@ -325,7 +326,7 @@ public class AttachTests
                 break;
         }
 
-        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await cancelled.Task.WaitAsync(TestWait.Limit);
         if (how is "close" or "disconnect")
         {
             // The connection is not finished before the endpoint is released.

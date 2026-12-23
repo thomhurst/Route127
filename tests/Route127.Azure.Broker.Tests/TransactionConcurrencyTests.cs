@@ -1,10 +1,11 @@
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Broker.Tests;
 
 public class TransactionConcurrencyTests
 {
-    private static readonly TimeSpan Limit = TimeSpan.FromMinutes(1);
+    private static TimeSpan Limit => TestWait.Limit;
 
     [Test]
     public async Task Readers_see_a_commit_as_one_step()

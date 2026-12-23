@@ -4,6 +4,7 @@ using System.IO.Pipelines;
 using System.Net.WebSockets;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.Extensions.Time.Testing;
+using Route127.Tests.Shared;
 using TUnit.Assertions.Enums;
 
 namespace Route127.Azure.Tests;
@@ -12,7 +13,7 @@ namespace Route127.Azure.Tests;
 public class WebSocketPipeTests
 {
     // Only stops a broken test from hanging. No assertion depends on its length.
-    private static readonly TimeSpan HangLimit = TimeSpan.FromSeconds(30);
+    private static TimeSpan HangLimit => TestWait.Limit;
 
     private static readonly TimeSpan CloseLimit = TimeSpan.FromSeconds(2);
 

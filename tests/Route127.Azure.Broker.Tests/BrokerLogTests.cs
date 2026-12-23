@@ -1,13 +1,14 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Broker.Tests;
 
 /// <summary>What the broker logs, and that it never logs under an entity lock.</summary>
 public class BrokerLogTests
 {
-    private static readonly TimeSpan HangLimit = TimeSpan.FromSeconds(30);
+    private static TimeSpan HangLimit => TestWait.Limit;
 
     private readonly RecordingLogger _logger = new();
     private readonly FakeTimeProvider _clock = new();
@@ -201,7 +202,7 @@ public class BrokerLogTests
                 entities.DeleteQueue("missing");
                 queue.Peek(0, sessionId: null, new OutgoingDelivery[1]);
             });
-            if (!other.Wait(TimeSpan.FromSeconds(30)))
+            if (!other.Wait(TestWait.Limit))
             {
                 blockedReads++;
             }

@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Azure.Admin;
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Tests;
 
@@ -18,7 +19,7 @@ public class ManagementApiTests
         """<entry xmlns="http://www.w3.org/2005/Atom"><content type="application/xml"><QueueDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect" /></content></entry>""";
 
     // Only stops a broken test from hanging. No assertion depends on its length.
-    private static readonly TimeSpan HangLimit = TimeSpan.FromSeconds(30);
+    private static TimeSpan HangLimit => TestWait.Limit;
 
     [Test]
     public async Task Each_kind_of_response_has_its_headers_and_no_byte_order_mark()

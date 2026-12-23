@@ -7,6 +7,7 @@ using Amqp.Sasl;
 using Microsoft.Extensions.Logging.Abstractions;
 using Route127.Amqp.Server.Tests.Links;
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Amqp.Server.Tests;
 
@@ -32,13 +33,13 @@ public class AmqpNetLiteTests
             ? new Address("127.0.0.1", port, "RootManageSharedAccessKey", "any key", "/", "amqp")
             : new Address("127.0.0.1", port, null, null, "/", "amqp");
 
-        var connection = await factory.CreateAsync(address).WaitAsync(TimeSpan.FromSeconds(30));
+        var connection = await factory.CreateAsync(address).WaitAsync(TestWait.Limit);
         var session = new Session(connection);
         var sender = new SenderLink(session, "sender", "queue");
         AmqpException? refusal = null;
         try
         {
-            await sender.SendAsync(new Message("m"), TimeSpan.FromSeconds(30));
+            await sender.SendAsync(new Message("m"), TestWait.Limit);
         }
         catch (AmqpException exception)
         {
@@ -47,7 +48,7 @@ public class AmqpNetLiteTests
 
         await session.CloseAsync();
         await connection.CloseAsync();
-        await server.WaitAsync(TimeSpan.FromSeconds(30));
+        await server.WaitAsync(TestWait.Limit);
 
         await Assert.That(connection.Error).IsNull();
         await Assert.That(session.Error).IsNull();
@@ -67,14 +68,13 @@ public class AmqpNetLiteTests
         var server = ServeOneAsync(listener, resolver);
         var address = new Address("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port, null, null, "/", "amqp");
         var body = Enumerable.Range(0, size).Select(i => (byte)(i * 7)).ToArray();
-        var timeout = TimeSpan.FromSeconds(30);
 
-        var connection = await new ConnectionFactory().CreateAsync(address).WaitAsync(timeout);
+        var connection = await new ConnectionFactory().CreateAsync(address).WaitAsync(TestWait.Limit);
         var session = new Session(connection);
         var sender = new SenderLink(session, "sender", "queue");
         for (var i = 0; i < 3; i++)
         {
-            await sender.SendAsync(new Message { BodySection = new Data { Binary = body } }, timeout);
+            await sender.SendAsync(new Message { BodySection = new Data { Binary = body } }, TestWait.Limit);
         }
 
         // The same bytes go back to the client.
@@ -89,7 +89,7 @@ public class AmqpNetLiteTests
 
         for (var i = 0; i < 3; i++)
         {
-            var message = await receiver.ReceiveAsync(timeout);
+            var message = await receiver.ReceiveAsync(TestWait.Limit);
             await Assert.That(((Data)message.BodySection).Binary.AsSpan().SequenceEqual(body)).IsTrue();
             receiver.Accept(message);
         }
@@ -97,7 +97,7 @@ public class AmqpNetLiteTests
         await receiver.CloseAsync();
         await sender.CloseAsync();
         await connection.CloseAsync();
-        await server.WaitAsync(timeout);
+        await server.WaitAsync(TestWait.Limit);
         await Assert.That(resolver.Feeds.Single().Dispositions.Count(item => item.Outcome.Kind == OutcomeKind.Accepted)).IsEqualTo(3);
         await Assert.That((inbox.DetachedCalls, resolver.Feeds.Single().DetachedCalls)).IsEqualTo((1, 1));
     }

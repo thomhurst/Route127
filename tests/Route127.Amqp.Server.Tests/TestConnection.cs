@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Amqp.Server.Links;
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Amqp.Server.Tests;
 
@@ -16,7 +17,7 @@ internal sealed class TestConnection
     /// </summary>
     public static readonly TimeSpan EarlyFrameLimit = TimeSpan.FromSeconds(1);
 
-    private static readonly TimeSpan HangLimit = TimeSpan.FromSeconds(30);
+    private static TimeSpan HangLimit => TestWait.Limit;
 
     private readonly CancellationTokenSource _shutdown = new();
     private readonly IDuplexPipe _client;

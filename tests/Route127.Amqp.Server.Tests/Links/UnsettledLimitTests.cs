@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Route127.Amqp.Server.Links;
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Amqp.Server.Tests.Links;
 
@@ -88,7 +89,7 @@ public class UnsettledLimitTests
         outbox.NotifyWritable();
         await Assert.That(third.Writable).IsEqualTo(2);
         outbox.Complete();
-        await writer.WaitAsync(TimeSpan.FromSeconds(30));
+        await writer.WaitAsync(TestWait.Limit);
 
         bool TrySend(TransferQueue queue) => outbox.TryEnqueue(queue, new LinkTransfer { DeliveryTag = "t"u8 });
     }
