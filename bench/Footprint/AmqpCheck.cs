@@ -9,7 +9,8 @@ namespace Route127.Bench.Footprint;
 /// </summary>
 internal static class AmqpCheck
 {
-    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
+    /// <summary>Only to end a run that hangs, because a busy machine can be slow.</summary>
+    private static readonly TimeSpan Limit = TimeSpan.FromMinutes(5);
 
     /// <summary>Returns why the server cannot hold connections and messages, or null when it can.</summary>
     public static async Task<string?> FindMissingFeatureAsync(string host, int port, string queue, CancellationToken cancellationToken)

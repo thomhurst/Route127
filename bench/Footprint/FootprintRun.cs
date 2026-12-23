@@ -8,8 +8,6 @@ namespace Route127.Bench.Footprint;
 /// <summary>Measures every row of the footprint table for one image.</summary>
 internal static class FootprintRun
 {
-    private static readonly TimeSpan ReadyLimit = TimeSpan.FromSeconds(30);
-
     public static async Task<BenchResult> MeasureAsync(
         ServerContainer server,
         FootprintOptions options,
@@ -203,7 +201,7 @@ internal static class FootprintRun
             {
                 var start = Stopwatch.GetTimestamp();
                 var started = Docker.RunAsync(server.RunArguments(name, "--publish", $"127.0.0.1:{port}:{HealthProbe.DefaultPort}"), cancellationToken);
-                var ready = Task.Run(() => HealthProbe.WaitUntilReady("127.0.0.1", port, ReadyLimit, cancellationToken), cancellationToken);
+                var ready = Task.Run(() => HealthProbe.WaitUntilReady("127.0.0.1", port, HealthProbe.ReadyLimit, cancellationToken), cancellationToken);
                 await started;
                 results.Add(Stopwatch.GetElapsedTime(start, await ready).TotalMilliseconds);
             }

@@ -67,7 +67,22 @@ jobs:
           sudo install -D -m 644 docker/Config.json /ServiceBus_Emulator/ConfigFiles/Config.json
           ./artifacts/server/route127-azure &
           server=$!
-          timeout 30 sh -c 'until ./artifacts/server/route127-azure healthcheck; do sleep 0.1; done'
+          # Only ends a start that hangs, so that a busy machine cannot fail it.
+          limit=300
+          deadline=$((SECONDS + limit))
+          until ./artifacts/server/route127-azure healthcheck; do
+            if ! kill -0 "$server" 2>/dev/null; then
+              code=0
+              wait "$server" || code=$?
+              echo "The server stopped with exit code $code before it was healthy." >&2
+              exit 1
+            fi
+            if ((SECONDS >= deadline)); then
+              echo "The server still runs, but is not healthy after $limit seconds." >&2
+              exit 1
+            fi
+            sleep 0.1
+          done
           kill -TERM "$server"
           wait "$server"
 

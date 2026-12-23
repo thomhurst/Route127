@@ -28,8 +28,6 @@ internal static class StartProbe
     /// </summary>
     internal static readonly TimeSpan StartLimit = TimeSpan.FromMinutes(2);
 
-    private static readonly TimeSpan ReadyLimit = TimeSpan.FromSeconds(30);
-
     /// <summary>How many servers the probe asks for, at most, to get the given number of usable times.</summary>
     public static int MaximumAttempts(int runs) => (runs * 2) + 10;
 
@@ -53,7 +51,7 @@ internal static class StartProbe
             output.Flush();
 
             var (processId, start, uncertainty) = WaitForStart(() => FindProcess(command), before, TimeProvider.System, cancellationToken);
-            var ready = HealthProbe.WaitUntilReady("127.0.0.1", HealthProbe.DefaultPort, ReadyLimit, cancellationToken);
+            var ready = HealthProbe.WaitUntilReady("127.0.0.1", HealthProbe.DefaultPort, HealthProbe.ReadyLimit, cancellationToken);
             if (uncertainty > MaximumUncertainty)
             {
                 output.WriteLine(Discarded);

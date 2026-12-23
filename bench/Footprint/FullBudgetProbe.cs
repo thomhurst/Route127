@@ -87,7 +87,7 @@ internal sealed class FullBudgetProbe
 
     public static async Task<FullBudgetReading> RunAsync(string host, int port, int processId, FullBudgetOptions options, CancellationToken cancellationToken)
     {
-        HealthProbe.WaitUntilReady(host, HealthProbe.DefaultPort, TimeSpan.FromSeconds(30), cancellationToken);
+        HealthProbe.WaitUntilReady(host, HealthProbe.DefaultPort, HealthProbe.ReadyLimit, cancellationToken);
         var probe = new FullBudgetProbe(options.Load);
         await probe.LoadAsync(AmqpCheck.ConnectionString(host, port), token => Task.Delay(options.Duration, token), cancellationToken);
         var peak = ProcFs.ReadPeak(processId);

@@ -13,6 +13,12 @@ public static class HealthProbe
     public const int DefaultPort = 5300;
 
     /// <summary>
+    /// How long a server may take to be ready. Only to end a run that hangs, because a busy machine can be slow. A slow
+    /// start still gives a slow result.
+    /// </summary>
+    public static readonly TimeSpan ReadyLimit = TimeSpan.FromMinutes(5);
+
+    /// <summary>
     /// A connection to a published port can be accepted by Docker before the server listens, and then hang. A short
     /// limit replaces it with a new attempt.
     /// </summary>
