@@ -18,12 +18,12 @@ public class AsyncSignalTests
         });
         var wait = signal.WaitAsync().AsTask();
 
-        signal.Set();
-        signal.Set();
+        await Assert.That(signal.Set()).IsFalse();
+        await Assert.That(signal.Set()).IsFalse();
         await Assert.That(wait.IsCompleted).IsFalse();
 
         hasMemory = true;
-        signal.Set();
+        await Assert.That(signal.Set()).IsTrue();
         queued.Single().Execute();
         await wait;
 

@@ -56,7 +56,7 @@ internal sealed partial class AmqpConnection
 
     private const string OutOfMemoryText = "The server ran out of memory.";
 
-    // How long the timer waits when its callback had no memory.
+    // How long the timer waits when its callback had no memory, or when the read loop could not be woken.
     private static readonly TimeSpan TimerRetryDelay = TimeSpan.FromSeconds(1);
 
     // The longest name in DNS. A longer one is not worth its memory.
@@ -66,7 +66,7 @@ internal sealed partial class AmqpConnection
     private readonly PipeWriter _output;
     private readonly TimeProvider _clock;
     private readonly ILogger _logger;
-    private readonly AsyncSignal _wake = new();
+    private readonly AsyncSignal _wake;
 
     // The work for the read loop, and whether more is refused. Guarded by _workLock.
     private readonly Lock _workLock = new();
@@ -89,6 +89,7 @@ internal sealed partial class AmqpConnection
     private TimeSpan _heartbeatInterval;
     private long? _closingSince;
     private bool _isTimerStopped;
+    private bool _isFinishing;
     private long _lastReceived;
 
     // Reasons to wake the read loop.
@@ -96,6 +97,9 @@ internal sealed partial class AmqpConnection
     private volatile bool _isClientSilent;
     private volatile bool _isCloseLimitReached;
     private volatile bool _hasSessionOutOfMemory;
+
+    // Whether there was no memory to wake the read loop. The timer then does it.
+    private volatile bool _isWakeLost;
 
     public AmqpConnection(AmqpConnectionHost host, IDuplexPipe transport, ConnectionInfo info)
     {
@@ -105,6 +109,7 @@ internal sealed partial class AmqpConnection
         _output = transport.Output;
         _clock = host.ConnectionClock;
         _logger = host.Logger;
+        _wake = new AsyncSignal(host.WakeQueue);
         _lastReceived = _clock.GetTimestamp();
         Outbox = new ConnectionOutbox(_clock, host.Memory, Wake, _logger, info.ConnectionId);
         Memory = new ConnectionMemory(host.SharedMemory);
@@ -192,13 +197,14 @@ internal sealed partial class AmqpConnection
             LogTransportFailed(failure, Info.ConnectionId);
         }
 
+        // Before the timer stops, because that makes up for a wake that was lost.
+        await FinishWorkAsync().ConfigureAwait(false);
         lock (_timerLock)
         {
             _isTimerStopped = true;
         }
 
         await _timer.DisposeAsync().ConfigureAwait(false);
-        await FinishWorkAsync().ConfigureAwait(false);
         try
         {
             await _input.CompleteAsync().ConfigureAwait(false);
@@ -873,7 +879,12 @@ internal sealed partial class AmqpConnection
     /// <summary>Wakes the read loop, wherever it waits. Called on any thread. Does not throw when there is no memory.</summary>
     private void Wake()
     {
-        _wake.Set();
+        if (!_wake.Set())
+        {
+            // Not the timer itself, because the caller can hold a lock. It rings soon enough.
+            _isWakeLost = true;
+        }
+
         try
         {
             _input.CancelPendingRead();
@@ -1027,10 +1038,27 @@ internal sealed partial class AmqpConnection
                 break;
             }
 
+            StartFinishing();
             await _wake.WaitAsync().ConfigureAwait(false);
         }
 
         RefuseWork();
+    }
+
+    /// <summary>
+    /// Has the timer look for a lost wake again and again, because nothing else happens on the connection any more. Does nothing
+    /// when it was called before.
+    /// </summary>
+    private void StartFinishing()
+    {
+        lock (_timerLock)
+        {
+            if (!_isFinishing)
+            {
+                _isFinishing = true;
+                _timer!.Change(TimerRetryDelay, Timeout.InfiniteTimeSpan);
+            }
+        }
     }
 
     /// <summary>Drops the work that is left, and all that comes later. Whoever still holds a session must not fill the memory.</summary>
@@ -1062,12 +1090,17 @@ internal sealed partial class AmqpConnection
         {
             // It would end the process. What is due stays due, for example the end of a connection whose client does not answer.
             OnHandlerFailed(exception);
-            lock (_timerLock)
+            RetryTimer();
+        }
+    }
+
+    private void RetryTimer()
+    {
+        lock (_timerLock)
+        {
+            if (!_isTimerStopped)
             {
-                if (!_isTimerStopped)
-                {
-                    _timer!.Change(TimerRetryDelay, Timeout.InfiniteTimeSpan);
-                }
+                _timer!.Change(TimerRetryDelay, Timeout.InfiniteTimeSpan);
             }
         }
     }
@@ -1075,7 +1108,7 @@ internal sealed partial class AmqpConnection
     private void CheckTime()
     {
         var sendHeartbeat = false;
-        var wake = false;
+        var isLimitReached = false;
         lock (_timerLock)
         {
             if (_isTimerStopped)
@@ -1083,19 +1116,26 @@ internal sealed partial class AmqpConnection
                 return;
             }
 
-            if (_closingSince is { } since)
+            if (_isFinishing)
             {
-                wake = _isCloseLimitReached = _clock.GetElapsedTime(since) >= CloseLimit;
+                _timer!.Change(TimerRetryDelay, Timeout.InfiniteTimeSpan);
             }
             else
             {
-                wake = _isClientSilent = _clock.GetElapsedTime(Volatile.Read(ref _lastReceived)) >= ReceiveLimit;
-                sendHeartbeat = _heartbeatInterval > TimeSpan.Zero && _clock.GetElapsedTime(Outbox.LastSent) >= _heartbeatInterval;
-            }
+                if (_closingSince is { } since)
+                {
+                    isLimitReached = _isCloseLimitReached = _clock.GetElapsedTime(since) >= CloseLimit;
+                }
+                else
+                {
+                    isLimitReached = _isClientSilent = _clock.GetElapsedTime(Volatile.Read(ref _lastReceived)) >= ReceiveLimit;
+                    sendHeartbeat = _heartbeatInterval > TimeSpan.Zero && _clock.GetElapsedTime(Outbox.LastSent) >= _heartbeatInterval;
+                }
 
-            if (!wake)
-            {
-                SetTimer(sendHeartbeat);
+                if (!isLimitReached)
+                {
+                    SetTimer(sendHeartbeat);
+                }
             }
         }
 
@@ -1104,14 +1144,20 @@ internal sealed partial class AmqpConnection
             Outbox.SendHeartbeat();
         }
 
-        if (_isCloseLimitReached)
+        if (isLimitReached && _isCloseLimitReached)
         {
             Outbox.Abort();
         }
 
-        if (wake)
+        if (isLimitReached || _isWakeLost)
         {
+            // Not earlier, because what is above can run out of memory too. The next call then still knows it.
+            _isWakeLost = false;
             Wake();
+            if (_isWakeLost)
+            {
+                RetryTimer();
+            }
         }
     }
 

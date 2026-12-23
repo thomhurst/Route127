@@ -53,6 +53,12 @@ internal sealed class UnsettledTotal(SharedConnectionMemory shared)
     public int SparseCapacity { get; set; }
 
     /// <summary>
+    /// The first of the tables that had no memory to get smaller, although <see cref="SparseCapacity"/> is above its limit. They
+    /// are a chain, so that noting one needs no memory. <see cref="Links.DeliveryTracker"/> changes it.
+    /// </summary>
+    public Links.DeliveryTracker? FirstUntrimmed { get; set; }
+
+    /// <summary>
     /// Whether the connection has as many unsettled deliveries in this direction as it may have on its own.
     /// </summary>
     public bool IsFull => Count >= Max;

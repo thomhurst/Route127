@@ -1231,7 +1231,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
 
         // Not all timers, because expiry itself calls this method.
         _expiry?.UpdateTimer();
-        DeadLetterQueue!._locks.UpdateTimer();
+        DeadLetterQueue!.UpdateTimers();
     }
 
     // Without the reason of the client, which can contain anything. Called without a lock.
@@ -1920,7 +1920,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
             DispatchAndMarkAccessed(now);
         }
 
-        _locks.UpdateTimer();
+        UpdateTimers();
         if (count > 0)
         {
             BrokerLog.CopiesDeadLettered(_logger, count, _parent!.Path);

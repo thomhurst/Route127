@@ -8,7 +8,8 @@ namespace Route127.Amqp.Server;
 /// <remarks>
 /// Only one task may wait. <see cref="Set"/> is thread-safe and never runs the waiting code itself, so it can be called
 /// under a lock. <see cref="SetAndRun"/> is thread-safe too, but can run the waiting code, so never call it under a lock.
-/// Neither throws when the thread pool has no memory for the task: it then goes on waiting, and the next call wakes it.
+/// Neither throws when the thread pool has no memory for the task: it then goes on waiting until the next call wakes it, and
+/// <see cref="Set"/> returns false.
 /// </remarks>
 /// <param name="queue">Runs an item on another thread, or returns false. Null for the thread pool. Tests pass their own.</param>
 internal sealed class AsyncSignal(Func<IThreadPoolWorkItem, bool>? queue = null) : IValueTaskSource, IThreadPoolWorkItem
@@ -26,24 +27,24 @@ internal sealed class AsyncSignal(Func<IThreadPoolWorkItem, bool>? queue = null)
     private ManualResetValueTaskSourceCore<bool> _source;
     private int _state;
 
-    /// <summary>Wakes the task on another thread.</summary>
-    public void Set() => Wake(runHere: false);
+    /// <summary>Wakes the task on another thread. Returns false when there was no memory for that.</summary>
+    public bool Set() => Wake(runHere: false);
 
     /// <summary>Wakes the task and runs it on this thread, until it waits for something.</summary>
     public void SetAndRun() => Wake(runHere: true);
 
-    private void Wake(bool runHere)
+    private bool Wake(bool runHere)
     {
         while (true)
         {
             switch (Volatile.Read(ref _state))
             {
                 case Signalled:
-                    return;
+                    return true;
                 case Idle:
                     if (Interlocked.CompareExchange(ref _state, Signalled, Idle) == Idle)
                     {
-                        return;
+                        return true;
                     }
 
                     break;
@@ -59,9 +60,10 @@ internal sealed class AsyncSignal(Func<IThreadPoolWorkItem, bool>? queue = null)
                         {
                             // Also replaces a signal that came meanwhile, because the task still waits.
                             Volatile.Write(ref _state, Waiting);
+                            return false;
                         }
 
-                        return;
+                        return true;
                     }
 
                     break;

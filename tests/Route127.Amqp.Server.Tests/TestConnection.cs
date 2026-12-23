@@ -22,14 +22,17 @@ internal sealed class TestConnection
     private readonly IDuplexPipe _client;
 
     public TestConnection(Func<AmqpSession, ISessionHandler>? createHandler = null, PipeOptions? pipeOptions = null, ILogger? logger = null, AmqpServerIdentity? identity = null,
-        FakeMemoryBudget? memory = null)
+        FakeMemoryBudget? memory = null, Func<IThreadPoolWorkItem, bool>? wakeQueue = null)
     {
         Memory = memory ?? new FakeMemoryBudget();
         var pair = new DuplexPipePair(pipeOptions);
         _client = pair.Client;
         Received = new FrameStream(_client.Input);
         Host = new AmqpConnectionHost(
-            identity ?? new AmqpServerIdentity("Test", "1.2.3"), Memory, Clock, logger ?? NullLogger.Instance, createHandler ?? RefuseLinks);
+            identity ?? new AmqpServerIdentity("Test", "1.2.3"), Memory, Clock, logger ?? NullLogger.Instance, createHandler ?? RefuseLinks)
+        {
+            WakeQueue = wakeQueue,
+        };
         Completion = Host.RunAsync(pair.Server, new ConnectionInfo("c1", null, IsTls: false, IsWebSocket: false), _shutdown.Token);
     }
 
@@ -51,9 +54,9 @@ internal sealed class TestConnection
     /// <summary>Creates a connection on which AMQP is open, without SASL.</summary>
     public static async Task<TestConnection> OpenAsync(
         Func<AmqpSession, ISessionHandler>? createHandler = null, PipeOptions? pipeOptions = null, byte[]? open = null, ILogger? logger = null,
-        FakeMemoryBudget? memory = null)
+        FakeMemoryBudget? memory = null, Func<IThreadPoolWorkItem, bool>? wakeQueue = null)
     {
-        var connection = new TestConnection(createHandler, pipeOptions, logger, memory: memory);
+        var connection = new TestConnection(createHandler, pipeOptions, logger, memory: memory, wakeQueue: wakeQueue);
         await connection.SendAsync(Frames.AmqpHeader, open ?? Frames.Open());
         await connection.Received.ReadBytesAsync(8);
         await connection.Received.ReadAsync(AmqpDescriptor.Open);

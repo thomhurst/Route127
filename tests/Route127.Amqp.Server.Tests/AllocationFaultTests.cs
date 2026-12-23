@@ -120,6 +120,104 @@ public class AllocationFaultTests
         await Assert.That(failures).IsGreaterThan(10);
     }
 
+    [Test]
+    public async Task Table_that_cannot_get_smaller_stays_counted_until_another_session_makes_it_smaller()
+    {
+        // Close to the largest table that one session alone may keep.
+        const uint Deliveries = 900;
+        var server = await new LinkServer().BeginAsync();
+        var link = (Link)(await server.OpenReceiverAsync(0)).Link;
+        var total = new UnsettledTotal(new SharedConnectionMemory(new FakeMemoryBudget()));
+        var trackers = Enumerable.Range(0, 40).Select(_ => new DeliveryTracker(total)).ToArray();
+        foreach (var tracker in trackers)
+        {
+            for (var id = 0u; id < Deliveries; id++)
+            {
+                tracker.Add(id, link, tag: default);
+            }
+        }
+
+        AllocationFault.RunWithoutMemory(() =>
+        {
+            foreach (var tracker in trackers)
+            {
+                for (var id = 2u; id < Deliveries; id++)
+                {
+                    tracker.Remove(id, link);
+                }
+            }
+        });
+
+        var kept = trackers.Sum(tracker => tracker.Capacity);
+        await Assert.That(kept).IsGreaterThan(UnsettledTotal.MaxSparseCapacity);
+        await Assert.That(total.SparseCapacity).IsEqualTo(kept);
+
+        // One busy session is enough, and the others stay idle.
+        var busy = new DeliveryTracker(total);
+        for (var i = 0; i < trackers.Length; i++)
+        {
+            busy.Add(0, link, tag: default);
+            busy.Remove(0, link);
+        }
+
+        await Assert.That(trackers.Sum(tracker => tracker.Capacity)).IsLessThanOrEqualTo(UnsettledTotal.MaxSparseCapacity);
+        await Assert.That(total.SparseCapacity).IsLessThanOrEqualTo(UnsettledTotal.MaxSparseCapacity);
+        await Assert.That(trackers.Select(tracker => tracker.Count)).All(count => count == 2);
+
+        foreach (var tracker in trackers)
+        {
+            tracker.Clear();
+        }
+
+        await Assert.That((total.Count, total.SparseCapacity)).IsEqualTo((0, 0));
+    }
+
+    // Nothing else happens on a connection that only waits for a resolver, so the timer has to make up for the wake.
+    [Test]
+    public async Task Connection_finishes_when_the_wake_for_the_last_answer_was_lost()
+    {
+        var hasMemory = true;
+        var lost = 0;
+        var answer = new TaskCompletionSource<LinkAttachResult>();
+        var late = new RecordingOutgoingLink();
+        var server = await new LinkServer
+        {
+            Answer = (_, _) => new(answer.Task),
+            WakeQueue = item =>
+            {
+                if (Volatile.Read(ref hasMemory))
+                {
+                    return ThreadPool.UnsafeQueueUserWorkItem(item, preferLocal: false);
+                }
+
+                Interlocked.Increment(ref lost);
+                return false;
+            },
+        }.BeginAsync();
+        await server.SendAsync(Frames.Attach(0, isReceiver: true));
+        await server.ExpectAttachesAsync(1);
+        await server.SendAsync(Frames.Close());
+        await server.Received.ReadAsync(AmqpDescriptor.Close);
+        Volatile.Write(ref hasMemory, false);
+
+        // A wake can get lost only while the read loop waits. So after the first one that does, the answer gets lost too.
+        await Eventually.IsTrueAsync(() =>
+        {
+            server.Sessions.Single().OnOutOfMemory(new OutOfMemoryException());
+            return Volatile.Read(ref lost) > 0;
+        });
+        var before = Volatile.Read(ref lost);
+        answer.SetResult(new LinkAttachResult { Outgoing = late });
+        await Assert.That(Volatile.Read(ref lost)).IsEqualTo(before + 1);
+        await Assert.That(server.Connection.Completion.IsCompleted).IsFalse();
+
+        Volatile.Write(ref hasMemory, true);
+        await Eventually.AdvanceUntilAsync(server.Connection.Clock, () => server.Connection.Completion.IsCompleted);
+
+        await server.Connection.WaitForCompletionAsync();
+        await Assert.That(late.DetachedCalls).IsEqualTo(1);
+    }
+
     // Waiting needs no memory, so there is nothing that could fail.
     [Test]
     public async Task Waiting_for_other_connections_allocates_nothing()

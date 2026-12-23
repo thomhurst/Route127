@@ -130,6 +130,38 @@ public class OutOfMemoryTests
         await Assert.That(ForwardingFixture.Peek(source)).IsEmpty();
     }
 
+    // Nothing else happens on the entities, so only the timer can end the wait.
+    [Test]
+    [Arguments("queue")]
+    [Arguments("subscription")]
+    public async Task Dead_letters_that_cannot_be_queued_are_forwarded_by_the_timer(string source)
+    {
+        var fixture = new ForwardingFixture();
+        var target = fixture.CreateQueue("target");
+        if (source == "queue")
+        {
+            fixture.CreateQueue("source", deadLettersTo: "target");
+        }
+        else
+        {
+            fixture.Subscribe("source", "sub", deadLettersTo: "target");
+        }
+
+        // Its header is too large, so it is dead-lettered without a receiver. The target does the same with it.
+        var message = new EncodedMessage(
+            new byte[DeadLettering.MaxHeaderSize + 1],
+            new MessageSections { Properties = new SectionRange(0, DeadLettering.MaxHeaderSize + 1) });
+        fixture.Broker.Queueing = () => throw new OutOfMemoryException();
+        BrokerFixture.Require(fixture.Broker.GetEntity("source").Enqueue(message, default).Error);
+        fixture.Broker.Queueing = null;
+        await Assert.That(fixture.Forward()).IsEqualTo(0);
+
+        fixture.Broker.ConnectionClock.Advance(Retry);
+        fixture.Forward();
+
+        await Assert.That(ForwardingFixture.Peek(target.DeadLetterQueue!).Length).IsEqualTo(1);
+    }
+
     // It leaves the thread pool after a number of messages, and has to come back.
     [Test]
     public async Task Forwarder_that_cannot_be_queued_again_after_a_group_goes_on_later()

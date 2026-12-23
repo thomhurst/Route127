@@ -51,7 +51,8 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
     /// <summary>A table up to this size is always kept while a link uses it. A size that a dictionary can have.</summary>
     public const int SmallCapacity = 7;
 
-    private Dictionary<uint, TrackedDelivery> _deliveries = [];
+    // Null until the first delivery, and again after Reset. So giving up a table needs no memory.
+    private Dictionary<uint, TrackedDelivery>? _deliveries;
 
     // The part of UnsettledTotal.SparseCapacity that belongs to this table: its size, or zero.
     private int _sparseCapacity;
@@ -62,16 +63,21 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
     private uint _firstLost;
     private uint _lastLost;
 
-    public int Count => _deliveries.Count;
+    // The chain of UnsettledTotal.FirstUntrimmed.
+    private DeliveryTracker? _nextUntrimmed;
+    private bool _isUntrimmed;
+
+    public int Count => _deliveries?.Count ?? 0;
 
     /// <summary>The number of deliveries for which there is memory.</summary>
-    public int Capacity => _deliveries.Capacity;
+    public int Capacity => _deliveries?.Capacity ?? 0;
 
     /// <summary>Adds a delivery. It replaces one with the same id, which only a client that repeats an id can cause.</summary>
     public void Add(uint id, Link link, ReadOnlySpan<byte> tag)
     {
         AllocationFaults.BeforeAllocation();
-        ref var entry = ref CollectionsMarshal.GetValueRefOrAddDefault(_deliveries, id, out var exists);
+        var deliveries = _deliveries ??= [];
+        ref var entry = ref CollectionsMarshal.GetValueRefOrAddDefault(deliveries, id, out var exists);
         if (exists)
         {
             entry.Link.TrackedDeliveries--;
@@ -79,7 +85,7 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
         else
         {
             total.Change(1);
-            if (_sparseCapacity > 0 && _deliveries.Count >= _deliveries.Capacity / 4)
+            if (_sparseCapacity > 0 && deliveries.Count >= deliveries.Capacity / 4)
             {
                 SetSparseCapacity(0);
             }
@@ -95,6 +101,12 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
     /// </summary>
     public bool TryTakeOutcome(uint id, bool settled, out TrackedDelivery delivery)
     {
+        if (_deliveries is null)
+        {
+            delivery = default;
+            return false;
+        }
+
         ref var entry = ref CollectionsMarshal.GetValueRefOrNullRef(_deliveries, id);
         if (Unsafe.IsNullRef(ref entry))
         {
@@ -115,7 +127,7 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
     /// <summary>Removes a delivery if it belongs to the link. Returns whether it did.</summary>
     public bool Remove(uint id, Link link)
     {
-        if (!_deliveries.TryGetValue(id, out var delivery) || delivery.Link != link)
+        if (_deliveries is null || !_deliveries.TryGetValue(id, out var delivery) || delivery.Link != link)
         {
             return false;
         }
@@ -123,13 +135,14 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
         _deliveries.Remove(id);
         link.TrackedDeliveries--;
         total.Change(-1);
-        Shrink();
+        Shrink(_deliveries);
+        RetryTrim();
         return true;
     }
 
     public void RemoveAll(Link link)
     {
-        if (_deliveries.Count == 0)
+        if (_deliveries is null or { Count: 0 })
         {
             // The last link of a session can end long before the session.
             Reset();
@@ -159,20 +172,24 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
         }
         else
         {
-            Shrink();
+            Shrink(_deliveries);
         }
+
+        RetryTrim();
     }
 
     public void Clear()
     {
-        var count = _deliveries.Count;
-        foreach (var (id, delivery) in _deliveries)
+        if (_deliveries is not null)
         {
-            NoteLost(id, delivery);
+            foreach (var (id, delivery) in _deliveries)
+            {
+                NoteLost(id, delivery);
+            }
+
+            total.Change(-_deliveries.Count);
         }
 
-        _deliveries.Clear();
-        total.Change(-count);
         Reset();
     }
 
@@ -225,7 +242,7 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
         }
 
         distance = Math.Min(distance, lost);
-        if (distance >= (uint)_deliveries.Count)
+        if (_deliveries is null || distance >= (uint)_deliveries.Count)
         {
             // More ids than there are deliveries.
             return true;
@@ -249,6 +266,11 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
     /// <returns>Their distances from the first id, not sorted, in an array of the shared pool.</returns>
     public ArraySegment<uint> FindRange(uint first, uint distance)
     {
+        if (_deliveries is null)
+        {
+            return ArraySegment<uint>.Empty;
+        }
+
         var found = ArrayPool<uint>.Shared.Rent(_deliveries.Count);
         var count = 0;
         foreach (var id in _deliveries.Keys)
@@ -272,46 +294,36 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
         }
     }
 
-    /// <summary>Forgets the table, which is empty. Not for each message, because the next delivery needs a new one.</summary>
+    /// <summary>Forgets the table. Not for each message, because the next delivery needs a new one.</summary>
     private void Reset()
     {
         SetSparseCapacity(0);
-        if (_deliveries.Capacity > 0)
-        {
-            try
-            {
-                AllocationFaults.BeforeAllocation();
-                _deliveries = [];
-            }
-            catch (OutOfMemoryException)
-            {
-                // The old table does the same, and the deliveries must not stay counted because of this.
-            }
-        }
+        _deliveries = null;
     }
 
     // A dictionary never gives memory back by itself. A client could otherwise fill one session after the other, and what it has
     // settled would stay in memory without being counted. Half of the new table is free, so this does not repeat soon.
-    private void Shrink()
+    private void Shrink(Dictionary<uint, TrackedDelivery> deliveries)
     {
-        var capacity = _deliveries.Capacity;
-        if (capacity <= SmallCapacity || _deliveries.Count >= capacity / 4)
+        var capacity = deliveries.Capacity;
+        if (capacity <= SmallCapacity || deliveries.Count >= capacity / 4)
         {
             return;
         }
 
         if (capacity > KeptCapacity)
         {
-            TryTrim(Math.Max(_deliveries.Count * 2, KeptCapacity / 2));
-            capacity = _deliveries.Capacity;
-            if (_deliveries.Count >= capacity / 4)
+            TryTrim(deliveries, Math.Max(deliveries.Count * 2, KeptCapacity / 2));
+            capacity = deliveries.Capacity;
+            if (deliveries.Count >= capacity / 4)
             {
+                SetSparseCapacity(0);
                 return;
             }
         }
 
         // The usual case: the table was sparse before, and nothing has changed.
-        if (capacity == _sparseCapacity)
+        if (capacity == _sparseCapacity && total.SparseCapacity <= UnsettledTotal.MaxSparseCapacity)
         {
             return;
         }
@@ -322,20 +334,54 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
             return;
         }
 
-        SetSparseCapacity(0);
-        TryTrim(Math.Max(_deliveries.Count * 2, SmallCapacity));
+        if (TryTrim(deliveries, Math.Max(deliveries.Count * 2, SmallCapacity)))
+        {
+            SetSparseCapacity(0);
+            return;
+        }
+
+        // It is still there, so it still counts. The other tables of the connection then keep less.
+        SetSparseCapacity(capacity);
+        if (!_isUntrimmed)
+        {
+            _isUntrimmed = true;
+            _nextUntrimmed = total.FirstUntrimmed;
+            total.FirstUntrimmed = this;
+        }
     }
 
-    private void TryTrim(int capacity)
+    /// <summary>
+    /// Makes one table of the connection smaller that had no memory for that before. Its own session can be idle, so each removal in
+    /// any session does this. When there is still no memory, the table notes itself again.
+    /// </summary>
+    private void RetryTrim()
+    {
+        if (total.FirstUntrimmed is not { } other)
+        {
+            return;
+        }
+
+        total.FirstUntrimmed = other._nextUntrimmed;
+        other._nextUntrimmed = null;
+        other._isUntrimmed = false;
+        if (other._deliveries is { } deliveries)
+        {
+            other.Shrink(deliveries);
+        }
+    }
+
+    /// <summary>Makes a table smaller. Returns false when there was no memory for that. The large table does the same.</summary>
+    private static bool TryTrim(Dictionary<uint, TrackedDelivery> deliveries, int capacity)
     {
         try
         {
             AllocationFaults.BeforeAllocation();
-            _deliveries.TrimExcess(capacity);
+            deliveries.TrimExcess(capacity);
+            return true;
         }
         catch (OutOfMemoryException)
         {
-            // The large table does the same. The next removal tries again.
+            return false;
         }
     }
 

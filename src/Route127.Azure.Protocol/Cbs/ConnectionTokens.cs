@@ -153,7 +153,7 @@ internal sealed partial class ConnectionTokens(string connectionId, TimeProvider
         }
     }
 
-    [LoggerMessage(EventId = 18, Level = LogLevel.Error, Message = "Connection {ConnectionId}: there was no memory to remove its expired tokens. The server tries again in a second.")]
+    [LoggerMessage(EventId = 19, Level = LogLevel.Error, Message = "Connection {ConnectionId}: there was no memory to remove its expired tokens. The server tries again in a second.")]
     private static partial void LogNotRemoved(ILogger logger, Exception exception, string connectionId);
 
     [LoggerMessage(EventId = 4, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: the token for {Audience} expired. Its links stay open.", SkipEnabledCheck = true)]

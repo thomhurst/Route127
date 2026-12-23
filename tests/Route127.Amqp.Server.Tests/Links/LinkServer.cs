@@ -24,6 +24,9 @@ internal sealed class LinkServer : ILinkEndpointResolver
     /// <summary>The budget of the server. Two servers with the same one act like two connections of one server.</summary>
     public FakeMemoryBudget Memory { get; init; } = new();
 
+    /// <summary>Replaces the thread pool for the wakes of the read loop.</summary>
+    public Func<IThreadPoolWorkItem, bool>? WakeQueue { get; init; }
+
     /// <summary>Replaces the answer to an attach.</summary>
     public Func<AttachContext, CancellationToken, ValueTask<LinkAttachResult>>? Answer { get; init; }
 
@@ -49,7 +52,7 @@ internal sealed class LinkServer : ILinkEndpointResolver
 
     public async Task<LinkServer> BeginAsync(byte[]? begin = null, byte[]? open = null, ILogger? logger = null)
     {
-        Connection = await TestConnection.OpenAsync(CreateHandler, open: open, logger: logger, memory: Memory);
+        Connection = await TestConnection.OpenAsync(CreateHandler, open: open, logger: logger, memory: Memory, wakeQueue: WakeQueue);
         await Connection.SendAsync(begin ?? Frames.Begin());
         await Received.ReadAsync(AmqpDescriptor.Begin);
         return this;

@@ -196,6 +196,7 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
                     return;
                 }
 
+                // Before the first change, although a link without a reply does not need it. A failure then leaves nothing behind.
                 AllocationFaults.BeforeAllocation();
                 release = new RequestedDetach(this, error);
                 _isDetachRequested = true;

@@ -60,7 +60,7 @@ internal abstract class Forwarder : IThreadPoolWorkItem
 
     /// <summary>
     /// Runs the forwarder soon, unless it runs already or waits to try again. Called under the lock of the source when it has a
-    /// message to forward.
+    /// message to forward, and followed by <see cref="UpdateTimer"/>, which tries again when there was no memory to queue it.
     /// </summary>
     public void Wake()
     {
