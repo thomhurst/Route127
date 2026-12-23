@@ -198,6 +198,9 @@ public sealed class NetworkFaultTests(Route127Session broker)
 
         proxied.Proxy.RefuseNew();
         proxied.Proxy.Close();
+
+        // Until then, the server can deliver the message to the closed connection. It would stay locked for a minute.
+        await proxied.AssertServerDropsConnectionsAsync(TimeSpan.FromSeconds(30), ct);
         await sender.SendMessageAsync(new ServiceBusMessage("during"), ct);
         await RecoveryExtensions.UntilAsync(() => proxied.Proxy.RefusedConnections > 0, ct);
         proxied.Proxy.AcceptNew();

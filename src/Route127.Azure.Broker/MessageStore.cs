@@ -194,21 +194,19 @@ internal sealed class MessageStore(EntitySize size)
             return false;
         }
 
-        var position = FindSegment(FirstNumberOf(_readyCursor));
-        var slot = position < 0 ? 0 : SlotOf(_readyCursor);
-        for (position = position < 0 ? ~position : position; position < _segments.Count; position++, slot = 0)
+        if (!TryFindReadyFrom(_readyCursor, out sequenceNumber))
         {
-            var segment = _segments[position];
-            var found = segment.ReadyCount == 0 ? -1 : segment.FindReady(slot);
-            if (found >= 0)
-            {
-                sequenceNumber = _readyCursor = segment.FirstNumber + found;
-                return true;
-            }
+            throw new InvalidOperationException("The store counts a ready message that is not there.");
         }
 
-        throw new InvalidOperationException("The store counts a ready message that is not there.");
+        _readyCursor = sequenceNumber;
+
+        return true;
     }
+
+    /// <summary>Finds the ready message with the lowest number that is not below a given one.</summary>
+    public bool TryFindReady(long fromSequenceNumber, out long sequenceNumber) =>
+        fromSequenceNumber <= _readyCursor ? TryFindReady(out sequenceNumber) : TryFindReadyFrom(fromSequenceNumber, out sequenceNumber);
 
     /// <summary>Finds the message with the lowest number that is not below a given one, in any state.</summary>
     public bool TryFindNext(long fromSequenceNumber, out long sequenceNumber)
@@ -234,6 +232,25 @@ internal sealed class MessageStore(EntitySize size)
             }
         }
 
+        return false;
+    }
+
+    private bool TryFindReadyFrom(long fromSequenceNumber, out long sequenceNumber)
+    {
+        var position = FindSegment(FirstNumberOf(fromSequenceNumber));
+        var slot = position < 0 ? 0 : SlotOf(fromSequenceNumber);
+        for (position = position < 0 ? ~position : position; position < _segments.Count; position++, slot = 0)
+        {
+            var segment = _segments[position];
+            var found = segment.ReadyCount == 0 ? -1 : segment.FindReady(slot);
+            if (found >= 0)
+            {
+                sequenceNumber = segment.FirstNumber + found;
+                return true;
+            }
+        }
+
+        sequenceNumber = 0;
         return false;
     }
 

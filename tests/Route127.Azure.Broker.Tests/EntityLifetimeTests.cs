@@ -475,6 +475,7 @@ public class EntityLifetimeTests
             entity.Peek(0, "session", destination).Error.Code,
             entity.ReceiveBySequenceNumber([1], ReceiveMode.PeekLock, null, destination).Error.Code,
             entity.DeleteMessages(1, DateTimeOffset.MaxValue, null).Error.Code,
+            entity.DeleteMessages(1, DateTimeOffset.MaxValue, "session").Error.Code,
         ];
     }
 

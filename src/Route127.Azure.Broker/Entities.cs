@@ -148,10 +148,12 @@ public interface IMessageEntity
     /// <returns>The number of messages written, which is the number of <paramref name="sequenceNumbers"/>.</returns>
     BrokerResult<int> ReceiveBySequenceNumber(ReadOnlySpan<long> sequenceNumbers, ReceiveMode mode, string? sessionId, Span<OutgoingDelivery> destination);
 
-    /// <summary>Removes messages without delivering them.</summary>
+    /// <summary>
+    /// Removes messages without delivering them, in ascending sequence number. Locked, deferred and scheduled messages stay.
+    /// </summary>
     /// <remarks>Called on any thread.</remarks>
     /// <param name="maxCount">The largest number to remove.</param>
-    /// <param name="enqueuedBefore">Only messages stored before this time.</param>
+    /// <param name="enqueuedBefore">Only messages with an earlier enqueued time. Compared in whole milliseconds.</param>
     /// <param name="sessionId">Only messages of this session, or null for all.</param>
     /// <returns>The number of messages removed.</returns>
     BrokerResult<int> DeleteMessages(int maxCount, DateTimeOffset enqueuedBefore, string? sessionId);

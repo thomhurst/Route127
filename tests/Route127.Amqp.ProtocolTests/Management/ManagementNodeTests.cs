@@ -16,6 +16,7 @@ public class ManagementNodeTests
     private const string Renew = "com.microsoft:renew-lock";
     private const string Settle = "com.microsoft:update-disposition";
     private const string ReceiveDeferred = "com.microsoft:receive-by-sequence-number";
+    private const string BatchDelete = "com.microsoft:batch-delete-messages";
     private const string AddRule = "com.microsoft:add-rule";
     private const string RemoveRule = "com.microsoft:remove-rule";
     private const string ListRules = "com.microsoft:enumerate-rules";
@@ -367,6 +368,51 @@ public class ManagementNodeTests
         await client.CloseAsync();
     }
 
+    // The message in the dead-letter subqueue has an address of its own.
+    [Test]
+    public async Task Batch_delete_returns_the_count_as_an_int_and_leaves_the_subqueue_alone()
+    {
+        var client = await _harness.ConnectAsync();
+        await client.EnqueueAsync([1], [2], [3]);
+        await client.ReceiveAsync();
+        await client.SettleAsync(Hex("00 53 25 45"));
+        await client.AttachAsync();
+
+        // The broker stored the messages at this time, so the limit is one millisecond later.
+        var same = await client.SendAsync(BatchDelete, DeleteBody(500, 0x0190_0000_0000));
+        var deleted = await client.SendAsync(BatchDelete, DeleteBody(500, 0x0190_0000_0001));
+        var empty = await client.SendAsync(BatchDelete, DeleteBody(500, 0x0190_0000_0001));
+
+        // {"message-count": count}
+        const string Count = "00 53 77 c1 12 02 a1 0d 6d 65 73 73 61 67 65 2d 63 6f 75 6e 74 54 ";
+        await Assert.That(Describe(same)).EndsWith($"{Normalize(Ok200)} | {Normalize(Count + "00")}");
+        await Assert.That(Describe(deleted)).EndsWith($"{Normalize(Ok200)} | {Normalize(Count + "02")}");
+        await Assert.That(Describe(empty)).EndsWith($"{Normalize(Ok200)} | {Normalize(Count + "00")}");
+        await client.CloseAsync();
+
+        var other = await _harness.ConnectAsync();
+        await other.AttachAsync("orders/$DeadLetterQueue/$management");
+        await Assert.That(Describe(await other.SendAsync(BatchDelete, DeleteBody(500, 0x0190_0000_0001)))).EndsWith(Normalize(Count + "01"));
+        await other.CloseAsync();
+    }
+
+    // Until https://github.com/thomhurst/Route127/issues/49. Ignoring it would delete the messages of other sessions.
+    [Test]
+    public async Task Batch_delete_with_a_session_id_is_refused_and_deletes_nothing()
+    {
+        var client = await _harness.ConnectAsync();
+        await client.EnqueueAsync([1]);
+        await client.AttachAsync();
+
+        var refused = await client.SendAsync(BatchDelete, DeleteBody(500, 0x0190_0000_0001, "s"));
+        var peeked = await client.SendAsync(Peek, PeekBody(1, 1));
+
+        await Assert.That(Describe(refused)).Contains(Normalize("a1 0a 73 74 61 74 75 73 43 6f 64 65 71 00 00 01 f5"));
+        await Assert.That(Describe(refused)).Contains(String("errorCondition") + Symbol("amqp:not-implemented"));
+        await Assert.That(Describe(peeked)).Contains(Normalize(Ok200));
+        await client.CloseAsync();
+    }
+
     [Test]
     public async Task Link_to_a_missing_entity_is_refused()
     {
@@ -396,6 +442,22 @@ public class ManagementNodeTests
         writer.WriteString("message-count"u8);
         writer.WriteInt32(count);
         writer.EndMap(map, 2);
+    });
+
+    private static byte[] DeleteBody(int count, long enqueuedBefore, string? sessionId = null) => Encode((ref AmqpWriter writer) =>
+    {
+        var map = writer.BeginMap();
+        writer.WriteString("message-count"u8);
+        writer.WriteInt32(count);
+        writer.WriteString("enqueued-time-utc"u8);
+        writer.WriteTimestamp(enqueuedBefore);
+        if (sessionId is not null)
+        {
+            writer.WriteString("session-id"u8);
+            writer.WriteString(sessionId);
+        }
+
+        writer.EndMap(map, sessionId is null ? 2 : 3);
     });
 
     private static byte[] PageBody(int skip, int top) => Encode((ref AmqpWriter writer) =>
