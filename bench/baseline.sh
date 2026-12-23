@@ -62,7 +62,7 @@ latency() {
       continue
     fi
     for share in 30 60 90; do
-      rate=$(jq -n "$peak * $share / 100 | round")
+      rate=$(jq -n --argjson peak "$peak" --argjson share "$share" '$peak * $share / 100 | round')
       load latency "$output/latency/$client-$share.json" --client "$client" --preset peek-lock-complete --clients 8 --rate "$rate"
     done
   done
@@ -73,7 +73,15 @@ footprint() {
     --output "$output/footprint.json" || failed=1
 }
 
-# Prints the median of each value, with the lowest and highest, from all rounds. Failed runs are counted and left out.
+# The latency rates come from the run with 1024 bytes and 8 clients. Without it, a round would only fail near its end.
+check_matrix() {
+  if [[ " ${SIZES:-1024} " != *" 1024 "* || " ${CLIENTS:-8} " != *" 8 "* ]]; then
+    echo "SIZES must include 1024 and CLIENTS must include 8, because the latency rates come from that run." >&2
+    exit 2
+  fi
+}
+
+# Prints the median of each value, with the lowest and highest, from all rounds of each architecture. Failed runs are counted and left out.
 summary() {
   find "$1" -name '*.json' -path '*round-*' -print0 | sort -z | xargs -0 jq -nr '
     def round1: . * 10 | round / 10;
@@ -83,15 +91,16 @@ summary() {
     [inputs | . as $run | (input_filename | capture("round-[0-9]+/(?<name>.*)\\.json$").name) as $name
       | {name: $name, failed: ($run.failure != null), arch: $run.environment.architecture}
         + {metrics: [$run.metrics[] | select(.value != null and .name != "messages") | {name, unit, value}]}]
-    | "| Run | Metric | Unit | Runs | Failed | Median (lowest to highest) |", "|---|---|---|---:|---:|---:|",
-      (group_by(.name)[] | . as $runs | ([.[] | select(.failed)] | length) as $failed
+    | "| Architecture | Run | Metric | Unit | Runs | Failed | Median (lowest to highest) |", "|---|---|---|---|---:|---:|---:|",
+      (group_by([.arch, .name])[] | . as $runs | ([.[] | select(.failed)] | length) as $failed
         | ([.[] | select(.failed | not) | .metrics[]] | group_by(.name)) as $metrics
-        | if $metrics == [] then "| \($runs[0].name) | | | 0 | \($failed) | |"
-          else $metrics[] | "| \($runs[0].name) | \(.[0].name) | \(.[0].unit) | \(length) | \($failed) | \(map(.value) | range) |" end)'
+        | if $metrics == [] then "| \($runs[0].arch) | \($runs[0].name) | | | 0 | \($failed) | |"
+          else $metrics[] | "| \($runs[0].arch) | \($runs[0].name) | \(.[0].name) | \(.[0].unit) | \(length) | \($failed) | \(map(.value) | range) |" end)'
 }
 
 case "${1:-}" in
   measure)
+    check_matrix
     image=$2
     output=$4/round-$3
     throughput

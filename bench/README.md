@@ -215,7 +215,9 @@ bench/baseline.sh summary results
 
 The budgets come from 5 rounds on GitHub-hosted runners, so results of another machine do not compare with them. [In CI](#in-ci) has the command.
 
-A round takes about 25 minutes. For a quick look, limit it, for example with `SIZES=1024 CLIENTS=8 DURATION=5`. The sizes must include 1024 and the clients 8, because the latency rates come from that run.
+A round takes about 25 minutes. For a quick look, limit it, for example with `SIZES=1024 CLIENTS=8 DURATION=5`. The sizes must include 1024 and the clients 8, because the latency rates come from that run. The script stops at once if they do not.
+
+`summary` keeps the architectures apart, so the directory can hold the downloaded results of both.
 
 With 64 clients, batches and messages of 64 KB or more use 2 operations in flight instead of 16. Otherwise the waiting messages could fill the memory of the server.
 

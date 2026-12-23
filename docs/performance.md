@@ -49,6 +49,8 @@ The other first targets are met on both architectures: an image of 20 MB, a star
 
 No check compares start time, or memory with messages, with its budget.
 
+Measure the budgets again before each release, and after a change that moves one of these values by more than 10%.
+
 ## Known weak points
 
 - **Memory stays high after a backlog.** 30 seconds after 100,000 messages are settled, the server still holds as much memory as before.
