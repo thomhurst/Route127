@@ -84,6 +84,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Measure the Docker image | `dotnet run --project bench/Footprint -c Release -- measure --image route127-azure:local --output results/footprint.json` |
 | Check the sizes and the idle memory of that result | `dotnet run --project bench/Footprint -c Release -- check --result results/footprint.json` |
 | Run the conformance tests, after building the image | `dotnet run --project tests/Route127.Azure.Conformance -c Release` |
+| Run the same tests against the in-process server, without Docker | `dotnet run --project tests/Route127.Azure.Conformance.InProcess -c Release -f net11.0`, and again with `-f net10.0` |
 | Run the Java smoke test, after building the image | `tests/interop/java/smoke/run.sh` |
 | Check Testcontainers, Aspire and Compose with the image, after building it | `tests/integrations/run.sh <tool>`, as [tests/integrations/README.md](tests/integrations/README.md) explains |
 | Build the documentation site, with Node.js 24 | `npm --prefix website ci`, then `npm --prefix website run build` |
@@ -93,7 +94,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Test TLS with the SDKs, after building the image | `tests/interop/tls/run.sh` |
 | Test the interop tooling | `tests/interop/test.sh`, then `tests/interop/test.sh python`, `tests/interop/test.sh js` and `tests/interop/test.sh go` |
 
-- The conformance tests need Docker, so they are not in `Route127.slnx`. [tests/README.md](tests/README.md) explains how to write one, and what a feature needs to be done.
+- The conformance tests need Docker, so they are not in `Route127.slnx`. The in-process run is not in it either, because one of its tests waits four minutes. [tests/README.md](tests/README.md) explains how to write one, and what a feature needs to be done.
 - The benchmark and measurement tools are in `bench/`. [bench/README.md](bench/README.md) has a command for each.
 - Add the label `performance` to a pull request that can change the speed of the server, before you mark it ready. CI then compares it with its base, as [bench/README.md](bench/README.md#pull-requests) explains.
 - Native AOT cannot cross-compile between operating systems. Replace `linux-x64` with the identifier of your own system, for example `osx-arm64`.

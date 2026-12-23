@@ -20,28 +20,27 @@ public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITest
     /// </summary>
     public const string Exclusive = "Exclusive";
 
-    private Route127Container? _container;
+    private IServerUnderTest? _server;
     private AdminProvisioner? _provisioner;
 
     /// <summary>For <c>ServiceBusClient</c>.</summary>
-    public string ConnectionString => Container.ConnectionString;
+    public string ConnectionString => Server.ConnectionString;
 
     /// <summary>For <c>ServiceBusAdministrationClient</c>.</summary>
-    public string AdministrationConnectionString => Container.AdministrationConnectionString;
+    public string AdministrationConnectionString => Server.AdministrationConnectionString;
 
     /// <summary>For a test that sends raw frames instead of using the SDK.</summary>
-    public DnsEndPoint AmqpEndPoint => Container.AmqpEndPoint;
+    public DnsEndPoint AmqpEndPoint => Server.AmqpEndPoint;
 
-    private Route127Container Container => _container ?? throw new InvalidOperationException("The session has not started.");
+    private IServerUnderTest Server => _server ?? throw new InvalidOperationException("The session has not started.");
 
-    /// <summary>Stops the run before the first test when the image is missing.</summary>
+    /// <summary>Stops the run before the first test when no server can start, for example because the image is missing.</summary>
     [Before(TestSession)]
-    public static Task CheckImageAsync(CancellationToken cancellationToken) =>
-        Route127Image.RequireAsync(Route127Image.Name, cancellationToken);
+    public static Task CheckServerAsync(CancellationToken cancellationToken) => ServerUnderTest.CheckAsync(cancellationToken);
 
     public async Task InitializeAsync()
     {
-        _container = await Route127Container.StartSharedAsync(new());
+        _server = await ServerUnderTest.StartAsync();
         _provisioner = new AdminProvisioner(CreateAdministrationClient());
     }
 
@@ -60,11 +59,11 @@ public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITest
     /// </summary>
     /// <param name="options">The same defaults as for <see cref="CreateClient"/>. The idle timeout is replaced.</param>
     public ProxiedClient CreateProxiedClient(ServiceBusClientOptions? options = null) =>
-        Container.CreateProxiedClient(options ?? CreateDefaultOptions());
+        new(Server.AmqpEndPoint, options ?? CreateDefaultOptions(), Server.GetLogSinceAsync);
 
     /// <summary>Returns the connections that the debug log of the server shows since a moment.</summary>
     internal async Task<IReadOnlyList<LoggedConnection>> ReadConnectionsAsync(DateTimeOffset since, CancellationToken cancellationToken) =>
-        ServerLog.ReadConnections(await Container.GetLogSinceAsync(since, cancellationToken));
+        ServerLog.ReadConnections(await Server.GetLogSinceAsync(since, cancellationToken));
 
     /// <summary>Creates a client that reaches the broker in one of the ways that it supports. The test disposes it.</summary>
     public ServiceBusClient CreateClientFor(ClientRoute route) => new(
@@ -86,9 +85,9 @@ public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITest
 
     async ValueTask ITestEndEventReceiver.OnTestEnd(TestContext context)
     {
-        if (_container is not null)
+        if (_server is not null)
         {
-            await _container.WriteLogOnFailureAsync(context);
+            await _server.WriteLogOnFailureAsync(context);
         }
     }
 
@@ -97,5 +96,5 @@ public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITest
         RetryOptions = new ServiceBusRetryOptions { TryTimeout = TimeSpan.FromSeconds(15), MaxRetries = 3 },
     };
 
-    public ValueTask DisposeAsync() => _container?.DisposeAsync() ?? ValueTask.CompletedTask;
+    public ValueTask DisposeAsync() => _server?.DisposeAsync() ?? ValueTask.CompletedTask;
 }

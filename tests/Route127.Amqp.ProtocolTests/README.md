@@ -10,7 +10,7 @@ These tests talk to the server in raw frames, without an SDK. They need no Docke
 | `Sessions/` | Links that receive from a session, with the same server as `Management/`. The expected replies are literal bytes |
 | `Smoke/` | The same client over TCP. [`RawProtocolTests`](../Route127.Azure.Conformance/Protocol/RawProtocolTests.cs) of the conformance suite runs these scenarios against the container |
 | `Fuzzing/` | Whole conversations, and mutations of them, that the engine must survive. [tests/corpus](../corpus/README.md) has the inputs and says what to do when one fails |
-| `Harness/` | The client, the server and the tests of the client. `Route127.Azure.Protocol.Tests` compiles the client and the server too, for tests of internal nodes. `Route127.Azure.Tests` and `Route127.Azure.Conformance` compile only the client |
+| `Harness/` | The client, the server and the tests of the client. `Route127.Azure.Protocol.Tests` compiles the client and the server too, for tests of internal nodes. `Route127.Azure.Tests` and both conformance projects compile only the client |
 
 ## Rules that the engine does not enforce
 
