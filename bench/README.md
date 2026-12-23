@@ -294,7 +294,7 @@ To compare the last commit of a branch with another commit, also while its pull 
 gh workflow run bench.yml --ref <branch> -f compare-base=main
 ```
 
-Each [group](#comparing) runs on a machine of its own, on amd64 and on arm64, with both commits in turns. The summary of the run has the tables, and the artifacts `compare-<group>-<runner>` have the JSON files. A job fails when the change is clearly more than 10% slower. `compare-groups` limits the groups, for example to `'["contention"]'`, and `compare-rounds` changes the 5 rounds. The group `micro` is not in the default. It compares the micro benchmarks in `compare-filter` on Native AOT:
+Each [group](#comparing) runs on a machine of its own, on amd64 and on arm64, with both commits in turns. The summary of the run has the tables, and the artifacts `compare-<group>-<runner>` have the JSON files. A job fails when the change is clearly more than 10% slower. `compare-groups` limits the groups, for example to `'["contention"]'`, and `compare-rounds` changes the 5 rounds. The group `micro` is not in the default. It compares the micro benchmarks in `compare-filter` on Native AOT. It only reports the results, so its job also passes when the change is slower. Read the table:
 
 ```shell
 gh workflow run bench.yml --ref <branch> -f compare-base=main -f compare-groups='["micro"]' -f compare-filter='*DuplicateDetection*'
