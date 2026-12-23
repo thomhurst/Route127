@@ -56,7 +56,8 @@ internal sealed class DuplicateDetector
     /// <summary>
     /// Remembers the ids of messages that are about to be stored, and finds the duplicates among them. Remembers none of them
     /// when it returns an error. A message without an id is never a duplicate. Called under the entity lock, when nothing else
-    /// can refuse the messages.
+    /// can refuse the messages. <see cref="TopicPublisher"/> also compares the messages of a batch with each other, and must
+    /// treat ids in the same way.
     /// </summary>
     /// <param name="items">The messages, in order. A later one can be a duplicate of an earlier one.</param>
     /// <param name="isDuplicate">

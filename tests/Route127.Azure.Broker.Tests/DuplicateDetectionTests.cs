@@ -103,6 +103,10 @@ public class DuplicateDetectionTests
             .IsEquivalentTo([fixture.Stored()[0].Message, items[0].Message, items[2].Message], CollectionOrdering.Matching);
         await Assert.That(numbers).IsEquivalentTo(DeliveryExtensions.Range(2, items.Length + 1), CollectionOrdering.Matching);
 
+        // Each duplicate uses a number too, so the stored messages have a gap where "known" was.
+        await Assert.That(fixture.Stored().Select(message => message.EnqueuedSequenceNumber is 0 ? message.SequenceNumber : message.EnqueuedSequenceNumber))
+            .IsEquivalentTo([1L, 2L, 4L], CollectionOrdering.Matching);
+
         // The next batch must not see the marks of this one.
         BrokerFixture.Require(fixture.Target.EnqueueBatch([CreateItem("c"), CreateItem("d"), CreateItem("e"), CreateItem("f")], new long[4]));
         await Assert.That(fixture.Stored().Length).IsEqualTo(7);

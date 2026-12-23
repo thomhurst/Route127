@@ -94,7 +94,7 @@ internal sealed class TopicPublisher(
 
     /// <summary>
     /// Finds the messages of a batch that repeat the id of an earlier one in it. They are duplicates whether or not the topic
-    /// knows the id, so this needs no lock.
+    /// knows the id, so this needs no lock. It must compare ids as <see cref="DuplicateDetector.Add"/> does.
     /// </summary>
     private static void FindRepetitions(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Lists lists)
     {
@@ -351,14 +351,14 @@ internal sealed class TopicPublisher(
         private PublishedMessage[] _messages = new PublishedMessage[1];
         private int _messageCount;
 
-        // One value per message, and all false between two sends.
+        // One value per message. Can have values of an earlier send.
         private bool[] _duplicates = new bool[1];
 
         // The ids of a batch to a topic that detects duplicates, and null until there is one.
         private HashSet<string>? _ids;
 
         public int Capacity => Math.Max(
-            Math.Max(_messages.Length, _ids?.Capacity ?? 0), Math.Max(Copies.Capacity, Math.Max(Decided.Capacity, Targets.Capacity)));
+            Math.Max(_messages.Length, Math.Max(_duplicates.Length, _ids?.Capacity ?? 0)), Math.Max(Copies.Capacity, Math.Max(Decided.Capacity, Targets.Capacity)));
 
         public Span<PublishedMessage> StartMessages(int count)
         {
@@ -372,6 +372,7 @@ internal sealed class TopicPublisher(
             return _messages.AsSpan(0, count);
         }
 
+        /// <summary>Returns one value per message, all false. Its cost does not depend on the size of earlier sends.</summary>
         public Span<bool> StartDuplicates(int count)
         {
             if (count > _duplicates.Length)
@@ -379,7 +380,10 @@ internal sealed class TopicPublisher(
                 _duplicates = new bool[count];
             }
 
-            return _duplicates.AsSpan(0, count);
+            var duplicates = _duplicates.AsSpan(0, count);
+            duplicates.Clear();
+
+            return duplicates;
         }
 
         public HashSet<string> StartIds(int count)
@@ -404,7 +408,6 @@ internal sealed class TopicPublisher(
             ClearCopies();
             _messages.AsSpan(0, _messageCount).Clear();
             _messageCount = 0;
-            _duplicates.AsSpan().Clear();
             _ids?.Clear();
         }
     }

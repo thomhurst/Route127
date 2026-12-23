@@ -13,6 +13,9 @@ public class DuplicateDetectionBenchmarks
 {
     private const int BatchSize = 100;
 
+    // Almost the largest batch whose lists a topic keeps for the next send.
+    private const int LargeBatchSize = 4_000;
+
     // The shortest window that Azure Service Bus allows.
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(20);
 
@@ -42,11 +45,24 @@ public class DuplicateDetectionBenchmarks
         Open(broker, "topic", "topic/Subscriptions/s");
     }
 
+    [GlobalSetup(Target = nameof(SendToTopicAfterLargeBatch))]
+    public void OpenTopicAndSendLargeBatch()
+    {
+        OpenTopic();
+        _clock.Advance(LargeBatchSize);
+        Check(_entity.EnqueueBatch(_items.AsSpan(0, LargeBatchSize), new long[LargeBatchSize]));
+        _next = LargeBatchSize;
+    }
+
     [Benchmark]
     public void SendToQueue() => SendNext();
 
     [Benchmark]
     public void SendToTopic() => SendNext();
+
+    /// <summary>Shows whether a large batch makes the small sends after it slower.</summary>
+    [Benchmark]
+    public void SendToTopicAfterLargeBatch() => SendNext();
 
     [Benchmark]
     public void SendDuplicateToTopic()
