@@ -1,6 +1,6 @@
-// The array vectors are adapted from Azure/azure-amqp at a09e9eb5b166245a9fe11e64cb5f3f0d8657d835
+// Adapted from Azure/azure-amqp at a09e9eb5b166245a9fe11e64cb5f3f0d8657d835
 //   test/TestCases/AmqpCodecTests.cs (AmqpCodecList0Test, AmqpCodecArraySmallFixedTest, AmqpCodecArraySmallVariableTest,
-//   AmqpCodecNestedArrayValidTest)
+//   AmqpCodecNestedArrayValidTest), for the array vectors
 // Copyright (c) Microsoft Corporation. Licensed under the MIT License.
 
 using System.Text;

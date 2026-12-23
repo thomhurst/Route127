@@ -1,3 +1,7 @@
+// Adapted from Azure/azure-service-bus-emulator-installer at c2791685c540ac74a06416fa1280db2872f6ba17
+//   Sample-Code-Snippets/Go/azure-service-bus-emulator-console-sample/main.go (httpOnlyTransport)
+// Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+
 package interop
 
 import (

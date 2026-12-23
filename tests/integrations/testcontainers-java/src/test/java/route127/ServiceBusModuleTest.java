@@ -1,3 +1,7 @@
+// Adapted from testcontainers/testcontainers-java at eed2ad757be0aff4192ac843c9acdc62fba16f81
+//   modules/azure/src/test/java/org/testcontainers/azure/ServiceBusEmulatorContainerTest.java
+// Copyright (c) 2015-2019 Richard North. Licensed under the MIT License.
+
 package route127;
 
 import org.junit.jupiter.api.Tag;

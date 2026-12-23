@@ -1,3 +1,15 @@
+// Adapted from Azure/azure-sdk-for-net at 49790d3ee99e4327abe31819607cb6e2b62c3093
+//   sdk/servicebus/Azure.Messaging.ServiceBus/tests/Administration/ServiceBusManagementClientLiveTests.cs
+//   (BasicQueueCrudOperations, BasicTopicCrudOperations, GetNamespaceProperties, ThrowsIfEntityAlreadyExists,
+//   ThrowsIfEntityDoesNotExist, ThrowsWhenAttemptingToUseDeadLetterPathOnQueueMethods)
+// Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+//
+// Adapted from Azure/azure-sdk-for-python at e8924c9a16d17c7e2691e0d4546b6815a212ad4a
+//   sdk/servicebus/azure-servicebus/tests/mgmt_tests/test_mgmt_queues.py (test_mgmt_queue_basic_v2017_04,
+//   test_mgmt_queue_list_with_special_chars, test_mgmt_queue_update_success)
+//   sdk/servicebus/azure-servicebus/tests/mgmt_tests/test_mgmt_topics.py (test_mgmt_topic_basic_v2017_04)
+// Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+
 using System.Globalization;
 using System.Text.RegularExpressions;
 
