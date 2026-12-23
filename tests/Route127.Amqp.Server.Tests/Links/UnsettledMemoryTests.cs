@@ -174,6 +174,21 @@ public class UnsettledMemoryTests
         await Assert.That(inbox.Messages.Count).IsEqualTo(2);
     }
 
+    // 153 MB is 40% of what .NET gives the server in a container of 512 MB. One full session must fit there.
+    [Test]
+    [Arguments(1L, 1_024)]
+    [Arguments(8L, 5_242)]
+    [Arguments(77L, 50_462)]
+    [Arguments(153L, 100_270)]
+    [Arguments(1_000L, 262_144)]
+    public async Task The_limit_of_a_connection_depends_on_the_budget(long megabytes, int expected)
+    {
+        var memory = new FakeMemoryBudget { Limit = megabytes * 1024 * 1024 };
+
+        await Assert.That(new UnsettledTotal(memory).Max).IsEqualTo(expected);
+        await Assert.That(new UnsettledTotal(new FakeMemoryBudget()).Max).IsEqualTo(UnsettledTotal.HighestMax);
+    }
+
     // Without this, a client could fill one session after the other, and nothing would count what they keep.
     [Test]
     [Arguments("one by one")]
@@ -252,7 +267,7 @@ public class UnsettledMemoryTests
     {
         lock (server.Sessions.First().Outbox.Lock)
         {
-            total.Change(UnsettledTotal.Max - 1 - total.Count);
+            total.Change(total.Max - 1 - total.Count);
         }
     }
 

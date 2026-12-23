@@ -20,6 +20,9 @@ public enum MemoryLimit : byte
 /// </remarks>
 public interface IMemoryBudget
 {
+    /// <summary>The size of the budget in bytes, or <see cref="long.MaxValue"/> for none. The limits of a connection depend on it.</summary>
+    long LimitInBytes { get; }
+
     /// <summary>Reserves bytes that are about to be kept, or returns false and changes nothing.</summary>
     bool TryReserve(long bytes);
 

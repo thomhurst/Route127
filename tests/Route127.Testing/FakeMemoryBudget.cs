@@ -16,6 +16,8 @@ public sealed class FakeMemoryBudget : IMemoryBudget
         set => Interlocked.Exchange(ref _limit, value);
     }
 
+    public long LimitInBytes => Limit;
+
     public long Used => Interlocked.Read(ref _used);
 
     /// <summary>The number of calls that reserved, added or released bytes.</summary>

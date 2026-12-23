@@ -10,6 +10,9 @@ namespace Route127.Azure.Protocol;
 public sealed class EngineMemory(MemoryBudget budget, TimeProvider connectionClock) : IMemoryBudget
 {
     /// <inheritdoc/>
+    public long LimitInBytes => budget.LimitInBytes;
+
+    /// <inheritdoc/>
     public bool TryReserve(long bytes) => budget.TryReserve(bytes);
 
     /// <inheritdoc/>

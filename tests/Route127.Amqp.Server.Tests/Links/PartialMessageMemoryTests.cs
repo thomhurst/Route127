@@ -205,6 +205,20 @@ public class PartialMessageMemoryTests
     }
 
     [Test]
+    [Arguments(1, 2 * Megabyte)]
+    [Arguments(32, 4 * Megabyte)]
+    [Arguments(64, 8 * Megabyte)]
+    [Arguments(1_000, 8 * Megabyte)]
+    public async Task The_limit_of_a_connection_depends_on_the_budget(int megabytes, int expected)
+    {
+        var memory = new ConnectionMemory(new FakeMemoryBudget { Limit = (long)megabytes * Megabyte });
+
+        await Assert.That(memory.MaxPartialBytes).IsEqualTo(expected);
+        await Assert.That(memory.AddPartial(expected, ignoresBudget: true)).IsNull();
+        await Assert.That(memory.AddPartial(1, ignoresBudget: true)).IsEqualTo(MemoryLimit.Connection);
+    }
+
+    [Test]
     public async Task Counts_the_id_of_a_transaction_once()
     {
         var server = await new LinkServer().BeginAsync();

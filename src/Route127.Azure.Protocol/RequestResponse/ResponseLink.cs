@@ -16,8 +16,8 @@ internal sealed class ResponseLink : IOutgoingLink
     public const int MaxPending = 1000;
 
     /// <summary>
-    /// The encoded bytes of waiting responses from which on no more requests are accepted. Twice the largest reply of a
-    /// management operation.
+    /// The encoded bytes of waiting responses from which on no more requests are accepted, unless a small budget makes
+    /// <see cref="ConnectionResponses.MaxWaitingBytesOfLink"/> lower. Twice the largest reply of a management operation.
     /// </summary>
     /// <remarks>
     /// The size of a response is not known when its request arrives, and a response is never dropped after its operation has
@@ -81,7 +81,7 @@ internal sealed class ResponseLink : IOutgoingLink
     {
         lock (_lock)
         {
-            if (_pending == MaxPending || _waitingBytes >= MaxWaitingBytes || _connection.IsFull)
+            if (_pending == MaxPending || _waitingBytes >= _connection.MaxWaitingBytesOfLink || _connection.IsFull)
             {
                 return false;
             }
