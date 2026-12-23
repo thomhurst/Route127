@@ -136,7 +136,7 @@ public sealed class SessionTests(Route127Session broker)
 
         await Assert.That(await receiver.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
         await using var deadLetterReceiver = client.CreateReceiver(
-            scope["queue"], new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter });
+            scope["queue"], new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter, PrefetchCount = 10 });
         var deadLettered = await deadLetterReceiver.ReceiveManyAsync(10, ct);
         await MessagingExtensions.AssertSameAsync(deadLettered, sent);
         foreach (var message in deadLettered)

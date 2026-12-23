@@ -100,7 +100,7 @@ public sealed class ManagementTests(Route127Session broker)
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
         await using var client = broker.CreateClient();
         await client.CreateSender(scope["queue"]).SendManyAsync(4, ct);
-        await using var receiver = client.CreateReceiver(scope["queue"]);
+        await using var receiver = client.CreateReceiver(scope["queue"], new ServiceBusReceiverOptions { PrefetchCount = 3 });
 
         await Assert.That((await receiver.PeekMessagesAsync(2, cancellationToken: ct)).Count).IsEqualTo(2);
         var received = await receiver.ReceiveManyAsync(3, ct);

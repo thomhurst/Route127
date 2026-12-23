@@ -22,7 +22,7 @@ public sealed class SettlementTests(Route127Session broker)
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
         await using var client = broker.CreateClient();
         var sent = await client.CreateSender(scope["queue"]).SendManyAsync(10, ct);
-        await using var receiver = client.CreateReceiver(scope["queue"]);
+        await using var receiver = client.CreateReceiver(scope["queue"], new ServiceBusReceiverOptions { PrefetchCount = 10 });
 
         var received = await receiver.ReceiveManyAsync(10, ct);
         await MessagingExtensions.AssertSameAsync(received, sent);
@@ -41,7 +41,7 @@ public sealed class SettlementTests(Route127Session broker)
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
         await using var client = broker.CreateClient();
         var sent = await client.CreateSender(scope["queue"]).SendManyAsync(10, ct);
-        await using var receiver = client.CreateReceiver(scope["queue"]);
+        await using var receiver = client.CreateReceiver(scope["queue"], new ServiceBusReceiverOptions { PrefetchCount = 20 });
 
         var received = await receiver.ReceiveManyAsync(10, ct);
         await Assert.That(received.All(message => message.DeliveryCount == 1)).IsTrue();
@@ -68,7 +68,7 @@ public sealed class SettlementTests(Route127Session broker)
         var sent = await client.CreateSender(scope["queue"]).SendManyAsync(10, ct);
         await using var receiver = client.CreateReceiver(scope["queue"], new ServiceBusReceiverOptions { PrefetchCount = 10 });
         await using var deadLetterReceiver = client.CreateReceiver(
-            scope["queue"], new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter });
+            scope["queue"], new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter, PrefetchCount = 10 });
 
         var received = await receiver.ReceiveManyAsync(10, ct);
         await MessagingExtensions.AssertSameAsync(received, sent);
@@ -99,7 +99,7 @@ public sealed class SettlementTests(Route127Session broker)
         var sent = await client.CreateSender(scope["queue"]).SendManyAsync(10, ct);
         await using var receiver = client.CreateReceiver(scope["queue"], new ServiceBusReceiverOptions { PrefetchCount = 10 });
         await using var deadLetterReceiver = client.CreateReceiver(
-            scope["queue"], new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter });
+            scope["queue"], new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter, PrefetchCount = 10 });
 
         foreach (var message in await receiver.ReceiveManyAsync(10, ct))
         {

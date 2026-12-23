@@ -20,7 +20,7 @@ public sealed class ReceiverTests(Route127Session broker)
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
         await using var client = broker.CreateClient();
         var sent = await client.CreateSender(scope["queue"]).SendManyAsync(10, ct);
-        await using var receiver = client.CreateReceiver(scope["queue"]);
+        await using var receiver = client.CreateReceiver(scope["queue"], new ServiceBusReceiverOptions { PrefetchCount = 10 });
 
         var received = await receiver.ReceiveManyAsync(10, ct);
 
