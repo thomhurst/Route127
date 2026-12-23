@@ -179,7 +179,8 @@ public sealed class SessionTests(Route127Session broker)
         await Assert.That(await receiver.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
     }
 
-    // The original waits 10 seconds before it renews the lock. The broker clock moves on during any request.
+    // The original waits 10 seconds before it renews the lock. The client here renews until the reported end has moved on. The
+    // first renewal can report the same millisecond, because the server sends its end in whole milliseconds.
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/SessionReceiverLiveTests.cs#L1008-L1056
     [Test]
     [Arguments(true)]
@@ -201,9 +202,16 @@ public sealed class SessionTests(Route127Session broker)
         var lockedUntil = receiver.SessionLockedUntil;
         await Assert.That(lockedUntil).IsGreaterThan(DateTimeOffset.UtcNow);
 
-        await receiver.RenewSessionLockAsync(ct);
+        await Eventually.AssertAsync(
+            async token =>
+            {
+                await receiver.RenewSessionLockAsync(token);
+                return receiver.SessionLockedUntil;
+            },
+            end => end > lockedUntil,
+            TimeSpan.FromSeconds(10),
+            ct);
 
-        await Assert.That(receiver.SessionLockedUntil).IsGreaterThan(lockedUntil);
         await receiver.CompleteMessageAsync(message, ct);
         await Assert.That(await receiver.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
     }

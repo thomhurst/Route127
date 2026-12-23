@@ -134,6 +134,54 @@ public class ResultComparerTests
         }
     }
 
+    [Test]
+    [Arguments("throughput", Better.Higher, 0.8, true)]
+    [Arguments("throughput", Better.Higher, 0.92, false)]
+    [Arguments("throughput", Better.Higher, 1.5, false)]
+    [Arguments("latency-p99", Better.Lower, 1.2, true)]
+    [Arguments("latency-p99", Better.Lower, 1.08, false)]
+    [Arguments("latency-p99", Better.Lower, 0.5, false)]
+    // The median is more than 10% worse, but the interval reaches into the allowed range.
+    [Arguments("throughput", Better.Higher, 0.89, false)]
+    [Arguments("latency-p50", Better.Lower, 1.11, false)]
+    // These are reported and not judged.
+    [Arguments("latency-max", Better.Lower, 2, false, true)]
+    [Arguments("throughput", Better.Neither, 0.5, false, true)]
+    public async Task Finds_a_regression_only_when_the_whole_interval_is_above_the_limit(
+        string metric, Better better, double factor, bool isRegression, bool isIgnored = false)
+    {
+        BenchResult Run(double value) => CreateRun(value, better) with
+        {
+            Metrics = [new Metric(metric, "x", value, better), .. isIgnored ? new[] { new Metric("latency-p90", "us", 1, Better.Lower) } : []],
+        };
+
+        var regressions = ResultComparer.FindRegressions([.. Base.Select(Run)], [.. Base.Select(value => Run(value * factor))], 10);
+
+        await Assert.That(regressions.Count).IsEqualTo(isRegression ? 1 : 0);
+        if (isRegression)
+        {
+            await Assert.That(regressions[0]).StartsWith($"{metric} changed by ");
+        }
+    }
+
+    [Test]
+    public async Task Does_not_pass_what_it_cannot_judge()
+    {
+        BenchResult Run(string scenario, string metric, double? value) =>
+            CreateRun(1, Better.Higher) with { Scenario = scenario, Parameters = new() { ["client"] = "raw" }, Metrics = [new Metric(metric, "x", value, Better.Higher)] };
+        BenchResult[] few = [Run("few", "throughput", 1), Run("other", "speed", 1)];
+
+        var problems = ResultComparer.FindRegressions([.. few, Run("removed", "throughput", 1)], [.. few, Run("added", "throughput", 1)], 10);
+
+        await Assert.That(string.Join("\n", problems)).IsEqualTo(
+            """
+            Not compared, base only: load removed, container-native-aot, client=raw
+            Not compared, candidate only: load added, container-native-aot, client=raw
+            Too few values of throughput to compare: load few, container-native-aot, client=raw
+            No throughput or latency to compare: load other, container-native-aot, client=raw
+            """);
+    }
+
     private static string RowOf(string report) => report.Split('\n').Single(line => line.StartsWith("| speed", StringComparison.Ordinal));
 
     private static BenchResult CreateRun(double? value, Better better) => new()

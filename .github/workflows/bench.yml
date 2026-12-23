@@ -1,7 +1,10 @@
 name: Benchmarks
 
-# Runs the tools in bench/ by hand. The results are for reading, not for passing or failing a change.
+# Runs the tools in bench/ every night and by hand. The results are for reading, so no number fails a run. Only a tool or
+# a server that does not work does. performance.yml compares a pull request with its base.
 on:
+  schedule:
+    - cron: '23 4 * * *'
   workflow_dispatch:
     inputs:
       presets:
@@ -32,7 +35,8 @@ env:
 jobs:
   measure:
     name: measure (${{ matrix.runner }})
-    if: inputs.collector-rounds == '0'
+    # A scheduled run has no inputs, so the event decides.
+    if: github.event_name == 'schedule' || inputs.collector-rounds == '0'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -41,9 +45,10 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     env:
-      PRESETS: ${{ inputs.presets }}
-      CLIENTS: ${{ inputs.clients }}
-      DURATION: ${{ inputs.duration }}
+      # A scheduled run has no inputs, and measures every preset.
+      PRESETS: ${{ inputs.presets || 'send-single send-batch receive-and-delete peek-lock-complete processor sessions fan-out-10' }}
+      CLIENTS: ${{ inputs.clients || 'sdk raw' }}
+      DURATION: ${{ inputs.duration || '30' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,18 +87,23 @@ jobs:
           failed=0
           read -ra presets <<< "$PRESETS"
           read -ra clients <<< "$CLIENTS"
-          for preset in "${presets[@]}"; do
-            for client in "${clients[@]}"; do
-              code=0
-              dotnet run --project bench/Load -c Release --no-build -- throughput \
-                --image route127-azure:local --server-config bench/Config.json --client "$client" --preset "$preset" --duration "$DURATION" \
-                --output "results/throughput-$preset-$client.json" | tee -a "$GITHUB_STEP_SUMMARY" || code=$?
-              if [ "$code" -eq 3 ]; then
-                echo "::warning::The server or the client $client does not support the preset $preset yet."
-              elif [ "$code" -ne 0 ]; then
-                failed=1
-              fi
+          measure() {
+            local mode=$1 client=$2 preset=$3 code=0
+            shift 3
+            dotnet run --project bench/Load -c Release --no-build -- "$mode" \
+              --image route127-azure:local --server-config bench/Config.json --client "$client" --preset "$preset" --duration "$DURATION" "$@" \
+              --output "results/$mode-$preset-$client.json" | tee -a "$GITHUB_STEP_SUMMARY" || code=$?
+            if [ "$code" -eq 3 ]; then
+              echo "::notice::The server or the client $client does not support the preset $preset yet."
+            elif [ "$code" -ne 0 ]; then
+              failed=1
+            fi
+          }
+          for client in "${clients[@]}"; do
+            for preset in "${presets[@]}"; do
+              measure throughput "$client" "$preset"
             done
+            measure latency "$client" peek-lock-complete --rate 5000
           done
           exit "$failed"
 
@@ -104,11 +114,13 @@ jobs:
           name: bench-${{ matrix.runner }}
           path: results/**/*.json
           if-no-files-found: error
+          # The longest time that GitHub allows, because these files are the trend.
+          retention-days: 90
 
   # The measurements of one architecture use the same images, so they are built once.
   collector-images:
     name: collector images (${{ matrix.runner }})
-    if: inputs.collector-rounds != '0'
+    if: github.event_name != 'schedule' && inputs.collector-rounds != '0'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -138,7 +150,7 @@ jobs:
   collector:
     name: collector ${{ matrix.kind }}, ${{ matrix.cpus }} CPUs (${{ matrix.runner }})
     needs: collector-images
-    if: ${{ !cancelled() && inputs.collector-rounds != '0' }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && inputs.collector-rounds != '0' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:

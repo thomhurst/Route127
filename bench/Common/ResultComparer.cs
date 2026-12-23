@@ -18,8 +18,74 @@ public static class ResultComparer
             : [.. files.Select(BenchResult.Read)];
     }
 
+    /// <summary>
+    /// The metrics that <see cref="FindRegressions"/> judges. The highest percentiles, the maximum and the CPU use vary too
+    /// much between runs of one version, or say too little about speed, to fail a change.
+    /// </summary>
+    private static readonly string[] SpeedMetrics = ["throughput", "latency-p50", "latency-p90", "latency-p99"];
+
     /// <exception cref="InvalidDataException">The two sets have no comparable runs, or contain a failed run.</exception>
     public static string Compare(IReadOnlyList<BenchResult> baseRuns, IReadOnlyList<BenchResult> candidateRuns)
+    {
+        var (baseGroups, candidateGroups, shared) = Match(baseRuns, candidateRuns);
+
+        var report = new StringBuilder();
+        foreach (var key in shared)
+        {
+            AppendGroup(report, key, baseGroups[key], candidateGroups[key]);
+        }
+
+        var unmatched = FindUnmatched(baseGroups.Keys, candidateGroups.Keys);
+        if (unmatched.Length > 0)
+        {
+            report.Append("Not compared:\n\n").Append(ListKeys(unmatched)).Append("\n\n");
+        }
+
+        report.Append(CultureInfo.InvariantCulture, $"Change is the median of all candidate/base ratios. The interval has at least {RankInterval.RequiredConfidence:0%} confidence and comes from the Mann-Whitney test.\n");
+        return report.ToString();
+    }
+
+    /// <summary>
+    /// Returns a line for each throughput or latency whose whole interval is more than <paramref name="allowedPercent"/>
+    /// worse than the base. What could not be judged is also returned, so that a missing measurement never passes.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The two sets have no comparable runs, or contain a failed run.</exception>
+    public static IReadOnlyList<string> FindRegressions(
+        IReadOnlyList<BenchResult> baseRuns, IReadOnlyList<BenchResult> candidateRuns, double allowedPercent)
+    {
+        var (baseGroups, candidateGroups, shared) = Match(baseRuns, candidateRuns);
+        var problems = FindUnmatched(baseGroups.Keys, candidateGroups.Keys).Select(key => $"Not compared, {key}").ToList();
+        foreach (var key in shared)
+        {
+            var metrics = baseGroups[key].Concat(candidateGroups[key])
+                .SelectMany(run => run.Metrics)
+                .Where(metric => metric.Better != Better.Neither && SpeedMetrics.Contains(metric.Name))
+                .DistinctBy(metric => metric.Name)
+                .ToArray();
+            if (metrics.Length == 0)
+            {
+                problems.Add($"No throughput or latency to compare: {key}");
+            }
+
+            foreach (var metric in metrics)
+            {
+                var change = CalculateChange(ValuesOf(baseGroups[key], metric.Name), ValuesOf(candidateGroups[key], metric.Name));
+                if (change is null)
+                {
+                    problems.Add($"Too few values of {metric.Name} to compare: {key}");
+                }
+                else if (metric.Better == Better.Higher ? change.HighPercent < -allowedPercent : change.LowPercent > allowedPercent)
+                {
+                    problems.Add($"{metric.Name} changed by {FormatPercent(change.Percent)} ({FormatPercent(change.LowPercent)} to {FormatPercent(change.HighPercent)}): {key}");
+                }
+            }
+        }
+
+        return problems;
+    }
+
+    private static (Dictionary<string, BenchResult[]> Base, Dictionary<string, BenchResult[]> Candidate, string[] Shared) Match(
+        IReadOnlyList<BenchResult> baseRuns, IReadOnlyList<BenchResult> candidateRuns)
     {
         if (baseRuns.Concat(candidateRuns).FirstOrDefault(run => run.Failure is not null) is { } failed)
         {
@@ -37,23 +103,14 @@ public static class ResultComparer
                 + $"Base:\n{ListKeys(baseGroups.Keys)}\nCandidate:\n{ListKeys(candidateGroups.Keys)}");
         }
 
-        var report = new StringBuilder();
-        foreach (var key in shared)
-        {
-            AppendGroup(report, key, baseGroups[key], candidateGroups[key]);
-        }
-
-        var unmatched = baseGroups.Keys.Except(shared).Select(key => $"base only: {key}")
-            .Concat(candidateGroups.Keys.Except(shared).Select(key => $"candidate only: {key}"))
-            .ToArray();
-        if (unmatched.Length > 0)
-        {
-            report.Append("Not compared:\n\n").Append(ListKeys(unmatched)).Append("\n\n");
-        }
-
-        report.Append(CultureInfo.InvariantCulture, $"Change is the median of all candidate/base ratios. The interval has at least {RankInterval.RequiredConfidence:0%} confidence and comes from the Mann-Whitney test.\n");
-        return report.ToString();
+        return (baseGroups, candidateGroups, shared);
     }
+
+    private static string[] FindUnmatched(IReadOnlyCollection<string> baseKeys, IReadOnlyCollection<string> candidateKeys) =>
+    [
+        .. baseKeys.Except(candidateKeys).Select(key => $"base only: {key}"),
+        .. candidateKeys.Except(baseKeys).Select(key => $"candidate only: {key}"),
+    ];
 
     private static void AppendGroup(StringBuilder report, string key, BenchResult[] baseRuns, BenchResult[] candidateRuns)
     {
@@ -78,9 +135,7 @@ public static class ResultComparer
             var candidateValues = ValuesOf(candidateRuns, metric.Name);
             report.Append(CultureInfo.InvariantCulture, $"| {metric.Name} ({metric.Unit}) | {FormatMedian(baseValues)} | {FormatMedian(candidateValues)} | ");
 
-            var change = baseValues.Length == 0 || candidateValues.Length == 0
-                ? null
-                : RankInterval.Calculate(baseValues, candidateValues);
+            var change = CalculateChange(baseValues, candidateValues);
             report.Append(change is null
                 ? $"n/a | n/a | {(baseValues.Length == 0 || candidateValues.Length == 0 ? "not measured" : "too few runs, use at least 4 of each")} |\n"
                 : $"{FormatPercent(change.Percent)} | {FormatPercent(change.LowPercent)} to {FormatPercent(change.HighPercent)} | {Describe(change, metric.Better)} |\n");
@@ -98,6 +153,9 @@ public static class ResultComparer
 
         return change.LowPercent > 0 == (better == Better.Higher) ? "better" : "**worse**";
     }
+
+    private static Change? CalculateChange(double[] baseValues, double[] candidateValues) =>
+        baseValues.Length == 0 || candidateValues.Length == 0 ? null : RankInterval.Calculate(baseValues, candidateValues);
 
     private static double[] ValuesOf(BenchResult[] runs, string metric) =>
         [.. runs.SelectMany(run => run.Metrics).Where(item => item.Name == metric).Select(item => item.Value).OfType<double>()];

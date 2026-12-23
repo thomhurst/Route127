@@ -1,4 +1,5 @@
 using System.CommandLine;
+using System.Globalization;
 using System.Text.Json;
 using Route127.Bench.Common;
 using Route127.Bench.Load.Raw;
@@ -150,10 +151,32 @@ internal static class Program
     {
         var baseRuns = new Argument<string>("base") { Description = "A result file, or a directory with the result files of several runs." };
         var candidateRuns = new Argument<string>("candidate") { Description = "The same for the changed version." };
-        var command = new Command("compare", "Compares results of any of the tools and prints a Markdown table.") { baseRuns, candidateRuns };
-        command.SetAction(arguments => Console.Write(ResultComparer.Compare(
-            ResultComparer.ReadAll(arguments.GetValue(baseRuns)!),
-            ResultComparer.ReadAll(arguments.GetValue(candidateRuns)!))));
+        var allowed = new Option<double?>("--fail-above") { Description = "Exit with code 1 when the whole interval of a throughput or a latency up to p99 is more than this many percent worse." };
+        allowed.Validators.Add(result =>
+        {
+            if (!(result.GetValueOrDefault<double?>() is null or >= 0))
+            {
+                result.AddError("--fail-above must be at least 0.");
+            }
+        });
+        var command = new Command("compare", "Compares results of any of the tools and prints a Markdown table.") { baseRuns, candidateRuns, allowed };
+        command.SetAction(arguments =>
+        {
+            var baseResults = ResultComparer.ReadAll(arguments.GetValue(baseRuns)!);
+            var candidateResults = ResultComparer.ReadAll(arguments.GetValue(candidateRuns)!);
+            Console.Write(ResultComparer.Compare(baseResults, candidateResults));
+            if (arguments.GetValue(allowed) is not { } allowedPercent)
+            {
+                return 0;
+            }
+
+            var regressions = ResultComparer.FindRegressions(baseResults, candidateResults, allowedPercent);
+            var percent = allowedPercent.ToString(CultureInfo.InvariantCulture);
+            Console.Write(regressions.Count == 0
+                ? $"\n**Passed.** No throughput or latency up to p99 is clearly more than {percent}% worse.\n"
+                : $"\n**Failed.** The limit is {percent}% worse.\n\n{string.Join("\n", regressions.Select(regression => $"- {regression}"))}\n");
+            return regressions.Count == 0 ? 0 : FailedExitCode;
+        });
         return command;
     }
 
