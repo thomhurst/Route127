@@ -4,7 +4,6 @@
 //   CancellingSendDoesNotBlockSubsequentSends)
 // Copyright (c) Microsoft Corporation. Licensed under the MIT License.
 
-using System.Diagnostics;
 using Azure.Messaging.ServiceBus;
 using Route127.Amqp.ProtocolTests;
 using Route127.Amqp.ProtocolTests.Smoke;
@@ -95,13 +94,15 @@ public sealed class SenderTests(Route127Session broker)
         await Assert.That(runtime.TotalMessageCount).IsEqualTo(1);
     }
 
-    // The original cancels one send of 300 messages. This repeats the send, in case the first one is fast enough.
+    // The original cancels one send of 300 messages. This repeats the send, in case the first one is fast enough. The original also
+    // measures the send after it. Here the test hangs when that send is blocked.
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Sender/SenderLiveTests.cs#L544-L561
     [Test]
+    [Timeout(HangingTest.Limit)]
     public async Task CancellingSendDoesNotBlockSubsequentSends(CancellationToken ct)
     {
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
-        await using var client = broker.CreateClient();
+        await using var client = broker.CreateClient(HangingTest.CreatePatientOptions());
         var sender = client.CreateSender(scope["queue"]);
         ServiceBusMessage[] messages = [.. Enumerable.Range(0, 300).Select(_ => new ServiceBusMessage(new byte[100]))];
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -115,8 +116,6 @@ public sealed class SenderTests(Route127Session broker)
             }
         }).Throws<TaskCanceledException>();
 
-        var watch = Stopwatch.StartNew();
         await sender.SendMessageAsync(new ServiceBusMessage(), ct);
-        await Assert.That(watch.Elapsed).IsLessThan(TimeSpan.FromSeconds(5));
     }
 }

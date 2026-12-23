@@ -201,7 +201,7 @@ public class BrokerLogTests
                 entities.DeleteQueue("missing");
                 queue.Peek(0, sessionId: null, new OutgoingDelivery[1]);
             });
-            if (!other.Wait(TimeSpan.FromSeconds(5)))
+            if (!other.Wait(TimeSpan.FromSeconds(30)))
             {
                 blockedReads++;
             }

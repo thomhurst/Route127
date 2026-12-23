@@ -309,7 +309,7 @@ public class DispositionTests
         // The writer is not running, so all replies wait and could be merged.
         var pipe = new System.IO.Pipelines.Pipe();
         var outbox = new ConnectionOutbox(TimeProvider.System, new FakeMemoryBudget(), () => { }, NullLogger.Instance, "c1");
-        var session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: 10, new UnsettledTotal(new FakeMemoryBudget()));
+        var session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: 10, new UnsettledTotal(new SharedConnectionMemory(new FakeMemoryBudget())));
         outbox.SendDisposition(session, true, 1, new DeliveryOutcome { Kind = OutcomeKind.Accepted });
         outbox.SendDisposition(session, true, 2, new DeliveryOutcome { Kind = OutcomeKind.Declared, TransactionId = [7] });
         outbox.SendDisposition(session, true, 3, new DeliveryOutcome { Kind = OutcomeKind.Accepted });

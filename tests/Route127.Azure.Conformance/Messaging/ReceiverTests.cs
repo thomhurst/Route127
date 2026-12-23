@@ -47,11 +47,13 @@ public sealed class ReceiverTests(Route127Session broker)
     }
 
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L330-L365
+    // The original has a try timeout of 120 seconds, and measures that the cancellation ends the call. Here the test hangs without it.
     [Test]
+    [Timeout(HangingTest.Limit)]
     public async Task ReceiveMessagesWhenQueueEmpty(CancellationToken ct)
     {
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
-        await using var client = broker.CreateClient(new ServiceBusClientOptions { RetryOptions = { TryTimeout = TimeSpan.FromSeconds(120) } });
+        await using var client = broker.CreateClient(HangingTest.CreatePatientOptions());
         await client.CreateSender(scope["queue"]).SendManyAsync(2, ct);
         await using var receiver = client.CreateReceiver(scope["queue"]);
         foreach (var message in await receiver.ReceiveManyAsync(2, ct))
@@ -61,29 +63,29 @@ public sealed class ReceiverTests(Route127Session broker)
 
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cancellation.CancelAfter(TimeSpan.FromSeconds(3));
-        var watch = Stopwatch.StartNew();
 
         await Assert.That(async () => await receiver.ReceiveMessagesAsync(1, cancellationToken: cancellation.Token)).Throws<TaskCanceledException>();
-        await Assert.That(watch.Elapsed).IsLessThan(TimeSpan.FromSeconds(8));
     }
 
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L1081-L1114
+    // The original uses one client, and measures that the first call ends before its try timeout. Here the test hangs otherwise.
     [Test]
+    [Timeout(HangingTest.Limit)]
     public async Task MaxWaitTimeRespected(CancellationToken ct)
     {
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
+        await using var patient = broker.CreateClient(HangingTest.CreatePatientOptions());
+        await using var patientReceiver = patient.CreateReceiver(scope["queue"]);
+
+        await Assert.That(await patientReceiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct)).IsNull();
+
+        // Without a wait time, the client waits for its try timeout. A pause of the machine only makes that longer.
         await using var client = broker.CreateClient(new ServiceBusClientOptions
         {
             RetryOptions = new ServiceBusRetryOptions { TryTimeout = TimeSpan.FromSeconds(20), MaxRetries = 0 },
         });
         await using var receiver = client.CreateReceiver(scope["queue"]);
         var watch = Stopwatch.StartNew();
-
-        await Assert.That(await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct)).IsNull();
-        await Assert.That(watch.Elapsed).IsLessThan(TimeSpan.FromSeconds(10));
-
-        // Without a wait time, the client waits for its try timeout.
-        watch.Restart();
         await Assert.That(await receiver.ReceiveMessageAsync(cancellationToken: ct)).IsNull();
         await Assert.That(watch.Elapsed).IsGreaterThan(TimeSpan.FromSeconds(10));
     }

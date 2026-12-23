@@ -6,7 +6,6 @@
 //   sdk/messaging/azservicebus/client_test.go (TestNewClientNewReceiverNotFound)
 // Copyright (c) Microsoft Corporation. Licensed under the MIT License.
 
-using System.Diagnostics;
 using Azure.Messaging.ServiceBus;
 using Route127.Azure.Conformance.Harness;
 
@@ -43,10 +42,14 @@ public sealed class ClientTests(Route127Session broker)
     // Also sends. The original peeks the subscription, whose management link then has to be refused.
     // https://github.com/Azure/azure-sdk-for-go/blob/534275c0903d028c52e654a4208bd4b8eadc3b21/sdk/messaging/azservicebus/client_test.go#L168-L196
     [Test]
+    [Timeout(HangingTest.Limit)]
     public async Task NewReceiverNotFound(CancellationToken ct)
     {
-        await using var client = broker.CreateClient();
-        var watch = Stopwatch.StartNew();
+        // A client that waits for an answer, or tries again, takes longer than the test may.
+        var options = HangingTest.CreatePatientOptions();
+        options.RetryOptions.Mode = ServiceBusRetryMode.Fixed;
+        options.RetryOptions.Delay = options.RetryOptions.MaxDelay = TimeSpan.FromMinutes(5);
+        await using var client = broker.CreateClient(options);
 
         await AssertNotFoundAsync(
             client, "non-existent-queue", client.CreateReceiver("non-existent-queue").ReceiveMessageAsync(cancellationToken: ct));
@@ -55,9 +58,6 @@ public sealed class ClientTests(Route127Session broker)
             client.CreateReceiver("non-existent-topic", "non-existent-subscription").PeekMessageAsync(cancellationToken: ct));
         await AssertNotFoundAsync(
             client, "non-existent-queue", client.CreateSender("non-existent-queue").SendMessageAsync(new ServiceBusMessage(), ct));
-
-        // Shorter than one try timeout, so the client neither waited nor tried again.
-        await Assert.That(watch.Elapsed).IsLessThan(TimeSpan.FromSeconds(15));
     }
 
     // Java and JavaScript try again for a long time when the text is different.

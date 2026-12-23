@@ -6,7 +6,6 @@
 // Copyright (c) Microsoft Corporation. Licensed under the MIT License.
 
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Net;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
@@ -160,6 +159,7 @@ public sealed class TransportTests(Route127Session broker)
 
     [Test]
     [MethodDataSource(nameof(Routes))]
+    [Timeout(HangingTest.Limit)]
     public async Task Client_closes_while_a_receive_waits(ClientRoute route, CancellationToken ct)
     {
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
@@ -169,14 +169,13 @@ public sealed class TransportTests(Route127Session broker)
         // The first receive shows that the link is open.
         await other.CreateSender(scope["queue"]).SendManyAsync(1, ct);
         await receiver.CompleteMessageAsync((await receiver.ReceiveManyAsync(1, ct))[0], ct);
-        var waiting = receiver.ReceiveMessageAsync(TimeSpan.FromMinutes(1), ct);
-        var watch = Stopwatch.StartNew();
+        // Longer than the test may take, so the test hangs when closing the client does not end the call.
+        var waiting = receiver.ReceiveMessageAsync(HangingTest.ClientLimit, ct);
 
         await client.DisposeAsync();
 
-        await Assert.That(watch.Elapsed).IsLessThan(TimeSpan.FromSeconds(15));
         // How the client ends the call is its own affair.
-        await Task.WhenAny(waiting).WaitAsync(TimeSpan.FromSeconds(30), ct);
+        await Task.WhenAny(waiting).WaitAsync(ct);
         _ = waiting.Exception;
 
         // The closed client does not hold a later message.

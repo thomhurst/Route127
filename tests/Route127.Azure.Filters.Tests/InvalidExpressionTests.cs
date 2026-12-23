@@ -1,6 +1,6 @@
-using System.Diagnostics;
 using System.Globalization;
 using Route127.Azure.Broker;
+using Route127.Tests.Shared.Fuzzing;
 
 namespace Route127.Azure.Filters.Tests;
 
@@ -204,7 +204,7 @@ public class InvalidExpressionTests
         var random = new Random(127);
         var fragments = ValidExpressions.SelectMany(tokens => tokens).Distinct().ToArray();
         var message = Rules.Message(("a", "sys.x"), ("b", 5), ("c", true), ("Label", null));
-        var stopwatch = Stopwatch.StartNew();
+        var start = ProcessorTime.OfCurrentThread;
         for (var i = 0; i < 100_000; i++)
         {
             var expression = (i % 3) switch
@@ -232,8 +232,8 @@ public class InvalidExpressionTests
             }
         }
 
-        // Far above what the loop needs, so this fails only when the time for one expression explodes.
-        await Assert.That(stopwatch.Elapsed).IsLessThan(TimeSpan.FromMinutes(1));
+        // The loop stays on one thread. Far above what it needs, so this fails only when the time for one expression explodes.
+        await Assert.That(ProcessorTime.OfCurrentThread - start).IsLessThan(TimeSpan.FromMinutes(1));
 
         string Mutate(string valid)
         {
