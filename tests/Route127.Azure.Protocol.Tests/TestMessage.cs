@@ -24,6 +24,9 @@ internal static class TestMessage
     public static byte[] Annotations(params (string Key, string Value)[] entries) => Section(
         AmqpDescriptor.MessageAnnotations, (ref AmqpWriter writer) => WriteMap(ref writer, entries, isSymbol: true));
 
+    public static byte[] DeliveryAnnotations(params (string Key, string Value)[] entries) => Section(
+        AmqpDescriptor.DeliveryAnnotations, (ref AmqpWriter writer) => WriteMap(ref writer, entries, isSymbol: true));
+
     public static byte[] ApplicationProperties(params (string Key, string Value)[] entries) => Section(
         AmqpDescriptor.ApplicationProperties, (ref AmqpWriter writer) => WriteMap(ref writer, entries, isSymbol: false));
 
@@ -105,7 +108,7 @@ internal static class TestMessage
         var map = writer.BeginMap();
         for (var i = 0; i < count; i++)
         {
-            if (descriptor == AmqpDescriptor.MessageAnnotations)
+            if (descriptor is AmqpDescriptor.MessageAnnotations or AmqpDescriptor.DeliveryAnnotations)
             {
                 writer.WriteSymbol($"{i:x4}");
             }
@@ -148,7 +151,7 @@ internal static class TestMessage
     {
         var s = message.Sections;
         var position = 0;
-        foreach (var range in new[] { s.Header, s.MessageAnnotations, s.Properties, s.ApplicationProperties, s.Body, s.Footer })
+        foreach (var range in new[] { s.Header, s.DeliveryAnnotations, s.MessageAnnotations, s.Properties, s.ApplicationProperties, s.Body, s.Footer })
         {
             if (range.Offset != position)
             {

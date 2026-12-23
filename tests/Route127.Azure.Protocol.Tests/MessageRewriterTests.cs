@@ -28,7 +28,7 @@ public class MessageRewriterTests
     [Arguments(false)]
     public async Task Changes_only_the_application_properties(bool hasApplicationProperties)
     {
-        var annotations = Annotations(("x-custom", "41"));
+        var annotations = Join(DeliveryAnnotations(("x-delivery", "42")), Annotations(("x-custom", "41")));
         var properties = Properties((0, "53 07"));
         byte[] applicationProperties = hasApplicationProperties ? ApplicationProperties(("a", Number(1))) : [];
         var original = Decode(

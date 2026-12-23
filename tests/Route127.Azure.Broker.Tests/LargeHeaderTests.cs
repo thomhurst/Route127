@@ -103,7 +103,8 @@ public class LargeHeaderTests
 
     internal static EncodedMessage Create(int headerSize, int bodySize = 1)
     {
-        var part = new byte[headerSize / 4];
-        return TestMessages.Create(part, part, part, new byte[headerSize - (3 * part.Length)], new byte[bodySize]);
+        var part = new byte[headerSize / 5];
+        return TestMessages.Create(
+            part, part, part, new byte[headerSize - (4 * part.Length)], new byte[bodySize], deliveryAnnotations: part);
     }
 }

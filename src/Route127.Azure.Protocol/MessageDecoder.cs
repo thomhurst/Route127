@@ -5,8 +5,8 @@ namespace Route127.Azure.Protocol;
 
 /// <summary>Turns the bytes of one AMQP message into the message that the broker stores.</summary>
 /// <remarks>
-/// The stored bytes hold the header, message annotations, properties, application properties, body and footer in this order
-/// and without gaps. <see cref="MessageEncoder"/> and <see cref="MessageRewriter"/> depend on that.
+/// The stored bytes hold the header, delivery annotations, message annotations, properties, application properties, body and
+/// footer in this order and without gaps. <see cref="MessageEncoder"/> and <see cref="MessageRewriter"/> depend on that.
 /// </remarks>
 internal static class MessageDecoder
 {
@@ -14,7 +14,7 @@ internal static class MessageDecoder
     private const int MaxStackLength = 512;
 
     /// <summary>
-    /// Copies a message without its delivery annotations and without the annotations that only the broker may set.
+    /// Copies a message without the annotations that only the broker may set.
     /// </summary>
     /// <remarks>
     /// Checks everything that the broker reads later. The body and footer pass through it unread, so only their type and
@@ -54,6 +54,7 @@ internal static class MessageDecoder
             headerTimeToLive = AmqpMessageHeader.Decode(layout.Header.Slice(payload)).TimeToLive;
         }
 
+        var deliveryAnnotations = FilterDeliveryAnnotations(layout.DeliveryAnnotations.Slice(payload), out var deliveryAnnotationCount);
         var annotations = FilterAnnotations(layout.MessageAnnotations.Slice(payload), out var annotationCount, out var partitionKey, out var scheduledTime);
 
         string? messageId = null;
@@ -80,6 +81,7 @@ internal static class MessageDecoder
         }
 
         var error = MessageLimits.CheckIdentifiers(messageIdLength, sessionId, partitionKey);
+        error = error.IsSuccess ? MessageLimits.CheckDeliveryAnnotations(deliveryAnnotationCount) : error;
         error = error.IsSuccess ? MessageLimits.CheckAnnotations(annotationCount) : error;
         error = error.IsSuccess ? MessageLimits.CheckApplicationProperties(applicationPropertyCount) : error;
         if (!error.IsSuccess)
@@ -98,7 +100,7 @@ internal static class MessageDecoder
         // The broker takes null for a message that never expires.
         var timeToLive = MessageTimeToLive.Get(headerTimeToLive, creationTime, absoluteExpiryTime);
         item = new EnqueueItem(
-            Copy(payload, layout, annotations, propertiesSection),
+            Copy(payload, layout, deliveryAnnotations, annotations, propertiesSection),
             new SendOptions
             {
                 MessageId = messageId,
@@ -108,6 +110,39 @@ internal static class MessageDecoder
                 ScheduledEnqueueTime = scheduledTime,
             });
         return default;
+    }
+
+    /// <summary>
+    /// Returns the delivery annotations without those of the broker, in the same way as <see cref="FilterAnnotations"/>.
+    /// </summary>
+    /// <remarks>
+    /// An application can send a message again that it received. An old lock token must not reach the next receiver.
+    /// </remarks>
+    private static ReadOnlySpan<byte> FilterDeliveryAnnotations(ReadOnlySpan<byte> section, out int kept)
+    {
+        kept = 0;
+        if (section.IsEmpty)
+        {
+            return section;
+        }
+
+        AmqpReader.Validate(section);
+
+        var annotations = new AmqpMapReader(section);
+        while (annotations.MoveNext())
+        {
+            if (!MessageAnnotationNames.IsBrokerOwnedForDelivery(annotations.Key))
+            {
+                kept++;
+            }
+        }
+
+        if (kept == annotations.Count)
+        {
+            return section;
+        }
+
+        return kept == 0 ? default : RemoveBrokerOwned(section, AmqpDescriptor.DeliveryAnnotations, kept);
     }
 
     /// <summary>
@@ -153,20 +188,23 @@ internal static class MessageDecoder
             return section;
         }
 
-        return kept == 0 ? default : RemoveBrokerOwned(section, kept);
+        return kept == 0 ? default : RemoveBrokerOwned(section, AmqpDescriptor.MessageAnnotations, kept);
     }
 
-    private static ReadOnlySpan<byte> RemoveBrokerOwned(ReadOnlySpan<byte> section, int kept)
+    private static ReadOnlySpan<byte> RemoveBrokerOwned(ReadOnlySpan<byte> section, ulong descriptor, int kept)
     {
         // Only a message that was received before and is sent again gets here. The result is always shorter.
         var buffer = new byte[section.Length];
         var writer = new AmqpWriter(buffer);
-        writer.WriteDescriptor(AmqpDescriptor.MessageAnnotations);
+        writer.WriteDescriptor(descriptor);
         var map = writer.BeginMap();
         var annotations = new AmqpMapReader(section);
         while (annotations.MoveNext())
         {
-            if (!MessageAnnotationNames.IsBrokerOwned(annotations.Key))
+            var isBrokerOwned = descriptor == AmqpDescriptor.DeliveryAnnotations
+                ? MessageAnnotationNames.IsBrokerOwnedForDelivery(annotations.Key)
+                : MessageAnnotationNames.IsBrokerOwned(annotations.Key);
+            if (!isBrokerOwned)
             {
                 writer.WriteEncoded(annotations.Key);
                 writer.WriteEncoded(annotations.Value);
@@ -178,14 +216,20 @@ internal static class MessageDecoder
     }
 
     private static EncodedMessage Copy(
-        ReadOnlySpan<byte> payload, in AmqpMessageLayout layout, ReadOnlySpan<byte> annotations, scoped ReadOnlySpan<byte> properties)
+        ReadOnlySpan<byte> payload,
+        in AmqpMessageLayout layout,
+        ReadOnlySpan<byte> deliveryAnnotations,
+        ReadOnlySpan<byte> annotations,
+        scoped ReadOnlySpan<byte> properties)
     {
         var bytes = GC.AllocateUninitializedArray<byte>(
-            layout.Header.Length + annotations.Length + properties.Length + layout.ApplicationProperties.Length
-            + layout.Body.Length + layout.Footer.Length);
+            layout.Header.Length + deliveryAnnotations.Length + annotations.Length + properties.Length
+            + layout.ApplicationProperties.Length + layout.Body.Length + layout.Footer.Length);
         var position = 0;
+        var headerRange = Append(layout.Header.Slice(payload), bytes, ref position);
+        Append(deliveryAnnotations, bytes, ref position);
         var sections = new MessageSections(
-            Header: Append(layout.Header.Slice(payload), bytes, ref position),
+            Header: headerRange,
             MessageAnnotations: Append(annotations, bytes, ref position),
             Properties: Append(properties, bytes, ref position),
             ApplicationProperties: Append(layout.ApplicationProperties.Slice(payload), bytes, ref position),

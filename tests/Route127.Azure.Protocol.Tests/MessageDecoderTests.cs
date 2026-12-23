@@ -7,7 +7,7 @@ namespace Route127.Azure.Protocol.Tests;
 public class MessageDecoderTests
 {
     private const string Header = "00 53 70 c0 04 02 41 50 07";
-    private const string DeliveryAnnotations = "00 53 71 c1 05 02 a3 01 64 41";
+    private const string DeliveryAnnotation = "00 53 71 c1 05 02 a3 01 64 41";
 
     private static readonly string[] BrokerOwned =
     [
@@ -16,17 +16,18 @@ public class MessageDecoderTests
     ];
 
     [Test]
-    public async Task Copies_every_section_except_the_delivery_annotations()
+    public async Task Copies_every_section()
     {
         var annotations = Annotations(("x-custom", "41"));
         var properties = Properties((0, Text("id")));
         var applicationProperties = ApplicationProperties(("color", Text("red")));
 
         var message = Decode(
-            Wire.Bytes(Header), Wire.Bytes(DeliveryAnnotations), annotations, properties, applicationProperties,
+            Wire.Bytes(Header), Wire.Bytes(DeliveryAnnotation), annotations, properties, applicationProperties,
             Wire.Bytes(Data), Wire.Bytes(Data), Wire.Bytes(Footer)).Message;
 
         await Assert.That(Hex(message, message.Sections.Header)).IsEqualTo(Header);
+        await Assert.That(Hex(message, message.Sections.DeliveryAnnotations)).IsEqualTo(DeliveryAnnotation);
         await Assert.That(Hex(message, message.Sections.MessageAnnotations)).IsEqualTo(Wire.Hex(annotations));
         await Assert.That(Hex(message, message.Sections.Properties)).IsEqualTo(Wire.Hex(properties));
         await Assert.That(Hex(message, message.Sections.ApplicationProperties)).IsEqualTo(Wire.Hex(applicationProperties));
@@ -41,9 +42,9 @@ public class MessageDecoderTests
         var properties = Properties((0, Text("id")));
 
         // The Python SDK can put the delivery annotations last.
-        var message = Decode(Wire.Bytes(Footer), Wire.Bytes(Data), properties, Wire.Bytes(Header), Wire.Bytes(DeliveryAnnotations)).Message;
+        var message = Decode(Wire.Bytes(Footer), Wire.Bytes(Data), properties, Wire.Bytes(Header), Wire.Bytes(DeliveryAnnotation)).Message;
 
-        await Assert.That(Wire.Hex(message.Bytes.Span)).IsEqualTo($"{Header} {Wire.Hex(properties)} {Data} {Footer}");
+        await Assert.That(Wire.Hex(message.Bytes.Span)).IsEqualTo($"{Header} {DeliveryAnnotation} {Wire.Hex(properties)} {Data} {Footer}");
         await Assert.That(HasNoGaps(message)).IsTrue();
     }
 
@@ -126,6 +127,20 @@ public class MessageDecoderTests
     }
 
     [Test]
+    public async Task Drops_only_the_lock_token_from_the_delivery_annotations()
+    {
+        (string, string)[] kept = [("x-first", "40"), ("x-opt-other", Text("b"))];
+        var lockToken = ("x-opt-lock-token", "98 00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff");
+
+        var message = Decode(DeliveryAnnotations(kept[0], lockToken, kept[1]), Annotations(("x-custom", "41")), Wire.Bytes(Data)).Message;
+
+        await Assert.That(Hex(message, message.Sections.DeliveryAnnotations)).IsEqualTo(Wire.Hex(DeliveryAnnotations(kept)));
+        await Assert.That(Hex(message, message.Sections.MessageAnnotations)).IsEqualTo(Wire.Hex(Annotations(("x-custom", "41"))));
+        await Assert.That(HasNoGaps(message)).IsTrue();
+        await Assert.That(Wire.Hex(Decode(DeliveryAnnotations(lockToken), Wire.Bytes(Data)).Message.Bytes.Span)).IsEqualTo(Data);
+    }
+
+    [Test]
     public async Task Drops_a_broker_owned_annotation_whose_key_is_a_string()
     {
         // "x-opt-locked-until" as a string instead of a symbol.
@@ -159,6 +174,7 @@ public class MessageDecoderTests
     [Arguments("00 53 75 a0 05 01", DisplayName = "A truncated body")]
     [Arguments("00 53 70 c0 03 01 a1 00", DisplayName = "A header field of the wrong type")]
     [Arguments("00 53 72 c1 04 02 a3 05 61", DisplayName = "Annotations with a key that is too long")]
+    [Arguments("00 53 71 c1 04 02 a3 05 61", DisplayName = "Delivery annotations with a key that is too long")]
     [Arguments("00 53 72 c1 04 01 a3 01 61", DisplayName = "Annotations with a key but no value")]
     [Arguments("00 53 73 c0 03 01 54 01", DisplayName = "A signed message id")]
     [Arguments("00 53 73 c0 07 06 40 40 40 40 40 41", DisplayName = "A boolean correlation id")]

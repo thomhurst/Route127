@@ -178,6 +178,29 @@ public class MessageEncoderTests
         await Assert.That(Wire.Hex(MessageEncoder.GetPayload(delivery).Span)).IsEqualTo(Wire.Hex(rest));
     }
 
+    // The times of a message that expires make the encoder write the properties too.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task The_delivery_annotations_of_the_sender_come_after_the_header(bool expires)
+    {
+        var deliveryAnnotations = DeliveryAnnotations(("x-null", "40"), ("x-custom", Text(new string('a', 300))));
+        var rest = Join(Properties((0, Text("id"))), Wire.Bytes(Data));
+        var delivery = CreateDelivery(Decode(deliveryAnnotations, Annotations(("x-custom", "41")), rest)) with
+        {
+            ExpiresAt = expires ? EnqueuedTime.AddMinutes(1) : null,
+        };
+
+        byte[] bytes = [.. WritePrefix(delivery), .. MessageEncoder.GetPayload(delivery).Span];
+
+        var layout = SectionScanner.Scan(bytes);
+        await Assert.That(Wire.Hex(layout.DeliveryAnnotations.Slice(bytes))).IsEqualTo(Wire.Hex(deliveryAnnotations));
+        await Assert.That(layout.DeliveryAnnotations.Offset).IsEqualTo(layout.Header.Length);
+        await Assert.That(layout.MessageAnnotations.Offset).IsEqualTo(layout.Header.Length + layout.DeliveryAnnotations.Length);
+        await Assert.That(Wire.Hex(layout.Body.Slice(bytes))).IsEqualTo(Data);
+        await Assert.That(ReadId(Decode(bytes).Message)).IsEqualTo("id");
+    }
+
     [Test]
     public async Task A_delivery_can_be_decoded_and_sent_again()
     {

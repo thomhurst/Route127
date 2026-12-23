@@ -227,16 +227,19 @@ public sealed class MessageRewriter : IMessageRewriter
         ReadOnlySpan<byte> properties,
         ReadOnlySpan<byte> applicationProperties)
     {
-        // The sections have no gaps, so the body and footer are the rest of the message.
+        // No change affects the delivery annotations. The sections have no gaps, so the body and footer are the rest of the message.
         var sections = message.Sections;
-        var rest = message.Bytes.Span[(sections.Header.Length + sections.MessageAnnotations.Length
+        var rest = message.Bytes.Span[(sections.Header.Length + sections.DeliveryAnnotations.Length + sections.MessageAnnotations.Length
             + sections.Properties.Length + sections.ApplicationProperties.Length)..];
+        var deliveryAnnotations = message.GetSection(sections.DeliveryAnnotations);
         var bytes = GC.AllocateUninitializedArray<byte>(
-            header.Length + annotations.Length + properties.Length + applicationProperties.Length + rest.Length);
+            header.Length + deliveryAnnotations.Length + annotations.Length + properties.Length + applicationProperties.Length + rest.Length);
 
         var position = 0;
+        var headerRange = Append(header, bytes, ref position);
+        Append(deliveryAnnotations, bytes, ref position);
         var result = new MessageSections(
-            Header: Append(header, bytes, ref position),
+            Header: headerRange,
             MessageAnnotations: Append(annotations, bytes, ref position),
             Properties: Append(properties, bytes, ref position),
             ApplicationProperties: Append(applicationProperties, bytes, ref position),

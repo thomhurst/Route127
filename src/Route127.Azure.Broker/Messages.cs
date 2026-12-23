@@ -7,14 +7,26 @@ public readonly record struct SectionRange(int Offset, int Length);
 
 /// <summary>The sections of an encoded message, in their canonical order.</summary>
 /// <param name="Header">The header.</param>
-/// <param name="MessageAnnotations">The message annotations.</param>
+/// <param name="MessageAnnotations">The message annotations. Its offset is also right when the section is absent.</param>
 /// <param name="Properties">The standard properties.</param>
 /// <param name="ApplicationProperties">The properties that the application set.</param>
 /// <param name="Body">The body, which can consist of several sections of one kind.</param>
 /// <param name="Footer">The footer.</param>
 public readonly record struct MessageSections(
     SectionRange Header, SectionRange MessageAnnotations, SectionRange Properties,
-    SectionRange ApplicationProperties, SectionRange Body, SectionRange Footer);
+    SectionRange ApplicationProperties, SectionRange Body, SectionRange Footer)
+{
+    /// <summary>The delivery annotations of the sender: everything between the header and the message annotations.</summary>
+    /// <remarks>Not a field, because few messages have them and each field makes every stored message larger.</remarks>
+    public SectionRange DeliveryAnnotations
+    {
+        get
+        {
+            var start = Header.Offset + Header.Length;
+            return new SectionRange(start, MessageAnnotations.Offset - start);
+        }
+    }
+}
 
 /// <summary>
 /// An encoded message. Immutable, so any thread can read it and many entities can hold the same instance.
