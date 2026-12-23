@@ -9,11 +9,17 @@ namespace Route127.Amqp.Server.Tests.Links;
 public class LinkAllocationTests
 {
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task Sending_and_settling_a_message_does_not_allocate(bool countsDeliveries)
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    public async Task Sending_and_settling_a_message_does_not_allocate(bool countsDeliveries, bool countsWhileQueued)
     {
-        var bench = new Bench(isReceiver: true) { CountsDeliveries = countsDeliveries };
+        // Each counted message fills a block of the budget, so that it adds and releases one.
+        var bench = new Bench(isReceiver: true)
+        {
+            CountsDeliveries = countsDeliveries,
+            Payload = new byte[countsWhileQueued ? ConnectionOutbox.CountedBlockSize : 1000],
+        };
         var accepted = AmqpAccepted.Encoded.ToArray();
         var dispositions = Enumerable.Range(0, SteppingWriter.Steps).Select(i => Frames.Disposition((uint)i, null, accepted)).ToArray();
         var next = 0;
@@ -27,7 +33,10 @@ public class LinkAllocationTests
             }
 
             next++;
-            if (!bench.Link.TrySend(new LinkTransfer { DeliveryTag = "0123456789abcdef"u8, Prefix = "prefix"u8, Payload = bench.Payload }))
+            if (!bench.Link.TrySend(new LinkTransfer
+                {
+                    DeliveryTag = "0123456789abcdef"u8, Prefix = "prefix"u8, Payload = bench.Payload, CountsWhileQueued = countsWhileQueued,
+                }))
             {
                 throw new InvalidOperationException("The delivery was refused.");
             }
@@ -36,6 +45,7 @@ public class LinkAllocationTests
         // The last one is not settled.
         await Assert.That(bench.Settled).IsEqualTo(next - 1);
         await Assert.That(bench.Delivered).IsEqualTo(countsDeliveries ? next : 0);
+        await Assert.That(bench.Memory.Calls).IsEqualTo(countsWhileQueued ? 2 * next : 0);
     }
 
     [Test]
@@ -79,7 +89,7 @@ public class LinkAllocationTests
 
         public IAmqpLink Link { get; private set; } = null!;
 
-        public ReadOnlyMemory<byte> Payload { get; } = new byte[1000];
+        public ReadOnlyMemory<byte> Payload { get; init; } = new byte[1000];
 
         public int Settled { get; private set; }
 

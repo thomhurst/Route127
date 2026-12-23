@@ -113,7 +113,7 @@ internal sealed class ResponseLink : IOutgoingLink
                 return;
             }
 
-            // The usual case is that nothing waits, so the response is not counted at all.
+            // The usual case is that nothing waits, so only the outbox counts the response.
             Flush();
             if (_responses.Count == 0 && TrySend(response))
             {
@@ -197,7 +197,11 @@ internal sealed class ResponseLink : IOutgoingLink
         BinaryPrimitives.WriteUInt64BigEndian(tag, _lastTag + 1);
         if (!_link.TrySend(new LinkTransfer
             {
-                DeliveryTag = tag, Settled = _sendsSettled, Payload = response.Bytes, MessageCount = response.DeliveredMessages,
+                DeliveryTag = tag,
+                Settled = _sendsSettled,
+                CountsWhileQueued = true,
+                Payload = response.Bytes,
+                MessageCount = response.DeliveredMessages,
             }))
         {
             return false;

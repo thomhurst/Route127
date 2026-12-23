@@ -29,6 +29,9 @@ public class OutgoingEntityLinkTests
         var transfer = receiver.Link.Transfers.Single();
         await Assert.That(transfer.DeliveryTag).IsEquivalentTo(LockToken.ToByteArray());
         await Assert.That(transfer.Settled).IsFalse();
+
+        // The broker still has the message and counts it.
+        await Assert.That(transfer.CountsWhileQueued).IsFalse();
         await Assert.That(transfer.MessageFormat).IsEqualTo(0u);
         byte[] message = [.. transfer.Prefix, .. transfer.Payload.Span];
         var layout = SectionScanner.Scan(message);

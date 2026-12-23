@@ -586,26 +586,31 @@ public class ConnectionOutboxTests
         await test.CompleteAsync();
     }
 
-    // The broker lets go of a message that it sends settled, so only the outbox can count it.
+    // The broker lets go of a message that it sends settled, and nobody keeps a response, so only the outbox can count them.
     [Test]
-    [Arguments("written")]
-    [Arguments("discard")]
-    [Arguments("end")]
-    [Arguments("stop")]
-    [Arguments("complete")]
-    public async Task Settled_deliveries_count_until_they_are_written_or_dropped(string end)
+    [Arguments("written", true)]
+    [Arguments("written", false)]
+    [Arguments("discard", true)]
+    [Arguments("discard", false)]
+    [Arguments("end", true)]
+    [Arguments("end", false)]
+    [Arguments("stop", true)]
+    [Arguments("stop", false)]
+    [Arguments("complete", true)]
+    [Arguments("complete", false)]
+    public async Task Deliveries_that_nobody_else_counts_count_until_they_are_written_or_dropped(string end, bool settled)
     {
         const int Count = 50;
         const int Length = 1000;
-        const long Cost = Count * (Length + ConnectionOutbox.SettledDeliveryCost);
+        const long Cost = Count * (Length + ConnectionOutbox.CountedDeliveryCost);
         var test = new OutboxTest();
         var link = test.CreateLink(0);
         for (var i = 0; i < Count; i++)
         {
-            test.Outbox.TryEnqueue(link, new LinkTransfer { Settled = true, Payload = new byte[Length] });
+            test.Outbox.TryEnqueue(link, new LinkTransfer { Settled = settled, CountsWhileQueued = !settled, Payload = new byte[Length] });
         }
 
-        await Assert.That(test.Memory.Used).IsEqualTo(Cost / ConnectionOutbox.SettledBlockSize * ConnectionOutbox.SettledBlockSize);
+        await Assert.That(test.Memory.Used).IsEqualTo(Cost / ConnectionOutbox.CountedBlockSize * ConnectionOutbox.CountedBlockSize);
 
         switch (end)
         {
@@ -636,13 +641,15 @@ public class ConnectionOutboxTests
     }
 
     [Test]
-    public async Task A_settled_delivery_counts_completely_until_its_last_frame_was_taken()
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task A_counted_delivery_counts_completely_until_its_last_frame_was_taken(bool settled)
     {
         const int Length = 100_000;
-        const long Charge = (Length + ConnectionOutbox.SettledDeliveryCost) / ConnectionOutbox.SettledBlockSize * ConnectionOutbox.SettledBlockSize;
+        const long Charge = (Length + ConnectionOutbox.CountedDeliveryCost) / ConnectionOutbox.CountedBlockSize * ConnectionOutbox.CountedBlockSize;
         var test = new OutboxTest(window: 1);
         var link = test.CreateLink(0);
-        test.Outbox.TryEnqueue(link, new LinkTransfer { Settled = true, Payload = new byte[Length] });
+        test.Outbox.TryEnqueue(link, new LinkTransfer { Settled = settled, CountsWhileQueued = !settled, Payload = new byte[Length] });
         test.Start();
         await test.Received.ReadAsync(AmqpDescriptor.Transfer);
         await Assert.That(test.Memory.Used).IsEqualTo(Charge);
@@ -668,7 +675,7 @@ public class ConnectionOutboxTests
         });
 
         // The outbox may only add to these: the array for the prefix comes from a pool and can be larger.
-        await Assert.That(test.Memory.Used).IsGreaterThan(Stored + Replaced - ConnectionOutbox.SettledBlockSize);
+        await Assert.That(test.Memory.Used).IsGreaterThan(Stored + Replaced - ConnectionOutbox.CountedBlockSize);
 
         test.Outbox.Discard(link);
 
@@ -700,9 +707,9 @@ public class ConnectionOutboxTests
 
         // The pool decides the size of the array that holds the tag and the prefix.
         var head = ArrayPool<byte>.Shared.Rent(tag.Length + prefix.Length);
-        var cost = Count * (long)(Length + head.Length + ConnectionOutbox.SettledDeliveryCost);
+        var cost = Count * (long)(Length + head.Length + ConnectionOutbox.CountedDeliveryCost);
         ArrayPool<byte>.Shared.Return(head);
-        await Assert.That(test.Memory.Used).IsEqualTo(cost / ConnectionOutbox.SettledBlockSize * ConnectionOutbox.SettledBlockSize);
+        await Assert.That(test.Memory.Used).IsEqualTo(cost / ConnectionOutbox.CountedBlockSize * ConnectionOutbox.CountedBlockSize);
     }
 
     // Computed instead of measured, because what a runtime allocates for the same code can change.
@@ -715,7 +722,7 @@ public class ConnectionOutboxTests
         // The array of the items doubles when it is full, so up to half of it is empty.
         var needed = (2 * Unsafe.SizeOf<QueuedItems.Slot>()) + (2 * ArrayHeader);
 
-        await Assert.That(needed).IsBetween(ConnectionOutbox.SettledDeliveryCost / 2, ConnectionOutbox.SettledDeliveryCost);
+        await Assert.That(needed).IsBetween(ConnectionOutbox.CountedDeliveryCost / 2, ConnectionOutbox.CountedDeliveryCost);
     }
 
     private sealed class TestQueue(SessionWindow session, uint handle) : TransferQueue(session, handle)

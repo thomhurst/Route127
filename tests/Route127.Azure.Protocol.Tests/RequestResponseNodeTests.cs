@@ -616,6 +616,9 @@ public class RequestResponseNodeTests
         sender.Send(Request("53 01"));
         await Assert.That(receiver.Link.Transfers.Single().Settled).IsEqualTo(settled);
 
+        // Nobody else keeps the response, so the outbox has to count it.
+        await Assert.That(receiver.Link.Transfers.Single().CountsWhileQueued).IsTrue();
+
         receiver.Endpoint.OnDisposition(7, receiver.Link.Transfers[0].DeliveryTag, new DeliveryOutcome { Kind = OutcomeKind.Released });
         await Assert.That(receiver.Link.Settlements.Single().DeliveryId).IsEqualTo(7u);
         await Assert.That(receiver.Link.Settlements.Single().Outcome.Kind).IsEqualTo(OutcomeKind.Released);
