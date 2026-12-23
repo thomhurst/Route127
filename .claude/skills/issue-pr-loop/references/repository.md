@@ -50,6 +50,7 @@ Priority tiers in `pick-an-issue.md` map to `p0` (`priority:critical`), then `p1
 - Commands are in `AGENTS.md` § Build and test. Run the test projects that cover the change, then the whole solution before opening the PR.
 - Publish the server with Native AOT when you change code it includes. Trimming and AOT warnings are errors.
 - Use TUnit filters for focused runs: `dotnet test --project <project> -c Release --treenode-filter '/*/*/<Class>/*'`.
+- A script that runs a command with a time limit must stop the whole process group, not only the shell. Otherwise `dotnet test` and the test process continue. In Python, `subprocess.run(..., shell=True, timeout=...)` stops only the shell: use `Popen(..., start_new_session=True)`, and `os.killpg` at the limit. On `ubuntu-24.04`, `timeout --signal=KILL` also stops the group, as `bench.yml` explains.
 - Never connect to real Azure. Report container validation you could not run because Docker was unavailable.
 - For a performance claim, record before-and-after measurements, both commit SHAs, and the machine in the PR.
 - For changes to `scripts/` or the Claude review workflows, run the matching `scripts/Test-*.ps1`, `python3 -B -m unittest discover -s scripts/workflows -p '*Tests.py'` (needs PyYAML), and `bash .github/scripts/test-pr-review-comment.sh`. CI does not run them, so run them locally before pushing.
