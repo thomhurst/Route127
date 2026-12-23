@@ -314,11 +314,19 @@ bench/collector.sh summary results/collector-load
 
 ### Pull requests
 
-Add the label `performance` to a pull request that can change the speed of the server. The [Performance workflow](../.github/workflows/performance.yml) then builds the base and the change on one amd64 runner, and runs `bench/compare.sh`. The run fails when the change is clearly more than 10% slower, and `CI Passed` fails with it. The summary of the run has the table, and the artifact `performance` has the JSON files.
+When a pull request changes the server, the [Performance workflow](../.github/workflows/performance.yml) builds the base and the change on one amd64 runner, and runs `bench/compare.sh`. The run fails when the change is clearly more than 10% slower, and `CI Passed` fails with it. The summary of the run has the table, and the artifact `performance` has the JSON files.
 
-- Drafts are not measured. Add the label before you mark the pull request ready, so that auto-merge waits for the result.
+The server is `src/`, `docker/` and the files in the root that decide the build of the image. The first job of the workflow has the exact list, and its summary says why it compares or not. Two labels change the decision:
+
+| Label | Effect |
+|---|---|
+| `performance` | Compares a pull request that does not change the server, for example one that changes `bench/compare.sh` |
+| `performance-skip` | Does not compare. Give the reason in the description of the pull request, for example that only comments in `src/` changed. It wins over `performance` |
+
+- Drafts are not measured. Set a label before you mark the pull request ready, so that auto-merge waits for the right result.
+- Adding or removing one of these labels on a ready pull request starts the check again, and stops a comparison in progress.
 - Absolute numbers are never checked, because hosted runners are shared.
-- To accept a slower change, explain why in the pull request, remove the label and push again. A failed run counts until the next push.
+- To accept a slower change, explain why in the pull request, add the label `performance-skip` and push again. Without a push, run the failed `CI Passed` job again after the label has started a new check.
 
 ### Two commits
 

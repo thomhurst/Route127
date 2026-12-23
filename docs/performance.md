@@ -47,7 +47,7 @@ The other first targets are met on both architectures: an image of 20 MB, a star
 |---|---|---|
 | [Stored sizes and idle memory](https://github.com/thomhurst/Route127/blob/main/bench/README.md#stored-values) ([#161](https://github.com/thomhurst/Route127/issues/161)) | The image, the binary and idle memory | Every pull request |
 | [Allocation check](https://github.com/thomhurst/Route127/blob/main/bench/README.md#allocations) ([#158](https://github.com/thomhurst/Route127/issues/158)) | The allocations of the codec and the broker, without the connection | Every pull request |
-| [Comparison with the base](https://github.com/thomhurst/Route127/blob/main/bench/README.md#pull-requests) ([#162](https://github.com/thomhurst/Route127/issues/162)) | Throughput and latency: a pull request fails when it is clearly more than 10% slower | Pull requests with the label `performance` |
+| [Comparison with the base](https://github.com/thomhurst/Route127/blob/main/bench/README.md#pull-requests) ([#162](https://github.com/thomhurst/Route127/issues/162)) | Throughput and latency: a pull request fails when it is clearly more than 10% slower | Pull requests that change the server, or have the label `performance` |
 | [Nightly run](https://github.com/thomhurst/Route127/blob/main/bench/README.md#every-night) ([#162](https://github.com/thomhurst/Route127/issues/162)) | No value fails it. It runs all tools and keeps the results, so that a trend can be found | Every night |
 | [Soak run](https://github.com/thomhurst/Route127/blob/main/bench/README.md#mixed-soak-run) ([#249](https://github.com/thomhurst/Route127/issues/249)) | Memory that grows over an hour, and messages or connections that are lost or left | Started by hand |
 

@@ -96,7 +96,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 
 - The conformance tests need Docker, so they are not in `Route127.slnx`. The in-process run is not in it either, because one of its tests waits four minutes. [tests/README.md](tests/README.md) explains how to write one, and what a feature needs to be done.
 - The benchmark and measurement tools are in `bench/`. [bench/README.md](bench/README.md) has a command for each.
-- Add the label `performance` to a pull request that can change the speed of the server, before you mark it ready. CI then compares it with its base, as [bench/README.md](bench/README.md#pull-requests) explains.
+- CI compares the speed of a ready pull request that changes the server with its base. Add the label `performance` to compare another pull request, or `performance-skip`, with a reason in the description, to skip the comparison. [bench/README.md](bench/README.md#pull-requests) explains both.
 - Native AOT cannot cross-compile between operating systems. Replace `linux-x64` with the identifier of your own system, for example `osx-arm64`.
 - Warnings are errors, including trimming and AOT warnings.
 - The `aot` job in `ci.yml` also publishes and runs test projects with Native AOT. After changing one of those, publish it locally too, because a normal build does not report every trimming warning. TUnit's `IsEquivalentTo` is one cause.
