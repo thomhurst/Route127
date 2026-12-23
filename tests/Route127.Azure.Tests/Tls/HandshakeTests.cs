@@ -10,6 +10,8 @@ namespace Route127.Azure.Tests.Tls;
 
 public class HandshakeTests
 {
+    private const string GeneratedIsEcdsa = "A generated certificate is always ECDSA.";
+
     private static readonly TimeSpan TimeLimit = TimeSpan.FromSeconds(30);
 
     public enum Source
@@ -31,7 +33,7 @@ public class HandshakeTests
         [Matrix(SslProtocols.Tls12, SslProtocols.Tls13)] SslProtocols protocol)
     {
         Skip.When(protocol == SslProtocols.Tls13 && !ServerSupportsTls13(), "This operating system has no TLS 1.3 server.");
-        Skip.When(source == Source.SelfSigned && rsa, "A generated certificate is always ECDSA.");
+        Skip.When(source == Source.SelfSigned && rsa, GeneratedIsEcdsa);
 
         using var files = new TestCertificates(rsa);
         using var loaded = (await ServerCertificateLoader.LoadAsync(CreateOptions(source, files), TimeProvider.System, NullLogger.Instance))!;
@@ -59,13 +61,13 @@ public class HandshakeTests
             return;
         }
 
-        Skip.When(source == Source.SelfSigned && rsa, "A generated certificate is always ECDSA.");
+        Skip.When(source == Source.SelfSigned && rsa, GeneratedIsEcdsa);
 
         using var files = new TestCertificates(rsa);
         using var loaded = (await ServerCertificateLoader.LoadAsync(CreateOptions(source, files), TimeProvider.System, NullLogger.Instance))!;
-        using var generated = X509Certificate2.CreateFromPem(loaded.ExportPublicPem());
+        using var publicCopy = X509Certificate2.CreateFromPem(loaded.ExportPublicPem());
         var key = FindStoredKey(loaded.Certificate);
-        await ConnectAsync(loaded, source == Source.SelfSigned ? generated : files.Root, SslProtocols.Tls12);
+        await ConnectAsync(loaded, source == Source.SelfSigned ? publicCopy : files.Root, SslProtocols.Tls12);
         // Without this, a wrong name would look like a key that was removed.
         await Assert.That(CngKey.Exists(key.Name, key.Provider, key.Options)).IsTrue();
 
@@ -78,6 +80,8 @@ public class HandshakeTests
     private static (string Name, CngProvider Provider, CngKeyOpenOptions Options) FindStoredKey(X509Certificate2 certificate)
     {
         using AsymmetricAlgorithm? privateKey = (AsymmetricAlgorithm?)certificate.GetRSAPrivateKey() ?? certificate.GetECDsaPrivateKey();
+        // .NET opens the key through CNG first, also when an older provider stores it, so RSA is not RSACryptoServiceProvider here:
+        // https://github.com/dotnet/runtime/blob/release/10.0/src/libraries/Common/src/System/Security/Cryptography/X509Certificates/CertificateHelpers.Windows.cs
         var key = privateKey switch
         {
             RSACng rsa => rsa.Key,
