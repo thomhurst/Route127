@@ -125,13 +125,15 @@ func bodies(messages []*azservicebus.ReceivedMessage) []string {
 
 // requireRenewal renews a lock until it ends later than before.
 // Times have a precision of a millisecond, so a renewal in the millisecond of the lock gives the same time.
+// The loop has no time limit of its own. Use the context of the scenario in renew, so that its limit ends the loop.
 func requireRenewal(t *testing.T, renew func() error, lockedUntil func() time.Time) {
 	t.Helper()
 	before := lockedUntil()
 	require.False(t, before.IsZero())
-	require.Eventually(t, func() bool {
-		return renew() == nil && lockedUntil().After(before)
-	}, 10*time.Second, time.Millisecond, "the lock does not end later after a renewal")
+	for !lockedUntil().After(before) {
+		require.NoError(t, renew(), "waiting for a renewal after which the lock ends later than %s", before)
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // checkRoundTrip sends a message with a value for everything that a sender can set, receives it, and completes it.
