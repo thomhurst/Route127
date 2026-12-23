@@ -11,6 +11,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The assembly has code adapted from Aspire, whose licence requires its notice in every copy. -->
+    <None Include="../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" Visible="false" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Aspire.Hosting.Azure.ServiceBus" />
     <!-- Not used here, and not in the package. These replace vulnerable versions that Aspire brings in. -->
     <PackageReference Include="Microsoft.Bcl.Cryptography" PrivateAssets="all" />

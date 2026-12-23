@@ -51,6 +51,15 @@ public class PackageTests
         }
     }
 
+    [Test]
+    public async Task Aspire_package_has_the_notice_of_the_code_that_it_adapts()
+    {
+        var notices = await File.ReadAllTextAsync(Path.Combine(Read("Route127.Azure.Aspire.Hosting"), "THIRD-PARTY-NOTICES.md"));
+
+        await Assert.That(notices).Contains("(`microsoft/aspire`)");
+        await Assert.That(notices).Contains("Copyright (c) .NET Foundation and Contributors");
+    }
+
     private static string Read(string key) => typeof(PackageTests).Assembly
         .GetCustomAttributes<AssemblyMetadataAttribute>()
         .Single(attribute => attribute.Key == key).Value!;
