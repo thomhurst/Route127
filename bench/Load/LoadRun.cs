@@ -148,10 +148,11 @@ internal sealed class LoadRun
     }
 
     private IEnumerable<Task> StartReceivers(List<ILoadConnection> connections, CancellationToken cancellationToken) =>
-        from connection in connections
+        from client in Enumerable.Range(0, connections.Count)
+        let connection = connections[client]
         from destination in Enumerable.Range(0, _preset.Destinations)
         let subscription = _preset.Subscriptions == 0 ? null : Load.Preset.SubscriptionName(destination)
-        let request = new ReceiveRequest(_options.Entity, subscription, _preset.Receive, _options.InFlight)
+        let request = new ReceiveRequest(_options.EntityOf(client), subscription, _preset.Receive, _options.InFlight)
         select Task.Run(() => connection.ReceiveAsync(request, body => OnReceived(body, destination), cancellationToken), cancellationToken);
 
     private void OnReceived(ReadOnlyMemory<byte> body, int destination)
@@ -243,15 +244,15 @@ internal sealed class LoadRun
                 measureFrom,
                 measureUntil,
                 _options.Rate / _batch,
-                intended => guard(SendAsync(connections, intended, cancellationToken)),
+                intended => guard(SendAsync(connections, client: null, intended, cancellationToken)),
                 stopSending.Token,
                 cancellationToken));
         }
         else
         {
-            sending = Task.WhenAll(connections.SelectMany(connection => Enumerable
+            sending = Task.WhenAll(connections.SelectMany((_, client) => Enumerable
                 .Range(0, _options.InFlight)
-                .Select(_ => guard(SendInLoopAsync(connection, stopSending.Token, cancellationToken)))));
+                .Select(_ => guard(SendInLoopAsync(connections, client, stopSending.Token, cancellationToken)))));
         }
 
         await Task.Delay(_options.WarmUp, _time, cancellationToken);
@@ -308,7 +309,7 @@ internal sealed class LoadRun
 
     private long ToTimestamps(TimeSpan duration) => (long)(duration.TotalSeconds * _time.TimestampFrequency);
 
-    private async Task SendInLoopAsync(ILoadConnection connection, CancellationToken stop, CancellationToken cancellationToken)
+    private async Task SendInLoopAsync(List<ILoadConnection> connections, int client, CancellationToken stop, CancellationToken cancellationToken)
     {
         while (!stop.IsCancellationRequested)
         {
@@ -322,12 +323,13 @@ internal sealed class LoadRun
                 return;
             }
 
-            await SendAsync([connection], _time.GetTimestamp(), cancellationToken);
+            await SendAsync(connections, client, _time.GetTimestamp(), cancellationToken);
         }
     }
 
     /// <summary>Sends one operation. The caller has a place in <see cref="_waiting"/> for it.</summary>
-    private async Task SendAsync(List<ILoadConnection> connections, long intended, CancellationToken cancellationToken)
+    /// <param name="client">The number of the client that sends. Null lets the clients take turns.</param>
+    private async Task SendAsync(List<ILoadConnection> connections, int? client, long intended, CancellationToken cancellationToken)
     {
         var operation = new SendOperation(intended, _batch);
         var first = Interlocked.Add(ref _nextSequence, _batch) - _batch;
@@ -339,8 +341,8 @@ internal sealed class LoadRun
             messages[index] = new LoadMessage(_body.Create(sequence), SessionOf(sequence));
         }
 
-        var connection = connections[(int)(first / _batch % connections.Count)];
-        await connection.SendAsync(_options.Entity, messages, cancellationToken);
+        var sender = client ?? (int)(first / _batch % connections.Count);
+        await connections[sender].SendAsync(_options.EntityOf(sender), messages, cancellationToken);
         for (var index = 0; index < _batch; index++)
         {
             _tracker.Accepted(first + index);

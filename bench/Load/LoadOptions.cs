@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Serialization;
 
 namespace Route127.Bench.Load;
@@ -36,6 +37,12 @@ internal sealed record LoadOptions
 
     public int Clients { get; init; } = 1;
 
+    /// <summary>
+    /// The queues that the clients share. With one, all use <see cref="Entity"/>. With more, each client uses one queue, whose
+    /// name is <see cref="Entity"/> with a number.
+    /// </summary>
+    public int Queues { get; init; } = 1;
+
     /// <summary>Operations in flight for each client.</summary>
     public int InFlight { get; init; } = 16;
 
@@ -57,6 +64,9 @@ internal sealed record LoadOptions
     public TimeSpan QuietPeriod { get; init; } = TimeSpan.FromSeconds(1);
 
     public TimeSpan SampleInterval { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Returns the queue or topic of the client with this number.</summary>
+    public string EntityOf(int client) => Queues == 1 ? Entity : string.Create(CultureInfo.InvariantCulture, $"{Entity}-{client % Queues}");
 }
 
 [JsonSerializable(typeof(LoadOptions))]

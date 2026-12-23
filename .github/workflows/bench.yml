@@ -27,6 +27,14 @@ on:
       baseline-rounds:
         description: Measure everything in docs/performance.md instead, once for each number in this JSON array, for example [1,2,3,4,5]
         default: '[]'
+      compare-base:
+        description: Compare the chosen branch with this branch, tag or full commit SHA instead. Empty runs the usual benchmarks
+      compare-groups:
+        description: The groups of scenarios in bench/compare.sh to compare, as a JSON array
+        default: '["main", "limits", "contention", "sdk"]'
+      compare-rounds:
+        description: The rounds of the comparison. It needs at least 4
+        default: '5'
 
 permissions:
   contents: read
@@ -39,7 +47,7 @@ jobs:
   measure:
     name: measure (${{ matrix.runner }})
     # A scheduled run has no inputs, so the event decides.
-    if: github.event_name == 'schedule' || (inputs.collector-rounds == '0' && inputs.baseline-rounds == '[]')
+    if: github.event_name == 'schedule' || (inputs.collector-rounds == '0' && inputs.baseline-rounds == '[]' && inputs.compare-base == '')
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -204,6 +212,56 @@ jobs:
         with:
           name: collector-${{ matrix.kind }}-${{ matrix.cpus }}-${{ matrix.runner }}
           path: results/**/*.json
+          if-no-files-found: error
+
+  # Both commits run on the same machine, in turns. Each group has a machine of its own.
+  compare:
+    name: compare ${{ matrix.group }} (${{ matrix.runner }})
+    if: github.event_name != 'schedule' && inputs.compare-base != ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        group: ${{ fromJSON(inputs.compare-groups) }}
+    env:
+      BASE: ${{ inputs.compare-base }}
+      GROUP: ${{ matrix.group }}
+      ROUNDS: ${{ inputs.compare-rounds }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Build the image of the base
+        run: |
+          git fetch --depth 1 origin -- "$BASE"
+          git worktree add --detach "$RUNNER_TEMP/base" FETCH_HEAD
+          "$RUNNER_TEMP/base/docker/build.sh" route127-azure:base
+
+      - name: Build the image of the change
+        run: docker/build.sh route127-azure:candidate
+
+      # The tools of the change measure both images, so a change to the tools does not look like a change to the server.
+      - name: Compare
+        run: |
+          set -o pipefail
+          echo "$GROUP: $(git rev-parse HEAD) against $(git -C "$RUNNER_TEMP/base" rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          bench/compare.sh route127-azure:base route127-azure:candidate results | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compare-${{ matrix.group }}-${{ matrix.runner }}
+          path: |
+            results/base/*.json
+            results/candidate/*.json
           if-no-files-found: error
 
   # Each round has a machine of its own, so the spread of the results includes the differences between machines.

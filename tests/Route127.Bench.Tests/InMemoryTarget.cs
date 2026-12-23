@@ -35,8 +35,11 @@ internal sealed class InMemoryTarget : ILoadTarget
 
     public bool IsUnsupported(Exception exception) => exception is NotSupportedException;
 
-    private Channel<ReadOnlyMemory<byte>> EntityOf(string? subscription) =>
-        _entities.GetOrAdd(subscription ?? "", _ => Channel.CreateUnbounded<ReadOnlyMemory<byte>>());
+    /// <summary>The queues and topics that got a message, except the queue for held messages.</summary>
+    public ConcurrentDictionary<string, int> SentTo { get; } = new();
+
+    private Channel<ReadOnlyMemory<byte>> EntityOf(string entity, string? subscription) =>
+        _entities.GetOrAdd($"{entity}/{subscription}", _ => Channel.CreateUnbounded<ReadOnlyMemory<byte>>());
 
     private sealed class Connection(InMemoryTarget target) : ILoadConnection
     {
@@ -50,7 +53,8 @@ internal sealed class InMemoryTarget : ILoadTarget
             }
 
             await target.BeforeSend();
-            var subscriptions = Preset.All.First(preset => preset.DefaultEntity == entity).Subscriptions;
+            target.SentTo.AddOrUpdate(entity, messages.Count, (_, count) => count + messages.Count);
+            var subscriptions = Preset.All.FirstOrDefault(preset => preset.DefaultEntity == entity)?.Subscriptions ?? 0;
             string?[] destinations = subscriptions == 0 ? [null] : [.. Enumerable.Range(0, subscriptions).Select(Preset.SubscriptionName)];
             foreach (var message in messages)
             {
@@ -60,7 +64,7 @@ internal sealed class InMemoryTarget : ILoadTarget
                 {
                     for (var copy = 0; copy < copies; copy++)
                     {
-                        target.EntityOf(destination).Writer.TryWrite(message.Body);
+                        target.EntityOf(entity, destination).Writer.TryWrite(message.Body);
                     }
                 }
             }
@@ -70,7 +74,7 @@ internal sealed class InMemoryTarget : ILoadTarget
         {
             try
             {
-                await foreach (var body in target.EntityOf(request.Subscription).Reader.ReadAllAsync(cancellationToken))
+                await foreach (var body in target.EntityOf(request.Entity, request.Subscription).Reader.ReadAllAsync(cancellationToken))
                 {
                     onReceived(body);
                 }

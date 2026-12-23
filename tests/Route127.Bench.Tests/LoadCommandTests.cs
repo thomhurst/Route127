@@ -41,6 +41,35 @@ public class LoadCommandTests
     }
 
     [Test]
+    public async Task In_process_creates_a_queue_for_each_client()
+    {
+        var output = Path.GetTempFileName();
+        try
+        {
+            var exitCode = await RunAsync(
+                "--in-process", "--preset", "peek-lock-complete", "--clients", "4", "--queues", "4", "--messages", "100", "--warm-up", "0", "--output", output);
+
+            await Assert.That(exitCode).IsEqualTo(0);
+            var result = BenchResult.Read(output);
+            await Assert.That(result.Failure).IsNull();
+            await Assert.That(result.Parameters["queues"]).IsEqualTo("4");
+        }
+        finally
+        {
+            File.Delete(output);
+        }
+    }
+
+    [Test]
+    [Arguments("send-single", "--clients", "2")]
+    [Arguments("sessions", "--clients", "3")]
+    [Arguments("fan-out-10", "--clients", "3")]
+    public async Task Several_queues_need_as_many_clients_and_a_plain_queue(string preset, params string[] options)
+    {
+        await Assert.That(await RunAsync(["--target", "Endpoint=sb://localhost", "--preset", preset, "--queues", "3", "--output", "unused.json", .. options])).IsEqualTo(1);
+    }
+
+    [Test]
     [Arguments("--in-process")]
     [Arguments("--target", "Endpoint=sb://localhost")]
     public async Task Held_messages_need_a_new_server(params string[] options)
