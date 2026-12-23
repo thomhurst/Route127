@@ -14,9 +14,9 @@ public sealed class Route127Options
     }
 
     /// <summary>
-    /// The clock for everything that happens to messages and entities: locks, time-to-live, scheduled messages, duplicate detection
-    /// and timestamps. A test can pass a clock that it controls. Start it at the current time, because clients compare these
-    /// times with the system clock. Connections always use the system clock.
+    /// The clock for everything that happens to messages and entities: locks, time-to-live, scheduled messages, duplicate detection,
+    /// the automatic deletion of idle entities and timestamps. A test can pass a clock that it controls. Start it at the current
+    /// time, because clients compare these times with the system clock. Connections always use the system clock.
     /// </summary>
     public TimeProvider TimeProvider { get; set; } = TimeProvider.System;
 

@@ -61,7 +61,7 @@ time.Advance(TimeSpan.FromMinutes(1));
 var again = await receiver.ReceiveMessageAsync(); // again.DeliveryCount is 2
 ```
 
-The clock controls message and session locks, time-to-live, scheduled messages, duplicate detection and the timestamps of messages. Delivery to the client is still asynchronous, so await the receive after you advance the clock.
+The clock controls message and session locks, time-to-live, scheduled messages, duplicate detection, the automatic deletion of idle entities and the timestamps of messages. Delivery to the client is still asynchronous, so await the receive after you advance the clock.
 
 ### What the clock cannot control
 
