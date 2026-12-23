@@ -1,0 +1,129 @@
+using Route127.Bench.Common;
+using Route127.Bench.Load;
+
+namespace Route127.Bench.Tests;
+
+public class LatencyPartsTests
+{
+    private const int Server = 100;
+    private const int Client = 200;
+
+    // The thread of the client that starts the sends, and one that sends and reads the answers.
+    private const int Starter = 200;
+    private const int Worker = 201;
+
+    /// <summary>
+    /// One message, in microseconds after its start. The worker wakes after 10, runs for 5, and is in a call for 20, where it
+    /// wakes the server after 15. The server wakes after 30, runs for 7 and is in a call for 10, at the end of which it wakes
+    /// the client. That needs 40 to wake, reads the answer in 3 and handles it in 6.
+    /// </summary>
+    private static readonly (double At, string Line)[] Message =
+    [
+        (0, $"{Client}/{Starter} [000] {{0}}: sched:sched_waking: comm=.NET TP Worker pid={Worker} prio=120 target_cpu=001"),
+        (10, $"0/0 [001] {{0}}: sched:sched_switch: prev_comm=swapper/1 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=.NET TP Worker next_pid={Worker} next_prio=120"),
+        (15, $"{Client}/{Worker} [001] {{0}}: raw_syscalls:sys_enter: NR 206 (29, ffbf74400050, 51, 0, 0, 0)"),
+        (30, $"{Client}/{Worker} [001] {{0}}: sched:sched_waking: comm=.NET Sockets pid={Server} prio=120 target_cpu=002"),
+        (35, $"{Client}/{Worker} [001] {{0}}: raw_syscalls:sys_exit: NR 206 = 81"),
+        (36, $"{Client}/{Worker} [001] {{0}}: sched:sched_switch: prev_comm=.NET TP Worker prev_pid={Worker} prev_prio=120 prev_state=S ==> next_comm=swapper/1 next_pid=0 next_prio=120"),
+        (60, $"0/0 [002] {{0}}: sched:sched_switch: prev_comm=swapper/2 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=.NET Sockets next_pid={Server} next_prio=120"),
+        (67, $"{Server}/{Server} [002] {{0}}: raw_syscalls:sys_enter: NR 206 (29, ffbf74400050, 51, 0, 0, 0)"),
+        (77, $"{Server}/{Server} [002] {{0}}: sched:sched_waking: comm=.NET TP Worker pid={Worker} prio=120 target_cpu=001"),
+        (78, $"{Server}/{Server} [002] {{0}}: raw_syscalls:sys_exit: NR 206 = 31"),
+        (79, $"{Server}/{Server} [002] {{0}}: sched:sched_switch: prev_comm=.NET Sockets prev_pid={Server} prev_prio=120 prev_state=S ==> next_comm=swapper/2 next_pid=0 next_prio=120"),
+        (117, $"0/0 [001] {{0}}: sched:sched_switch: prev_comm=swapper/1 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=.NET TP Worker next_pid={Worker} next_prio=120"),
+        (117, $"{Client}/{Worker} [001] {{0}}: raw_syscalls:sys_enter: NR 207 (29, ffbf74065a88, 10000, 0, 0, 0)"),
+        (120, $"{Client}/{Worker} [001] {{0}}: raw_syscalls:sys_exit: NR 207 = 31"),
+        (126, $"{Client}/{Worker} [001] {{0}}: raw_syscalls:sys_enter: NR 207 (29, ffbf74065a88, 10000, 0, 0, 0)"),
+        (127, $"{Client}/{Worker} [001] {{0}}: raw_syscalls:sys_exit: NR 207 = -11"),
+        (130, $"{Client}/{Worker} [001] {{0}}: sched:sched_switch: prev_comm=.NET TP Worker prev_pid={Worker} prev_prio=120 prev_state=S ==> next_comm=swapper/1 next_pid=0 next_prio=120"),
+    ];
+
+    [Test]
+    public async Task Follows_a_message_from_its_last_answer_to_its_start()
+    {
+        var parts = LatencyParts.Read(TraceOf(messages: 5), Server, Client);
+
+        // Nothing says where the last message ends.
+        await Assert.That(parts.Messages.Count).IsEqualTo(4);
+        await Assert.That(parts.Dropped).IsEqualTo(0);
+        await Assert.That(parts.Messages.All(message => message is { ClientWakeUps: 2, ServerWakeUps: 1 })).IsTrue();
+        await AssertPartsAsync(parts, clientCode: 5 + 6, clientCalls: 15 + 3, clientWakeUps: 10 + 40, serverCode: 7, serverCalls: 10, serverWakeUps: 30, other: 0);
+        await Assert.That(ValueOf(parts, "traced-latency-p50")).IsEqualTo(126).Within(0.01);
+    }
+
+    [Test]
+    public async Task A_thread_that_loses_its_CPU_is_still_followed()
+    {
+        // Another process takes the CPU of the server for 3 of the 7 microseconds before its call.
+        (double, string)[] interruption =
+        [
+            (62, $"{Server}/{Server} [002] {{0}}: sched:sched_switch: prev_comm=.NET Sockets prev_pid={Server} prev_prio=120 prev_state=R+ ==> next_comm=other next_pid=300 next_prio=120"),
+            (65, $"300/300 [002] {{0}}: sched:sched_switch: prev_comm=other prev_pid=300 prev_prio=120 prev_state=S ==> next_comm=.NET Sockets next_pid={Server} next_prio=120"),
+        ];
+
+        var parts = LatencyParts.Read(TraceOf(messages: 3, [.. Message, .. interruption]), Server, Client);
+
+        await Assert.That(parts.Dropped).IsEqualTo(0);
+        await AssertPartsAsync(parts, clientCode: 11, clientCalls: 18, clientWakeUps: 50, serverCode: 4, serverCalls: 10, serverWakeUps: 30, other: 3);
+    }
+
+    [Test]
+    public async Task A_message_whose_path_ends_at_an_idle_CPU_is_dropped()
+    {
+        var lines = TraceOf(messages: 4).ToArray();
+        // A timer wakes the server for the first message.
+        var wake = Array.FindIndex(lines, line => line.Contains($"sched_waking: comm=.NET Sockets pid={Server}", StringComparison.Ordinal));
+        lines[wake] = lines[wake].Replace($"{Client}/{Worker} ", "0/0 ", StringComparison.Ordinal);
+
+        var parts = LatencyParts.Read(lines, Server, Client);
+
+        await Assert.That(parts.Dropped).IsEqualTo(1);
+        await Assert.That(parts.Messages.Count).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task A_client_that_does_not_wait_busily_is_refused()
+    {
+        // The starter sleeps for nearly the whole trace.
+        string[] lines =
+        [
+            $"{Client}/{Starter} [000] 0.000001: sched:sched_switch: prev_comm=dotnet prev_pid={Starter} prev_prio=120 prev_state=S ==> next_comm=swapper/0 next_pid=0 next_prio=120",
+            .. TraceOf(messages: 3).Where(line => !line.StartsWith($"{Client}/{Starter} ", StringComparison.Ordinal)),
+        ];
+
+        await Assert.That(() => LatencyParts.Read(lines, Server, Client)).Throws<InvalidDataException>().WithMessageContaining("No thread of the client runs all the time");
+    }
+
+    [Test]
+    public async Task Reads_the_lines_of_perf()
+    {
+        await Assert.That(SchedulerEvent.TryParse("   4731/4783    [009] 70469.373079928:     sched:sched_switch: prev_comm=a next_pid=1 b prev_pid=4783 prev_prio=120 prev_state=R+ ==> next_comm=.NET TP Worker next_pid=4779 next_prio=120"))
+            .IsEqualTo(new SchedulerEvent(SchedulerEventKind.Switch, 4731, 4783, 70469.373079928, 4779, true, 0));
+        await Assert.That(SchedulerEvent.TryParse("   4854/4945    [009] 70469.373063719: raw_syscalls:sys_exit: NR 207 = -11"))
+            .IsEqualTo(new SchedulerEvent(SchedulerEventKind.CallEnd, 4854, 4945, 70469.373063719, 207, false, -11));
+        await Assert.That(SchedulerEvent.TryParse("Warning:")).IsNull();
+        await Assert.That(() => SchedulerEvent.TryParse("1/1 [009] 1.5: sched:sched_waking: something else")).Throws<InvalidDataException>();
+    }
+
+    private static async Task AssertPartsAsync(
+        LatencyParts parts, double clientCode, double clientCalls, double clientWakeUps, double serverCode, double serverCalls, double serverWakeUps, double other)
+    {
+        await Assert.That(ValueOf(parts, "client-code")).IsEqualTo(clientCode).Within(0.01);
+        await Assert.That(ValueOf(parts, "client-system-calls")).IsEqualTo(clientCalls).Within(0.01);
+        await Assert.That(ValueOf(parts, "client-wake-ups")).IsEqualTo(clientWakeUps).Within(0.01);
+        await Assert.That(ValueOf(parts, "server-code")).IsEqualTo(serverCode).Within(0.01);
+        await Assert.That(ValueOf(parts, "server-system-calls")).IsEqualTo(serverCalls).Within(0.01);
+        await Assert.That(ValueOf(parts, "server-wake-ups")).IsEqualTo(serverWakeUps).Within(0.01);
+        await Assert.That(ValueOf(parts, "other")).IsEqualTo(other).Within(0.01);
+    }
+
+    private static double ValueOf(LatencyParts parts, string metric) => parts.ToMetrics().Single(item => item.Name == metric).Value!.Value;
+
+    /// <summary>A trace with a message every 2 milliseconds, as at 500 messages per second.</summary>
+    private static IEnumerable<string> TraceOf(int messages, (double At, string Line)[]? message = null) =>
+        // The starter never leaves its CPU, so only its calls show that it runs.
+        new[] { $"{Client}/{Starter} [000] 0.000001: raw_syscalls:sys_exit: NR 98 = 0" }.Concat(
+            from index in Enumerable.Range(0, messages)
+            from item in (message ?? Message).OrderBy(item => item.At)
+            select string.Format(System.Globalization.CultureInfo.InvariantCulture, item.Line, $"{0.001 + (index * 0.002) + (item.At / 1_000_000):F9}"));
+}

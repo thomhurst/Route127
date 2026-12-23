@@ -91,6 +91,7 @@ dotnet run --project bench/Load -c Release -- soak --image route127-azure:local 
 | `--held` | 0 | Messages that wait in `bench-held-queue` during the run, so that the server has a large heap. Needs `--image` |
 | `--warm-up` | 5 seconds | Time before the measurement, which is not in the results |
 | `--tls` | | Turns TLS on in the server container, with a certificate that it creates, and uses it. The clients accept every certificate. Needs `--image` |
+| `--server-cpuset`, `--client-cpuset` | all | The CPUs that each container may use, for example `0,1`. Without them, the client and the server compete for the same CPUs. With `--client-cpuset`, the number of CPUs in the result is that of the client. Needs `--image` |
 | `--target` | | A connection string, instead of `--image`, for a server that is running already |
 
 With 64 clients and large messages, lower `--in-flight`. Up to twice `clients × in-flight` messages can wait in the server, and its memory limit is 512 MB.
@@ -314,6 +315,40 @@ It writes `self.txt`, `inclusive.txt` and `callers.txt`. Options after the direc
 
 Native AOT has no allocation profile. Publish the server with `-p:PublishAot=false`, run it on the normal runtime, and record it with `dotnet-trace collect --profile gc-verbose` while `Load` runs with `--target`. PerfView opens the file. To get bytes for each message, let the trace cover a whole run with `--messages`, because tracing makes the server slower.
 
+## What limits peek-lock and complete
+
+`limits.sh` finds out whether the server or the client is the limit, and where the latency at a low rate comes from. It needs `jq`, an image, the number of the round and a directory. A round takes about 5 minutes:
+
+```shell
+dotnet build bench/Load -c Release
+bench/limits.sh measure route127-azure:local 1 results
+bench/limits.sh summary results
+```
+
+| Result | What it is |
+|---|---|
+| `shared-*` | The usual setup: the client and the server share all CPUs. `-8` has 8 clients on one queue, and `-64` has 64 clients with a queue each |
+| `server-cpus-1-*` to `server-cpus-3-*` | The server has that many CPUs of its own, and the client has the others. When `tool-cpu` is near the number of its CPUs, the client is still the limit |
+| `in-process-*` | [Without sockets](#in-this-process), on the normal runtime |
+| `low-rate` | The latency at 500 messages/s with 1 client |
+| `low-rate-awake` | The same while no CPU can sleep. The difference is the cost of waking a CPU |
+| `low-rate-traced`, `low-rate-parts` | The same while the kernel records its scheduler, and the parts of that latency |
+
+`summary` adds the CPU time for each message, and keeps the processors apart. Two CPUs can be one core, which `lscpu.txt` shows.
+
+The command `latency-parts` of the load tool finds the parts. It starts where the client has read the last answer for a message, and goes back from each thread to the one that woke it, until the start of the send. Each moment on that path is one of these:
+
+| Part | Meaning |
+|---|---|
+| `*-code` | A thread runs outside a system call |
+| `*-system-calls` | A thread is in a system call. Sending on a local socket includes the work of the receiving end |
+| `*-wake-ups` | A thread was woken and does not run yet |
+| `other` | Another process, or a thread that lost its CPU |
+
+`*-threads-woken` counts the threads that had to wake one after the other. The parts are means over the half of the messages nearest to the median, so that they add up. The time between the planned start of a send and the first wake-up is not in them.
+
+The script starts privileged containers that see all processes of the machine. Run it on a machine that does nothing else.
+
 ## Garbage collector settings
 
 `collector.sh` compares five collector settings, and the image without the glibc arena limit. Native AOT fixes the collector when it links, so `build` makes an image for each setting. The arguments of the others are the CPUs of the server, the number of rounds and a directory for the results. Every round measures each setting once:
@@ -403,6 +438,12 @@ To measure everything that has a budget, and take CPU profiles of peek-lock and 
 
 ```shell
 gh workflow run bench.yml -f baseline-rounds='[1,2,3,4,5]'
+```
+
+To find out [what limits peek-lock and complete](#what-limits-peek-lock-and-complete), do the same with `limits-rounds`:
+
+```shell
+gh workflow run bench.yml -f limits-rounds='[1,2,3,4,5]'
 ```
 
 Hosted runners are shared, so do not trust small differences in their absolute numbers. The results are labelled with the runner.

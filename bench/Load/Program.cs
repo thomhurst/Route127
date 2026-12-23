@@ -21,6 +21,7 @@ internal static class Program
             CreateMixedSoakCommand(),
             CreateCompareCommand(),
             CreateCheckCommand(),
+            CreateLatencyPartsCommand(),
             CreateClientCommand(),
             CreateMixedSoakClientCommand(),
         };
@@ -68,12 +69,14 @@ internal static class Program
         var rate = CreateNumber("--rate", "Messages per second over all clients.", 1_000.0, 0.001);
         var held = CreateNumber("--held", $"Messages that wait in the queue {LoadOptions.HeldEntity} during the run.", 0, 0);
         var tls = new Option<bool>("--tls") { Description = "Turn TLS on in the server container, with a certificate that it creates, and use it. Needs --image." };
+        var serverCpuSet = new Option<string?>("--server-cpuset") { Description = "The CPUs that the server container may use, for example 0,1. All by default." };
+        var clientCpuSet = new Option<string?>("--client-cpuset") { Description = "The CPUs that the client container may use." };
         var output = new Option<string>("--output") { Description = "Where to write the JSON result.", Required = true };
         var server = new ServerContainerOptions();
 
         var command = new Command(mode.ToString().ToLowerInvariant(), description)
         {
-            image, target, inProcess, client, preset, entity, size, messages, duration, warmUp, clients, queues, inFlight, held, tls, output,
+            image, target, inProcess, client, preset, entity, size, messages, duration, warmUp, clients, queues, inFlight, held, tls, serverCpuSet, clientCpuSet, output,
         };
         if (mode == LoadMode.Latency)
         {
@@ -99,6 +102,11 @@ internal static class Program
             {
                 // The clients accept every certificate, so they must only reach a server that the tool started.
                 result.AddError("--tls needs --image, which starts a server with a certificate.");
+            }
+
+            if ((result.GetValue(serverCpuSet) ?? result.GetValue(clientCpuSet)) is not null && result.GetValue(image) is null)
+            {
+                result.AddError("--server-cpuset and --client-cpuset need --image, because they are for its two containers.");
             }
 
             if (result.GetValue(queues) > 1)
@@ -152,6 +160,8 @@ internal static class Program
                 InFlight = arguments.GetValue(inFlight),
                 Held = arguments.GetValue(held),
                 Tls = arguments.GetValue(tls),
+                ServerCpuSet = arguments.GetValue(serverCpuSet),
+                ClientCpuSet = arguments.GetValue(clientCpuSet),
                 Rate = mode == LoadMode.Latency ? arguments.GetValue(rate) : 0,
             };
 
@@ -266,6 +276,33 @@ internal static class Program
             var check = Budgets.Check(Budgets.Read(arguments.GetValue(budgets)!), [.. paths.SelectMany(ResultComparer.ReadAll)]);
             Console.Write(check.Format());
             return check.Passed ? 0 : FailedExitCode;
+        });
+        return command;
+    }
+
+    private static Command CreateLatencyPartsCommand()
+    {
+        var trace = new Argument<string>("trace") { Description = "The events that perf script printed." };
+        var load = new Argument<string>("load") { Description = "The result file of the latency run that was traced." };
+        var serverProcess = new Option<int>("--server-pid") { Description = "The server, as the host numbers it.", Required = true };
+        var clientProcess = new Option<int>("--client-pid") { Description = "The client, as the host numbers it.", Required = true };
+        var output = new Option<string>("--output") { Description = "Where to write the JSON result.", Required = true };
+        var command = new Command("latency-parts", "Splits the latency of a traced run into client, server, system calls and waking threads. bench/limits.sh uses it.")
+        {
+            trace, load, serverProcess, clientProcess, output,
+        };
+        command.SetAction(arguments =>
+        {
+            var traced = BenchResult.Read(arguments.GetValue(load)!);
+            if (traced.Failure is { } failure)
+            {
+                throw new InvalidDataException($"The traced run failed: {failure}");
+            }
+
+            var parts = LatencyParts.Read(File.ReadLines(arguments.GetValue(trace)!), arguments.GetValue(serverProcess), arguments.GetValue(clientProcess));
+            var result = traced with { Scenario = traced.Scenario.Replace("latency/", "latency-parts/", StringComparison.Ordinal), Metrics = parts.ToMetrics(), MemorySamples = null };
+            result.Write(arguments.GetValue(output)!);
+            Console.Write(ResultTable.Format(result));
         });
         return command;
     }

@@ -78,6 +78,15 @@ public class LoadCommandTests
     }
 
     [Test]
+    [Arguments("--in-process", "--server-cpuset")]
+    [Arguments("--in-process", "--client-cpuset")]
+    [Arguments("--target=Endpoint=sb://localhost", "--server-cpuset")]
+    public async Task Chosen_CPUs_need_the_containers(string target, string option)
+    {
+        await Assert.That(await RunAsync(target, "--preset", "send-single", "--output", "unused.json", option, "0")).IsEqualTo(1);
+    }
+
+    [Test]
     [Arguments("--in-process")]
     [Arguments("--image", "unused", "--client", "raw")]
     public async Task The_raw_client_refuses_a_preset_that_it_does_not_have(params string[] options)

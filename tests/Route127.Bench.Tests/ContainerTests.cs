@@ -110,6 +110,21 @@ public class ContainerTests
     }
 
     [Test]
+    public async Task Load_gives_each_container_the_chosen_CPUs()
+    {
+        var result = await RunToolAsync(
+            "Load", "throughput", "--image", Image, "--preset", "peek-lock-complete", "--messages", "10", "--warm-up", "0", "--client-cpuset", "0");
+
+        await Assert.That(result.Parameters["clientCpuSet"]).IsEqualTo("0");
+        await Assert.That(result.Environment.CpuCount).IsEqualTo(1);
+
+        // Docker refuses a CPU that does not exist, so it has got the option for the server.
+        var exception = await Assert.That(() => RunToolAsync(
+            "Load", "throughput", "--image", Image, "--preset", "peek-lock-complete", "--messages", "10", "--warm-up", "0", "--server-cpuset", "9999")).Throws<InvalidOperationException>();
+        await Assert.That(exception!.Message).Contains("9999");
+    }
+
+    [Test]
     public async Task Load_says_that_a_server_without_AMQP_is_not_supported()
     {
         var exception = await Assert.That(() => RunToolAsync(
