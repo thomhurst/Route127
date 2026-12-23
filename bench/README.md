@@ -191,6 +191,24 @@ dotnet run --project bench/Footprint -c Release -- measure --image route127-azur
 
 Start time is measured to `/health`. The parameter `ready` in the result says which was used.
 
+### Pause after a load peak
+
+The container gives memory back [when a load peak is over](../docs/performance.md#memory-after-a-load-peak), which stops the server for a moment. `pause` sends messages, receives all but those of `--keep`, and measures that moment:
+
+```shell
+dotnet run --project bench/Footprint -c Release -- pause --image route127-azure:local --server-config bench/Config.json --output results/pause.json
+dotnet run --project bench/Footprint -c Release -- pause --image route127-azure:local --server-config bench/Config.json --messages 600000 --keep 144000 --server-memory 2g --output results/pause-held.json
+```
+
+| Metric | How it is measured |
+|---|---|
+| `pause` | The duration in the log of the server. Null when the server did not log exactly one collection |
+| `longest-request` | The longest of the requests to `/health` that one client makes, about 1 ms apart, for `--drain-settle` seconds |
+| `memory-before-*` | Right after the last message is settled |
+| `memory-after-*` | At the end |
+
+The collection comes 10 to 20 seconds after the last message, and only when less than 25% of the peak is left.
+
 ### Stored values
 
 CI fails when the image is larger, or needs more memory when idle, than [`Footprint/budgets.json`](Footprint/budgets.json) allows for its architecture:

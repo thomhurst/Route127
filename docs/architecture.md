@@ -220,6 +220,7 @@ Three more things grow with what a client does. All count with `Add`, which neve
 `MemoryTrimmer` gives memory back after a load peak, because the garbage collector keeps it otherwise. It is off unless `EmulatorServerOptions.TrimMemory` is set, and the container sets it.
 
 - **When.** The budget is below 25% of its peak since the last time, the peak was over 32 MB, and no message was sent or delivered for 10 seconds. It then runs one aggressive collection, which stops the whole process, at most once a minute.
+- **Logged.** Each collection logs how long it took, so that users can see where a pause came from. [Performance](performance.md#memory-after-a-load-peak) has measurements.
 - **No clock on the hot paths.** Sending and delivering only set a flag, which the timer looks at every 10 seconds. The collection therefore comes 10 to 20 seconds after the last message.
 - **No timer when idle.** The release that brings the budget below 25% starts the timer. It does so on another thread, because its caller can hold an entity lock. The timer stops when there is nothing to trim.
 
