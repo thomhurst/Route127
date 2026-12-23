@@ -25,7 +25,7 @@ The memory after the messages are settled is from [a later run with 3 rounds](#m
 
 "Ready" is the first `200` from `/health`, not the first AMQP `open`. The allocation was measured once, on the normal .NET runtime and an arm64 laptop, because Native AOT has no allocation profile. 97% of it is byte arrays, nearly all of them the stored copy of the message.
 
-The image and idle memory were measured again when [TLS](#the-cost-of-tls) was added, in 3 rounds.
+The image and idle memory were measured again when [TLS](#the-cost-of-tls) was added, in 3 rounds. The memory after the messages are settled was not. On an arm64 laptop, TLS that is off added about 2.4 MB to it (2 rounds), so less of the margin is left than the table shows.
 
 The budgets for speed and start time apply to these GitHub-hosted runners. Do not compare them with a run on another machine.
 
