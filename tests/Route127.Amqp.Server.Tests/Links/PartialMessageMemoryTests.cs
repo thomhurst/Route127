@@ -211,11 +211,35 @@ public class PartialMessageMemoryTests
     [Arguments(1_000, 8 * Megabyte)]
     public async Task The_limit_of_a_connection_depends_on_the_budget(int megabytes, int expected)
     {
-        var memory = new ConnectionMemory(new FakeMemoryBudget { Limit = (long)megabytes * Megabyte });
+        var memory = new ConnectionMemory(new SharedConnectionMemory(new FakeMemoryBudget { Limit = (long)megabytes * Megabyte }));
 
         await Assert.That(memory.MaxPartialBytes).IsEqualTo(expected);
         await Assert.That(memory.AddPartial(expected, ignoresBudget: true)).IsNull();
         await Assert.That(memory.AddPartial(1, ignoresBudget: true)).IsEqualTo(MemoryLimit.Connection);
+    }
+
+    [Test]
+    public async Task All_connections_together_have_a_limit_that_leaves_each_a_small_amount()
+    {
+        var budget = new FakeMemoryBudget { Limit = 64 * Megabyte };
+        var shared = new SharedConnectionMemory(budget);
+        var first = new ConnectionMemory(shared);
+        var second = new ConnectionMemory(shared);
+        var third = new ConnectionMemory(shared);
+        await Assert.That(first.AddPartial(8 * Megabyte, ignoresBudget: false)).IsNull();
+        await Assert.That(second.AddPartial(8 * Megabyte, ignoresBudget: false)).IsNull();
+
+        // Room for the largest message.
+        await Assert.That(third.AddPartial(2 * Megabyte, ignoresBudget: false)).IsNull();
+        await Assert.That(third.AddPartial(1, ignoresBudget: false)).IsEqualTo(MemoryLimit.Connection);
+
+        first.ReleasePartial(3 * Megabyte);
+        await Assert.That(third.AddPartial(1, ignoresBudget: false)).IsNull();
+
+        first.ReleasePartial(5 * Megabyte);
+        second.ReleasePartial(8 * Megabyte);
+        third.ReleasePartial((2 * Megabyte) + 1);
+        await Assert.That((budget.Used, shared.IsFull)).IsEqualTo((0L, false));
     }
 
     [Test]

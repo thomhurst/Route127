@@ -2,7 +2,7 @@ namespace Route127.Amqp.Server;
 
 /// <summary>Counts what one connection makes the engine keep, for its own limits and for the budget of the server.</summary>
 /// <remarks>Used only by the read loop, except for the unsettled deliveries.</remarks>
-internal sealed class ConnectionMemory(IMemoryBudget budget)
+internal sealed class ConnectionMemory(SharedConnectionMemory shared)
 {
     /// <summary>
     /// The highest value of <see cref="MaxPartialBytes"/>. Room for about 30 messages of 256 KB, the largest that an entity
@@ -12,7 +12,7 @@ internal sealed class ConnectionMemory(IMemoryBudget budget)
 
     /// <summary>
     /// The lowest value of <see cref="MaxPartialBytes"/>, because each message has to fit. The largest that an entity can allow
-    /// has 1 MB.
+    /// has 1 MB. A connection can also keep this much when <see cref="SharedConnectionMemory"/> is full.
     /// </summary>
     public const int LowestMaxPartialBytes = 2 * 1024 * 1024;
 
@@ -26,29 +26,30 @@ internal sealed class ConnectionMemory(IMemoryBudget budget)
     /// client that completes no message could otherwise fill a small one. The connection is still read at the limit, because only
     /// its own frames can complete a message and make room.
     /// </summary>
-    public long MaxPartialBytes { get; } = Math.Clamp(budget.LimitInBytes / PartialBudgetShare, LowestMaxPartialBytes, HighestMaxPartialBytes);
+    public long MaxPartialBytes { get; } = Math.Clamp(shared.LimitInBytes / PartialBudgetShare, LowestMaxPartialBytes, HighestMaxPartialBytes);
 
     /// <summary>The deliveries to the client that it still has to settle. Only for code that holds the outbox lock.</summary>
-    public UnsettledTotal UnsettledOutgoing { get; } = new(budget);
+    public UnsettledTotal UnsettledOutgoing { get; } = new(shared);
 
     /// <summary>The deliveries of the client that wait for an outcome. Only for code that holds the outbox lock.</summary>
-    public UnsettledTotal UnsettledIncoming { get; } = new(budget);
+    public UnsettledTotal UnsettledIncoming { get; } = new(shared);
 
     /// <summary>Counts bytes of a partly received message. Returns the limit that they would pass, or null.</summary>
     /// <param name="bytes">The bytes that arrived.</param>
     /// <param name="ignoresBudget">Whether only the limit of the connection applies.</param>
     public MemoryLimit? AddPartial(long bytes, bool ignoresBudget)
     {
-        if (bytes > MaxPartialBytes - _partialBytes)
+        var max = shared.IsFull ? LowestMaxPartialBytes : MaxPartialBytes;
+        if (bytes > max - _partialBytes)
         {
             return MemoryLimit.Connection;
         }
 
         if (ignoresBudget)
         {
-            budget.Add(bytes);
+            shared.Add(bytes);
         }
-        else if (!budget.TryReserve(bytes))
+        else if (!shared.TryReserve(bytes))
         {
             return MemoryLimit.Budget;
         }
@@ -60,9 +61,9 @@ internal sealed class ConnectionMemory(IMemoryBudget budget)
     public void ReleasePartial(long bytes)
     {
         _partialBytes -= bytes;
-        budget.Release(bytes);
+        shared.Release(bytes);
     }
 
     /// <inheritdoc cref="IMemoryBudget.Refuse"/>
-    public AmqpErrorInfo Refuse(MemoryLimit limit) => budget.Refuse(limit);
+    public AmqpErrorInfo Refuse(MemoryLimit limit) => shared.Refuse(limit);
 }

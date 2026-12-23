@@ -92,7 +92,7 @@ public class UnsettledMemoryTests
     {
         var memory = new FakeMemoryBudget();
         var outbox = new ConnectionOutbox(TimeProvider.System, memory, () => { }, NullLogger.Instance, "c1");
-        var session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: 1000, new UnsettledTotal(memory));
+        var session = new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: 1000, new UnsettledTotal(new SharedConnectionMemory(memory)));
         var queue = new Queue(session);
         for (var i = 0; i < Count; i++)
         {
@@ -174,6 +174,119 @@ public class UnsettledMemoryTests
         await Assert.That(inbox.Messages.Count).IsEqualTo(2);
     }
 
+    [Test]
+    public async Task Delivery_that_waits_because_of_other_connections_is_sent_when_they_make_room()
+    {
+        var (server, feed, shared) = await OpenBesideFullConnectionsAsync();
+
+        // Up to the small amount, the others do not matter.
+        feed.Add("first", "second");
+        await server.Received.ReadAsync(AmqpDescriptor.Transfer);
+        await server.ExpectNothingElseAsync();
+        await Assert.That(shared.WaitingCount).IsEqualTo(1);
+
+        // The client sends nothing here, so only the others can wake its connection.
+        shared.Release(shared.MaxBytes);
+        await server.Received.ReadAsync(AmqpDescriptor.Transfer);
+        await Assert.That(shared.WaitingCount).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Connection_that_ends_while_it_waits_for_others_is_forgotten()
+    {
+        var (server, feed, shared) = await OpenBesideFullConnectionsAsync();
+        feed.Add("first", "second");
+        await server.Received.ReadAsync(AmqpDescriptor.Transfer);
+        await Eventually.IsTrueAsync(() => shared.WaitingCount == 1);
+
+        server.Connection.Disconnect();
+
+        await Eventually.IsTrueAsync(() => shared.WaitingCount == 0);
+    }
+
+    [Test]
+    public async Task Client_that_settles_gets_all_deliveries_while_others_use_the_limit_for_all()
+    {
+        const int Deliveries = 100;
+        var (server, feed, shared) = await OpenBesideFullConnectionsAsync();
+        feed.Add([.. Enumerable.Repeat("m", Deliveries)]);
+        for (var id = 0u; id < Deliveries; id++)
+        {
+            await server.Received.ReadAsync(AmqpDescriptor.Transfer);
+            await server.SendAsync(Frames.Disposition(id, id, AcceptedState, settled: true));
+        }
+
+        await Assert.That(shared.IsFull).IsTrue();
+    }
+
+    [Test]
+    public async Task Client_that_sends_keeps_its_link_while_others_use_the_limit_for_all()
+    {
+        var memory = new FakeMemoryBudget { Limit = 64 * 1024 * 1024 };
+        var server = await new LinkServer { AcceptsAtOnce = false, Memory = memory }.BeginAsync();
+        var inbox = await server.OpenSenderAsync(0);
+        var total = server.Sessions.Single().Memory.UnsettledIncoming;
+        lock (server.Sessions.Single().Outbox.Lock)
+        {
+            total.Change(UnsettledTotal.LowestMax);
+        }
+
+        var shared = server.Connection.Host.SharedMemory;
+        shared.Add(shared.MaxBytes);
+
+        await server.SendAsync(Frames.Transfer(0, 0, "t", [1]));
+
+        await server.ExpectNothingElseAsync();
+        await Assert.That(inbox.Messages.Count).IsEqualTo(1);
+    }
+
+    // All connections share the lock of the list, so refused deliveries must not take it again and again.
+    [Test]
+    public async Task Connection_that_waits_for_others_is_added_once_until_it_is_woken()
+    {
+        var (shared, outbox, session) = CreateFullOutbox(() => { });
+        var queues = Enumerable.Range(0, 3).Select(_ => new Queue(session)).ToArray();
+        await Assert.That(TryEnqueue(outbox, queues[0])).IsFalse();
+        await Assert.That(shared.WaitingCount).IsEqualTo(1);
+
+        // Only a second call could add it again.
+        shared.RemoveWaiting(outbox);
+        await Assert.That(TryEnqueue(outbox, queues[1])).IsFalse();
+        outbox.NotifyWritable();
+        await Assert.That(shared.WaitingCount).IsEqualTo(0);
+
+        outbox.OnOthersMadeRoom();
+        await Assert.That(TryEnqueue(outbox, queues[2])).IsFalse();
+        await Assert.That(shared.WaitingCount).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Connection_is_woken_when_others_make_room_while_it_starts_to_wait()
+    {
+        for (var i = 0; i < 2_000; i++)
+        {
+            var woken = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var (shared, outbox, session) = CreateFullOutbox(() => woken.TrySetResult());
+            using var start = new Barrier(2);
+            var release = Task.Factory.StartNew(
+                () =>
+                {
+                    start.SignalAndWait();
+                    shared.Release(shared.MaxBytes);
+                },
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            start.SignalAndWait();
+            var isAccepted = TryEnqueue(outbox, new Queue(session));
+            await release;
+
+            if (!isAccepted)
+            {
+                // The limit only ends a test that would hang.
+                await woken.Task.WaitAsync(TimeSpan.FromMinutes(2));
+            }
+        }
+    }
+
     // 153 MB is 40% of what .NET gives the server in a container of 512 MB. One full session must fit there.
     [Test]
     [Arguments(1L, 1_024)]
@@ -185,8 +298,8 @@ public class UnsettledMemoryTests
     {
         var memory = new FakeMemoryBudget { Limit = megabytes * 1024 * 1024 };
 
-        await Assert.That(new UnsettledTotal(memory).Max).IsEqualTo(expected);
-        await Assert.That(new UnsettledTotal(new FakeMemoryBudget()).Max).IsEqualTo(UnsettledTotal.HighestMax);
+        await Assert.That(new UnsettledTotal(new SharedConnectionMemory(memory)).Max).IsEqualTo(expected);
+        await Assert.That(new UnsettledTotal(new SharedConnectionMemory(new FakeMemoryBudget())).Max).IsEqualTo(UnsettledTotal.HighestMax);
     }
 
     // Without this, a client could fill one session after the other, and nothing would count what they keep.
@@ -200,7 +313,7 @@ public class UnsettledMemoryTests
         var server = await new LinkServer().BeginAsync();
         await server.OpenReceiverAsync(0);
         var link = (Link)server.Feeds.Single().Link;
-        var total = new UnsettledTotal(new FakeMemoryBudget());
+        var total = new UnsettledTotal(new SharedConnectionMemory(new FakeMemoryBudget()));
         var tracker = new DeliveryTracker(total);
         for (var id = 0u; id < Large; id++)
         {
@@ -245,7 +358,7 @@ public class UnsettledMemoryTests
         foreach (var count in new[] { 5_000, 10_000, 20_000, 30_000, 40_000, 65_536 })
         {
             var memory = new FakeMemoryBudget();
-            var tracker = new DeliveryTracker(new UnsettledTotal(memory));
+            var tracker = new DeliveryTracker(new UnsettledTotal(new SharedConnectionMemory(memory)));
             for (var id = 0u; id < count; id++)
             {
                 tracker.Add(id, link, "0123456789abcdef"u8);
@@ -261,6 +374,41 @@ public class UnsettledMemoryTests
 
         await Assert.That((double)counted / allocated).IsBetween(0.75, 1.25);
     }
+
+    /// <summary>
+    /// Opens a link to a client when other connections use the limit for all. The client has room for one more delivery of the
+    /// small amount that it can still have.
+    /// </summary>
+    private static async Task<(LinkServer Server, Feed Feed, SharedConnectionMemory Shared)> OpenBesideFullConnectionsAsync()
+    {
+        var server = await new LinkServer { Memory = new FakeMemoryBudget { Limit = 64 * 1024 * 1024 } }.BeginAsync();
+        var feed = await server.OpenReceiverAsync(0);
+        await server.SendAsync(Frames.Credit(0, 1000));
+        await server.ExpectNothingElseAsync();
+        var total = server.Sessions.Single().Memory.UnsettledOutgoing;
+        lock (server.Sessions.Single().Outbox.Lock)
+        {
+            total.Change(UnsettledTotal.LowestMax - 1);
+        }
+
+        var shared = server.Connection.Host.SharedMemory;
+        shared.Add(shared.MaxBytes);
+        return (server, feed, shared);
+    }
+
+    /// <summary>Creates an outbox that has the small amount already, when other connections use the limit for all.</summary>
+    private static (SharedConnectionMemory Shared, ConnectionOutbox Outbox, SessionWindow Session) CreateFullOutbox(Action wakeReadLoop)
+    {
+        var memory = new FakeMemoryBudget { Limit = 64 * 1024 * 1024 };
+        var shared = new SharedConnectionMemory(memory);
+        var total = new UnsettledTotal(shared);
+        total.Change(UnsettledTotal.LowestMax);
+        shared.Add(shared.MaxBytes);
+        var outbox = new ConnectionOutbox(TimeProvider.System, memory, wakeReadLoop, NullLogger.Instance, "c1");
+        return (shared, outbox, new SessionWindow(channel: 0, nextIncomingId: 0, remoteIncomingWindow: 1000, total));
+    }
+
+    private static bool TryEnqueue(ConnectionOutbox outbox, Queue queue) => outbox.TryEnqueue(queue, new LinkTransfer { DeliveryTag = "t"u8 });
 
     // Leaves room for one delivery.
     private static void Fill(LinkServer server, UnsettledTotal total)
