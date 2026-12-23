@@ -1,5 +1,6 @@
 using BenchmarkDotNet.Attributes;
 using Route127.Azure.Broker;
+using Route127.Azure.Filters;
 using Route127.Azure.Protocol;
 
 namespace Route127.Bench.Micro.Broker;
@@ -49,7 +50,7 @@ public class QueueBenchmarks
     private void Open(ReceiveMode mode)
     {
         var clocks = new BrokerClocks(TimeProvider.System, TimeProvider.System);
-        var broker = new Azure.Broker.Broker(clocks, new MessageRewriter());
+        var broker = new Azure.Broker.Broker(clocks, new MessageRewriter(), new MessagePropertyReaderFactory(), new RuleCompiler());
         broker.Namespace.CreateQueue(new QueueDescription("queue"));
         if (!broker.TryGetEntity("queue", out var queue))
         {
