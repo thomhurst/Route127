@@ -43,7 +43,7 @@ internal sealed class UpdateDispositionOperation : IManagementOperation
         // The reply has no place for separate results, so the first failure ends the request. Earlier messages stay settled.
         foreach (var lockToken in lockTokens)
         {
-            error = Settle(request.Entity, lockToken, in settlement);
+            error = request.Entity.Settle(lockToken, in settlement);
             if (!error.IsSuccess)
             {
                 return error;
@@ -51,19 +51,6 @@ internal sealed class UpdateDispositionOperation : IManagementOperation
         }
 
         return default;
-    }
-
-    private static BrokerError Settle(IMessageEntity entity, Guid lockToken, in Settlement settlement)
-    {
-        try
-        {
-            return entity.Settle(lockToken, in settlement);
-        }
-        catch (ArgumentException)
-        {
-            // From the rewriter, as on a receiver link. The message keeps its lock, so the client can settle it in another way.
-            return new BrokerError(BrokerErrorCode.InvalidArgument, "The message would have too many application properties.");
-        }
     }
 
     private static bool TryGetKind(string status, out SettlementKind kind, out BrokerError error)

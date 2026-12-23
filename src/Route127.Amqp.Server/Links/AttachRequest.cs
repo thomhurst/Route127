@@ -81,6 +81,7 @@ internal sealed class AttachRequest
         Connection = session.Connection,
         SessionKey = session,
         Link = link,
+        HostName = session.HostName,
         Name = Name,
         Direction = Direction,
         Address = IsOutgoing ? _sourceAddress : _targetAddress,

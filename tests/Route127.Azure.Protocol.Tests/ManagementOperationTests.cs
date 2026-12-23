@@ -175,7 +175,7 @@ public class ManagementOperationTests
             Settle, ("lock-tokens", EncodedToken), ("disposition-status", Text("abandoned")), ("properties-to-modify", Map(("p", value))));
 
         var changes = _fixture.Entity.Settlements.Single().Settlement.PropertiesToModify!;
-        var message = new MessageRewriter().Apply(Decode(ApplicationProperties(("p", "41")), Wire.Bytes(Data)).Message, changes);
+        var message = Rewrite(Decode(ApplicationProperties(("p", "41")), Wire.Bytes(Data)).Message, changes);
         var section = message.GetSection(message.Sections.ApplicationProperties).ToArray();
 
         // Compared as objects, because the same value of the same type can be encoded with another width.

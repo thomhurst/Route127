@@ -59,7 +59,7 @@ public class BatchDecoderTests
         var error = GetBatchError(Join(good, BatchEntry(Wire.Bytes("00 53 75 a0 05 01")), good));
 
         await Assert.That(error.Kind).IsEqualTo(MessageDecodeErrorKind.InvalidAmqp);
-        await Assert.That(error.Code).IsEqualTo(BrokerErrorCode.None);
+        await Assert.That(error.Code).IsEqualTo(BrokerErrorCode.InvalidArgument);
     }
 
     [Test]

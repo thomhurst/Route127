@@ -1,4 +1,5 @@
 using System.Globalization;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Amqp;
 using Route127.Amqp.Server;
@@ -54,7 +55,7 @@ public class BrokerBoundaryTests
         sender.Send(CreateMessage(2));
 
         await Assert.That(sender.Outcomes).IsEquivalentTo(
-            ["Rejected amqp:decode-error", "Rejected com.microsoft:argument-error", "Accepted"]);
+            ["Rejected com.microsoft:argument-error", "Rejected com.microsoft:argument-error", "Accepted"]);
         await Assert.That(PeekNumbers("orders")).IsEquivalentTo([1L]);
     }
 
@@ -93,7 +94,6 @@ public class BrokerBoundaryTests
         static string Hex(string text) => Wire.Hex(Wire.Bytes(TestMessage.Text(text)));
     }
 
-    // The rewriter throws for this. The exception must not reach the read loop, where it would end the connection.
     [Test]
     [Arguments(OutcomeKind.Modified)]
     [Arguments(OutcomeKind.Rejected)]
@@ -102,7 +102,6 @@ public class BrokerBoundaryTests
         OpenSender().Send(CreateMessage(1));
         var receiver = OpenReceiver();
         var tag = receiver.Link.Transfers.Single().DeliveryTag;
-        // The message has one property, so these are one too many.
         var changes = TestMessage.ManyPairs(AmqpDescriptor.MessageAnnotations, MessageLimits.MaxPairs)[3..];
 
         receiver.Endpoint.OnDisposition(1, tag, new DeliveryOutcome { Kind = kind, EncodedInfo = changes });
@@ -112,6 +111,63 @@ public class BrokerBoundaryTests
             .IsEquivalentTo(["Rejected com.microsoft:argument-error", "Accepted"]);
         await Assert.That(PeekNumbers("orders")).IsEmpty();
         await Assert.That(PeekNumbers("orders/$DeadLetterQueue")).IsEmpty();
+    }
+
+    // A message with so many properties has a large header, so the broker has moved it to the dead-letter subqueue.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Changes_that_give_a_message_too_many_properties_are_refused_and_it_keeps_its_lock(bool isManagement)
+    {
+        const string Path = "orders/$DeadLetterQueue";
+        OpenSender().Send(TestMessage.Join(
+            TestMessage.ManyPairs(AmqpDescriptor.ApplicationProperties, MessageLimits.MaxApplicationProperties), Wire.Bytes(TestMessage.Data)));
+        OpenReceiver();
+        var receiver = OpenReceiver(Path);
+        var tag = receiver.Link.Transfers.Single().DeliveryTag;
+        (string, string)[] changes =
+            [.. Enumerable.Range(0, MessageLimits.MaxPairs - MessageLimits.MaxApplicationProperties).Select(i => ($"new{i}", "40"))];
+
+        if (isManagement)
+        {
+            var management = new ManagementFixture(_broker, Path);
+            var response = management.Send(
+                "com.microsoft:update-disposition",
+                ("lock-tokens", ManagementFixture.Guids(new Guid(tag))),
+                ("disposition-status", TestMessage.Text("abandoned")),
+                ("properties-to-modify", ManagementFixture.Map(changes)));
+
+            await ManagementFixture.AssertFailure(response, 400, "com.microsoft:argument-error", "too many application properties");
+            await Assert.That(management.Logger.GetTexts(LogLevel.Error)).IsEmpty();
+        }
+        else
+        {
+            receiver.Endpoint.OnDisposition(
+                1, tag, new DeliveryOutcome { Kind = OutcomeKind.Modified, EncodedInfo = EntityLinkFixture.Map(changes) });
+
+            var error = receiver.Link.Settlements.Single().Outcome.Error;
+            await Assert.That(error?.Condition).IsEqualTo("com.microsoft:argument-error");
+            await Assert.That(error?.Description).Contains("too many application properties");
+        }
+
+        receiver.Endpoint.OnDisposition(2, tag, new DeliveryOutcome { Kind = OutcomeKind.Accepted });
+        await Assert.That(receiver.Link.Settlements[^1].Outcome.Kind).IsEqualTo(OutcomeKind.Accepted);
+        await Assert.That(PeekNumbers(Path)).IsEmpty();
+    }
+
+    [Test]
+    public async Task A_sender_whose_queue_was_deleted_has_to_attach_again_to_use_a_new_queue()
+    {
+        var sender = OpenSender();
+        _broker.Namespace.DeleteQueue("orders");
+        sender.Send(CreateMessage(1));
+        _broker.Namespace.CreateQueue(new QueueDescription("orders"));
+
+        await Assert.That(sender.Outcomes).IsEquivalentTo(["Rejected amqp:not-found"]);
+        await Assert.That(sender.Link.DetachError?.Condition).IsEqualTo("amqp:not-found");
+        var next = OpenSender();
+        next.Send(CreateMessage(2));
+        await Assert.That(next.Outcomes).IsEquivalentTo(["Accepted"]);
     }
 
     private static byte[] CreateMessage(int number)

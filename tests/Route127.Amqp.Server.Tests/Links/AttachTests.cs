@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Text;
+using Microsoft.Extensions.Logging;
 using Route127.Testing;
 
 namespace Route127.Amqp.Server.Tests.Links;
@@ -542,6 +543,39 @@ public class AttachTests
         await server.SendAsync(Frames.Detach(0));
         await server.ExpectNothingElseAsync();
         await Assert.That(feed.DetachedCalls).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(null, false)]
+    [Arguments("bus.example", true)]
+    [Arguments(255, true)]
+    [Arguments(256, false)]
+    public async Task Passes_on_the_host_name_of_the_client_unless_it_is_too_long(object? nameOrLength, bool isKept)
+    {
+        var name = nameOrLength is int length ? new string('h', length) : (string?)nameOrLength;
+        var server = await new LinkServer().BeginAsync(open: Frames.Open(hostname: name));
+
+        await server.OpenReceiverAsync(0);
+
+        await Assert.That(server.Attaches.Single().HostName).IsEqualTo(isKept ? name : null);
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Logs_the_error_with_which_an_endpoint_ends_its_link(bool hasError)
+    {
+        var logger = new ListLogger(LogLevel.Debug);
+        var server = await new LinkServer().BeginAsync(logger: logger);
+        var feed = await server.OpenReceiverAsync(0);
+
+        feed.Link.Detach(hasError ? new AmqpErrorInfo("amqp:not-found", "gone TrackingId:1") : null);
+
+        await server.Received.ReadAsync(AmqpDescriptor.Detach);
+        await Eventually.IsTrueAsync(() => feed.DetachedCalls == 1);
+        await Assert.That(logger.Texts.Count(text => text.Contains("detached with amqp:not-found: gone TrackingId:1", StringComparison.Ordinal)))
+            .IsEqualTo(hasError ? 1 : 0);
+        await Assert.That(logger.Texts.Count(text => text.Contains("detached with", StringComparison.Ordinal))).IsEqualTo(hasError ? 1 : 0);
     }
 
     [Test]

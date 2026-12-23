@@ -137,7 +137,7 @@ public class MalformedMessageTests
             new PropertyChange("A", IsSystem: false, IsRemoval: false, PropertyValue.FromInt64(1)),
             new PropertyChange("b", IsSystem: false, IsRemoval: true, default),
         };
-        Read(new MessageRewriter().Apply(item.Message, changes));
+        Read(TestMessage.Rewrite(item.Message, changes));
         return true;
     }
 

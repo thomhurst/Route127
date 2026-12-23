@@ -176,7 +176,16 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
             Outbox.SendAfterTransfers(this, new TrailingFrame.Detach(error));
         }
 
-        Owner.RunOnReadLoop(Release);
+        Owner.RunOnReadLoop(() =>
+        {
+            // Not logged earlier, because the caller can hold a lock.
+            if (error is { } reason)
+            {
+                LinkLog.Detached(Owner, Handle, reason);
+            }
+
+            Release();
+        });
     }
 
     /// <summary>Takes over the endpoint of an accepted link. Throws when the result does not fit the link.</summary>

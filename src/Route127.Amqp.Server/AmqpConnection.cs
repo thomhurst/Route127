@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
 using System.IO.Pipelines;
+using System.Text;
 using Microsoft.Extensions.Logging;
 
 namespace Route127.Amqp.Server;
@@ -49,6 +50,9 @@ internal sealed partial class AmqpConnection
     public const uint MinClientIdleTimeout = 5_000;
 
     private const int ProtocolHeaderSize = 8;
+
+    // The longest name in DNS. A longer one is not worth its memory.
+    private const int MaxHostNameLength = 255;
 
     private readonly PipeReader _input;
     private readonly PipeWriter _output;
@@ -119,6 +123,12 @@ internal sealed partial class AmqpConnection
     public AmqpConnectionHost Host { get; }
 
     public ConnectionInfo Info { get; }
+
+    /// <summary>
+    /// The host name from the client's open frame. Null before that frame, and when it has none or one that is too long. Used
+    /// only by the read loop.
+    /// </summary>
+    public string? HostName { get; private set; }
 
     public ConnectionOutbox Outbox { get; }
 
@@ -542,6 +552,11 @@ internal sealed partial class AmqpConnection
         {
             CloseWithError(AmqpErrorConditions.NotAllowed, "The idle timeout is below 5000 milliseconds.");
             return;
+        }
+
+        if (open.Hostname.HasValue && open.Hostname.Value.Length <= MaxHostNameLength)
+        {
+            HostName = Encoding.UTF8.GetString(open.Hostname.Value);
         }
 
         _channelMax = Math.Min(open.ChannelMax, ChannelMax);

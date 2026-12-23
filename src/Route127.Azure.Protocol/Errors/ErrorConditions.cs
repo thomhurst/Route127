@@ -7,7 +7,6 @@ namespace Route127.Azure.Protocol.Errors;
 /// </remarks>
 internal static class ErrorConditions
 {
-    public const string DecodeError = "amqp:decode-error";
     public const string InternalError = "amqp:internal-error";
     public const string MessageSizeExceeded = "amqp:link:message-size-exceeded";
     public const string NotAllowed = "amqp:not-allowed";

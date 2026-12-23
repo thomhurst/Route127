@@ -17,7 +17,6 @@ internal static class DispositionMapper
     /// <param name="settlement">How to settle the message.</param>
     /// <param name="error">Why the outcome is refused, or the default value.</param>
     /// <returns>False when the outcome is refused.</returns>
-    /// <exception cref="AmqpDecodeException">The map of the outcome is not valid AMQP.</exception>
     public static bool TryMap(in DeliveryOutcome outcome, out Settlement settlement, out BrokerError error)
     {
         error = default;
@@ -80,9 +79,19 @@ internal static class DispositionMapper
             return true;
         }
 
-        // The values become part of a message that others have to read.
-        AmqpReader.Validate(encoded);
-        changes = PropertyChangeReader.Read(encoded, out var reason);
+        string? reason;
+        try
+        {
+            // The values become part of a message that others have to read.
+            AmqpReader.Validate(encoded);
+            changes = PropertyChangeReader.Read(encoded, out reason);
+        }
+        catch (AmqpDecodeException exception)
+        {
+            // The message of the exception has no values from the client.
+            reason = exception.Message;
+        }
+
         if (reason is not null)
         {
             error = new BrokerError(BrokerErrorCode.InvalidArgument, $"The properties to modify are invalid. {reason}");

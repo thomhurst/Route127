@@ -50,6 +50,13 @@ internal static class TestMessage
             ? item
             : throw new InvalidOperationException(error.Text);
 
+    /// <summary>Changes the properties of a message, which must succeed.</summary>
+    public static EncodedMessage Rewrite(EncodedMessage message, IReadOnlyList<PropertyChange> changes)
+    {
+        var result = new MessageRewriter().Apply(message, changes);
+        return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.Detail);
+    }
+
     /// <summary>Builds a delivery without a lock from encoded sections.</summary>
     public static OutgoingDelivery CreateDelivery(long number, params byte[][] sections) => new()
     {

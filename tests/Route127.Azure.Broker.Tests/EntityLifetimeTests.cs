@@ -79,6 +79,48 @@ public class EntityLifetimeTests
     }
 
     [Test]
+    [Arguments("Active", BrokerErrorCode.None)]
+    [Arguments("ReceiveDisabled", BrokerErrorCode.None)]
+    [Arguments("SendDisabled", BrokerErrorCode.EntityDisabled)]
+    [Arguments("Disabled", BrokerErrorCode.EntityDisabled)]
+    public async Task Send_limit_follows_the_status_and_the_size_of_a_queue_or_topic(string status, BrokerErrorCode expected)
+    {
+        var fixture = CreateEntities();
+        IMessageEntity[] entities = [fixture.GetEntity("queue"), fixture.GetEntity("topic")];
+        BrokerFixture.Require(fixture.Namespace.UpdateQueue(new QueueDescription("queue") { Status = status, MaxMessageSizeInKilobytes = 3 }));
+        BrokerFixture.Require(fixture.Namespace.UpdateTopic(new TopicDescription("topic") { Status = status, MaxMessageSizeInKilobytes = 3 }));
+
+        foreach (var entity in entities)
+        {
+            var limit = entity.GetSendLimit();
+
+            await Assert.That(limit.Error.Code).IsEqualTo(expected);
+            await Assert.That(limit.Value).IsEqualTo(expected == BrokerErrorCode.None ? 3_072L : 0L);
+        }
+    }
+
+    [Test]
+    [Arguments("queue/$DeadLetterQueue")]
+    [Arguments(SubscriptionPath)]
+    [Arguments(SubscriptionPath + "/$DeadLetterQueue")]
+    public async Task Subqueue_or_subscription_has_no_send_limit(string path)
+    {
+        await Assert.That(CreateEntities().GetEntity(path).GetSendLimit().Error.Code).IsEqualTo(BrokerErrorCode.NotAllowed);
+    }
+
+    [Test]
+    public async Task Deleted_entity_has_no_send_limit()
+    {
+        var fixture = CreateEntities();
+        IMessageEntity[] entities = [fixture.GetEntity("queue"), fixture.GetEntity("topic"), fixture.GetEntity(SubscriptionPath)];
+        fixture.Namespace.DeleteQueue("queue");
+        fixture.Namespace.DeleteTopic("topic");
+
+        await Assert.That(entities.Select(entity => entity.GetSendLimit().Error.Code).Distinct())
+            .IsEquivalentTo([BrokerErrorCode.EntityNotFound]);
+    }
+
+    [Test]
     [Arguments("Active", BrokerErrorCode.NotSupported)]
     [Arguments("ReceiveDisabled", BrokerErrorCode.NotSupported)]
     [Arguments("SendDisabled", BrokerErrorCode.EntityDisabled)]

@@ -61,6 +61,15 @@ public interface IMessageEntity
     /// <summary>The sessions of the entity. Null when it does not require sessions. Constant, so any thread can read it.</summary>
     ISessionManager? Sessions { get; }
 
+    /// <summary>
+    /// Returns the size limit of one message in bytes, or the reason why a client cannot send to the entity. Both are from the
+    /// same moment.
+    /// </summary>
+    /// <remarks>
+    /// Called on any thread, when a client opens a sender. The state can change afterwards, so a send checks it again.
+    /// </remarks>
+    BrokerResult<long> GetSendLimit();
+
     /// <summary>Stores a message. A topic gives it to each subscription whose rules match.</summary>
     /// <remarks>Called on any thread, normally the read loop of a connection. Rules are evaluated before a lock is taken.</remarks>
     SendResult Enqueue(EncodedMessage message, in SendOptions options, IBrokerTransaction? transaction = null);

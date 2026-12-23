@@ -53,6 +53,15 @@ internal sealed class TopicEntity : IMessageEntity
     /// <summary>The subscriptions at this moment, sorted by name.</summary>
     public IReadOnlyList<Subscription> Subscriptions => _sorted.Get();
 
+    public BrokerResult<long> GetSendLimit()
+    {
+        // One read, so that the status and the limit belong together.
+        var settings = _settings;
+        var error = _isDeleted ? EntityErrors.NotFound(Path) : settings.CanSend ? default : EntityErrors.Disabled(Path);
+
+        return new BrokerResult<long>(error, error.IsSuccess ? settings.MaxMessageSizeInBytes : 0);
+    }
+
     public SendResult Enqueue(EncodedMessage message, in SendOptions options, IBrokerTransaction? transaction = null)
     {
         ArgumentNullException.ThrowIfNull(message);

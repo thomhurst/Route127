@@ -96,14 +96,16 @@ internal static class SubscriptionCopies
         ];
         try
         {
-            changed = rewriter.Apply(message, all);
-            error = null;
+            // An error when the message would have too many properties.
+            var result = rewriter.Apply(message, all);
+            changed = result.Value;
+            error = result.Error.Detail;
 
-            return true;
+            return result.IsSuccess;
         }
         catch (Exception exception)
         {
-            // For example when the message would have too many properties. One rule must not cost the others their copies.
+            // A defect of the rewriter or the compiled rule. One rule must not cost the others their copies.
             changed = null;
             error = exception.Message;
 

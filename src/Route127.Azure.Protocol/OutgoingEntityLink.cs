@@ -1,6 +1,5 @@
 using System.Buffers;
 using Microsoft.Extensions.Logging;
-using Route127.Amqp;
 using Route127.Amqp.Server;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Errors;
@@ -12,11 +11,13 @@ namespace Route127.Azure.Protocol;
 /// The end of the link closes the consumer but settles nothing. The locks of its messages stay until they are settled or end.
 /// </remarks>
 internal sealed partial class OutgoingEntityLink(
-    IMessageEntity entity, IAmqpLink link, ReceiveMode mode, string connectionId, TimeProvider connectionClock, ILogger logger)
+    IMessageEntity entity, AttachContext context, ReceiveMode mode, TimeProvider connectionClock, ILogger logger)
     : IOutgoingLink, IDeliverySink
 {
     // Enough for the usual message, whose annotations are only those of the broker.
     private const int StackPrefixLength = 512;
+
+    private readonly IAmqpLink _link = context.Link;
 
     // Set by Open, before the link has an endpoint.
     private IConsumer _consumer = null!;
@@ -73,18 +74,18 @@ internal sealed partial class OutgoingEntityLink(
         {
             // The engine passes this on only when the client has settled the delivery, so no answer can reach the client.
             // The lock ends in its own time.
-            LogNoOutcome(logger, connectionId, entity.Path);
+            LogNoOutcome(logger, context.Connection.ConnectionId, entity.Path);
             return;
         }
 
         if (Settle(deliveryTag, outcome) is not { } error)
         {
-            link.Settle(deliveryId, new DeliveryOutcome { Kind = outcome.Kind });
+            _link.Settle(deliveryId, new DeliveryOutcome { Kind = outcome.Kind });
             return;
         }
 
-        LogNotSettled(logger, connectionId, entity.Path, error.Condition, error.Description);
-        link.Settle(deliveryId, new DeliveryOutcome { Kind = OutcomeKind.Rejected, Error = error });
+        LogNotSettled(logger, context.Connection.ConnectionId, entity.Path, error.Condition, error.Description);
+        _link.Settle(deliveryId, new DeliveryOutcome { Kind = OutcomeKind.Rejected, Error = error });
     }
 
     /// <inheritdoc/>
@@ -112,7 +113,7 @@ internal sealed partial class OutgoingEntityLink(
         Span<byte> tag = stackalloc byte[MessageEncoder.DeliveryTagLength];
         MessageEncoder.WriteDeliveryTag(delivery, tag);
 
-        var isSent = link.TrySend(new LinkTransfer
+        var isSent = _link.TrySend(new LinkTransfer
         {
             DeliveryTag = tag,
             Settled = mode == ReceiveMode.ReceiveAndDelete,
@@ -128,10 +129,10 @@ internal sealed partial class OutgoingEntityLink(
     }
 
     /// <inheritdoc/>
-    public void OnDrained() => link.CompleteDrain();
+    public void OnDrained() => _link.CompleteDrain();
 
     /// <inheritdoc/>
-    public void OnClosed(BrokerError reason) => link.Detach(Map(reason));
+    public void OnClosed(BrokerError reason) => _link.Detach(Map(reason));
 
     /// <summary>Returns the reason why the message was not settled, or null.</summary>
     private AmqpErrorInfo? Settle(ReadOnlySpan<byte> deliveryTag, in DeliveryOutcome outcome)
@@ -144,28 +145,18 @@ internal sealed partial class OutgoingEntityLink(
 
         // The byte order of MessageEncoder.WriteDeliveryTag. The engine passes back the tag of TryDeliver, never one from the client.
         var lockToken = new Guid(deliveryTag);
-        try
+        if (DispositionMapper.TryMap(outcome, out var settlement, out var error))
         {
-            if (DispositionMapper.TryMap(outcome, out var settlement, out var error))
-            {
-                error = entity.Settle(lockToken, settlement);
-            }
+            error = entity.Settle(lockToken, settlement);
+        }
 
-            return error.IsSuccess ? null : Map(error);
-        }
-        catch (AmqpDecodeException exception)
-        {
-            return new AmqpErrorInfo(ErrorConditions.DecodeError, exception.Message);
-        }
-        catch (ArgumentException)
-        {
-            // From the rewriter. The message keeps its lock, so the client can settle it in another way.
-            return Map(new BrokerError(BrokerErrorCode.InvalidArgument, "The message would have too many application properties."));
-        }
+        return error.IsSuccess ? null : Map(error);
     }
 
     private AmqpErrorInfo Map(in BrokerError error) => ErrorMapper.Map(
-        error, new ErrorContext { EntityPath = entity.Path, EntityKind = entity.Kind }, connectionClock.GetUtcNow()).Error;
+        error,
+        new ErrorContext { Host = context.HostName, EntityPath = entity.Path, EntityKind = entity.Kind },
+        connectionClock.GetUtcNow()).Error;
 
     [LoggerMessage(EventId = 8, Level = LogLevel.Debug, Message = "Connection {ConnectionId}: did not settle a message of {Entity} with {Condition}: {Description}")]
     private static partial void LogNotSettled(ILogger logger, string connectionId, string entity, string condition, string? description);

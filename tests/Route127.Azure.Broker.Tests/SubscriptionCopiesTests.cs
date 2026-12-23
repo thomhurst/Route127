@@ -178,6 +178,18 @@ public class SubscriptionCopiesTests
     }
 
     [Test]
+    public async Task Changes_that_the_rewriter_refuses_count_as_a_failing_action()
+    {
+        var rewriter = new CallbackRewriter { Error = new BrokerError(BrokerErrorCode.InvalidArgument, "too many properties") };
+        var copies = new List<SubscriptionCopy>();
+
+        SubscriptionCopies.Add(
+            _message, _properties.Create(_message), [Rule("a", Set("Color", "blue"))], deadLetterOnError: true, rewriter, copies);
+
+        await AssertDeadLettered(copies.Single(), "Rule 'a': too many properties");
+    }
+
+    [Test]
     public async Task Rewriter_that_throws_gives_no_copy_when_errors_are_not_dead_lettered()
     {
         var rewriter = new CallbackRewriter { OnApply = () => throw new ArgumentException("too many properties") };

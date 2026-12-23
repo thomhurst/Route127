@@ -58,24 +58,19 @@ public class EntityLinkResolverTests
 
         await Assert.That(refusal?.Condition).IsEqualTo("amqp:not-found");
         await Assert.That(refusal?.Description).StartsWith("The messaging entity 'sb://localhost/missing' could not be found.");
+        await Assert.That(_fixture.GetRefusal(direction, "missing", hostName: "bus.example")?.Description)
+            .StartsWith("The messaging entity 'sb://bus.example/missing' could not be found.");
     }
 
     [Test]
-    public async Task A_sender_to_an_entity_that_was_deleted_after_it_was_found_is_refused()
+    [Arguments(BrokerErrorCode.EntityDisabled, "com.microsoft:entity-disabled")]
+    [Arguments(BrokerErrorCode.EntityNotFound, "amqp:not-found")]
+    [Arguments(BrokerErrorCode.NotAllowed, "amqp:not-allowed")]
+    public async Task A_sender_is_refused_with_the_reason_of_the_entity(BrokerErrorCode code, string condition)
     {
-        _fixture.Broker.Namespace.DeleteQueue("orders");
+        _fixture.Queue.Error = new BrokerError(code);
 
-        await Assert.That(_fixture.GetRefusal(LinkDirection.Incoming, "orders")?.Condition).IsEqualTo("amqp:not-found");
-    }
-
-    [Test]
-    [Arguments("orders/$DeadLetterQueue")]
-    [Arguments("topic/Subscriptions/sub")]
-    public async Task Sending_to_a_subqueue_or_subscription_is_not_allowed(string address)
-    {
-        _fixture.Broker.Add(new FakeMessageEntity("topic/Subscriptions/sub", EntityKind.Subscription));
-
-        await Assert.That(_fixture.GetRefusal(LinkDirection.Incoming, address)?.Condition).IsEqualTo("amqp:not-allowed");
+        await Assert.That(_fixture.GetRefusal(LinkDirection.Incoming, "orders")?.Condition).IsEqualTo(condition);
     }
 
     [Test]
@@ -114,8 +109,7 @@ public class EntityLinkResolverTests
     [Test]
     public async Task A_sender_gets_the_size_limit_of_the_entity_and_credit()
     {
-        _fixture.Broker.Namespace.CreateQueue(new QueueDescription("small") { MaxMessageSizeInKilobytes = 3 });
-        _fixture.Broker.Add(new FakeMessageEntity("small"));
+        _fixture.Broker.Add(new FakeMessageEntity("small") { SendLimit = 3_072 });
 
         var standard = _fixture.OpenSender();
 
@@ -130,8 +124,7 @@ public class EntityLinkResolverTests
     [Test]
     public async Task A_sender_to_a_topic_gets_the_size_limit_of_the_topic()
     {
-        _fixture.Broker.Namespace.CreateTopic(new TopicDescription("news") { MaxMessageSizeInKilobytes = 3 });
-        var topic = _fixture.Broker.Add(new FakeMessageEntity("news", EntityKind.Topic));
+        var topic = _fixture.Broker.Add(new FakeMessageEntity("news", EntityKind.Topic) { SendLimit = 3_072 });
 
         var sender = _fixture.OpenSender("news");
         sender.Send(TestMessage.Join(Wire(TestMessage.Data)));

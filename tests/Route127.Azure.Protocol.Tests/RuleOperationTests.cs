@@ -125,7 +125,7 @@ public class RuleOperationTests
         var response = _fixture.Send(Remove, ("rule-name", Text("other")));
 
         await AssertFailure(
-            response, 404, "amqp:not-found", $"The messaging entity 'sb://localhost/{Path}/Rules/other' could not be found.");
+            response, 404, "amqp:not-found", $"The messaging entity 'sb://bus.example/{Path}/Rules/other' could not be found.");
     }
 
     [Test]
@@ -135,7 +135,7 @@ public class RuleOperationTests
 
         await AssertFailure(
             _fixture.Send(Add, ("rule-name", Text("r")), ("rule-description", TrueDescription)),
-            404, "amqp:not-found", $"The messaging entity 'sb://localhost/{Path}' could not be found.");
+            404, "amqp:not-found", $"The messaging entity 'sb://bus.example/{Path}' could not be found.");
         await AssertFailure(_fixture.Send(Remove, ("rule-name", Text("r"))), 404, "amqp:not-found", "could not be found");
         await Assert.That(_fixture.Send(List, ("skip", "54 00"), ("top", "54 01")).Properties).IsEqualTo(NothingFound);
     }

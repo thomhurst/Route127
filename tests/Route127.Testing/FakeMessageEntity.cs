@@ -50,6 +50,9 @@ public sealed class FakeMessageEntity(string path, EntityKind kind = EntityKind.
     /// <summary>When set to a failure, every operation that can fail returns it and has no effect.</summary>
     public BrokerError Error { get; set; }
 
+    /// <summary>What <see cref="GetSendLimit"/> returns.</summary>
+    public long SendLimit { get; set; } = 256 * 1024;
+
     /// <summary>What <see cref="RenewLock"/> returns.</summary>
     public DateTimeOffset LockedUntil { get; set; }
 
@@ -82,6 +85,8 @@ public sealed class FakeMessageEntity(string path, EntityKind kind = EntityKind.
     public IReadOnlyList<RecordedReceive> Receives => _receives.ToSnapshot();
 
     public IReadOnlyList<RecordedDeletion> Deletions => _deletions.ToSnapshot();
+
+    public BrokerResult<long> GetSendLimit() => new(Error, Error.IsSuccess ? SendLimit : 0);
 
     public SendResult Enqueue(EncodedMessage message, in SendOptions options, IBrokerTransaction? transaction = null)
     {

@@ -116,7 +116,9 @@ public class ManagementRequestHandlerTests
         var response = _fixture.SendRaw(operation is null ? [] : [("operation", operation)], Map());
 
         await AssertFailure(response, 501, "amqp:not-implemented", text);
-        await Assert.That(_fixture.Logger.GetTexts(LogLevel.Warning).Single()).Contains("amqp:not-implemented");
+        var description = new AmqpReader(Wire.Bytes(ReadProperties(response)["statusDescription"])).ReadString();
+        await Assert.That(description).Contains(" TrackingId:");
+        await Assert.That(_fixture.Logger.GetTexts(LogLevel.Warning).Single()).Contains($"amqp:not-implemented: {description}");
         await Assert.That(_fixture.Send(Echo).Properties).IsEqualTo(Ok);
     }
 
@@ -154,7 +156,7 @@ public class ManagementRequestHandlerTests
         _fixture.Broker.Remove("orders");
         var response = _fixture.Send(Echo);
 
-        await AssertFailure(response, 404, "amqp:not-found", "The messaging entity 'sb://localhost/orders' could not be found.");
+        await AssertFailure(response, 404, "amqp:not-found", "The messaging entity 'sb://bus.example/orders' could not be found.");
     }
 
     [Test]

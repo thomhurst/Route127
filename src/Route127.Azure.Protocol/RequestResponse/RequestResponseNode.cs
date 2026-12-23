@@ -2,6 +2,7 @@ using System.Buffers;
 using Microsoft.Extensions.Logging;
 using Route127.Amqp;
 using Route127.Amqp.Server;
+using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Errors;
 
 namespace Route127.Azure.Protocol.RequestResponse;
@@ -19,7 +20,12 @@ internal sealed record RequestResponseOptions(string StatusCodeName, string Stat
 /// <remarks>
 /// Thread-safe. One instance can serve the nodes of many entities. Links with different entity paths are never paired.
 /// </remarks>
-internal sealed partial class RequestResponseNode(IRequestHandler handler, RequestResponseOptions options, ILogger logger)
+/// <param name="handler">Processes the requests.</param>
+/// <param name="options">What differs from other nodes.</param>
+/// <param name="connectionClock">The clock for the times in error texts. Never the broker clock.</param>
+/// <param name="logger">Gets every request that is rejected or fails.</param>
+internal sealed partial class RequestResponseNode(
+    IRequestHandler handler, RequestResponseOptions options, TimeProvider connectionClock, ILogger logger)
 {
     /// <summary>The number of requests that a client may send ahead on one link. Our own choice.</summary>
     public const uint RequestCredit = 100;
@@ -82,7 +88,7 @@ internal sealed partial class RequestResponseNode(IRequestHandler handler, Reque
     {
         if (delivery.MessageFormat != 0)
         {
-            Reject(link, in delivery, ErrorConditions.NotImplemented, "The message format of the request is not supported.");
+            Reject(link, in delivery, BrokerErrorCode.NotSupported, "The message format of the request is not supported.");
             return;
         }
 
@@ -95,19 +101,19 @@ internal sealed partial class RequestResponseNode(IRequestHandler handler, Reque
         catch (AmqpDecodeException exception)
         {
             // The message of the exception has no values from the client.
-            Reject(link, in delivery, ErrorConditions.DecodeError, exception.Message);
+            Reject(link, in delivery, BrokerErrorCode.InvalidArgument, $"The request is not valid AMQP. {exception.Message}");
             return;
         }
 
         if (link.Group.Find(properties.ReplyTo) is not { } responseLink)
         {
-            Reject(link, in delivery, ErrorConditions.NotAllowed, "The session has no link for the response to the request.");
+            Reject(link, in delivery, BrokerErrorCode.NotAllowed, "The session has no link for the response to the request.");
             return;
         }
 
         if (!responseLink.TryReserve())
         {
-            Reject(link, in delivery, ErrorConditions.ServerBusy, "Too many responses are waiting for the client to receive them.");
+            Reject(link, in delivery, BrokerErrorCode.ServerBusy, "Too many responses are waiting for the client to receive them.");
             return;
         }
 
@@ -175,6 +181,7 @@ internal sealed partial class RequestResponseNode(IRequestHandler handler, Reque
         return new NodeRequest
         {
             Connection = link.Context.Connection,
+            HostName = link.Context.HostName,
             SessionKey = link.Context.SessionKey,
             EntityPath = link.EntityPath,
             TransactionId = delivery.TransactionId,
@@ -216,7 +223,8 @@ internal sealed partial class RequestResponseNode(IRequestHandler handler, Reque
                 responseLink.Release();
             }
 
-            TryLogFailed(link, exception);
+            // No response was sent, so there is no tracking id.
+            TryLogFailed(link, exception, trackingId: null);
         }
     }
 
@@ -289,15 +297,19 @@ internal sealed partial class RequestResponseNode(IRequestHandler handler, Reque
 
     private NodeResponse Fail(RequestLink link, Exception exception)
     {
-        TryLogFailed(link, exception);
-        return new NodeResponse(500, "The server could not process the request.");
+        var error = Map(BrokerErrorCode.InternalError);
+        TryLogFailed(link, exception, error.TrackingId);
+        return new NodeResponse(error.StatusCode, error.Error.Description ?? "")
+        {
+            WriteProperties = (ref writer) => ManagementErrorProperties.WriteCondition(ref writer, in error),
+        };
     }
 
-    private void TryLogFailed(RequestLink link, Exception exception)
+    private void TryLogFailed(RequestLink link, Exception exception, Guid? trackingId)
     {
         try
         {
-            LogFailed(logger, exception, link.Context.Connection.ConnectionId, link.EntityPath);
+            LogFailed(logger, exception, link.Context.Connection.ConnectionId, link.EntityPath, trackingId);
         }
         catch (Exception)
         {
@@ -305,20 +317,24 @@ internal sealed partial class RequestResponseNode(IRequestHandler handler, Reque
         }
     }
 
-    private void Reject(RequestLink link, in IncomingDelivery delivery, string condition, string description)
+    private MappedError Map(BrokerErrorCode code, string? detail = null) =>
+        ErrorMapper.Map(new BrokerError(code, detail), default, connectionClock.GetUtcNow());
+
+    private void Reject(RequestLink link, in IncomingDelivery delivery, BrokerErrorCode code, string detail)
     {
-        LogRejected(logger, link.Context.Connection.ConnectionId, link.EntityPath, condition, description);
+        var error = Map(code, detail).Error;
+        LogRejected(logger, link.Context.Connection.ConnectionId, link.EntityPath, error.Condition, error.Description);
         if (!delivery.Settled)
         {
             link.Context.Link.Settle(
                 delivery.DeliveryId,
-                new DeliveryOutcome { Kind = OutcomeKind.Rejected, Error = new AmqpErrorInfo(condition, description) });
+                new DeliveryOutcome { Kind = OutcomeKind.Rejected, Error = error });
         }
     }
 
     [LoggerMessage(EventId = 1, Level = LogLevel.Warning, Message = "Connection {ConnectionId}: rejected a request to {EntityPath} with {Condition}: {Description}")]
-    private static partial void LogRejected(ILogger logger, string connectionId, string entityPath, string condition, string description);
+    private static partial void LogRejected(ILogger logger, string connectionId, string entityPath, string condition, string? description);
 
-    [LoggerMessage(EventId = 2, Level = LogLevel.Error, Message = "Connection {ConnectionId}: a request to {EntityPath} failed.")]
-    private static partial void LogFailed(ILogger logger, Exception exception, string connectionId, string entityPath);
+    [LoggerMessage(EventId = 2, Level = LogLevel.Error, Message = "Connection {ConnectionId}: a request to {EntityPath} failed. TrackingId:{TrackingId}")]
+    private static partial void LogFailed(ILogger logger, Exception exception, string connectionId, string entityPath, Guid? trackingId);
 }

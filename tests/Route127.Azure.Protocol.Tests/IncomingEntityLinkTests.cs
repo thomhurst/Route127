@@ -24,12 +24,17 @@ public class IncomingEntityLinkTests
     }
 
     [Test]
-    [Arguments(BrokerErrorCode.EntityNotFound, "amqp:not-found")]
-    [Arguments(BrokerErrorCode.NotAllowed, "amqp:not-allowed")]
-    [Arguments(BrokerErrorCode.NotSupported, "amqp:not-implemented")]
-    [Arguments(BrokerErrorCode.MessageSizeExceeded, "amqp:link:message-size-exceeded")]
-    [Arguments(BrokerErrorCode.InternalError, "amqp:internal-error")]
-    public async Task An_error_of_the_broker_rejects_the_message(BrokerErrorCode code, string condition)
+    [Arguments(BrokerErrorCode.EntityNotFound, "amqp:not-found", true)]
+    [Arguments(BrokerErrorCode.EntityDisabled, "com.microsoft:entity-disabled", true)]
+    [Arguments(BrokerErrorCode.ForwardingTargetNotFound, "com.microsoft:argument-error", false)]
+    [Arguments(BrokerErrorCode.QuotaExceeded, "amqp:resource-limit-exceeded", false)]
+    [Arguments(BrokerErrorCode.ServerBusy, "com.microsoft:server-busy", false)]
+    [Arguments(BrokerErrorCode.NotAllowed, "amqp:not-allowed", false)]
+    [Arguments(BrokerErrorCode.NotSupported, "amqp:not-implemented", false)]
+    [Arguments(BrokerErrorCode.MessageSizeExceeded, "amqp:link:message-size-exceeded", false)]
+    [Arguments(BrokerErrorCode.InternalError, "amqp:internal-error", false)]
+    public async Task An_error_of_the_broker_rejects_the_message_and_ends_the_link_only_with_its_entity(
+        BrokerErrorCode code, string condition, bool isEntityGone)
     {
         var sender = _fixture.OpenSender();
         _fixture.Queue.Error = new BrokerError(code);
@@ -37,6 +42,8 @@ public class IncomingEntityLinkTests
         sender.Send(Message);
 
         await Assert.That(sender.Outcomes).IsEquivalentTo([$"Rejected {condition}"]);
+        await Assert.That(sender.Link.DetachError).IsEqualTo(isEntityGone ? sender.Link.Settlements.Single().Outcome.Error : null);
+        await _fixture.AssertLoggedAsync(LogLevel.Debug, sender.Link.Settlements.Single().Outcome.Error);
     }
 
     [Test]
@@ -49,7 +56,7 @@ public class IncomingEntityLinkTests
         sender.Send(Message);
 
         await Assert.That(sender.Outcomes).IsEquivalentTo(
-            ["Rejected amqp:decode-error", "Rejected com.microsoft:argument-out-of-range", "Accepted"]);
+            ["Rejected com.microsoft:argument-error", "Rejected com.microsoft:argument-out-of-range", "Accepted"]);
         await Assert.That(sender.Link.IsDetached).IsFalse();
     }
 
@@ -91,7 +98,7 @@ public class IncomingEntityLinkTests
         await Assert.That(sender.Outcomes).IsEmpty();
         await Assert.That(sender.Link.DetachError?.Condition).IsEqualTo("amqp:not-implemented");
         await Assert.That(_fixture.Queue.Enqueued.Count).IsEqualTo(1);
-        await Assert.That(_fixture.Logger.GetTexts(LogLevel.Debug).Single()).Contains("refused a message for orders with amqp:not-implemented");
+        await _fixture.AssertLoggedAsync(LogLevel.Warning, sender.Link.DetachError);
     }
 
     // Until https://github.com/thomhurst/Route127/issues/28, the broker refuses a time in the future.

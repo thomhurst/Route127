@@ -435,7 +435,7 @@ public class CbsNodeTests
         var entries = _logger.Entries;
         await Assert.That(entries.Count).IsGreaterThan(1000);
         await Assert.That(entries.Any(entry => entry.Text.Contains("not-allowed", StringComparison.Ordinal))).IsTrue();
-        await Assert.That(entries.Any(entry => entry.Text.Contains("decode-error", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(entries.Any(entry => entry.Text.Contains("argument-error", StringComparison.Ordinal))).IsTrue();
         await Assert.That(entries.Any(entry => entry.Text.Contains("403", StringComparison.Ordinal))).IsTrue();
         await Assert.That(entries.Where(entry =>
             entry.Text.Contains(Signature, StringComparison.Ordinal)

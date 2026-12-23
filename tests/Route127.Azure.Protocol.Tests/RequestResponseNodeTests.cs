@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using Route127.Amqp;
 using Route127.Amqp.Server;
@@ -21,7 +22,7 @@ public class RequestResponseNodeTests
 
     public RequestResponseNodeTests()
     {
-        _node = new RequestResponseNode(_handler, new RequestResponseOptions("statusCode", "statusDescription", 1000), _logger);
+        _node = new RequestResponseNode(_handler, new RequestResponseOptions("statusCode", "statusDescription", 1000), TimeProvider.System, _logger);
         _client = new TestClient(context => _node.Attach(context, context.Address!));
     }
 
@@ -124,7 +125,13 @@ public class RequestResponseNodeTests
         sender.Send(Request("53 01"), settled);
 
         await Assert.That(sender.Outcomes).IsEquivalentTo(settled ? [] : new[] { "Rejected amqp:not-allowed" });
-        await Assert.That(_logger.GetTexts(LogLevel.Warning).Single()).Contains("amqp:not-allowed");
+        var entry = _logger.GetTexts(LogLevel.Warning).Single();
+        await Assert.That(entry).Contains("amqp:not-allowed: The session has no link for the response to the request. TrackingId:");
+        if (!settled)
+        {
+            await Assert.That(entry).Contains(sender.Link.Settlements.Single().Outcome.Error?.Description!);
+        }
+
         await Assert.That(_handler.Requests).IsEmpty();
         await Assert.That(sender.Link.IsDetached).IsFalse();
     }
@@ -143,7 +150,7 @@ public class RequestResponseNodeTests
         sender.Send(Wire.Bytes(message));
         sender.Send(Request("53 01"));
 
-        await Assert.That(sender.Outcomes).IsEquivalentTo(["Rejected amqp:decode-error", "Accepted"]);
+        await Assert.That(sender.Outcomes).IsEquivalentTo(["Rejected com.microsoft:argument-error", "Accepted"]);
         await Assert.That(Ids(receiver)).IsEquivalentTo(["53 01"]);
         await Assert.That(sender.Link.IsDetached).IsFalse();
     }
@@ -225,8 +232,16 @@ public class RequestResponseNodeTests
 
         sender.Send(Request("53 01"));
 
-        await Assert.That(receiver.Responses.Single().Properties).StartsWith("statusCode=71 00 00 01 f4;");
-        await Assert.That(_logger.GetTexts(LogLevel.Error).Single()).Contains("broken");
+        var properties = ManagementFixture.ReadProperties(receiver.Responses.Single());
+        var condition = Wire.Write((ref AmqpWriter writer) => writer.WriteSymbol("amqp:internal-error"));
+        await Assert.That(properties["statusCode"]).IsEqualTo("71 00 00 01 f4");
+        await Assert.That(properties["errorCondition"]).IsEqualTo(condition);
+        await Assert.That(properties["error-condition"]).IsEqualTo(condition);
+        var description = new AmqpReader(Wire.Bytes(properties["statusDescription"])).ReadString();
+        var entry = _logger.GetTexts(LogLevel.Error).Single();
+        await Assert.That(entry).Contains("broken");
+        await Assert.That(entry).Contains(Regex.Match(description, "TrackingId:[0-9a-f-]{36}").Value + " ");
+        await Assert.That(description).DoesNotContain("broken");
     }
 
     [Test]
