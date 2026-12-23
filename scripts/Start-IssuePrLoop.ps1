@@ -47,11 +47,11 @@
 # Each repeat deferral of an unchanged item doubles its expiry, starting at -DeferSeconds
 # and capped at -MaxDeferSeconds. A deferral whose blocker is parked (`needs-human` or
 # `on-hold`) does not expire while that blocker stays parked. A `waiting` result names a
-# workflow run, and the item returns when the newest run of that workflow on the same head
-# completes. A deferral without a category gets a short expiry. The deferral record keeps
-# the reason, and the next unit on the unchanged item receives it, so it can start from
-# that blocker. Any other result drops the record. Every unit appends one JSON line to
-# units.jsonl in the log directory; -Report summarizes it.
+# workflow run, and the item returns when that run and the newest run of its workflow on the
+# same head have completed. A deferral without a category gets a short expiry. The deferral
+# record keeps the reason, and the next unit on the unchanged item receives it, so it can
+# start from that blocker. Any other result drops the record. Every unit appends one JSON
+# line to units.jsonl in the log directory; -Report summarizes it.
 #
 # AGENT SELECTION (-Agent auto):
 #   - CLAUDECODE=1        -> launched from Claude Code, so run `claude -p`.
@@ -617,6 +617,15 @@ function Get-StrandedFingerprint([string]$Branch, $Issue) {
     Get-Hash ('{0}|{1}' -f $sha, (Get-IssueFingerprint $Issue))
 }
 
+# A unit on an issue can leave a branch without a PR, or remove one, and the next survey then
+# lists the issue's work as the other kind. Look at what exists now, not at the assigned kind,
+# so that the recorded fingerprint is the one that the survey computes.
+function Get-IssueWorkFingerprint($Issue) {
+    $stranded = (Get-StrandedBranches @{ [int]$Issue.number = $Issue })[[int]$Issue.number]
+    if ($stranded) { return Get-StrandedFingerprint $stranded.Branch $Issue }
+    return Get-IssueFingerprint $Issue
+}
+
 function New-Candidate([string]$Kind, [int]$Number, [int]$Rank, [string]$Fingerprint, [bool]$Light, [string]$Hint = '', [string]$Branch = '') {
     $lockKind = if ($Kind -eq 'pr') { 'pr' } else { 'issue' }
     $label = if ($Kind -eq 'pr') { "PR #$Number" } elseif ($Kind -eq 'stranded') { "stranded branch $Branch" } else { "issue #$Number" }
@@ -867,10 +876,9 @@ function Get-CurrentFingerprint($Item, [switch]$ReviewWait) {
                 if ($LASTEXITCODE -ne 0) { return $null }
                 return Get-PrFingerprint $pr -ReviewWait:$ReviewWait
             }
-            'stranded' { return Get-StrandedFingerprint $Item.Branch (Get-Issue $Item.Number) }
             # A main that turned green needs no deferral record.
             'main' { return Get-MainFingerprint @(Get-MainFailures) }
-            default { return Get-IssueFingerprint (Get-Issue $Item.Number) }
+            default { return Get-IssueWorkFingerprint (Get-Issue $Item.Number) }
         }
     }
     catch { return $null }
@@ -925,7 +933,9 @@ $runCompleted = @{}
 # of the same workflow on the same head supersedes it, so a wait follows the newest such run.
 # A push changes the item's fingerprint, which ends the wait on its own. Every label event
 # starts a run of each label-triggered workflow, and runs for unrelated labels finish at once
-# as skipped, so the wait ignores skipped runs and falls back to the reported run.
+# as skipped, so the wait ignores skipped runs and falls back to the reported run. A unit can
+# also start several runs of one workflow on one head with different inputs, so a newer run
+# never ends the wait while the reported run is still going.
 function Test-RunCompleted([string]$RunId) {
     if (-not $runCompleted.ContainsKey($RunId)) {
         $run = gh run view $RunId --repo $repoSlug --json headSha,workflowDatabaseId,status 2>$null | ConvertFrom-Json
@@ -935,6 +945,11 @@ function Test-RunCompleted([string]$RunId) {
             return $true
         }
 
+        if ($run.status -ne 'completed') {
+            $runCompleted[$RunId] = $false
+            return $false
+        }
+
         $runs = gh run list --repo $repoSlug --commit $run.headSha --workflow $run.workflowDatabaseId --limit 20 --json status,conclusion 2>$null | ConvertFrom-Json
         if ($LASTEXITCODE -ne 0) {
             $runCompleted[$RunId] = $true
@@ -942,8 +957,7 @@ function Test-RunCompleted([string]$RunId) {
         }
 
         $newest = @($runs | Where-Object { $_.conclusion -ne 'skipped' })[0]
-        $status = if ($newest) { $newest.status } else { $run.status }
-        $runCompleted[$RunId] = $status -eq 'completed'
+        $runCompleted[$RunId] = -not $newest -or $newest.status -eq 'completed'
     }
 
     return $runCompleted[$RunId]

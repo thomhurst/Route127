@@ -22,6 +22,7 @@ These rules win over `SKILL.md` and the other references:
 - **Other problems.** Fix a trivial, low-risk problem in the current PR and mention it in the PR body. Open an issue for anything larger, as `AGENTS.md` § Continuous self-improvement describes.
 - **Auto-merge only through the script.** Arm it with `scripts/Enable-AutoMerge.ps1`, never with `gh pr merge --auto`. See [Merge protocol](#merge-protocol).
 - **Docs-only and comment-only changes go straight to `main`.** `AGENTS.md` § Documentation and comment changes allows this without a PR, review or CI run, and says what qualifies. Follow `SKILL.md` § Implement and ship. Everything else uses a PR.
+- **Waiting on a run.** `waiting #<N>: run <id>` lasts at least until the run that you name completes, even when a newer run of the same workflow on the same head completes first. When you start several runs, name the one that you expect to finish last.
 - **Never wait on results.** Do not sleep, poll, or watch for CI or reviews. Push or record what you have, release the item, and take another one.
 
 ## Lock commands
@@ -55,6 +56,7 @@ Priority tiers in `pick-an-issue.md` map to `p0` (`priority:critical`), then `p1
 - Never connect to real Azure. Report container validation you could not run because Docker was unavailable.
 - For a performance claim, record before-and-after measurements, both commit SHAs, and the machine in the PR.
 - For changes to `scripts/` or the Claude review workflows, run the matching `scripts/Test-*.ps1`, `python3 -B -m unittest discover -s scripts/workflows -p '*Tests.py'` (needs PyYAML), and `bash .github/scripts/test-pr-review-comment.sh`. CI does not run them, so run them locally before pushing.
+- `scripts/Test-MergedWorktreeSweep.ps1` lists the temporary directory many times, so it is very slow when that directory holds many entries. Run it with `TMPDIR` set to a new, empty directory.
 - Tests use containers that Testcontainers or the test itself starts. Stop only resources your validation started. Leave the shared lock Redis and other agents' resources running.
 
 ## Shipping
