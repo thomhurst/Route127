@@ -30,6 +30,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'AssertPrGreenReviewHeuristics.ps1')
+. (Join-Path $PSScriptRoot 'PrWorkflowRuns.ps1')
 
 function Fail([string]$reason) {
     [Console]::Error.WriteLine("NOT ARMED #${Pr} -- $reason")
@@ -50,11 +52,17 @@ if ($ReviewedSnapshot) {
     # CI can start only after promotion. An explicitly empty rollup is valid on a draft.
     if ($draft.statusCheckRollup -isnot [array]) { Fail 'cannot verify draft check inventory' }
     if ($draft.statusCheckRollup.Count) {
-        $checks = @(gh pr checks $Pr @repoArgs --json name,state | ConvertFrom-Json)
-        if ($LASTEXITCODE -notin 0,8 -or -not $checks.Count -or
-            ($checks | Where-Object { $_.state -notin 'SUCCESS','SKIPPED','NEUTRAL','IN_PROGRESS','PENDING','QUEUED','WAITING','REQUESTED','EXPECTED' })) {
-            Fail 'cannot verify draft checks'
+        $checks = @(gh pr checks $Pr @repoArgs --json name,state,link | ConvertFrom-Json)
+        if ($LASTEXITCODE -notin 0,8 -or -not $checks.Count) { Fail 'cannot verify draft checks' }
+        $bad = @($checks | Where-Object { $_.state -notin 'SUCCESS','SKIPPED','NEUTRAL','IN_PROGRESS','PENDING','QUEUED','WAITING','REQUESTED','EXPECTED' })
+        if ($bad.Count) {
+            # Promotion starts new runs, so the runs that an earlier return to draft cancelled do not count.
+            $slug = if ($Repo) { $Repo } else { gh repo view --json nameWithOwner --jq .nameWithOwner }
+            if (-not $slug) { Fail 'cannot verify draft checks' }
+            $runs = Get-PullRequestRuns -Repo $slug -Head $draft.headRefOid
+            $bad = @($bad | Where-Object { -not (Test-CancelledRunCheck -Runs $runs -Name $_.name -Conclusion $_.state -Url $_.link) })
         }
+        if ($bad.Count) { Fail "cannot verify draft checks: $(($bad | ForEach-Object { "$($_.name): $($_.state)" }) -join '; ')" }
     }
     gh pr ready $Pr @repoArgs
     if ($LASTEXITCODE -ne 0) { Fail 'could not mark ready' }
