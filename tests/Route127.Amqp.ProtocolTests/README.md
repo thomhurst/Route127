@@ -32,7 +32,7 @@ Azure's SDKs need some behaviour that the AMQP specification forbids. These test
 |---|---|
 | `SaslTest`: challenge and response, authentication bypass, OAuth 2 token | No mechanism that we offer has a challenge, every login is accepted, and we do not offer `XOAUTH2`. `SaslTests` in `Route127.Amqp.Server.Tests` covers an `open` before SASL has finished |
 | `TransferTest`: durable messages | Nothing is kept after a restart |
-| `TransferTest`: transactions | [#35](https://github.com/thomhurst/Route127/issues/35) |
+| `TransferTest`: transactions | They need a broker. `TransactionProtocolTests` in `Route127.Azure.Protocol.Tests` covers them |
 | `TransferTest`: implicit disposition state | Disabled upstream. `DispositionTests` in `Route127.Amqp.Server.Tests` covers a disposition without a state |
 | `DecodeErrorTest`: node properties | There are no dynamic nodes |
 | `LinkStealingTest`: two sessions | Only for Broker-J |

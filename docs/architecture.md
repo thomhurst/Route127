@@ -107,7 +107,6 @@ Kestrel stops counting a connection for the limit of its listener when it become
 
 `ServiceBusLinkResolver` asks its nodes in order, and `EntityLinkResolver` is the last one because it answers every address. A feature with an address or a filter of its own puts an `ILinkNode` before it.
 
-- **Unsupported features.** `UnsupportedNode` refuses the transaction coordinator, and the links refuse transactions. Each gives `amqp:not-implemented`. The issue that adds the feature removes the refusal.
 - **Credit.** `OutgoingEntityLink` passes the credit of each flow to its consumer. A delivery between the flow and that call uses credit of the link that the consumer then still counts, so the link can refuse the next delivery. The engine does not call `OnWritable` for a lack of credit, so the next flow also wakes a consumer that was refused.
 - **Sessions.** `SessionReceiverResolver` answers an attach with a session filter. It waits for the session without a thread, and the reply names the session in the form in which the client asked. `SessionLinks` finds the session of an open link by its name and the session id, for requests to `$management`.
 - **End of a link.** It closes the consumer and settles nothing. The locks of its messages end in their own time, except on a link with a session: it releases the session, whose lock is also that of its messages. This happens before the answer to a detach, because clients accept the same session again at once.
@@ -285,12 +284,14 @@ To add an operation, derive from `TransactionOperation`. `Check` must cover ever
 
 ## Transaction coordinator
 
-`CoordinatorNode` accepts the links on which clients start and end transactions. `ServiceBusLinkResolver` does not use it until [#35](https://github.com/thomhurst/Route127/issues/35), so clients still get `amqp:not-implemented`.
+`CoordinatorNode` accepts the links on which clients start and end transactions. `IncomingEntityLink`, `OutgoingEntityLink` and `$management` pass the transaction of an operation to the broker.
 
 - **Owner.** A transaction belongs to its `ConnectionInfo`, so every coordinator link of the connection can end it.
 - **Order.** `CoordinatorLink` completes a command before `OnMessage` returns. The next frame of the connection, which can settle the same message again, then finds the transaction ended.
 - **End of a link.** It rolls back the active transactions that were declared on that link. The link keeps only their ids, because a time-out or another link can end them first. `CoordinatorNode.OnConnectionEnded` rolls back whatever a connection still has.
 - **Failures.** Each gets a `rejected` outcome, and the link stays open. A command that was sent settled has no outcome, so its failure is logged as a warning, at most 10 a minute.
+- **Transfer groups.** An AMQP session whose first link is to the coordinator is a `TransferGroup`: its transactions can send to several entities, via the entity of the next link. `EntityLinkResolver` notes the order of the links, and `IncomingEntityLink` then calls `EnqueueTransfer` of the entity on the way. Only the read loop of the connection uses a group, so it has no lock. `TransferGroups` holds the AMQP sessions weakly, because nothing tells it when one ends.
+- **Requests.** `IManagementOperation.IsTransactional` says whether a request to `$management` takes part in its transaction. The other operations ignore the transaction, because .NET adds it to every request in its scope.
 
 ## Logging
 
