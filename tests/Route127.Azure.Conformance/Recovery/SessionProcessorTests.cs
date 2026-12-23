@@ -448,9 +448,17 @@ public sealed class SessionProcessorTests(Route127Session broker)
         processor.ProcessMessageAsync += OnMessageAsync;
 
         await processor.StartProcessingAsync(ct);
-        await errors.WaitAsync(renewalStopped.Task, ct);
-        await SendAsync(direct, scope["topic"], "sentinel", ct);
-        release.SetResult();
+        try
+        {
+            await errors.WaitAsync(renewalStopped.Task, ct);
+            await SendAsync(direct, scope["topic"], "sentinel", ct);
+        }
+        finally
+        {
+            // Also after a failure, because disposing the processor waits for the handler.
+            release.SetResult();
+        }
+
         await processor.CloseAsync(ct);
         await using var next = proxied.Client.CreateSessionProcessor(scope["topic"], "sub", options);
         next.ProcessErrorAsync += errors.OnErrorAsync;

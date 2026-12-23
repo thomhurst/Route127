@@ -110,8 +110,9 @@ public sealed class FaultProxy : IAsyncDisposable
                 var client = await _listener.AcceptSocketAsync(_stop.Token);
                 if (_isRefusing)
                 {
-                    client.Close(timeout: 0);
+                    // First, so that a client that sees the reset also sees the count.
                     Interlocked.Increment(ref _refusedConnections);
+                    client.Close(timeout: 0);
                     continue;
                 }
 

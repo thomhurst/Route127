@@ -162,10 +162,7 @@ public sealed class FaultProxyTests
         await using var test = await ProxyTest.StartAsync(ct);
 
         test.Proxy.RefuseNew();
-        using (var refused = await test.ConnectAsync(ct))
-        {
-            await AssertResetAsync(refused, ct);
-        }
+        await AssertNewConnectionIsResetAsync(test, ct);
 
         await test.Client.SendAsync(new byte[] { 1 }, ct);
         await ReceiveAsync(test.Client, 1, ct);
@@ -188,9 +185,8 @@ public sealed class FaultProxyTests
         unused.Stop();
 
         test.Proxy.Target = gone;
-        using var client = await test.ConnectAsync(ct);
 
-        await AssertResetAsync(client, ct);
+        await AssertNewConnectionIsResetAsync(test, ct);
         await Assert.That(test.Proxy.AcceptedConnections).IsEqualTo(1);
     }
 
@@ -212,6 +208,19 @@ public sealed class FaultProxyTests
 
     private static async Task AssertResetAsync(Socket socket, CancellationToken ct) =>
         await Assert.That(await CountUntilResetAsync(socket, ct)).IsEqualTo(0);
+
+    private static async Task AssertNewConnectionIsResetAsync(ProxyTest test, CancellationToken ct)
+    {
+        try
+        {
+            using var client = await test.ConnectAsync(ct);
+            await AssertResetAsync(client, ct);
+        }
+        catch (SocketException exception) when (exception.SocketErrorCode == SocketError.ConnectionReset)
+        {
+            // The reset came before the client had finished connecting.
+        }
+    }
 
     private static async Task<int> CountUntilResetAsync(Socket socket, CancellationToken ct)
     {
