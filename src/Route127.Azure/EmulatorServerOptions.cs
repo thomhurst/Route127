@@ -12,10 +12,10 @@ internal sealed class EmulatorServerOptions
     /// </summary>
     public IPAddress ListenAddress { get; init; } = IPAddress.Loopback;
 
-    /// <summary>The AMQP port. 0 lets the operating system choose a free port.</summary>
+    /// <summary>The port for AMQP, which also serves HTTP. 0 lets the operating system choose a free port.</summary>
     public int AmqpPort { get; init; }
 
-    /// <summary>The HTTP port. 0 lets the operating system choose a free port.</summary>
+    /// <summary>The port for HTTP only. 0 lets the operating system choose a free port.</summary>
     public int HttpPort { get; init; }
 
     /// <summary>
@@ -24,6 +24,15 @@ internal sealed class EmulatorServerOptions
     /// https://learn.microsoft.com/azure/service-bus-messaging/service-bus-quotas
     /// </summary>
     public int MaxConnectionsPerListener { get; init; } = 5_000;
+
+    /// <summary>
+    /// The most AMQP connections over WebSockets, on both listeners together. Further ones are refused with status 503. They do
+    /// not count for <see cref="MaxConnectionsPerListener"/>.
+    /// </summary>
+    public int MaxWebSocketConnections { get; init; } = 5_000;
+
+    /// <summary>The connection clock, for time limits on connections. Never the broker clock.</summary>
+    public TimeProvider ConnectionTime { get; init; } = TimeProvider.System;
 
     /// <summary>
     /// The path of a <c>Config.json</c> for Microsoft's emulator, which is read once. Without a path and without

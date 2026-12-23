@@ -19,14 +19,14 @@ public sealed class TopicTests(Route127Session broker)
     // Long enough for a message that was sent before another one that has arrived.
     private static readonly TimeSpan ShortWait = TimeSpan.FromSeconds(1);
 
-    // The original only sends, over WebSockets (https://github.com/thomhurst/Route127/issues/37). This uses TCP, and also checks
-    // that the message arrives.
+    // The original only sends, over WebSockets. This uses every transport, and also checks that the message arrives.
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Sender/SenderLiveTests.cs#L70-L89
     [Test]
-    public async Task SendConnectionTopic(CancellationToken ct)
+    [MethodDataSource(typeof(TransportTests), nameof(TransportTests.Routes))]
+    public async Task SendConnectionTopic(ClientRoute route, CancellationToken ct)
     {
         await using var scope = await broker.CreateAsync(Topologies.Topic, ct);
-        await using var client = broker.CreateClient();
+        await using var client = broker.CreateClientFor(route);
 
         await client.CreateSender(scope["topic"]).SendMessageAsync(new ServiceBusMessage("body") { MessageId = "id" }, ct);
 

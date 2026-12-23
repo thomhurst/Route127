@@ -49,6 +49,15 @@ public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITest
             RetryOptions = new ServiceBusRetryOptions { TryTimeout = TimeSpan.FromSeconds(15), MaxRetries = 3 },
         });
 
+    /// <summary>Creates a client that reaches the broker in one of the ways that it supports. The test disposes it.</summary>
+    public ServiceBusClient CreateClientFor(ClientRoute route) => new(
+        route == ClientRoute.WebSocketToHttpPort ? AdministrationConnectionString : ConnectionString,
+        new ServiceBusClientOptions
+        {
+            TransportType = route == ClientRoute.Tcp ? ServiceBusTransportType.AmqpTcp : ServiceBusTransportType.AmqpWebSockets,
+            RetryOptions = new ServiceBusRetryOptions { TryTimeout = TimeSpan.FromSeconds(15), MaxRetries = 3 },
+        });
+
     public ServiceBusAdministrationClient CreateAdministrationClient() => new(AdministrationConnectionString);
 
     /// <summary>Gives the test its own copy of a topology from <see cref="Topologies"/>.</summary>
