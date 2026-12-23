@@ -225,7 +225,7 @@ With 64 clients, batches and messages of 64 KB or more use 2 operations in fligh
 bench/profile.sh results/profile
 ```
 
-It writes `self.txt`, `inclusive.txt` and `callers.txt`. Options after the directory go to the load tool, instead of the default load. It starts a privileged container that sees all processes of the machine, or of the virtual machine of Docker Desktop. Where that virtual machine has more CPUs than the server may use, idle threads can spin more than on a real Linux host.
+It writes `self.txt`, `inclusive.txt` and `callers.txt`. Options after the directory go to the load tool, instead of the default load. It starts a privileged container that sees all processes of the machine, or of the virtual machine of Docker Desktop.
 
 Native AOT has no allocation profile. Publish the server with `-p:PublishAot=false`, run it on the normal runtime, and record it with `dotnet-trace collect --profile gc-verbose` while `Load` runs with `--target`. PerfView opens the file. To get bytes for each message, let the trace cover a whole run with `--messages`, because tracing makes the server slower.
 
