@@ -23,6 +23,23 @@ public class PeekLockTests
     }
 
     [Test]
+    public async Task Lock_lasts_on_a_clock_that_advances_with_each_read()
+    {
+        var fixture = new EntityFixture();
+        fixture.Send();
+        fixture.Clock.AutoAdvanceAmount = TimeSpan.FromMilliseconds(1);
+
+        var delivery = fixture.Lock().Single();
+
+        fixture.Clock.AutoAdvanceAmount = TimeSpan.Zero;
+        await Assert.That(delivery.LockedUntil - fixture.Clock.GetUtcNow()).IsGreaterThan(LockDuration - TimeSpan.FromSeconds(1));
+        await Assert.That(fixture.Entity.LockCounts.Locks).IsEqualTo(1);
+
+        fixture.Clock.Advance(delivery.LockedUntil - fixture.Clock.GetUtcNow());
+        await Assert.That(fixture.Entity.LockCounts.Locks).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task Receive_and_delete_has_no_lock()
     {
         var fixture = new EntityFixture();
