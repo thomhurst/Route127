@@ -65,6 +65,61 @@ public class MemoryBudgetTests
         await Assert.That(budget.TryReserve(500, new ForwardingCredit(0))).IsTrue();
     }
 
+    // What one hop can use at most is where the next one can still start. So each hop adds one message, and no more.
+    [Test]
+    public async Task Each_hop_can_start_above_what_earlier_hops_use()
+    {
+        var budget = new MemoryBudget(1000);
+        budget.Add(1000);
+
+        for (var hop = 1; hop <= Forwarding.MaxHops; hop++)
+        {
+            await Assert.That(budget.TryReserve(500, new ForwardingCredit(0, Hop: hop))).IsTrue();
+            await Assert.That(budget.TryReserve(500, new ForwardingCredit(0, Hop: hop))).IsFalse();
+        }
+
+        await Assert.That(budget.UsedInBytes).IsEqualTo(3000);
+
+        // The room of later hops ends once usage is within the limit.
+        budget.Release(2000);
+        budget.Add(101);
+
+        await Assert.That(budget.TryReserve(1, new ForwardingCredit(0, Hop: Forwarding.MaxHops))).IsFalse();
+        await Assert.That(budget.TryReserve(1)).IsFalse();
+    }
+
+    [Test]
+    public async Task Room_returns_for_later_hops_first()
+    {
+        var budget = new MemoryBudget(1000);
+        var hops = new List<int>();
+        budget.RoomReturned = hops.Add;
+        budget.Add(1200);
+
+        budget.Release(50);
+        await Assert.That(hops).IsEmpty();
+
+        budget.Release(50);
+        await Assert.That(hops).IsEquivalentTo([2, 3, 4]);
+
+        budget.Release(100);
+        await Assert.That(hops).IsEquivalentTo([2, 3, 4, 1, 2, 3, 4]);
+    }
+
+    // A later hop can be refused after the reservation and before the ceiling is higher.
+    [Test]
+    public async Task Higher_ceiling_wakes_later_hops()
+    {
+        var budget = new MemoryBudget(1000);
+        var hops = new List<int>();
+        budget.RoomReturned = hops.Add;
+        budget.Add(1000);
+
+        await Assert.That(budget.TryReserve(500, new ForwardingCredit(0, Hop: 2))).IsTrue();
+
+        await Assert.That(hops).IsEquivalentTo([3, 4]);
+    }
+
     // The answer must not depend on what is in use, or a message would be forwarded or not by chance.
     [Test]
     [Arguments(0, 0)]
