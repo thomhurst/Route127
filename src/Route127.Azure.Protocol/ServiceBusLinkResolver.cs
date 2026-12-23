@@ -38,7 +38,7 @@ public sealed class ServiceBusLinkResolver : ILinkEndpointResolver
         ArgumentNullException.ThrowIfNull(loggerFactory);
 
         var waitingResponses = new WaitingResponses(memory);
-        _cbs = new CbsNode(waitingResponses, connectionClock, loggerFactory.CreateLogger<CbsNode>());
+        _cbs = new CbsNode(path => broker.TryGetEntity(path, out _), waitingResponses, connectionClock, loggerFactory.CreateLogger<CbsNode>());
         _nodes =
         [
             _cbs,

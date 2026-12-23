@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from azure.servicebus import ServiceBusMessage, ServiceBusMessageState, ServiceBusReceiveMode, ServiceBusSubQueue
-from azure.servicebus.exceptions import MessageLockLostError, MessageSizeExceededError, MessagingEntityNotFoundError
+from azure.servicebus.exceptions import MessageLockLostError, MessageSizeExceededError, ServiceBusAuthenticationError
 
 from connection import CAN_SETTLE_DEFERRED, create_client, entity_name
 from messages import check_round_trip, receive_exactly, renew_until_later, text, wait_until_empty
@@ -262,13 +262,15 @@ def test_receive_a_deferred_message():
 
 @pytest.mark.scenario(15)
 def test_attach_to_an_entity_that_does_not_exist():
+    # The server answers the token for the entity with status 404. The client reports every such failure as an
+    # authentication error, and the original test expects the same from Azure.
     # The time limit of the test catches a client that retries without end.
     with create_client(retry_total=3) as client:
-        with pytest.raises(MessagingEntityNotFoundError):
+        with pytest.raises(ServiceBusAuthenticationError):
             with client.get_queue_sender("does-not-exist") as sender:
                 sender.send_messages(ServiceBusMessage("test"))
 
-        with pytest.raises(MessagingEntityNotFoundError):
+        with pytest.raises(ServiceBusAuthenticationError):
             with client.get_queue_receiver("does-not-exist") as receiver:
                 receiver.receive_messages(max_wait_time=10)
 

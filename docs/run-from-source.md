@@ -46,7 +46,7 @@ Every port also accepts AMQP over WebSockets, at `/$servicebus/websocket`. These
 | Go | Open the WebSocket in `NewWebSocketConn`, with the URL `ws://localhost:5672/$servicebus/websocket`. The URL that the client passes to it is for TLS |
 | JavaScript | The client always asks for a `wss://` URL, so pass it a class that changes the URL, as [below](#websockets-in-javascript). Or turn on [TLS](#tls) |
 
-.NET, Python and JavaScript are tested on every change to the server. The settings of the others come from the source code of the SDKs, and were not run.
+.NET, Python, JavaScript and Go are tested on every change to the server. The settings of Java come from the source code of the SDK, and were not run.
 
 #### WebSockets in JavaScript
 

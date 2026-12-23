@@ -163,7 +163,7 @@ SOFTWARE.
 
 ### Azure SDK for Go (`Azure/azure-sdk-for-go`)
 
-Test cases in `tests/Route127.Azure.Broker.Tests` and `tests/Route127.Azure.Conformance`.
+Test cases in `tests/Route127.Azure.Broker.Tests`, `tests/Route127.Azure.Conformance` and `tests/interop/go`.
 
 ```text
 The MIT License (MIT)

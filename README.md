@@ -33,7 +33,7 @@ It is being built to start quickly, use little memory and deliver messages fast.
 - The management API used by `ServiceBusAdministrationClient`
 - AMQP over WebSockets
 
-The main compatibility target is the .NET SDK, `Azure.Messaging.ServiceBus`. The Python and JavaScript SDKs are tested with a [shared list of scenarios](tests/interop/scenarios.md). The Java SDK will also be tested, and Go is planned.
+The main compatibility target is the .NET SDK, `Azure.Messaging.ServiceBus`. The Python, JavaScript and Go SDKs are tested with a [shared list of scenarios](tests/interop/scenarios.md). The Java SDK will also be tested.
 
 ### What it is not for
 
@@ -83,7 +83,7 @@ Every port also accepts AMQP over WebSockets, at `/$servicebus/websocket`. These
 | Go | Open the WebSocket in `NewWebSocketConn`, with the URL `ws://localhost:5672/$servicebus/websocket`. The URL that the client passes to it is for TLS |
 | JavaScript | The client always asks for a `wss://` URL, so pass it a class that changes the URL, as [below](#websockets-in-javascript). Or turn on [TLS](#tls) |
 
-.NET, Python and JavaScript are tested on every change to the server. The settings of the others come from the source code of the SDKs, and were not run.
+.NET, Python, JavaScript and Go are tested on every change to the server. The settings of Java come from the source code of the SDK, and were not run.
 
 ##### WebSockets in JavaScript
 

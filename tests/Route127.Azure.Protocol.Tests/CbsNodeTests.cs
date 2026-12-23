@@ -31,7 +31,7 @@ public class CbsNodeTests
 
     public CbsNodeTests()
     {
-        _node = new CbsNode(new WaitingResponses(new MemoryBudget(long.MaxValue)), _clock, _logger);
+        _node = new CbsNode(path => !path.StartsWith("missing", StringComparison.Ordinal), new WaitingResponses(new MemoryBudget(long.MaxValue)), _clock, _logger);
         _client = new TestClient(context => _node.TryAttach(context, CancellationToken.None, out var result)
             ? result.Result
             : new LinkAttachResult { Refusal = new AmqpErrorInfo("not-this-node", null) });
@@ -123,7 +123,7 @@ public class CbsNodeTests
     [Arguments("amqps://localhost/$cbs")]
     public async Task Resolver_finds_the_node_by_the_last_part_of_the_address(string address)
     {
-        var client = TestClient.For(new ServiceBusLinkResolver(new FakeBroker(), new MemoryBudget(long.MaxValue), _clock, _logger));
+        var client = TestClient.For(new ServiceBusLinkResolver(BrokerWithQueue(), new MemoryBudget(long.MaxValue), _clock, _logger));
         var sender = client.OpenSender(_session, address: address);
         var receiver = client.OpenReceiver(_session, address: "$cbs");
 
@@ -284,6 +284,22 @@ public class CbsNodeTests
         await Assert.That(Tokens.GetExpiry(audience)).IsEqualTo(ExpiryTime);
     }
 
+    // Same scenario as TestNewClientNewSenderNotFound and TestNewClientNewReceiverNotFound in Go:
+    // https://github.com/Azure/azure-sdk-for-go/blob/534275c0903d028c52e654a4208bd4b8eadc3b21/sdk/messaging/azservicebus/client_test.go#L151-L196
+    [Test]
+    [Arguments("sb://localhost/missing", "missing")]
+    [Arguments("amqp://localhost:5672/missing/$management", "missing")]
+    [Arguments("sb://localhost/missing%20topic/Subscriptions/s", "missing topic/Subscriptions/s")]
+    public async Task Audience_of_a_missing_entity_gives_404(string audience, string path)
+    {
+        var response = Send(Request(audience: audience));
+
+        await Assert.That(response.Properties).StartsWith("status-code=71 00 00 01 94;");
+        var texts = _logger.GetTexts(LogLevel.Warning);
+        await Assert.That(texts.Single()).Contains("The messaging entity '").And.Contains($"/{path}' could not be found.");
+        await Assert.That(Tokens.Count).IsEqualTo(0);
+    }
+
     [Test]
     public async Task Long_audiences_stay_distinct()
     {
@@ -417,7 +433,7 @@ public class CbsNodeTests
     [Test]
     public async Task Token_is_never_logged()
     {
-        var client = TestClient.For(new ServiceBusLinkResolver(new FakeBroker(), new MemoryBudget(long.MaxValue), _clock, _logger));
+        var client = TestClient.For(new ServiceBusLinkResolver(BrokerWithQueue(), new MemoryBudget(long.MaxValue), _clock, _logger));
         var sender = client.OpenSender(_session);
         sender.Send(Request());
         client.OpenReceiver(_session, credit: 2000);
@@ -442,6 +458,14 @@ public class CbsNodeTests
         await Assert.That(entries.Where(entry =>
             entry.Text.Contains(Signature, StringComparison.Ordinal)
             || entry.Text.Contains("SharedAccessSignature", StringComparison.Ordinal))).IsEmpty();
+    }
+
+    private static FakeBroker BrokerWithQueue()
+    {
+        var broker = new FakeBroker();
+        broker.Add(new FakeMessageEntity("queue.1"));
+
+        return broker;
     }
 
     private ConnectionTokens Tokens => _node.GetTokens(_client.Connection);

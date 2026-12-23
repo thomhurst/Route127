@@ -4,13 +4,17 @@ using System.Text;
 using Microsoft.Extensions.Logging;
 using Route127.Amqp;
 using Route127.Amqp.Server;
+using Route127.Azure.Broker;
+using Route127.Azure.Protocol.Errors;
+using Route127.Azure.Protocol.Management;
 using Route127.Azure.Protocol.RequestResponse;
 
 namespace Route127.Azure.Protocol.Cbs;
 
 /// <summary>The node <c>$cbs</c>, to which clients send their tokens (claims-based security).</summary>
 /// <remarks>
-/// It accepts every token and gives no protection. It never logs a token, and keeps only its audience and expiry time.
+/// It accepts every token for an entity that exists, and gives no protection. It never logs a token, and keeps only its audience
+/// and expiry time.
 /// https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-amqp-protocol-guide
 /// </remarks>
 internal sealed partial class CbsNode : ILinkNode, IRequestHandler
@@ -28,6 +32,8 @@ internal sealed partial class CbsNode : ILinkNode, IRequestHandler
     // https://github.com/Azure/azure-amqp/blob/a09e9eb5b166245a9fe11e64cb5f3f0d8657d835/src/Cbs/CbsConstants.cs#L23-L80
     private static readonly RequestResponseOptions Options = new("status-code", "status-description", MaxRequestSize);
 
+    private readonly Func<string, bool> _entityExists;
+    private readonly TimeProvider _connectionClock;
     private readonly ILogger _logger;
     private readonly RequestResponseNode _requests;
 
@@ -36,8 +42,15 @@ internal sealed partial class CbsNode : ILinkNode, IRequestHandler
     private readonly ConcurrentDictionary<ConnectionInfo, ConnectionTokens> _tokens = new(ReferenceEqualityComparer.Instance);
     private readonly Func<ConnectionInfo, ConnectionTokens> _createTokens;
 
-    public CbsNode(WaitingResponses waitingResponses, TimeProvider connectionClock, ILogger logger)
+    /// <summary>Creates the node.</summary>
+    /// <param name="entityExists">Whether there is an entity with this path.</param>
+    /// <param name="waitingResponses">Counts the responses that wait for a client.</param>
+    /// <param name="connectionClock">The clock for the expiry of tokens and the times in errors.</param>
+    /// <param name="logger">Receives the refused requests.</param>
+    public CbsNode(Func<string, bool> entityExists, WaitingResponses waitingResponses, TimeProvider connectionClock, ILogger logger)
     {
+        _entityExists = entityExists;
+        _connectionClock = connectionClock;
         _logger = logger;
         _createTokens = connection => new ConnectionTokens(connection.ConnectionId, connectionClock, logger);
         _requests = new RequestResponseNode(this, Options, waitingResponses, connectionClock, logger);
@@ -137,9 +150,42 @@ internal sealed partial class CbsNode : ILinkNode, IRequestHandler
             return new NodeResponse(401, "The token is not valid.");
         }
 
+        if (GetMissingEntity(audience) is { } path)
+        {
+            var error = ErrorMapper.Map(
+                new BrokerError(BrokerErrorCode.EntityNotFound),
+                new ErrorContext { Host = request.HostName, EntityPath = path },
+                _connectionClock.GetUtcNow());
+            return new NodeResponse(error.StatusCode, error.Error.Description ?? "");
+        }
+
         return GetTokens(request.Connection).TryRecord(audience, ReadExpiry(expiration, token))
             ? new NodeResponse(Accepted, "Accepted")
             : new NodeResponse(403, "The maximum number of '1000' tokens per connection has been reached.");
+    }
+
+    /// <summary>
+    /// Returns the path of the entity that an audience names, when there is no such entity. Returns null for the audience of a
+    /// namespace, and for one that is not a URI.
+    /// </summary>
+    /// <remarks>
+    /// The Go SDK reports CodeNotFound only for this answer, and not when the link is refused. Its live tests expect that code:
+    /// https://github.com/Azure/azure-sdk-for-go/blob/534275c0903d028c52e654a4208bd4b8eadc3b21/sdk/messaging/azservicebus/client_test.go#L151-L220
+    /// </remarks>
+    private string? GetMissingEntity(string audience)
+    {
+        if (!audience.Contains("://", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var path = LinkAddress.GetPath(audience);
+        if (path.EndsWith(ManagementNode.Suffix, StringComparison.OrdinalIgnoreCase))
+        {
+            path = path[..^ManagementNode.Suffix.Length];
+        }
+
+        return path.Length == 0 || path is ['$', ..] || _entityExists(path) ? null : path;
     }
 
     private static ReadOnlySpan<byte> ReadToken(ReadOnlySpan<byte> body)

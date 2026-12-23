@@ -36,6 +36,10 @@ internal readonly record struct SubscriptionPath(SubscriptionPathKind Kind, stri
         var segments = path.Split('/');
         result = segments switch
         {
+            // Go lists the rules with a "/" at the end, and the service answers:
+            // https://github.com/Azure/azure-sdk-for-go/blob/534275c0903d028c52e654a4208bd4b8eadc3b21/sdk/messaging/azservicebus/admin/admin_client_rules.go#L245
+            [_, .., var first, var subscription, var second, ""] when IsSubscriptions(first) && IsRules(second) =>
+                new(SubscriptionPathKind.Rules, GetTopic(4), subscription),
             [_, .., var first, var subscription, var second, var rule] when IsSubscriptions(first) && IsRules(second) =>
                 new(SubscriptionPathKind.Rule, GetTopic(4), subscription, rule),
             [_, .., var first, var subscription, var second] when IsSubscriptions(first) && IsRules(second) =>

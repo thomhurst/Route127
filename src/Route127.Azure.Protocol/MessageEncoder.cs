@@ -39,9 +39,15 @@ internal static class MessageEncoder
     // for the other fields up to the creation time.
     private const int MaxExpiryLength = 5 + (3 + 9) + (2 * 9) + AbsoluteExpiryTimeField;
 
+    // The delivery annotations: a descriptor, a map with sizes of four bytes, a key with a prefix of two bytes, and a uuid.
+    private static int LockTokenLength => 3 + 9 + 2 + MessageAnnotationNames.LockToken.Length + 17;
+
     /// <summary>Returns a size that is enough for the prefix of a delivery.</summary>
-    public static int GetMaxPrefixLength(in OutgoingDelivery delivery) =>
+    /// <param name="delivery">The delivery.</param>
+    /// <param name="withLockToken">The same value as for <see cref="WritePrefix"/>.</param>
+    public static int GetMaxPrefixLength(in OutgoingDelivery delivery, bool withLockToken = false) =>
         MaxFixedLength
+        + (withLockToken ? LockTokenLength : 0)
         + MessageAnnotationNames.SequenceNumber.Length
         + MessageAnnotationNames.EnqueueSequenceNumber.Length
         + MessageAnnotationNames.EnqueuedTime.Length
@@ -59,9 +65,12 @@ internal static class MessageEncoder
     /// </summary>
     /// <param name="delivery">The delivery.</param>
     /// <param name="destination">Receives the bytes. <see cref="GetMaxPrefixLength"/> gives a sufficient size.</param>
+    /// <param name="withLockToken">
+    /// Whether to write the token of a locked message as a delivery annotation. A message on a link has it in the delivery tag.
+    /// </param>
     /// <returns>The number of bytes that were written.</returns>
     /// <exception cref="InvalidOperationException">The destination is too small.</exception>
-    public static int WritePrefix(in OutgoingDelivery delivery, Span<byte> destination)
+    public static int WritePrefix(in OutgoingDelivery delivery, Span<byte> destination, bool withLockToken = false)
     {
         var writer = new AmqpWriter(destination);
         if (delivery.ExpiresAt is { } expiresAt)
@@ -70,14 +79,14 @@ internal static class MessageEncoder
             var creationTime = AmqpTimestamp.FromDateTime(delivery.EnqueuedTime.UtcDateTime);
             var absoluteExpiryTime = Math.Max(creationTime, AmqpTimestamp.FromDateTime(expiresAt.UtcDateTime));
             WriteHeader(ref writer, delivery, (uint)Math.Min(uint.MaxValue, absoluteExpiryTime - creationTime));
-            WriteDeliveryAnnotations(ref writer, delivery.Message);
+            WriteDeliveryAnnotations(ref writer, delivery, withLockToken);
             WriteAnnotations(ref writer, delivery);
             WriteProperties(ref writer, delivery.Message, creationTime, absoluteExpiryTime);
         }
         else
         {
             WriteHeader(ref writer, delivery, timeToLive: null);
-            WriteDeliveryAnnotations(ref writer, delivery.Message);
+            WriteDeliveryAnnotations(ref writer, delivery, withLockToken);
             WriteAnnotations(ref writer, delivery);
         }
 
@@ -146,11 +155,34 @@ internal static class MessageEncoder
         writer.EndList(list, HeaderFieldsFromSender + 1);
     }
 
-    /// <summary>Copies the stored section, which has nothing that belongs to the broker.</summary>
-    private static void WriteDeliveryAnnotations(ref AmqpWriter writer, EncodedMessage message)
+    /// <summary>
+    /// Copies the stored section, which has nothing that belongs to the broker. The lock token goes into the same map, because a
+    /// message can have only one section of this kind.
+    /// </summary>
+    private static void WriteDeliveryAnnotations(ref AmqpWriter writer, in OutgoingDelivery delivery, bool withLockToken)
     {
-        var section = message.GetSection(message.Sections.DeliveryAnnotations);
-        if (!section.IsEmpty)
+        var section = delivery.Message.GetSection(delivery.Message.Sections.DeliveryAnnotations);
+        if (withLockToken && IsLocked(delivery))
+        {
+            writer.WriteDescriptor(AmqpDescriptor.DeliveryAnnotations);
+            var map = writer.BeginMap();
+            var count = 1;
+            if (!section.IsEmpty)
+            {
+                var annotations = new AmqpMapReader(section);
+                while (annotations.MoveNext())
+                {
+                    writer.WriteEncoded(annotations.Key);
+                    writer.WriteEncoded(annotations.Value);
+                    count++;
+                }
+            }
+
+            writer.WriteSymbol(MessageAnnotationNames.LockToken);
+            writer.WriteGuid(delivery.LockToken);
+            writer.EndMap(map, count);
+        }
+        else if (!section.IsEmpty)
         {
             writer.WriteEncoded(section);
         }

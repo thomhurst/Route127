@@ -19,7 +19,8 @@ internal sealed class ManagementNode : ILinkNode
     /// </summary>
     internal const uint MaxRequestSize = 2 * 1024 * 1024;
 
-    private const string Suffix = "/$management";
+    /// <summary>What the address of the node adds to the path of its entity.</summary>
+    internal const string Suffix = "/$management";
 
     private readonly IBroker _broker;
     private readonly TimeProvider _connectionClock;

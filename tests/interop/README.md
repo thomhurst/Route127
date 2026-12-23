@@ -99,12 +99,26 @@ Each version has its own directory with a `package.json` and a lock file. Create
 docker run --rm -v "$PWD/tests/interop/js/7.10.0:/work" -w /work node:24-slim npm install --package-lock-only
 ```
 
+## Change the Go modules
+
+Each version has its own lock file, `go/go-<version>.mod` with its `.sum`. The other modules have the versions that this release of the SDK asks for. Create the files of a version again with:
+
+```bash
+docker run --rm -v "$PWD/tests/interop/go:/work" golang:1.26-bookworm sh -c '
+  version=1.11.0
+  mkdir /module && cd /module && cp /work/*_test.go .
+  go mod init route127/interop && go mod edit -go=1.25.0
+  go get github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus@v$version && go mod tidy
+  cp go.mod /work/go-$version.mod && cp go.sum /work/go-$version.sum'
+```
+
 ## Test the tooling
 
 ```bash
 tests/interop/test.sh          # the runner, with a stand-in for a language
 tests/interop/test.sh python   # the Python containers, against a closed port
 tests/interop/test.sh js       # the JavaScript containers, against a closed port
+tests/interop/test.sh go       # the Go containers, against a closed port
 ```
 
 `.github/workflows/interop.yml` runs all of them on pull requests that change this directory. The unit tests in `tests/Route127.Azure.Admin.Tests` check `Config.json`.

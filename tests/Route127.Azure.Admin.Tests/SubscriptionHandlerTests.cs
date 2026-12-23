@@ -56,6 +56,9 @@ public class SubscriptionHandlerTests
         await Assert.That(fixture.Get(path).Element("SubscriptionDescription")).IsNotNull();
         await Assert.That(fixture.Get($"{path}/Rules/{rule}").Element("Name")).IsEqualTo(rule);
         await Assert.That(fixture.Get($"{path}/Rules").Element("title")).IsEqualTo("Rules");
+
+        // Go sends this form.
+        await Assert.That(fixture.Get($"{path}/Rules/?").Text()).Contains($"/Rules/{rule}?api-version=");
         await Assert.That(fixture.Get($"/{topic}/Subscriptions").Element("title")).IsEqualTo("Subscriptions");
         await Assert.That(fixture.Namespaces.ListRules(topic, subscription, 0, 100).Count).IsEqualTo(2);
     }
