@@ -16,13 +16,18 @@ internal sealed class RawReceiver(
     private readonly ArrayBufferWriter<byte> _partial = new();
     private readonly Dictionary<uint, Settling> _settling = [];
     private readonly List<Settling> _settled = [];
-    private uint _initialDeliveryCount;
+
+    /// <summary>The number that the server starts to count from. Null until its attach has arrived.</summary>
+    private uint? _initialDeliveryCount;
     private uint _received;
     private uint _deliveryId;
     private bool _isDeliverySettled;
 
     /// <summary>The number of the last message that the credit so far allows, counted from the start of the link.</summary>
     private uint _granted;
+
+    /// <summary>The value of <see cref="_granted"/> before the client handled the frames of the current read.</summary>
+    private uint _grantedBeforeRead;
     private volatile bool _isStopped;
 
     public bool IsStopped => _isStopped;
@@ -68,6 +73,12 @@ internal sealed class RawReceiver(
 
     public void OnAttached(uint initialDeliveryCount) => _initialDeliveryCount = initialDeliveryCount;
 
+    /// <summary>
+    /// Remembers the credit when bytes have arrived, before their frames are handled. The server sent all of them before it
+    /// could see the credit that the client gives while it handles them.
+    /// </summary>
+    public void OnRead() => _grantedBeforeRead = _granted;
+
     public void OnTransfer(in AmqpTransfer transfer, ReadOnlyMemory<byte> payload)
     {
         if (_isStopped)
@@ -98,7 +109,15 @@ internal sealed class RawReceiver(
             payload = _partial.WrittenMemory;
         }
 
-        _received++;
+        // The count never passes the limit, so this also works after both have wrapped around. The current credit would hide
+        // the error, because the client can give more after each message. Excess messages that arrive in a later read than
+        // new credit look like correct ones, so not every error is found.
+        if (_received == _grantedBeforeRead)
+        {
+            throw new InvalidDataException("The server sent more messages than the credit of the link allows.");
+        }
+
+        _received = unchecked(_received + 1);
         var body = FindBody(payload);
         if (_isDeliverySettled)
         {
@@ -188,6 +207,8 @@ internal sealed class RawReceiver(
                 NextOutgoingId = session.NextOutgoingId,
                 OutgoingWindow = RawSession.Window,
                 Handle = handle,
+
+                // Part 2, section 2.7.4: not set before the attach of the server has arrived.
                 DeliveryCount = unchecked(_initialDeliveryCount + _received),
                 LinkCredit = credit,
             });

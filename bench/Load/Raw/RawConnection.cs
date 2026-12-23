@@ -266,6 +266,7 @@ internal sealed class RawConnection : ILoadConnection
             while (isOpen)
             {
                 var result = await input.ReadAsync();
+                _receiver?.OnRead();
                 var buffer = result.Buffer;
                 while (isOpen && TryReadFrame(ref buffer, out var body))
                 {
