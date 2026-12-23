@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Sockets;
 using Route127.Amqp;
 using Route127.Amqp.ProtocolTests;
 using Route127.Amqp.ProtocolTests.Smoke;
@@ -22,10 +21,8 @@ public class MessageSizeTests
     public async Task A_message_or_batch_can_have_262144_bytes_but_not_one_more(uint format)
     {
         await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = ConfigJson });
-        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        await socket.ConnectAsync(IPAddress.Loopback, server.AmqpPort);
-        using var transport = new TcpTransport(socket);
-        var client = new ProtocolClient(transport);
+        using var transport = await TcpTransport.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.AmqpPort));
+        var client = transport.CreateClient();
         await client.BeginAsync();
         var (attach, _) = await client.AttachSenderAsync();
 

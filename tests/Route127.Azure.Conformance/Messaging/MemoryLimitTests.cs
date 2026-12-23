@@ -75,7 +75,11 @@ public sealed class MemoryLimitTests
 
         await Assert.That(refusal.Reason).IsEqualTo(ServiceBusFailureReason.QuotaExceeded);
         await Assert.That(refusal.IsTransient).IsFalse();
-        await Assert.That(accepted.Count * 250L * 1024).IsBetween(1000L * Megabyte, 1024L * Megabyte);
+        // Counted by the server, because the SDK can report a refused message as sent. AssertReceivedAsync has the details.
+        var administration = new ServiceBusAdministrationClient(container.AdministrationConnectionString);
+        var stored = (await administration.GetQueueRuntimePropertiesAsync(QueueName, ct)).Value.TotalMessageCount;
+        await Assert.That(stored * 250 * 1024).IsBetween(1000L * Megabyte, 1024L * Megabyte);
+        await Assert.That((long)accepted.Count).IsGreaterThanOrEqualTo(stored);
 
         await using var receiver = client.CreateReceiver(QueueName);
         await receiver.CompleteMessageAsync(await receiver.ReceiveMessageAsync(cancellationToken: ct), ct);
@@ -189,7 +193,7 @@ public sealed class MemoryLimitTests
     /// <remarks>
     /// Once or twice in 20,000 refusals, a send succeeds for the client although the server refused it. After its last frame, the
     /// SDK reports a settled delivery as accepted, which overwrites a refusal that arrived before that:
-    /// https://github.com/Azure/azure-amqp/blob/a09e9eb5b166245a9fe11e64cb5f3f0d8657d835/src/AmqpLink.cs#L977-L981
+    /// https://github.com/Azure/azure-amqp/blob/v2.7.0/Microsoft.Azure.Amqp/Amqp/AmqpLink.cs#L706-L710
     /// So the log of the server has to show one more refusal for each batch that is missing.
     /// </remarks>
     private static async Task AssertReceivedAsync(
