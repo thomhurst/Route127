@@ -16,6 +16,8 @@
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
     <PackageVersion Include="System.CommandLine" Version="3.0.1" />
+    <!-- For tests only, to create PFX files. .NET 11 has it in the ASP.NET Core framework. -->
+    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
     <PackageVersion Include="Testcontainers" Version="4.17.0" />
     <!-- Released almost daily. The exact pin makes each upgrade deliberate. -->
     <PackageVersion Include="TUnit" Version="[1.95.10]" />
