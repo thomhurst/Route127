@@ -80,7 +80,7 @@ public class ScheduleMessageOperationTests
         await Assert.That(response.Properties).IsEqualTo(Ok);
         var peeked = new OutgoingDelivery[1];
         await Assert.That(queue!.Peek(0, "s", peeked).Value).IsEqualTo(1);
-        var decoded = MessageDecoder.TryDecode(peeked[0].Message.Bytes.Span, out var item, out _);
+        var decoded = MessageDecoder.TryDecode(peeked[0].Message.Bytes.Span, addMissingId: false, out var item, out _);
         await Assert.That(decoded).IsTrue();
         await Assert.That(item.Options).IsEqualTo(new SendOptions
         {
@@ -105,7 +105,7 @@ public class ScheduleMessageOperationTests
         await Assert.That(response.Properties).IsEqualTo(Ok);
         var stored = _fixture.Entity.Enqueued.Single();
         await Assert.That(Wire.Hex(stored.Message.GetSection(stored.Message.Sections.Properties))).EndsWith(" 01 " + encoded);
-        await Assert.That(MessageDecoder.TryDecode(stored.Message.Bytes.Span, out var item, out _)).IsTrue();
+        await Assert.That(MessageDecoder.TryDecode(stored.Message.Bytes.Span, addMissingId: false, out var item, out _)).IsTrue();
         await Assert.That(item.Options.MessageId).IsEqualTo(stored.Options.MessageId);
     }
 
@@ -142,6 +142,23 @@ public class ScheduleMessageOperationTests
 
         await Assert.That(Send(entries).Properties).IsEqualTo(Ok);
         await Assert.That(_fixture.Entity.Enqueued.Count).IsEqualTo(10_000);
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("40")]
+    public async Task Message_gets_a_new_id_when_its_entry_has_none_either(string? encoded)
+    {
+        (string, string)[] keys = encoded is null ? [("session-id", Text("s"))] : [("message-id", encoded), ("session-id", Text("s"))];
+
+        var response = Send(Entry(Wire.Bytes(Data), keys), Entry(Wire.Bytes(Data), keys));
+
+        await Assert.That(response.Properties).IsEqualTo(Ok);
+        var ids = _fixture.Entity.Enqueued.Select(call => ReadId(call.Message)).ToArray();
+        await Assert.That(ids.Distinct().Count()).IsEqualTo(2);
+        await Assert.That(ids).DoesNotContain((string?)null);
+        await Assert.That(_fixture.Entity.Enqueued.Select(call => call.Options)).IsEquivalentTo(
+            [new SendOptions { SessionId = "s" }, new SendOptions { SessionId = "s" }]);
     }
 
     // .NET sends null for a message without an id, and Go sends the type that the application chose.

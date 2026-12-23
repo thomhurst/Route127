@@ -8,6 +8,8 @@ services:
     container_name: !reset null
   python-sample-client-app:
     container_name: !reset null
+  js-sample-client-app:
+    container_name: !reset null
   go-sample-client-app:
     container_name: !reset null
     # go.mod of the sample needs Go 1.25, and the image in the template has 1.23.

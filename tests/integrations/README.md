@@ -5,7 +5,7 @@ Checks that tools which start Microsoft's emulator also work with Route127.Azure
 | Directory | Tool | Without SQL Server | With SQL Server |
 |---|---|---|---|
 | `compose` | Docker Compose | [`without-sql-server.yml`](compose/without-sql-server.yml), and [`route127.yml`](compose/route127.yml) for Microsoft's templates | |
-| `sample-clients` | The .NET, Python, Go and Java clients in Microsoft's Compose template | `test.sh` | |
+| `sample-clients` | The .NET, Python, JavaScript, Go and Java clients in Microsoft's Compose template | `test.sh` | |
 | `testcontainers-dotnet` | Testcontainers for .NET 4.17.0 | [`WithoutSqlServerTests.cs`](testcontainers-dotnet/WithoutSqlServerTests.cs) | [`ServiceBusModuleTests.cs`](testcontainers-dotnet/ServiceBusModuleTests.cs) |
 | `testcontainers-java` | Testcontainers for Java 2.0.5 | [`WithoutSqlServerTest.java`](testcontainers-java/src/test/java/route127/WithoutSqlServerTest.java) | [`ServiceBusModuleTest.java`](testcontainers-java/src/test/java/route127/ServiceBusModuleTest.java) |
 | `testcontainers-go` | Testcontainers for Go 0.45.0 | [`without_sql_server_test.go`](testcontainers-go/without_sql_server_test.go) | [`service_bus_module_test.go`](testcontainers-go/service_bus_module_test.go) |
@@ -47,7 +47,6 @@ Nothing here downloads Microsoft's Service Bus emulator or uses secrets.
 
 ## Known problems
 
-- The JavaScript client in Microsoft's template does not run, because it completes a message that has no id ([#206](https://github.com/thomhurst/Route127/issues/206)).
 - The Go client in the template needs a newer Go than the template's image has. [`sample-clients/override.yml`](sample-clients/override.yml) changes the image.
 
 ## Change the packages

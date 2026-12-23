@@ -100,15 +100,18 @@ internal sealed class ScheduleMessageOperation : IManagementOperation
             return error;
         }
 
-        if (!MessageDecoder.TryDecode(message, out item, out var invalid))
+        // An id from the entry wins over a new one.
+        var addMissingId = !entry.TryFind("message-id"u8, out _);
+        if (!MessageDecoder.TryDecode(message, addMissingId, out item, out var invalid))
         {
             return new BrokerError(invalid.Code, invalid.Text);
         }
 
-        var original = item.Message;
+        // The values of the entry count towards the size. A new id does not, as in a normal send, because the client did not send it.
+        var decodedLength = item.Message.Bytes.Length;
         error = AddMissingValues(in entry, ref item);
 
-        return error.IsSuccess && !ReferenceEquals(item.Message, original) ? CheckSize(item.Message.Bytes.Length, maxMessageSize) : error;
+        return error.IsSuccess ? CheckSize(message.Length + item.Message.Bytes.Length - decodedLength, maxMessageSize) : error;
     }
 
     private static BrokerError CheckSize(int size, long maxMessageSize) => size > maxMessageSize

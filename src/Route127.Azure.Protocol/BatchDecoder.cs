@@ -57,7 +57,7 @@ internal static class BatchDecoder
         {
             // The scanner has checked the type and size of each section, so only the message inside can be invalid.
             sections.ReadDescriptor();
-            if (!MessageDecoder.TryDecode(sections.ReadBinary(), out items[i], out error))
+            if (!MessageDecoder.TryDecode(sections.ReadBinary(), addMissingId: true, out items[i], out error))
             {
                 decoded.Dispose();
                 return false;

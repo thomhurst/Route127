@@ -46,9 +46,20 @@ internal static class TestMessage
     public static string Number(long value) => Wire.Write((ref AmqpWriter writer) => writer.WriteInt64(value));
 
     public static EnqueueItem Decode(params byte[][] sections) =>
-        MessageDecoder.TryDecode(Join(sections), out var item, out var error)
+        MessageDecoder.TryDecode(Join(sections), addMissingId: false, out var item, out var error)
             ? item
             : throw new InvalidOperationException(error.Text);
+
+    /// <summary>Decodes a message that gets a new id when it has none.</summary>
+    public static EnqueueItem DecodeWithId(params byte[][] sections) =>
+        MessageDecoder.TryDecode(Join(sections), addMissingId: true, out var item, out var error)
+            ? item
+            : throw new InvalidOperationException(error.Text);
+
+    /// <summary>Returns the text of the message id in the stored bytes, or null.</summary>
+    public static string? ReadId(EncodedMessage message) => message.Sections.Properties.Length == 0
+        ? null
+        : MessageIdText.Read(AmqpMessageProperties.Decode(message.GetSection(message.Sections.Properties)).MessageId);
 
     /// <summary>Changes the properties of a message, which must succeed.</summary>
     public static EncodedMessage Rewrite(EncodedMessage message, IReadOnlyList<PropertyChange> changes)
@@ -81,7 +92,7 @@ internal static class TestMessage
     /// <summary>Returns the reason why a message cannot be decoded, or the default value.</summary>
     public static MessageDecodeError GetError(params byte[][] sections)
     {
-        MessageDecoder.TryDecode(Join(sections), out _, out var error);
+        MessageDecoder.TryDecode(Join(sections), addMissingId: false, out _, out var error);
         return error;
     }
 

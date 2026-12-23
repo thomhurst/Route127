@@ -17,8 +17,7 @@ export async function start(container) {
 export async function sendAndComplete(connectionString) {
   const client = new ServiceBusClient(connectionString);
   try {
-    // The SDK cannot complete a message without an id. See https://github.com/thomhurst/Route127/issues/206.
-    await client.createSender("orders").sendMessages({ body: "hello", messageId: "1" });
+    await client.createSender("orders").sendMessages({ body: "hello" });
     const receiver = client.createReceiver("orders");
     const [message] = await receiver.receiveMessages(1, { maxWaitTimeInMs: 20_000 });
     assert.equal(message?.body, "hello");

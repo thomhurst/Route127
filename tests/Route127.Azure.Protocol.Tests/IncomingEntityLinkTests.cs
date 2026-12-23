@@ -24,6 +24,17 @@ public class IncomingEntityLinkTests
     }
 
     [Test]
+    public async Task A_message_without_an_id_is_stored_with_a_new_one()
+    {
+        var sender = _fixture.OpenSender();
+
+        sender.Send(Message);
+
+        await Assert.That(sender.Outcomes).IsEquivalentTo(["Accepted"]);
+        await Assert.That(TestMessage.ReadId(_fixture.Queue.Enqueued.Single().Message)).IsNotNull();
+    }
+
+    [Test]
     [Arguments(BrokerErrorCode.EntityNotFound, "amqp:not-found", true)]
     [Arguments(BrokerErrorCode.EntityDisabled, "com.microsoft:entity-disabled", true)]
     [Arguments(BrokerErrorCode.ForwardingTargetNotFound, "com.microsoft:argument-error", false)]

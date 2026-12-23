@@ -1,4 +1,5 @@
 using Route127.Amqp.Tests;
+using Route127.Azure.Broker;
 using static Route127.Azure.Protocol.Tests.TestMessage;
 
 namespace Route127.Azure.Protocol.Tests;
@@ -51,7 +52,7 @@ public class MessageDecoderTests
     {
         var payload = Join(Properties((0, Text("id"))), Wire.Bytes(Data));
         var expected = Wire.Hex(payload);
-        MessageDecoder.TryDecode(payload, out var item, out _);
+        MessageDecoder.TryDecode(payload, addMissingId: false, out var item, out _);
         payload.AsSpan().Fill(0xff);
 
         await Assert.That(Wire.Hex(item.Message.Bytes.Span)).IsEqualTo(expected);
@@ -173,5 +174,58 @@ public class MessageDecoderTests
     public async Task Refuses_a_partition_key_that_is_not_text()
     {
         await Assert.That(GetError(Annotations(("x-opt-partition-key", "54 01"))).Kind).IsEqualTo(MessageDecodeErrorKind.InvalidAmqp);
+    }
+
+    [Test]
+    [Arguments("", DisplayName = "No properties")]
+    [Arguments("00 53 73 45", DisplayName = "An empty list")]
+    [Arguments("00 53 73 c0 02 01 40", DisplayName = "Only a null id")]
+    [Arguments("00 80 00 00 00 00 00 00 00 73 d0 00 00 00 05 00 00 00 01 40", DisplayName = "The longest encoding")]
+    public async Task Adds_a_new_id_to_a_message_without_one(string properties)
+    {
+        var sections = new[] { Wire.Bytes(Header), Wire.Bytes(properties), Wire.Bytes(Data), Wire.Bytes(Footer) };
+
+        var first = DecodeWithId(sections);
+        var second = DecodeWithId(sections);
+
+        var id = ReadId(first.Message);
+        await Assert.That(id!).Matches("^[0-9a-f]{32}$");
+        await Assert.That(ReadId(second.Message)).IsNotEqualTo(id);
+        await Assert.That(Wire.Hex(first.Message.Bytes.Span)).IsEqualTo($"{Header} 00 53 73 c0 23 01 {Text(id!)} {Data} {Footer}");
+        await Assert.That(HasNoGaps(first.Message)).IsTrue();
+
+        // Duplicate detection has nothing to remember.
+        await Assert.That(first.Options.MessageId).IsNull();
+    }
+
+    // The lengths need a list with sizes of one byte, one that only becomes long with the id, and one that the stack has no room for.
+    [Test]
+    [Arguments(10)]
+    [Arguments(200)]
+    [Arguments(5_000)]
+    public async Task Keeps_the_other_properties_when_it_adds_an_id(int length)
+    {
+        (int, string)[] others =
+            [(3, Text(new string('s', length))), (5, "98 00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff"), (10, Text("session"))];
+
+        var item = DecodeWithId(Properties(others), Wire.Bytes(Data));
+
+        var expected = Properties([(0, Text(ReadId(item.Message)!)), .. others]);
+        await Assert.That(Wire.Hex(item.Message.Bytes.Span)).IsEqualTo($"{Wire.Hex(expected)} {Data}");
+        await Assert.That(item.Options).IsEqualTo(new SendOptions { SessionId = "session" });
+        await Assert.That(HasNoGaps(item.Message)).IsTrue();
+    }
+
+    [Test]
+    [Arguments("a1 02 69 64")]
+    [Arguments("a1 00", DisplayName = "An empty id")]
+    [Arguments("53 07")]
+    [Arguments("98 00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff")]
+    [Arguments("a0 03 01 ab ff")]
+    public async Task Does_not_change_an_id_of_the_sender(string encoded)
+    {
+        var payload = Join(Properties((0, encoded)), Wire.Bytes(Data));
+
+        await Assert.That(Wire.Hex(DecodeWithId(payload).Message.Bytes.Span)).IsEqualTo(Wire.Hex(payload));
     }
 }

@@ -74,7 +74,7 @@ internal sealed partial class IncomingEntityLink(
         };
     }
 
-    private BrokerError StoreMessage(ReadOnlySpan<byte> payload) => MessageDecoder.TryDecode(payload, out var item, out var invalid)
+    private BrokerError StoreMessage(ReadOnlySpan<byte> payload) => MessageDecoder.TryDecode(payload, addMissingId: true, out var item, out var invalid)
         ? entity.Enqueue(item.Message, item.Options).Error
         : new BrokerError(invalid.Code, invalid.Text);
 
