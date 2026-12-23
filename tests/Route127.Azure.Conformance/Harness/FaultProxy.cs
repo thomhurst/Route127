@@ -158,7 +158,7 @@ public sealed class FaultProxy : IAsyncDisposable
                 await _server.ConnectAsync(target, stop);
                 client.NoDelay = _server.NoDelay = true;
                 onConnected();
-                await Task.WhenAll(CopyAsync(client, _server, frames: null), CopyAsync(_server, client, new FrameCutter()));
+                await Task.WhenAll(CopyAsync(client, _server, frames: null, stop), CopyAsync(_server, client, new FrameCutter(), stop));
                 client.Close();
                 _server.Close();
             }
@@ -214,7 +214,7 @@ public sealed class FaultProxy : IAsyncDisposable
             return _isCut.Task;
         }
 
-        private async Task CopyAsync(Socket from, Socket to, FrameCutter? frames)
+        private async Task CopyAsync(Socket from, Socket to, FrameCutter? frames, CancellationToken stop)
         {
             try
             {
@@ -224,7 +224,7 @@ public sealed class FaultProxy : IAsyncDisposable
                 {
                     if (ChunkDelay is { Ticks: > 0 } delay)
                     {
-                        await Task.Delay(delay);
+                        await Task.Delay(delay, stop);
                     }
 
                     await WaitWhilePausedAsync();

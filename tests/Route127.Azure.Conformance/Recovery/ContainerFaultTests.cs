@@ -14,10 +14,8 @@ public sealed class ContainerFaultTests
     public async Task Processor_resumes_after_a_restart(CancellationToken ct)
     {
         await using var server = await StartedServer.CreateAsync(ct);
-        await using var scope = await server.Provisioner.CreateAsync(Topologies.Queue, ct);
-        await using var other = await server.Provisioner.CreateAsync(Topologies.Queue, ct);
         await using var proxied = server.Container.CreateProxiedClient(RecoveryExtensions.FastRetries);
-        await using var processor = proxied.Client.CreateProcessor(scope["queue"], new ServiceBusProcessorOptions { AutoCompleteMessages = false });
+        await using var processor = proxied.Client.CreateProcessor("queue", new ServiceBusProcessorOptions { AutoCompleteMessages = false });
         var errors = new ProcessorErrors(exception => exception is ServiceBusException { IsTransient: true });
         var received = new ConcurrentQueue<string>();
         processor.ProcessErrorAsync += errors.OnErrorAsync;
@@ -28,8 +26,8 @@ public sealed class ContainerFaultTests
             received.Enqueue(args.Message.Body.ToString());
         };
         await processor.StartProcessingAsync(ct);
-        await server.SendAsync(scope["queue"], "before", ct);
-        await server.SendAsync(other["queue"], "lost", ct);
+        await server.SendAsync("queue", "before", ct);
+        await server.SendAsync("other", "lost", ct);
         await RecoveryExtensions.UntilAsync(() => received.Contains("before"), ct);
 
         await server.Container.RestartAsync(ct);
@@ -38,11 +36,11 @@ public sealed class ContainerFaultTests
         // The entities are back, and the messages are not.
         await using (var direct = server.CreateClient())
         {
-            await using var receiver = direct.CreateReceiver(other["queue"]);
+            await using var receiver = direct.CreateReceiver("other");
             await Assert.That(await receiver.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
         }
 
-        await server.SendAsync(scope["queue"], "after", ct);
+        await server.SendAsync("queue", "after", ct);
         await RecoveryExtensions.UntilAsync(() => received.Contains("after"), ct);
         await processor.StopProcessingAsync(ct);
         await errors.AssertNoneAsync();
@@ -53,10 +51,9 @@ public sealed class ContainerFaultTests
     public async Task Session_processor_resumes_after_a_restart(CancellationToken ct)
     {
         await using var server = await StartedServer.CreateAsync(ct);
-        await using var scope = await server.Provisioner.CreateAsync(Topologies.SessionQueue, ct);
         await using var proxied = server.Container.CreateProxiedClient(RecoveryExtensions.FastRetries);
         await using var processor = proxied.Client.CreateSessionProcessor(
-            scope["queue"], new ServiceBusSessionProcessorOptions { MaxConcurrentSessions = 1, AutoCompleteMessages = false });
+            "session-queue", new ServiceBusSessionProcessorOptions { MaxConcurrentSessions = 1, AutoCompleteMessages = false });
         var errors = new ProcessorErrors(exception =>
             RecoveryExtensions.IsSessionLost(exception) || exception is ServiceBusException { IsTransient: true });
         var received = new ConcurrentQueue<string>();
@@ -68,13 +65,13 @@ public sealed class ContainerFaultTests
             received.Enqueue(args.Message.Body.ToString());
         };
         await processor.StartProcessingAsync(ct);
-        await server.SendAsync(scope["queue"], "before", ct);
+        await server.SendAsync("session-queue", "before", ct);
         await RecoveryExtensions.UntilAsync(() => received.Contains("before"), ct);
 
         await server.Container.RestartAsync(ct);
         proxied.Proxy.Target = server.Container.AmqpEndPoint;
 
-        await server.SendAsync(scope["queue"], "after", ct);
+        await server.SendAsync("session-queue", "after", ct);
         await RecoveryExtensions.UntilAsync(() => received.Contains("after"), ct);
         await processor.StopProcessingAsync(ct);
         await errors.AssertNoneAsync();
@@ -87,12 +84,11 @@ public sealed class ContainerFaultTests
         const int Resets = 200;
         const int WarmUp = 50;
         await using var server = await StartedServer.CreateAsync(ct);
-        await using var scope = await server.Provisioner.CreateAsync(Topologies.Queue, ct);
         await using var proxied = server.Container.CreateProxiedClient(RecoveryExtensions.FastRetries);
-        await using var sender = proxied.Client.CreateSender(scope["queue"]);
+        await using var sender = proxied.Client.CreateSender("queue");
         // The link asks for more messages than there are, so each reset also interrupts a waiting receiver.
         await using var receiver = proxied.Client.CreateReceiver(
-            scope["queue"], new ServiceBusReceiverOptions { ReceiveMode = ServiceBusReceiveMode.ReceiveAndDelete, PrefetchCount = 10 });
+            "queue", new ServiceBusReceiverOptions { ReceiveMode = ServiceBusReceiveMode.ReceiveAndDelete, PrefetchCount = 10 });
 
         await ResetAsync(WarmUp);
         var before = await ReadMemoryAsync(server.Container.Id, ct);
@@ -137,14 +133,27 @@ public sealed class ContainerFaultTests
         public void Report(ContainerStatsResponse value) => result.TrySetResult(value);
     }
 
-    /// <summary>A server of its own, with a few entities.</summary>
-    private sealed record StartedServer(Route127Container Container, ConfigProvisioner Provisioner) : IAsyncDisposable
+    /// <summary>A server of its own. Its entities are in <c>Config.json</c>, so that they exist again after a restart.</summary>
+    private sealed record StartedServer(Route127Container Container) : IAsyncDisposable
     {
-        public static async Task<StartedServer> CreateAsync(CancellationToken cancellationToken)
-        {
-            var provisioner = new ConfigProvisioner([Topologies.Queue, Topologies.SessionQueue]);
-            return new(await Route127Container.StartAsync(new() { ConfigJson = provisioner.ConfigJson }, cancellationToken), provisioner);
-        }
+        private const string Json = """
+            {
+              "UserConfig": {
+                "Namespaces": [{
+                  "Name": "sbemulatorns",
+                  "Queues": [
+                    { "Name": "queue" },
+                    { "Name": "other" },
+                    { "Name": "session-queue", "Properties": { "RequiresSession": true } }
+                  ]
+                }],
+                "Logging": { "Type": "Console" }
+              }
+            }
+            """;
+
+        public static async Task<StartedServer> CreateAsync(CancellationToken cancellationToken) =>
+            new(await Route127Container.StartAsync(new() { ConfigJson = Json }, cancellationToken));
 
         public ServiceBusClient CreateClient() => new(Container.ConnectionString);
 

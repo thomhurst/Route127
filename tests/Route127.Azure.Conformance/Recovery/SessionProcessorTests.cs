@@ -166,7 +166,7 @@ public sealed class SessionProcessorTests(Route127Session broker)
         await Assert.That(count).IsEqualTo(numThreads);
     }
 
-    // The original holds each handler for two seconds.
+    // The original holds each handler for two seconds. This holds the first handlers until as many run together as the options allow.
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Processor/SessionProcessorLiveTests.cs#L1663-L1734
     [Test]
     [Arguments(10, 10, 1)]
@@ -175,6 +175,7 @@ public sealed class SessionProcessorTests(Route127Session broker)
     public async Task MaxCallsPerSessionRespected(int numSessions, int maxConcurrentSessions, int maxCallsPerSession, CancellationToken ct)
     {
         const int MessagesPerSession = 10;
+        var maxCalls = Math.Min(numSessions, maxConcurrentSessions) * maxCallsPerSession;
         await using var scope = await broker.CreateAsync(Topologies.SessionQueue, ct);
         await using var client = broker.CreateClient();
         await client.CreateSender(scope["queue"]).SendToNewSessionsAsync(numSessions, MessagesPerSession, ct);
@@ -186,15 +187,25 @@ public sealed class SessionProcessorTests(Route127Session broker)
         });
         var errors = new ProcessorErrors();
         var all = NewSignal();
+        var full = NewSignal();
         var active = new ConcurrentDictionary<string, int>();
+        var totalActive = 0;
         var count = 0;
         processor.ProcessErrorAsync += errors.OnErrorAsync;
         processor.ProcessMessageAsync += async args =>
         {
             await Assert.That(active.AddOrUpdate(args.SessionId, 1, (_, calls) => calls + 1)).IsLessThanOrEqualTo(maxCallsPerSession);
-            // The work of the handler, so that calls that must not run together would do so.
-            await Task.Delay(TimeSpan.FromMilliseconds(100), ct);
+            var total = Interlocked.Increment(ref totalActive);
+            await Assert.That(total).IsLessThanOrEqualTo(maxCalls);
+            if (total == maxCalls)
+            {
+                full.TrySetResult();
+            }
+
+            // No session can have more than its share, so every session has all its calls when this ends.
+            await full.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
             await args.CompleteMessageAsync(args.Message, ct);
+            Interlocked.Decrement(ref totalActive);
             active.AddOrUpdate(args.SessionId, 0, (_, calls) => calls - 1);
             if (Interlocked.Increment(ref count) == numSessions * MessagesPerSession)
             {
