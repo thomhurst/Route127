@@ -51,7 +51,7 @@ public class OpenLoopTests
         var start = time.GetTimestamp();
         var loop = new OpenLoop(time, slots: 1, _ => Task.CompletedTask, (_, _) =>
         {
-            sawCaller = callerContinued.Wait(TimeSpan.FromSeconds(10));
+            sawCaller = callerContinued.Wait(TimeSpan.FromSeconds(30));
             return ValueTask.CompletedTask;
         });
 

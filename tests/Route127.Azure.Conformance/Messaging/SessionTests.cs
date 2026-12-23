@@ -13,7 +13,6 @@
 //   sdk/messaging/azservicebus/session_receiver_test.go (TestSessionReceiver_nonSessionReceiver)
 // Copyright (c) Microsoft Corporation. Licensed under the MIT License.
 
-using System.Diagnostics;
 using Azure.Messaging.ServiceBus;
 using Route127.Azure.Conformance.Harness;
 
@@ -292,27 +291,27 @@ public sealed class SessionTests(Route127Session broker)
         await Assert.That(await receiver.GetSessionStateAsync(ct)).IsNull();
     }
 
-    // .NET drains the link when a receive ends without a message.
+    // .NET drains the link when a receive ends without a message. The original measures that neither call waits for its limit. Here
+    // the test hangs when one does.
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/SessionReceiverLiveTests.cs#L1383-L1410
     [Test]
     [Arguments(true)]
     [Arguments(false)]
+    [Timeout(HangingTest.Limit)]
     public async Task CancelingDoesNotBlockSubsequentReceives(bool prefetch, CancellationToken ct)
     {
         await using var scope = await broker.CreateAsync(Topologies.SessionQueue, ct);
-        await using var client = broker.CreateClient();
+        await using var client = broker.CreateClient(HangingTest.CreatePatientOptions());
         await using var receiver = await client.AcceptSessionAsync(
             scope["queue"], "session", new ServiceBusSessionReceiverOptions { PrefetchCount = prefetch ? 10 : 0 }, ct);
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cancellation.CancelAfter(TimeSpan.FromMilliseconds(500));
-        var watch = Stopwatch.StartNew();
 
-        await Assert.That(async () => await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(60), cancellation.Token)).Throws<TaskCanceledException>();
+        await Assert.That(async () => await receiver.ReceiveMessageAsync(HangingTest.ClientLimit, cancellation.Token)).Throws<TaskCanceledException>();
         await SendAsync(client, scope, "session", 1, ct);
         var message = await receiver.ReceiveMessageAsync(cancellationToken: ct);
 
         await Assert.That(message.DeliveryCount).IsEqualTo(1);
-        await Assert.That(watch.Elapsed).IsLessThan(TimeSpan.FromSeconds(10));
     }
 
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/SessionReceiverLiveTests.cs#L1427-L1457
@@ -369,14 +368,16 @@ public sealed class SessionTests(Route127Session broker)
     }
 
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Client/ServiceBusClientLiveTests.cs#L311-L333
+    // The original measures both calls. Here the test hangs when the cancellation does not end the first one. The lock is as long as
+    // the test may take, so the second call hangs when the server gave the session to the first one.
     [Test]
+    [Timeout(HangingTest.Limit)]
     public async Task AcceptNextSessionRespectsCancellation(CancellationToken ct)
     {
-        await using var scope = await broker.CreateAsync(Topologies.SessionQueue, ct);
-        await using var client = CreateClientWithoutRetries(TimeSpan.FromSeconds(60));
+        await using var scope = await broker.CreateAsync(Topologies.LongLockSessionQueue, ct);
+        await using var client = CreateClientWithoutRetries(HangingTest.ClientLimit);
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cancellation.CancelAfter(TimeSpan.FromSeconds(2));
-        var watch = Stopwatch.StartNew();
 
         await Assert.That(async () => await client.AcceptNextSessionAsync(scope["queue"], cancellationToken: cancellation.Token))
             .Throws<TaskCanceledException>();
@@ -384,7 +385,6 @@ public sealed class SessionTests(Route127Session broker)
         await using var receiver = await client.AcceptNextSessionAsync(scope["queue"], cancellationToken: ct);
 
         await Assert.That(receiver.SessionId).IsEqualTo("session");
-        await Assert.That(watch.Elapsed).IsLessThan(TimeSpan.FromSeconds(20));
     }
 
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Client/ServiceBusClientLiveTests.cs#L335-L344

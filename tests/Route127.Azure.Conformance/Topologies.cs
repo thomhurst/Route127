@@ -120,6 +120,12 @@ public static class Topologies
         Queues = [new("queue") { RequiresSession = true, LockDuration = TimeSpan.FromSeconds(5) }],
     };
 
+    /// <summary>One queue that requires sessions, for a test in which no lock may end. Five minutes is the longest lock.</summary>
+    public static Topology LongLockSessionQueue { get; } = new()
+    {
+        Queues = [new("queue") { RequiresSession = true, LockDuration = TimeSpan.FromMinutes(5) }],
+    };
+
     /// <summary>One queue that requires sessions, for a test that must see a processor renew the lock of a session, or lose it.</summary>
     public static Topology ShortLockSessionQueue { get; } = new()
     {

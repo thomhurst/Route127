@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text;
 using Route127.Azure.Server.Logging;
 
@@ -215,10 +214,9 @@ public class LogQueueTests
         queue.Enqueue(Line("first"));
         output.WaitForWrite();
         queue.Enqueue(Line("second"));
-        var started = Stopwatch.GetTimestamp();
+        // The output is still blocked when this returns. Without a limit, it would hang.
         queue.Dispose();
 
-        await Assert.That(Stopwatch.GetElapsedTime(started)).IsLessThan(LongLimit);
         await Assert.That(output.Text).IsEqualTo("");
 
         // Ends the thread.
