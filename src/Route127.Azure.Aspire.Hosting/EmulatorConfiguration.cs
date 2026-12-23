@@ -1,6 +1,7 @@
 // Adapted from microsoft/aspire at 5c94a6324b8e4ad95af4397cbd16994715a9ece7
 //   src/Aspire.Hosting.Azure.ServiceBus/AzureServiceBusExtensions.cs (CreateEmulatorConfigJson)
 // Copyright (c) .NET Foundation and Contributors. Licensed under the MIT License.
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml;
@@ -21,11 +22,16 @@ internal static class EmulatorConfiguration
 {
     private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
 
-    /// <summary>Refuses a file together with anything that it would silently replace.</summary>
+    /// <summary>
+    /// Refuses a file together with anything that it would silently replace, and names in code that Service Bus does not allow.
+    /// The server refuses those names too, but only in the log of the container.
+    /// </summary>
     public static void Validate(AzureServiceBusResource serviceBus, IEnumerable<IResource> resources)
     {
         if (!serviceBus.TryGetLastAnnotation<ConfigurationFileAnnotation>(out _))
         {
+            CheckNames(serviceBus, CreateDocument(serviceBus, [.. resources]));
+
             return;
         }
 
@@ -52,35 +58,114 @@ internal static class EmulatorConfiguration
             return new ContainerFile { Name = ServerImage.ConfigFileName, SourcePath = file.Path };
         }
 
-        var document = CreateDocument(serviceBus, [.. resources]);
-        foreach (var annotation in serviceBus.Annotations.OfType<ConfigurationAnnotation>())
-        {
-            annotation.Configure(document);
-        }
+        var (document, _) = CreateDocument(serviceBus, [.. resources]);
 
         return new ContainerFile { Name = ServerImage.ConfigFileName, Contents = document.ToJsonString(Indented) };
     }
 
-    private static JsonObject CreateDocument(AzureServiceBusResource serviceBus, IReadOnlyList<IResource> resources)
+    /// <summary>
+    /// Throws when a name is not allowed. Skips whatever a callback has given another type, because the server reports that.
+    /// </summary>
+    private static void CheckNames(AzureServiceBusResource serviceBus, GeneratedDocument generated)
     {
+        List<string> problems = [];
+        foreach (var configured in Items(Find(generated.Document, "UserConfig"), "Namespaces"))
+        {
+            foreach (var queue in Items(configured, "Queues"))
+            {
+                Check(Describe("Queue", queue), queue, EntityName.CheckQueueOrTopic);
+            }
+
+            foreach (var topic in Items(configured, "Topics"))
+            {
+                Check(Describe("Topic", topic), topic, EntityName.CheckQueueOrTopic);
+                foreach (var subscription in Items(topic, "Subscriptions"))
+                {
+                    Check(Describe("Subscription", subscription), subscription, EntityName.CheckSubscription);
+                    foreach (var rule in Items(subscription, "Rules"))
+                    {
+                        Check(Describe("Rule of subscription", subscription), rule, EntityName.CheckRule);
+                    }
+                }
+            }
+        }
+
+        if (problems.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"'{serviceBus.Name}' has names that Service Bus does not allow:{Environment.NewLine}{string.Join(Environment.NewLine, problems)}");
+        }
+
+        void Check(string description, JsonObject item, Func<string?, EntityNameProblem?> check)
+        {
+            if (TryGetName(item, out var name) && check(name) is { } problem)
+            {
+                // The reason can repeat a name with a line break.
+                var reason = string.Concat(problem.Reason.Trim().Select(c => char.IsControl(c) ? ' ' : c));
+                problems.Add($"  {description}: \"{Escape(name)}\" is not allowed. {reason}");
+            }
+        }
+
+        // A callback can rename an entity, so its resource is easier to find. It can also add one that has no resource.
+        string Describe(string kind, JsonObject item) => generated.Resources.TryGetValue(item, out var resource)
+            ? $"{kind} '{resource.Name}'"
+            : $"{kind} '{(TryGetName(item, out var name) ? Escape(name) : "")}'";
+
+        static bool TryGetName(JsonObject item, out string name)
+        {
+            var value = Find(item, "Name");
+            name = "";
+
+            // Null is the same as no name.
+            return value is null || (value is JsonValue text && text.TryGetValue(out name!));
+        }
+
+        static string Escape(string text) => JavaScriptEncoder.UnsafeRelaxedJsonEscaping.Encode(text);
+
+        static IEnumerable<JsonObject> Items(JsonNode? parent, string name) =>
+            (Find(parent, name) as JsonArray)?.OfType<JsonObject>() ?? [];
+
+        // The server ignores case, and uses the last one.
+        static JsonNode? Find(JsonNode? parent, string name) =>
+            (parent as JsonObject)?.LastOrDefault(property => property.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value;
+    }
+
+    /// <summary>Creates the document, and changes it with the callbacks of <c>WithConfiguration</c>.</summary>
+    private static GeneratedDocument CreateDocument(AzureServiceBusResource serviceBus, IReadOnlyList<IResource> resources)
+    {
+        Dictionary<JsonNode, IResource> owners = new(ReferenceEqualityComparer.Instance);
         var queues = resources.OfType<AzureServiceBusQueueResource>().Where(queue => queue.Parent == serviceBus);
         var topics = resources.OfType<AzureServiceBusTopicResource>().Where(topic => topic.Parent == serviceBus);
         var subscriptions = resources.OfType<AzureServiceBusSubscriptionResource>().ToLookup(subscription => subscription.Parent);
 
-        return new JsonObject
+        var document = new JsonObject
         {
             ["UserConfig"] = new JsonObject
             {
                 ["Namespaces"] = new JsonArray(new JsonObject
                 {
                     ["Name"] = serviceBus.Name,
-                    ["Queues"] = ToArray(queues, ToJson),
-                    ["Topics"] = ToArray(topics, topic => ToJson(topic, subscriptions[topic])),
+                    ["Queues"] = ToArray(queues, queue => Own(queue, ToJson(queue))),
+                    ["Topics"] = ToArray(topics, topic => Own(topic, ToJson(
+                        topic, ToArray(subscriptions[topic], subscription => Own(subscription, ToJson(subscription)))))),
                 }),
                 // Aspire shows the output of the container.
                 ["Logging"] = new JsonObject { ["Type"] = "Console" },
             },
         };
+        foreach (var annotation in serviceBus.Annotations.OfType<ConfigurationAnnotation>())
+        {
+            annotation.Configure(document);
+        }
+
+        return new GeneratedDocument(document, owners);
+
+        JsonObject Own(IResource resource, JsonObject json)
+        {
+            owners.Add(json, resource);
+
+            return json;
+        }
     }
 
     private static JsonObject ToJson(AzureServiceBusQueueResource queue) => new()
@@ -100,7 +185,7 @@ internal static class EmulatorConfiguration
         }),
     };
 
-    private static JsonObject ToJson(AzureServiceBusTopicResource topic, IEnumerable<AzureServiceBusSubscriptionResource> subscriptions) => new()
+    private static JsonObject ToJson(AzureServiceBusTopicResource topic, JsonArray subscriptions) => new()
     {
         ["Name"] = topic.TopicName,
         ["Properties"] = WithoutNulls(new()
@@ -109,7 +194,7 @@ internal static class EmulatorConfiguration
             ["DuplicateDetectionHistoryTimeWindow"] = ToText(topic.DuplicateDetectionHistoryTimeWindow),
             ["RequiresDuplicateDetection"] = topic.RequiresDuplicateDetection,
         }),
-        ["Subscriptions"] = ToArray(subscriptions, ToJson),
+        ["Subscriptions"] = subscriptions,
     };
 
     private static JsonObject ToJson(AzureServiceBusSubscriptionResource subscription) => new()
@@ -173,4 +258,8 @@ internal static class EmulatorConfiguration
 
         return json;
     }
+
+    /// <param name="Document">The content of the file.</param>
+    /// <param name="Resources">The resource of each queue, topic and subscription in the document. Compares by reference.</param>
+    private sealed record GeneratedDocument(JsonObject Document, IReadOnlyDictionary<JsonNode, IResource> Resources);
 }

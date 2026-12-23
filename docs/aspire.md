@@ -62,6 +62,14 @@ container.WithConfiguration(document =>
         new JsonObject { ["SqlExpression"] = "priority > 5" });
 ```
 
+The callback runs when the application starts, and again when the container is created. Each time it gets a new document.
+
+### Names
+
+Service Bus allows at most 260 characters in the name of a queue or topic, and 50 in that of a subscription or rule. When a name in code is too long or has a character that is not allowed, the application does not start, and the error says which resource has it.
+
+If you set the names for Azure in `ConfigureInfrastructure`, the names in the model are only for local runs. `RunAsRoute127` does not see that change, so shorten a long name with `WithConfiguration`. The check runs after it.
+
 ### Administration
 
 The connection string that `WithReference` passes is for messages. For `ServiceBusAdministrationClient`, pass another one to the project:

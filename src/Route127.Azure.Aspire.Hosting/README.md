@@ -44,6 +44,7 @@ builder.AddAzureServiceBus("messaging").RunAsRoute127(container => container
           new JsonObject { ["SqlExpression"] = "priority > 5" });
   ```
 
+- **Names:** the application does not start when a name in code is one that Service Bus does not allow, such as a rule with more than 50 characters. The error says which resource has it. `WithConfiguration` can shorten a name for local runs.
 - **Administration:** `ServiceBusAdministrationClient` needs another port than messages. Pass its connection string with `.WithEnvironment("ConnectionStrings__administration", messaging.GetAdministrationConnectionString())`.
 - **Image:** the default is `ghcr.io/thomhurst/route127-azure` with the version of this package. Change it with `WithImageRegistry`, `WithImage` and `WithImageTag`.
 
