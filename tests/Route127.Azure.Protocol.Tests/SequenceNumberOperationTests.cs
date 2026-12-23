@@ -123,7 +123,7 @@ public class SequenceNumberOperationTests
     public async Task Request_can_have_10000_numbers_but_not_more(string operation)
     {
         var numbers = Enumerable.Range(1, MaxNumbers + 1).Select(number => (long)number).ToArray();
-        _fixture.Entity.StoredMessages = [CreateDelivery(1, Wire.Bytes(Data))];
+        _fixture.Entity.StoredMessages = [.. numbers.Select(number => CreateDelivery(number, Wire.Bytes(Data)))];
 
         var refused = _fixture.Send(operation, ("sequence-numbers", Numbers(numbers)), ("receiver-settle-mode", "43"));
 
@@ -176,8 +176,8 @@ public class SequenceNumberOperationTests
 
         var response = _fixture.Send(Receive, ("sequence-numbers", Numbers(1, 2)), ("receiver-settle-mode", "43"));
 
-        await Assert.That(response.Properties).IsEqualTo(Ok);
-        await Assert.That(_fixture.Entity.Receives.Count).IsEqualTo(1);
+        // The answer of the receive, not that of the size check.
+        await AssertFailure(response, 404, "com.microsoft:message-not-found", "not found");
     }
 
     [Test]
@@ -185,11 +185,11 @@ public class SequenceNumberOperationTests
     {
         _fixture.Entity.StoredMessages = [CreateDelivery(1, Wire.Bytes(Data)), CreateDelivery(3, Wire.Bytes(Data))];
 
-        _fixture.Send(
+        var response = _fixture.Send(
             Receive, ("sequence-numbers", Numbers(1, 2, 3)), ("receiver-settle-mode", PeekLockMode), ("session-id", Text("s")));
 
         await Assert.That(_fixture.Entity.Peeks.SequenceEqual([new RecordedPeek(1, "s", 1), new RecordedPeek(2, "s", 1)])).IsTrue();
-        await Assert.That(_fixture.Entity.Receives.Count).IsEqualTo(1);
+        await AssertFailure(response, 404, "com.microsoft:message-not-found", "not found");
     }
 
     [Test]

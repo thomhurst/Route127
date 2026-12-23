@@ -53,6 +53,7 @@ public class PeekLockTests
     [Arguments(SettlementKind.Abandon)]
     [Arguments(SettlementKind.Release)]
     [Arguments(SettlementKind.DeadLetter)]
+    [Arguments(SettlementKind.Defer)]
     public async Task Token_works_once(SettlementKind kind)
     {
         var fixture = new EntityFixture();

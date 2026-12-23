@@ -44,6 +44,12 @@ internal struct StoredMessage
     public int DeliveryCount;
 
     /// <summary>
+    /// Whether the message was deferred, also while a receiver holds it. It then returns to <see cref="StoredState.Deferred"/>
+    /// instead of <see cref="StoredState.Ready"/>.
+    /// </summary>
+    public bool IsDeferred;
+
+    /// <summary>
     /// Returns a record with another message, or the same one, and with the other values of this one. Both records hold their
     /// messages afterwards.
     /// </summary>
@@ -66,11 +72,6 @@ internal struct StoredMessage
         EnqueuedSequenceNumber = EnqueuedSequenceNumber == 0 ? sequenceNumber : EnqueuedSequenceNumber,
         EnqueuedTime = new DateTimeOffset(EnqueuedTicks, TimeSpan.Zero),
         DeliveryCount = DeliveryCount,
-        State = state switch
-        {
-            StoredState.Deferred => MessageState.Deferred,
-            StoredState.Scheduled => MessageState.Scheduled,
-            _ => MessageState.Active,
-        },
+        State = IsDeferred ? MessageState.Deferred : state == StoredState.Scheduled ? MessageState.Scheduled : MessageState.Active,
     };
 }

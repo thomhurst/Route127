@@ -70,7 +70,7 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
         SessionLock? accepted = null;
         lock (entity.SyncRoot)
         {
-            error = entity.StartAccept(now);
+            error = entity.StartReceive(now);
             if (error.IsSuccess)
             {
                 error = sessionId is null ? AcceptNext(now, ref followUp, out accepted) : Accept(sessionId, now, ref followUp, out accepted);
@@ -254,7 +254,6 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
     /// Checks that a session is locked, by <paramref name="holder"/> if that is given. A lock whose time is over ends here if the
     /// timer has not rung yet. Called under the lock.
     /// </summary>
-    /// <remarks>Also the check for receiving deferred messages: https://github.com/thomhurst/Route127/issues/29.</remarks>
     public BrokerError CheckHeld(string? sessionId, ISessionLock? holder, long now, ref FollowUp followUp, out Session? session)
     {
         session = null;
@@ -340,6 +339,20 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
 
     /// <summary>Records that a consumer accepted its next message. Called under the lock.</summary>
     public void OnDelivered(Consumer consumer, Guid token) => _table.Deliver(consumer.SessionLock!, token);
+
+    /// <summary>Returns whether a stored message belongs to a session. Called under the lock.</summary>
+    public bool IsInSession(long number, Session session) => ReferenceEquals(_table.FindSessionOf(number), session);
+
+    /// <summary>
+    /// Creates the token of a deferred message that is received under the lock of its session. Called under the lock.
+    /// </summary>
+    public Guid DeliverDeferred(long number, SessionLock held)
+    {
+        var token = _table.CreateToken(held);
+        _table.DeliverDeferred(held, number, token);
+
+        return token;
+    }
 
     /// <summary>
     /// Finds the message of a lock token. Called under the lock.

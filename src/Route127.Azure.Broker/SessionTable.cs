@@ -86,10 +86,17 @@ internal sealed class SessionTable
     {
         var message = sessionLock.Session!.Ready.First!;
         LeaveGroup(message);
-        message.Token = token;
-        _delivered.Add(token, message);
-        Insert(ref sessionLock.Delivered, message, SessionMessageGroup.Delivered);
+        Deliver(sessionLock, message, token);
     }
+
+    /// <summary>Marks a deferred message of a locked session as delivered.</summary>
+    /// <param name="sessionLock">The lock of the session.</param>
+    /// <param name="number">The number of the message, which is in no group.</param>
+    /// <param name="token">A token from <see cref="CreateToken"/>.</param>
+    public void DeliverDeferred(SessionLock sessionLock, long number, Guid token) => Deliver(sessionLock, _messages[number], token);
+
+    /// <summary>Returns the session of a message, or null when no session has it.</summary>
+    public Session? FindSessionOf(long number) => _messages.GetValueOrDefault(number)?.Session;
 
     /// <summary>Ends the lock token of a message. The message then is in no group.</summary>
     public void EndDelivery(SessionMessage message) => LeaveGroup(message);
@@ -218,6 +225,13 @@ internal sealed class SessionTable
         LimitMemory(_sessions);
         LimitMemory(_messages);
         LimitMemory(_delivered);
+    }
+
+    private void Deliver(SessionLock sessionLock, SessionMessage message, Guid token)
+    {
+        message.Token = token;
+        _delivered.Add(token, message);
+        Insert(ref sessionLock.Delivered, message, SessionMessageGroup.Delivered);
     }
 
     private static Guid Encode(SessionLock sessionLock, long delivery)

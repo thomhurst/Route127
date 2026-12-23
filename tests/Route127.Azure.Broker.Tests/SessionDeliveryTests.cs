@@ -257,8 +257,7 @@ public class SessionDeliveryTests
         await Assert.That(Receive("session")).IsEqualTo(BrokerErrorCode.SessionLockLost);
         fixture.Accept();
 
-        // https://github.com/thomhurst/Route127/issues/29
-        await Assert.That(Receive("session")).IsEqualTo(BrokerErrorCode.NotSupported);
+        await Assert.That(Receive("session")).IsEqualTo(BrokerErrorCode.MessageNotFound);
     }
 
     [Test]

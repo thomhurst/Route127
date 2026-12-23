@@ -60,8 +60,9 @@ public sealed class FakeMessageEntity(string path, EntityKind kind = EntityKind.
     public IReadOnlyCollection<Guid> LostLocks { get; set; } = [];
 
     /// <summary>
-    /// What <see cref="Peek"/> and <see cref="ReceiveBySequenceNumber"/> return, up to the size of the destination. A peek
-    /// leaves out the messages before its first number.
+    /// What <see cref="Peek"/> and <see cref="ReceiveBySequenceNumber"/> return. A peek returns them up to the size of the
+    /// destination and leaves out those before its first number. A receive returns the requested ones, whatever their state, and
+    /// fails when one is missing or requested twice. It does not remove or lock them.
     /// </summary>
     public IReadOnlyList<OutgoingDelivery> StoredMessages { get; set; } = [];
 
@@ -207,9 +208,25 @@ public sealed class FakeMessageEntity(string path, EntityKind kind = EntityKind.
             return new BrokerResult<int>(Error, 0);
         }
 
+        if (sequenceNumbers.IsEmpty)
+        {
+            return new BrokerResult<int>(new BrokerError(BrokerErrorCode.InvalidArgument), 0);
+        }
+
+        var remaining = StoredMessages.ToDictionary(message => message.SequenceNumber);
+        var found = new OutgoingDelivery[sequenceNumbers.Length];
+        for (var i = 0; i < found.Length; i++)
+        {
+            if (!remaining.Remove(sequenceNumbers[i], out found[i]))
+            {
+                return new BrokerResult<int>(new BrokerError(BrokerErrorCode.MessageNotFound), 0);
+            }
+        }
+
+        found.CopyTo(destination);
         _receives.Add(new RecordedReceive(sequenceNumbers.ToArray(), mode, sessionId));
 
-        return new BrokerResult<int>(default, CopyStoredMessages(destination[..sequenceNumbers.Length], long.MinValue));
+        return new BrokerResult<int>(default, found.Length);
     }
 
     public BrokerResult<int> DeleteMessages(int maxCount, DateTimeOffset enqueuedBefore, string? sessionId)

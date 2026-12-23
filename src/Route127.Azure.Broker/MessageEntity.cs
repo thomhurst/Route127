@@ -366,20 +366,29 @@ internal sealed class MessageEntity : IMessageEntity
     public BrokerResult<int> ReceiveBySequenceNumber(
         ReadOnlySpan<long> sequenceNumbers, ReceiveMode mode, string? sessionId, Span<OutgoingDelivery> destination)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(destination.Length, sequenceNumbers.Length);
+
+        var now = GetNow();
         var error = default(BrokerError);
-        if (_sessions is not null)
+        bool hasMore;
+        do
         {
-            var now = GetNow();
             var followUp = default(FollowUp);
             lock (_lock)
             {
-                error = _sessions.CheckHeld(sessionId, holder: null, now, ref followUp, out _);
+                // A lock that is over returns its message first, so the result does not depend on the timer.
+                hasMore = EndLocks(now, ref followUp);
+                if (!hasMore)
+                {
+                    error = ReceiveDeferred(sequenceNumbers, mode, sessionId, destination, now, ref followUp);
+                }
             }
 
             Finish(followUp);
         }
+        while (hasMore);
 
-        return new(error.IsSuccess ? RefuseUnsupported("Receiving by sequence number") : error, 0);
+        return new BrokerResult<int>(error, error.IsSuccess ? sequenceNumbers.Length : 0);
     }
 
     public BrokerResult<int> DeleteMessages(int maxCount, DateTimeOffset enqueuedBefore, string? sessionId) =>
@@ -615,8 +624,10 @@ internal sealed class MessageEntity : IMessageEntity
     /// </summary>
     internal BrokerError CheckCanReceive() => CheckState(_parent is not null || _settings.CanReceive);
 
-    /// <summary>Checks that a session can be accepted, and counts it as a request to receive. Called under the lock.</summary>
-    internal BrokerError StartAccept(long now)
+    /// <summary>
+    /// Checks that a session can be accepted or messages received by number, and counts it as an access. Called under the lock.
+    /// </summary>
+    internal BrokerError StartReceive(long now)
     {
         var error = CheckCanReceive();
         if (error.IsSuccess)
@@ -639,9 +650,17 @@ internal sealed class MessageEntity : IMessageEntity
         _consumers.Remove(consumer);
     }
 
-    /// <summary>Makes a message that has no lock available again at its original position. Called under the lock.</summary>
+    /// <summary>
+    /// Makes a message that has no lock available again at its original position, or deferred again. Called under the lock.
+    /// </summary>
     internal void MakeReady(long number, long now)
     {
+        if (_store[number].IsDeferred)
+        {
+            _store.SetState(number, StoredState.Deferred);
+            return;
+        }
+
         _store.SetState(number, StoredState.Ready);
         _sessions?.MakeReady(number, now);
     }
@@ -650,12 +669,15 @@ internal sealed class MessageEntity : IMessageEntity
     /// Makes a message without a lock available again after a failed delivery. When it failed too often, it keeps its state
     /// instead, so that nobody receives it, and <see cref="Finish"/> dead-letters it. Called under the lock.
     /// </summary>
+    /// <remarks>
+    /// A deferred message is deferred again, however often it failed. That is unconfirmed: see docs/compatibility.md.
+    /// </remarks>
     internal void CountFailedDelivery(long number, long now, ref FollowUp followUp)
     {
         ref var stored = ref _store[number];
         stored.DeliveryCount++;
         var maximum = Settings.MaxDeliveryCount;
-        if (DeadLetterQueue is not null && stored.DeliveryCount >= maximum)
+        if (DeadLetterQueue is not null && stored.DeliveryCount >= maximum && !stored.IsDeferred)
         {
             followUp.DeadLetter(new ExhaustedMessage(number, stored.Message, maximum));
             return;
@@ -696,7 +718,6 @@ internal sealed class MessageEntity : IMessageEntity
 
         return settlement switch
         {
-            { Kind: SettlementKind.Defer } => NotSupported("Deferring messages"),
             { Kind: SettlementKind.Release, PropertiesToModify.Count: > 0 } =>
                 new BrokerError(BrokerErrorCode.InvalidArgument, "Releasing a message cannot change its properties."),
             _ => default,
@@ -705,7 +726,7 @@ internal sealed class MessageEntity : IMessageEntity
 
     private static IReadOnlyList<PropertyChange>? GetChanges(in Settlement settlement) => settlement.Kind switch
     {
-        SettlementKind.Abandon => DeadLettering.GetChanges(settlement.PropertiesToModify, null, null),
+        SettlementKind.Abandon or SettlementKind.Defer => DeadLettering.GetChanges(settlement.PropertiesToModify, null, null),
         SettlementKind.DeadLetter =>
             DeadLettering.GetChanges(settlement.PropertiesToModify, settlement.DeadLetterReason, settlement.DeadLetterDescription),
         _ => null,
@@ -919,6 +940,18 @@ internal sealed class MessageEntity : IMessageEntity
                 DispatchAndMarkAccessed(now);
                 break;
 
+            case SettlementKind.Defer:
+                if (changed is not null)
+                {
+                    _store.Replace(number, changed);
+                }
+
+                ref var deferred = ref _store[number];
+                deferred.IsDeferred = true;
+                deferred.DeliveryCount++;
+                _store.SetState(number, StoredState.Deferred);
+                break;
+
             default:
                 throw new ArgumentOutOfRangeException(nameof(kind), kind, null);
         }
@@ -999,6 +1032,7 @@ internal sealed class MessageEntity : IMessageEntity
     {
         var target = DeadLetterQueue!;
         var moved = _store[number].CopyWith(message);
+        moved.IsDeferred = false;
         if (moved.EnqueuedSequenceNumber == 0)
         {
             moved.EnqueuedSequenceNumber = number;
@@ -1022,22 +1056,7 @@ internal sealed class MessageEntity : IMessageEntity
             var followUp = default(FollowUp);
             lock (_lock)
             {
-                var count = 0;
-                while (count < ExpiryGroupSize && _locks.TryTakeEnded(now, out var number))
-                {
-                    count++;
-                    if (_sessions is null)
-                    {
-                        CountFailedDelivery(number, now, ref followUp);
-                    }
-                    else
-                    {
-                        _sessions.Expire(number, now, ref followUp);
-                    }
-                }
-
-                hasMore = count == ExpiryGroupSize;
-                DispatchAndMarkAccessed(now);
+                hasMore = EndLocks(now, ref followUp);
                 if (!hasMore)
                 {
                     _locks.RestartTimer();
@@ -1047,6 +1066,90 @@ internal sealed class MessageEntity : IMessageEntity
             Finish(followUp);
         }
         while (hasMore);
+    }
+
+    /// <summary>
+    /// Ends a group of locks whose time is over, and returns whether there can be more. Called under the lock.
+    /// </summary>
+    private bool EndLocks(long now, ref FollowUp followUp)
+    {
+        var count = 0;
+        while (count < ExpiryGroupSize && _locks.TryTakeEnded(now, out var number))
+        {
+            count++;
+            if (_sessions is null)
+            {
+                CountFailedDelivery(number, now, ref followUp);
+            }
+            else
+            {
+                _sessions.Expire(number, now, ref followUp);
+            }
+        }
+
+        DispatchAndMarkAccessed(now);
+        return count == ExpiryGroupSize;
+    }
+
+    /// <summary>
+    /// Locks or removes deferred messages, and writes them in the order of their numbers in the request. Changes nothing when it
+    /// returns an error. Called under the lock.
+    /// </summary>
+    private BrokerError ReceiveDeferred(
+        ReadOnlySpan<long> sequenceNumbers, ReceiveMode mode, string? sessionId, Span<OutgoingDelivery> destination, long now,
+        ref FollowUp followUp)
+    {
+        var error = StartReceive(now);
+        Session? session = null;
+        if (error.IsSuccess)
+        {
+            error = _sessions is null
+                ? CheckNoSession(isNamed: sessionId is not null)
+                : _sessions.CheckHeld(sessionId, holder: null, now, ref followUp, out session);
+        }
+
+        if (error.IsSuccess && sequenceNumbers.IsEmpty)
+        {
+            error = new BrokerError(BrokerErrorCode.InvalidArgument, "At least one sequence number is needed.");
+        }
+
+        if (error.IsSuccess)
+        {
+            error = DeferredMessages.Reserve(_store, sequenceNumbers, session, _sessions);
+        }
+
+        if (!error.IsSuccess)
+        {
+            return error;
+        }
+
+        var end = session?.Lock!.EndTicks ?? now + Settings.LockDuration.Ticks;
+        for (var i = 0; i < sequenceNumbers.Length; i++)
+        {
+            var number = sequenceNumbers[i];
+            var delivery = _store[number].ToDelivery(number, StoredState.Deferred);
+            if (mode == ReceiveMode.ReceiveAndDelete)
+            {
+                destination[i] = delivery;
+                RemoveMessage(number);
+                continue;
+            }
+
+            Guid token;
+            if (session is null)
+            {
+                token = Guid.NewGuid();
+                _locks.Add(token, new MessageLock(number, end));
+            }
+            else
+            {
+                token = _sessions!.DeliverDeferred(number, session.Lock!);
+            }
+
+            destination[i] = delivery with { LockToken = token, LockedUntil = new DateTimeOffset(end, TimeSpan.Zero) };
+        }
+
+        return default;
     }
 
     private void SetCredit(Consumer consumer, uint credit)
