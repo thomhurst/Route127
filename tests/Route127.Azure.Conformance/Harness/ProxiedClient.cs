@@ -25,7 +25,7 @@ public sealed class ProxiedClient : IAsyncDisposable
         options.ConnectionIdleTimeout = TimeSpan.FromMilliseconds(2 * _idleTimeout);
 
         Proxy = new FaultProxy(server);
-        Client = new ServiceBusClient(Route127Container.CreateConnectionString(Proxy.EndPoint), options);
+        Client = new ServiceBusClient(ConnectionStrings.For(Proxy.EndPoint), options);
     }
 
     public FaultProxy Proxy { get; }

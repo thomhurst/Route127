@@ -252,12 +252,35 @@ jobs:
       - name: Run the Java smoke test
         run: tests/interop/java/smoke/run.sh route127-azure:local
 
+  # The same tests as in the conformance job, without Docker.
+  conformance-in-process:
+    if: github.event.pull_request.draft == false
+    strategy:
+      fail-fast: false
+      matrix:
+        framework: [net10.0, net11.0]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          # Provides the runtimes for the net10.0 tests.
+          dotnet-version: 10.0.x
+
+      - name: Run the conformance tests in-process
+        run: dotnet run --project tests/Route127.Azure.Conformance.InProcess -c Release -f ${{ matrix.framework }}
+
   ci-passed:
     # The only check that the ruleset on main requires, so auto-merge merges as soon as it passes.
     # The name is an expression on purpose. A skipped job with a fixed name reports a skipped check, which satisfies
     # a required check. With an expression, the skipped run of a draft reports the expression text instead.
     name: ${{ github.event.pull_request.draft && 'CI (draft)' || 'CI Passed' }}
-    needs: [build-test, windows-tls, aot, package, allocations, image, conformance]
+    needs: [build-test, windows-tls, aot, package, allocations, image, conformance, conformance-in-process]
     if: always() && github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 40

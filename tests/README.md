@@ -1,8 +1,8 @@
 # Conformance tests
 
-`Route127.Azure.Conformance` runs the official .NET SDK, `Azure.Messaging.ServiceBus`, against the Route127 container. A conformance test describes behaviour that a client can see. Its expected result comes from the source of an SDK, an existing SDK test or documentation.
+`Route127.Azure.Conformance` runs the official .NET SDK, `Azure.Messaging.ServiceBus`, against the Route127 container. `Route127.Azure.Conformance.InProcess` runs the same tests against a server in the process of the tests, which it starts as a user of the NuGet package would. A conformance test describes behaviour that a client can see. Its expected result comes from the source of an SDK, an existing SDK test or documentation.
 
-The other projects in this directory are unit tests. They need no Docker and run with `dotnet test --solution Route127.slnx`. The conformance project is not in the solution, because it needs Docker and an image. `Route127.Azure.PackageConsumer` is not in it either: it installs the NuGet package instead of referencing the source, so run it with its `test.sh`, which creates the package first.
+The other projects in this directory are unit tests. They need no Docker and run with `dotnet test --solution Route127.slnx`. The conformance project is not in the solution, because it needs Docker and an image. The in-process project is not in it either, because one of its tests waits four minutes for a timeout of the server. `Route127.Azure.PackageConsumer` is also left out: it installs the NuGet package instead of referencing the source, so run it with its `test.sh`, which creates the package first.
 
 ## Run the suite
 
@@ -29,6 +29,19 @@ A missing image fails every test at once, with a message that says what to do. N
 
 Testcontainers removes the containers after the run. If the run is killed, its resource reaper, a container named `testcontainers-ryuk-…`, removes them a few seconds later.
 
+## Run the suite without Docker
+
+```shell
+dotnet run --project tests/Route127.Azure.Conformance.InProcess -c Release -f net11.0
+dotnet run --project tests/Route127.Azure.Conformance.InProcess -c Release -f net10.0
+```
+
+This needs no image and always tests the current source. The filter of the previous section works here too.
+
+The project compiles the files of `Route127.Azure.Conformance`. Only [`ServerUnderTest`](Route127.Azure.Conformance.InProcess/ServerUnderTest.cs), which starts the server for `Route127Session`, is different. The tests with the category `Container` are left out. A test must expect the same from both servers, so do not check which one is running.
+
+The server is faster without a container. A test that fails only here often depends on the speed of the server.
+
 ## Write a test
 
 ```csharp
@@ -46,10 +59,10 @@ public sealed class QueueTests(Route127Session broker)
 }
 ```
 
-- Get connection strings, clients and entities only from `Route127Session` and `EntityScope`. Tests of the management API can also create entities themselves. The same tests will also run without a container ([#39](https://github.com/thomhurst/Route127/issues/39)).
+- Get connection strings, clients and entities only from `Route127Session` and `EntityScope`. Tests of the management API can also create entities themselves. The same tests also run without a container.
 - `scope["queue"]` translates the local name of a queue or topic to its name in the broker. Subscriptions and rules keep their local names.
 - A test that lists all the queues or topics must not run while others create and delete them. Its class has `[NotInParallel(Route127Session.Exclusive)]` and `[ClassDataSource<Route127Session>(Shared = SharedType.Keyed, Key = Route127Session.Exclusive)]`, which gives those classes a second broker. A list of the subscriptions of your own topic, or of their rules, does not need this.
-- A test that needs a container of its own, for example for `Config.json`, a restart, a memory limit or environment variables, uses `Route127Container.StartAsync` and has `[Category("Container")]`. No other test uses `Route127Container`.
+- A test that needs a container of its own, for example for `Config.json`, a restart, a memory limit or environment variables, uses `Route127Container.StartAsync` and has `[Category("Container")]`. No other test uses `Route127Container`. Put it in `Configuration/`, or add its file to the `ContainerFile` items of `Route127.Azure.Conformance.InProcess.csproj`. Otherwise that project does not compile.
 - Tests run in parallel and share one broker. Do not change an entity outside your scope, and do not assert on all the entities of the namespace without filtering by the names in your scope.
 - Wait with `Eventually.AssertAsync`, never with a fixed delay. Do not assert an exact expiry time: that belongs in a unit test with a fake clock.
 - `RawProtocolTests` sends raw frames instead of using the SDK, for what the SDK cannot do, such as a wrong protocol header. It uses the client of [Route127.Amqp.ProtocolTests](Route127.Amqp.ProtocolTests/README.md). Test details of the protocol there, without a container.
@@ -57,7 +70,7 @@ public sealed class QueueTests(Route127Session broker)
 - By default, a client has a 15 second try timeout and 3 retries. Pass other options to `CreateClient` when the test expects a timeout or a retriable error.
 - Do not add retries to a test. A test that fails once shows a defect in the server or in the test.
 
-When a test fails, its output includes the debug log of the container from the time of the test. Tests that ran at the same time also wrote to that log. The output also says when the clocks of Docker and the tests differ by more than two seconds, because tests of lock renewal then fail in a confusing way. Restart Docker to correct it.
+When a test fails, its output includes the debug log of the server from the time of the test. Tests that ran at the same time also wrote to that log. The output also says when the clocks of Docker and the tests differ by more than two seconds, because tests of lock renewal then fail in a confusing way. Restart Docker to correct it.
 
 ## Break the network
 
@@ -102,7 +115,7 @@ public static Topology ForwardingQueue { get; } = new()
 1. The behaviours in the issue have conformance tests here.
 2. Each test has a comment with a permalink to the SDK source, SDK test or documentation that supports its expected result. Adapted code also has the header and entry that [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) describes.
 3. If no source settles the behaviour, the test asserts the provisional behaviour from the issue, has `[Category("Unconfirmed")]`, and has a row in [docs/compatibility.md](../docs/compatibility.md).
-4. The tests pass against the container image, not against `dotnet run`.
+4. The tests pass against the container image, not against `dotnet run`, and against the in-process server on both frameworks.
 5. New performatives and management operations also have raw protocol tests in [Route127.Amqp.ProtocolTests](Route127.Amqp.ProtocolTests/README.md).
 
 A test is merged together with the feature that makes it pass, so there are no attributes for missing features or known failures.

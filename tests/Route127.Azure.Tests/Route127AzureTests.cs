@@ -150,6 +150,64 @@ public class Route127AzureTests
         await Assert.That(error!.Reason).IsEqualTo(ServiceBusFailureReason.MessagingEntityNotFound);
     }
 
+    // Any operation on a subscription also counts for its topic, so this topic has none.
+    // https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-expiration#idleness
+    [Test]
+    [Timeout(HangLimit)]
+    public async Task Idle_topic_is_deleted_when_the_clock_advances(CancellationToken cancellationToken)
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        await using var bus = await StartAsync(time, _ => { });
+        await using var client = new ServiceBusClient(bus.ConnectionString);
+        var admin = new ServiceBusAdministrationClient(bus.AdministrationConnectionString);
+        await admin.CreateTopicAsync(new CreateTopicOptions("topic") { AutoDeleteOnIdle = TimeSpan.FromMinutes(5) }, cancellationToken);
+
+        time.Advance(TimeSpan.FromMinutes(3));
+        await SendAsync(client, "topic", new ServiceBusMessage("body"), cancellationToken);
+        time.Advance(TimeSpan.FromMinutes(3));
+        await Assert.That((await admin.TopicExistsAsync("topic", cancellationToken)).Value).IsTrue();
+
+        time.Advance(TimeSpan.FromMinutes(2));
+
+        await Assert.That((await admin.TopicExistsAsync("topic", cancellationToken)).Value).IsFalse();
+        var error = await Assert.ThrowsAsync<ServiceBusException>(
+            () => SendAsync(client, "topic", new ServiceBusMessage("body"), cancellationToken));
+        await Assert.That(error!.Reason).IsEqualTo(ServiceBusFailureReason.MessagingEntityNotFound);
+    }
+
+    // A receive keeps a subscription. A message that its topic adds does not.
+    // https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-expiration#idleness
+    [Test]
+    [Timeout(HangLimit)]
+    public async Task Idle_subscription_is_deleted_when_the_clock_advances(CancellationToken cancellationToken)
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        await using var bus = await StartAsync(time, options => options.AddTopic("topic"));
+        await using var client = new ServiceBusClient(bus.ConnectionString);
+        var admin = new ServiceBusAdministrationClient(bus.AdministrationConnectionString);
+        await admin.CreateSubscriptionAsync(
+            new CreateSubscriptionOptions("topic", "subscription") { AutoDeleteOnIdle = TimeSpan.FromMinutes(5) }, cancellationToken);
+
+        time.Advance(TimeSpan.FromMinutes(3));
+        await ReceiveNothingAsync();
+        time.Advance(TimeSpan.FromMinutes(3));
+        await Assert.That((await admin.SubscriptionExistsAsync("topic", "subscription", cancellationToken)).Value).IsTrue();
+        await SendAsync(client, "topic", new ServiceBusMessage("body"), cancellationToken);
+
+        time.Advance(TimeSpan.FromMinutes(2));
+
+        await Assert.That((await admin.SubscriptionExistsAsync("topic", "subscription", cancellationToken)).Value).IsFalse();
+        await Assert.That((await admin.TopicExistsAsync("topic", cancellationToken)).Value).IsTrue();
+        var error = await Assert.ThrowsAsync<ServiceBusException>(ReceiveNothingAsync);
+        await Assert.That(error!.Reason).IsEqualTo(ServiceBusFailureReason.MessagingEntityNotFound);
+
+        async Task ReceiveNothingAsync()
+        {
+            await using var receiver = client.CreateReceiver("topic", "subscription");
+            await Assert.That(await receiver.ReceiveMessageAsync(ShortWait, cancellationToken)).IsNull();
+        }
+    }
+
     [Test]
     [Timeout(HangLimit)]
     public async Task Connection_stays_open_when_the_clock_advances_by_an_hour(CancellationToken cancellationToken)

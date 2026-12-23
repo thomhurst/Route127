@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- So that a shared file means the same in both projects. -->
+    <RootNamespace>Route127.Azure.Conformance</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Azure.Messaging.ServiceBus" />
+    <PackageReference Include="TUnit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Route127.Azure/Route127.Azure.csproj" />
+  </ItemGroup>
+
+  <!--
+    The tests of the container run, without the files that need a container. Those have the category Container, and do not
+    compile here. Do not leave out any other test: both servers must behave in the same way.
+  -->
+  <ItemGroup>
+    <ContainerFile Include="../Route127.Azure.Conformance/bin/**;../Route127.Azure.Conformance/obj/**" />
+    <ContainerFile Include="../Route127.Azure.Conformance/Configuration/**" />
+    <ContainerFile Include="../Route127.Azure.Conformance/Harness/Route127Container.cs" />
+    <ContainerFile Include="../Route127.Azure.Conformance/Harness/Route127Image.cs" />
+    <ContainerFile Include="../Route127.Azure.Conformance/Harness/ServerUnderTest.cs" />
+    <ContainerFile Include="../Route127.Azure.Conformance/HarnessTests/Route127ContainerTests.cs" />
+    <ContainerFile Include="../Route127.Azure.Conformance/Messaging/MemoryLimitTests.cs" />
+    <ContainerFile Include="../Route127.Azure.Conformance/Recovery/ContainerFaultTests.cs" />
+    <Compile Include="../Route127.Azure.Conformance/**/*.cs" Exclude="@(ContainerFile)" LinkBase="Conformance" />
+  </ItemGroup>
+
+  <!-- The client of the raw protocol tests. -->
+  <ItemGroup>
+    <Compile Include="../Route127.Amqp.ProtocolTests/Harness/Frames.cs" LinkBase="Protocol" />
+    <Compile Include="../Route127.Amqp.ProtocolTests/Harness/ProtocolClient.cs" LinkBase="Protocol" />
+    <Compile Include="../Route127.Amqp.ProtocolTests/Harness/ServerFrames.cs" LinkBase="Protocol" />
+    <Compile Include="../Route127.Amqp.ProtocolTests/Smoke/TcpTransport.cs" LinkBase="Protocol" />
+  </ItemGroup>
+
+</Project>

@@ -28,7 +28,7 @@ public sealed record Route127ContainerOptions
 /// One running Route127 container. Only a test about the container itself uses it directly, and such a test has
 /// <c>[Category("Container")]</c>. Every other test uses <see cref="Route127Session"/>.
 /// </summary>
-public sealed class Route127Container : IAsyncDisposable
+public sealed class Route127Container : IServerUnderTest
 {
     /// <summary>Where the server reads its configuration, as in Microsoft's emulator.</summary>
     public const string ConfigPath = "/ServiceBus_Emulator/ConfigFiles/Config.json";
@@ -90,10 +90,10 @@ public sealed class Route127Container : IAsyncDisposable
     public string Id { get; private set; } = "";
 
     /// <summary>For <c>ServiceBusClient</c>.</summary>
-    public string ConnectionString => CreateConnectionString(AmqpEndPoint);
+    public string ConnectionString => ConnectionStrings.For(AmqpEndPoint);
 
     /// <summary>For <c>ServiceBusAdministrationClient</c>, which takes the HTTP port from the connection string.</summary>
-    public string AdministrationConnectionString => CreateConnectionString(GetEndPoint(HttpPort));
+    public string AdministrationConnectionString => ConnectionStrings.For(GetEndPoint(HttpPort));
 
     /// <summary>The target of a <see cref="FaultProxy"/>. The port can be another one after a restart.</summary>
     public DnsEndPoint AmqpEndPoint => GetEndPoint(AmqpPort);
@@ -152,7 +152,7 @@ public sealed class Route127Container : IAsyncDisposable
         new(AmqpEndPoint, options, GetLogSinceAsync);
 
     /// <summary>Returns the log since a moment on the clock of the tests.</summary>
-    internal Task<string> GetLogSinceAsync(DateTimeOffset since, CancellationToken cancellationToken) =>
+    public Task<string> GetLogSinceAsync(DateTimeOffset since, CancellationToken cancellationToken) =>
         // The extra second allows for the error of the comparison of the clocks.
         GetLogAsync(_clock.ToServerTime(since).AddSeconds(-1), cancellationToken);
 
@@ -185,7 +185,7 @@ public sealed class Route127Container : IAsyncDisposable
     }
 
     /// <summary>Adds the log lines since the start of a test to its output, if it failed.</summary>
-    internal async Task WriteLogOnFailureAsync(TestContext test)
+    public async Task WriteLogOnFailureAsync(TestContext test)
     {
         if (test.Execution.Result?.State is not (TestState.Failed or TestState.Timeout))
         {
@@ -216,10 +216,6 @@ public sealed class Route127Container : IAsyncDisposable
 
         return path;
     }
-
-    internal static string CreateConnectionString(DnsEndPoint endPoint) =>
-        $"Endpoint=sb://{endPoint.Host}:{endPoint.Port};"
-        + "SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
 
     private DnsEndPoint GetEndPoint(int port) => new(_container.Hostname, _container.GetMappedPublicPort(port));
 }
