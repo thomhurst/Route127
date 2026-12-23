@@ -67,6 +67,30 @@ public sealed class DuplicateDetectionTests(Route127Session broker)
         await MessagingExtensions.AssertSameAsync(received, [messages[0], messages[1], messages[3]]);
     }
 
+    // The schedule call needs a number for the duplicate too. No source says what cancelling that number does.
+    [Test]
+    [Category("Unconfirmed")]
+    public async Task Scheduled_and_direct_sends_with_one_id_are_duplicates(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.DuplicateDetectionQueue, ct);
+        await using var client = broker.CreateClient();
+        var sender = client.CreateSender(scope["queue"]);
+        await using var receiver = client.CreateReceiver(scope["queue"]);
+        var time = DateTimeOffset.UtcNow.AddHours(1);
+        await sender.SendMessageAsync(new ServiceBusMessage("direct") { MessageId = "a" }, ct);
+        var duplicate = await sender.ScheduleMessageAsync(new ServiceBusMessage("scheduled") { MessageId = "a" }, time, ct);
+        var scheduled = await sender.ScheduleMessageAsync(new ServiceBusMessage("scheduled") { MessageId = "b" }, time, ct);
+        await sender.SendMessageAsync(new ServiceBusMessage("direct") { MessageId = "b" }, ct);
+
+        var stored = await receiver.PeekMessagesAsync(10, fromSequenceNumber: 1, ct);
+
+        await Assert.That(stored.Select(message => (message.MessageId, message.Body.ToString(), message.State))).IsEquivalentTo(
+            [("a", "direct", ServiceBusMessageState.Active), ("b", "scheduled", ServiceBusMessageState.Scheduled)]);
+        await Assert.That(async () => await sender.CancelScheduledMessageAsync(duplicate, ct))
+            .Throws<ServiceBusException>().And.Member(exception => exception.Reason, reason => reason.IsEqualTo(ServiceBusFailureReason.MessageNotFound));
+        await sender.CancelScheduledMessageAsync(scheduled, ct);
+    }
+
     [Test]
     public async Task Each_subscription_gets_one_copy(CancellationToken ct)
     {
