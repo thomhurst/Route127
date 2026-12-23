@@ -72,7 +72,8 @@ internal sealed record LoadOptions
     /// <summary>How long the receivers keep listening for duplicates after the last message.</summary>
     public TimeSpan QuietPeriod { get; init; } = TimeSpan.FromSeconds(1);
 
-    public TimeSpan SampleInterval { get; init; } = TimeSpan.FromSeconds(10);
+    /// <summary>How often the run records its message count and memory. Null means every 10 seconds in soak mode, and never in the others.</summary>
+    public TimeSpan? SampleInterval { get; init; }
 
     /// <summary>Returns the queue or topic of the client with this number.</summary>
     public string EntityOf(int client) => Queues == 1 ? Entity : string.Create(CultureInfo.InvariantCulture, $"{Entity}-{client % Queues}");

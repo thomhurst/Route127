@@ -66,7 +66,8 @@ counted() {
   local count=$1 cpus server client pid running name=counts-$1
   read -ra cpus <<< "$(docker run --rm route127-perf:local lscpu --parse=CPU,CORE | grep -v '^#' | sort -t, -k2n -k1n | cut -d, -f1 | tr '\n' ' ')"
   if ((count >= ${#cpus[@]})); then return; fi
-  (failed=0; WARM_UP=3 DURATION=14 run throughput "$name" --image "$image" --client raw --server-config bench/Config.json --clients 8 \
+  # The samples of the message count are for the two windows below, which must be in the measurement.
+  (failed=0; WARM_UP=3 DURATION=20 run throughput "$name" --image "$image" --client raw --server-config bench/Config.json --clients 8 --sample-interval 0.1 \
     --server-cpus "$count" --server-cpuset "$(IFS=,; echo "${cpus[*]:0:count}")" --client-cpuset "$(IFS=,; echo "${cpus[*]:count}")"; exit "$failed") &
   running=$!
   find_containers
@@ -75,24 +76,37 @@ counted() {
   docker run --rm --privileged --pid=host -v "$output:/output" route127-perf:local bash -c '
     set -euo pipefail
     mountpoint -q /sys/kernel/tracing || mount -t tracefs tracefs /sys/kernel/tracing
-    sleep 5
+    sleep 8
     calls=$(printf "syscalls:sys_enter_%s," sendmsg sendto recvmsg recvfrom futex epoll_pwait epoll_wait)
     # A processor without one of these calls does not have its event.
     events=task-clock,context-switches,cpu-migrations
     for event in ${calls//,/ }; do if [ -d "/sys/kernel/tracing/events/${event/://}" ]; then events+=,$event; fi; done
-    perf stat -x, -e "$events" -p "$1" -o /output/$2.counts -- sleep 4
-    perf record -e cpu-clock -F 999 -g -p "$1" -o /tmp/perf.data -- sleep 4
+    # perf collects while this runs, so it writes when each window starts and ends.
+    window="date +%s.%N; sleep 4; date +%s.%N"
+    perf stat -x, -e "$events" -p "$1" -o /output/$2.counts -- bash -c "$window" > /output/$2.windows
+    perf record -e cpu-clock -F 999 -g -p "$1" -o /tmp/perf.data -- bash -c "$window" >> /output/$2.windows
     perf report -i /tmp/perf.data --stdio --children -g none --percent-limit 0.05 --sort symbol > /output/$2.symbols
     perf report -i /tmp/perf.data --stdio --no-children -g none --sort dso > /output/$2.modules' _ "$pid" "$name" \
     2> "$output/$name.log" > /dev/null || { cat "$output/$name.log" >&2; failed=1; }
   wait "$running" || { failed=1; return; }
-  # Both counts and time become values for each message, in the result of the run, so that the summary has them.
-  jq --rawfile counts "$output/$name.counts" --rawfile symbols "$output/$name.symbols" '
-    (.metrics[] | select(.name == "throughput").value) as $rate
+  # Both counts and time become values for each message, in the result of the run, so that the summary has them. Collecting
+  # slows the server down, so each window has its own number of messages, and the throughput of the whole run is not used.
+  jq --rawfile counts "$output/$name.counts" --rawfile symbols "$output/$name.symbols" --slurpfile windows "$output/$name.windows" '
+    .memorySamples as $samples
+    | def messages_at($time):
+        ([$samples[] | select(.unixSeconds <= $time)] | last) as $before | ([$samples[] | select(.unixSeconds > $time)] | first) as $after
+        | if $before == null or $after == null then error("perf ran outside the measurement, so its messages were not counted.") else . end
+        | $before.messages + ($after.messages - $before.messages) * ($time - $before.unixSeconds) / ($after.unixSeconds - $before.unixSeconds);
+    (messages_at($windows[1]) - messages_at($windows[0])) as $counted
+    | (messages_at($windows[3]) - messages_at($windows[2])) as $sampled
     | [$counts | split("\n")[] | split(",") | select(length > 3 and (.[0] | test("^[0-9.]+$"))) | {key: (.[2] | sub(".*sys_enter_"; "")), value: (.[0] | tonumber)}] as $events
-    | ($events | from_entries["task-clock"] / 4 / $rate * 1000) as $time
-    | .metrics += [$events[] | select(.key != "task-clock") | {name: "\(.key)-per-message", unit: "events", value: (.value / 4 / $rate), better: "neither", note: null}]
-    | .metrics += [{name: "counted-cpu-time-per-message", unit: "us", value: $time, better: "neither", note: null}]
+    # The events of cpu-clock are nanoseconds of CPU time, so their sum is the CPU time of the samples.
+    | ($symbols | capture("Event count \\(approx\\.\\): (?<time>[0-9]+)").time | tonumber / 1000 / $sampled) as $time
+    | .metrics += [$events[] | select(.key != "task-clock") | {name: "\(.key)-per-message", unit: "events", value: (.value / $counted), better: "neither", note: null}]
+    | .metrics += [{name: "counted-throughput", unit: "messages/s", value: ($counted / ($windows[1] - $windows[0])), better: "neither", note: null},
+        {name: "counted-cpu-time-per-message", unit: "us", value: (($events | from_entries["task-clock"]) * 1000 / $counted), better: "neither", note: null},
+        {name: "sampled-throughput", unit: "messages/s", value: ($sampled / ($windows[3] - $windows[2])), better: "neither", note: null},
+        {name: "sampled-cpu-time-per-message", unit: "us", value: $time, better: "neither", note: null}]
     | .metrics += [$symbols | split("\n")[] | capture("^ +(?<share>[0-9.]+)% +[0-9.]+% +\\[k\\] (?<name>try_to_wake_up|__schedule|tcp_sendmsg|tcp_recvmsg|do_futex|do_epoll_wait|do_epoll_pwait|net_rx_action)( |$)")
         | {name: "\(.name)-time-per-message", unit: "us", value: ((.share | tonumber) / 100 * $time), better: "neither", note: null}]' \
     "$output/$name.json" > "$output/$name.tmp" && mv "$output/$name.tmp" "$output/$name.json" || failed=1

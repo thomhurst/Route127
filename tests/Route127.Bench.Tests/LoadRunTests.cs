@@ -346,6 +346,23 @@ public class LoadRunTests
         await Assert.That(outcome.MemorySamples!.All(sample => sample.ToolWorkingSetBytes > 0)).IsTrue();
     }
 
+    [Test]
+    public async Task A_throughput_run_samples_its_message_count_only_when_asked()
+    {
+        var options = CreateOptions("peek-lock-complete") with { Messages = 1_000 };
+        var before = DateTimeOffset.UtcNow;
+
+        var sampled = await RunAsync(new InMemoryTarget(), options with { SampleInterval = TimeSpan.FromMilliseconds(10) });
+        var plain = await RunAsync(new InMemoryTarget(), options);
+
+        var first = sampled.MemorySamples![0];
+        await Assert.That(DateTimeOffset.UnixEpoch.AddSeconds(first.UnixSeconds!.Value)).IsBetween(before.AddSeconds(-1), DateTimeOffset.UtcNow.AddSeconds(1));
+        await Assert.That(sampled.MemorySamples!.Select(sample => sample.Messages)).IsInOrder();
+        // The memory is for a soak. Here it would only add rows to the summaries.
+        await Assert.That(sampled.Metrics.Any(metric => metric.Name.StartsWith("server-rss", StringComparison.Ordinal))).IsFalse();
+        await Assert.That(plain.MemorySamples).IsNull();
+    }
+
     internal static LoadOptions CreateOptions(string preset) => new()
     {
         Mode = LoadMode.Throughput,
