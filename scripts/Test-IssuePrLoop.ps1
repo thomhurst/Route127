@@ -269,7 +269,7 @@ Assert-Equal (Get-DeferCategory 'deferred #50 [human]: x') 'human' 'A deferral n
 
 # Arming cancels the reported run, so a wait follows the newest run of the same workflow
 # on the same head.
-$script:runs = @{ 'view 111' = '{"headSha":"abc","workflowDatabaseId":9}'; 'list abc 9' = '[{"status":"in_progress"}]' }
+$script:runs = @{ 'view 111' = '{"headSha":"abc","workflowDatabaseId":9,"status":"completed","conclusion":"cancelled"}'; 'list abc 9' = '[{"status":"in_progress"}]' }
 function gh {
     $global:LASTEXITCODE = 0
     $key = if ($args[1] -eq 'view') { "view $($args[2])" } else { "list $($args[$args.IndexOf('--commit') + 1]) $($args[$args.IndexOf('--workflow') + 1])" }
@@ -292,11 +292,106 @@ Assert-Equal (Test-RunCompleted '111') $false 'A skipped newer run must not end 
 $script:runs['list abc 9'] = '[{"status":"completed","conclusion":"skipped"},{"status":"completed","conclusion":"success"}]'
 $runCompleted = @{}
 Assert-Equal (Test-RunCompleted '111') $true 'A wait ends when the newest run that was not skipped completes'
-$script:runs['view 111'] = '{"headSha":"abc","workflowDatabaseId":9,"status":"queued"}'
 $script:runs['list abc 9'] = '[{"status":"completed","conclusion":"skipped"}]'
 $runCompleted = @{}
-Assert-Equal (Test-RunCompleted '111') $false 'Without a run that was not skipped, the wait follows the reported run'
+Assert-Equal (Test-RunCompleted '111') $true 'Without a run that was not skipped, the wait follows the reported run'
+
+# A unit can start two runs of one workflow with different inputs on one head.
+$script:runs['list abc 9'] = '[{"status":"completed","conclusion":"success"},{"status":"in_progress","conclusion":""}]'
+foreach ($status in 'queued', 'in_progress') {
+    $script:runs['view 111'] = '{"headSha":"abc","workflowDatabaseId":9,"status":"' + $status + '"}'
+    $runCompleted = @{}
+    Assert-Equal (Test-RunCompleted '111') $false "A newer completed run must not end the wait on a run that is $status"
+}
 Remove-Item Function:gh
+
+# A unit on an issue can leave a branch without a PR, and the next survey then sees that
+# branch instead of the issue. Use a real repository and survey, and a fake GitHub.
+& {
+    foreach ($name in 'Get-Candidates', 'Get-CurrentFingerprint', 'Get-Issue', 'Get-Deferrals', 'Get-ReferenceStates') {
+        $definition = $ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq $name }
+        . ([scriptblock]::Create($definition.Extent.Text))
+    }
+    function Get-MainCandidate { }
+    function Get-OpenPrs { }
+    function Get-ReferenceStates { @{} }
+    function New-TestIssue {
+        [pscustomobject]@{
+            number = 60; title = 'Slow'; lastEditedAt = $script:edited; author = @{ __typename = 'User' }
+            labels = @{ nodes = @(@{ name = 'in-progress' }) }; assignees = @{ nodes = @() }
+            comments = @{ totalCount = 0; nodes = @() }; closedByPullRequestsReferences = @{ nodes = @() }
+            issueDependenciesSummary = @{ blockedBy = 0; blocking = 0 }; subIssuesSummary = @{ total = 0; completed = 0 }
+        }
+    }
+    function Get-OpenIssues { New-TestIssue }
+    function Get-Issue { New-TestIssue }
+    function gh { $global:LASTEXITCODE = 0; '0' }
+    $script:runDone = $false
+    function Test-RunCompleted { $script:runDone }
+    $script:record = $null
+    function Get-Deferrals { if ($script:record) { @{ 'issue-60' = $script:record } } else { @{} } }
+    function Invoke-Locks($Arguments) {
+        if ($Arguments[0] -eq 'defer') { $script:record = $Arguments[4] }
+        @{ ExitCode = 0; Output = '' }
+    }
+    function Invoke-Git {
+        git -C $repo -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false @args 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "git $args failed" }
+    }
+    # A commit needs its own content, because `git cherry` compares patches.
+    function Add-TestCommit([string]$Name) {
+        Set-Content -LiteralPath (Join-Path $repo $Name) $Name
+        Invoke-Git add $Name
+        Invoke-Git commit --no-verify -m $Name
+    }
+
+    $surveyStats = @{}
+    $focusTerms = @()
+    $script:promoted = [Collections.Generic.HashSet[int]]::new()
+    $repo = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+    try {
+        Invoke-Git init
+        Add-TestCommit 'base'
+        Invoke-Git update-ref refs/remotes/origin/main HEAD
+
+        foreach ($result in 'waiting #60: run 12345678', 'deferred #60 [upstream]: needs a release') {
+            $script:edited = 'before'
+            $script:record = $null
+            $branch = 'issue-60-' + ($result -split ' ')[0]
+            $assigned = Select-Item
+            Assert-Equal $assigned.Kind 'issue' 'Without a branch the issue itself is assigned'
+            Invoke-Git checkout -b $branch
+            Add-TestCommit "$branch-1"
+            Save-UnitOutcome $assigned $result
+            Assert-Equal (Get-Candidates).Kind 'stranded' 'The next survey must see the branch'
+            Assert-Equal (Select-Item) $null "The branch that the unit left must not end '$result'"
+
+            $script:edited = 'after'
+            $again = Select-Item
+            Assert-Equal $again.Kind 'stranded' "A change of the issue must end '$result'"
+            Save-UnitOutcome $again $result
+            Assert-Equal (Select-Item) $null "A stranded branch must also keep '$result'"
+            Add-TestCommit "$branch-2"
+            Assert-Equal (Select-Item).Kind 'stranded' "A new commit on the branch must end '$result'"
+
+            # Without its branch the item is the issue again, for a unit that was assigned the branch.
+            Invoke-Git checkout --detach refs/remotes/origin/main
+            Invoke-Git branch -D $branch
+            Save-UnitOutcome $again $result
+            Assert-Equal (Get-Candidates).Kind 'issue' 'The next survey must see the issue'
+            Assert-Equal (Select-Item) $null "Removing the branch in the unit must not end '$result'"
+        }
+
+        $script:record = $null
+        $assigned = Select-Item
+        Invoke-Git checkout -b issue-60-run
+        Add-TestCommit 'run'
+        Save-UnitOutcome $assigned 'waiting #60: run 12345678'
+        $script:runDone = $true
+        Assert-Equal (Select-Item).PreviousReason 'waiting #60: run 12345678' 'The completed run must return the item with its reason'
+    }
+    finally { Remove-Item -LiteralPath $repo -Recurse -Force }
+}
 
 # -Stop touches the shared stop file.
 $stopProbe = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
