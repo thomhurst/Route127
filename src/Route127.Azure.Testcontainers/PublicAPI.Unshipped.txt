@@ -1,0 +1,12 @@
+#nullable enable
+const Route127.Azure.Testcontainers.Route127ServiceBusBuilder.AmqpPort = 5672 -> ushort
+const Route127.Azure.Testcontainers.Route127ServiceBusBuilder.HttpPort = 5300 -> ushort
+override Route127.Azure.Testcontainers.Route127ServiceBusBuilder.Build() -> Route127.Azure.Testcontainers.Route127ServiceBusContainer!
+Route127.Azure.Testcontainers.Route127ServiceBusBuilder
+Route127.Azure.Testcontainers.Route127ServiceBusBuilder.Route127ServiceBusBuilder() -> void
+Route127.Azure.Testcontainers.Route127ServiceBusBuilder.Route127ServiceBusBuilder(DotNet.Testcontainers.Images.IImage! image) -> void
+Route127.Azure.Testcontainers.Route127ServiceBusBuilder.Route127ServiceBusBuilder(string! image) -> void
+Route127.Azure.Testcontainers.Route127ServiceBusBuilder.WithConfig(string! config) -> Route127.Azure.Testcontainers.Route127ServiceBusBuilder!
+Route127.Azure.Testcontainers.Route127ServiceBusContainer
+Route127.Azure.Testcontainers.Route127ServiceBusContainer.GetAdministrationConnectionString() -> string!
+Route127.Azure.Testcontainers.Route127ServiceBusContainer.GetConnectionString() -> string!

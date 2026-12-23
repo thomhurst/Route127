@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <!-- Not used here. These replace vulnerable versions that Aspire brings in. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
+    <PackageReference Include="YamlDotNet" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Route127.Azure.Aspire.Hosting/Route127.Azure.Aspire.Hosting.csproj" />
+    <None Include="Approved.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

@@ -1,6 +1,6 @@
 # Third-party notices
 
-Route127 is licensed under the [MIT License](LICENSE). Some of its tests, and the default configuration in its Docker image, come from other open source projects. This file lists those projects and the notices that their licences require.
+Route127 is licensed under the [MIT License](LICENSE). Some of its tests, the default configuration in its Docker image, and parts of its Aspire package come from other open source projects. This file lists those projects and the notices that their licences require.
 
 ## Attribution in adapted files
 
@@ -485,4 +485,34 @@ A test case in `tests/Route127.Amqp.Server.Tests`. The project has no `NOTICE` f
       defend, and hold each Contributor harmless for any liability
       incurred by, or claims asserted against, such Contributor by reason
       of your accepting any such warranty or additional liability.
+```
+
+### Aspire (`microsoft/aspire`)
+
+How `src/Route127.Azure.Aspire.Hosting` configures the container and writes `Config.json`.
+
+```text
+The MIT License (MIT)
+
+Copyright (c) .NET Foundation and Contributors
+
+All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```

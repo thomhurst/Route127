@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Like Route127.Azure.PackageConsumer, whose test.sh runs it, for the packages that start the Docker image. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RestoreConfigFile>$(MSBuildThisFileDirectory)../Route127.Azure.PackageConsumer/nuget.config</RestoreConfigFile>
+    <RestorePackagesPath>$(MSBuildThisFileDirectory)../../artifacts/package-consumer</RestorePackagesPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Route127.Azure.Aspire.Hosting" GeneratePathProperty="true" />
+    <PackageReference Include="Route127.Azure.Testcontainers" GeneratePathProperty="true" />
+    <PackageReference Include="TUnit" />
+    <!-- Not used here. These replace vulnerable versions that Aspire brings in. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
+    <PackageReference Include="YamlDotNet" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="Version" Value="$(Route127PackageVersion)" />
+    <AssemblyMetadata Include="Route127.Azure.Aspire.Hosting" Value="$(PkgRoute127_Azure_Aspire_Hosting)" />
+    <AssemblyMetadata Include="Route127.Azure.Testcontainers" Value="$(PkgRoute127_Azure_Testcontainers)" />
+  </ItemGroup>
+
+</Project>

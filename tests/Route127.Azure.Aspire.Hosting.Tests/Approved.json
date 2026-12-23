@@ -1,0 +1,74 @@
+{
+  "UserConfig": {
+    "Namespaces": [
+      {
+        "Name": "messaging",
+        "Queues": [
+          {
+            "Name": "orders-queue",
+            "Properties": {
+              "DeadLetteringOnMessageExpiration": true,
+              "DefaultMessageTimeToLive": "PT2H",
+              "DuplicateDetectionHistoryTimeWindow": "PT5M",
+              "ForwardDeadLetteredMessagesTo": "plain",
+              "LockDuration": "PT30.5S",
+              "MaxDeliveryCount": 7,
+              "RequiresDuplicateDetection": true,
+              "RequiresSession": true
+            }
+          },
+          { "Name": "plain", "Properties": {} }
+        ],
+        "Topics": [
+          {
+            "Name": "events-topic",
+            "Properties": {
+              "DefaultMessageTimeToLive": "PT10M",
+              "DuplicateDetectionHistoryTimeWindow": "PT1M",
+              "RequiresDuplicateDetection": true
+            },
+            "Subscriptions": [
+              {
+                "Name": "audit-subscription",
+                "Properties": {
+                  "DeadLetteringOnMessageExpiration": false,
+                  "DefaultMessageTimeToLive": "PT5M",
+                  "ForwardDeadLetteredMessagesTo": "plain",
+                  "ForwardTo": "plain",
+                  "LockDuration": "PT2M",
+                  "MaxDeliveryCount": 4,
+                  "RequiresSession": false
+                },
+                "Rules": [
+                  {
+                    "Name": "correlation",
+                    "Properties": {
+                      "FilterType": "Correlation",
+                      "CorrelationFilter": {
+                        "ContentType": "application/json",
+                        "CorrelationId": "correlation",
+                        "Label": "subject",
+                        "MessageId": "message",
+                        "ReplyTo": "reply",
+                        "ReplyToSessionId": "reply-session",
+                        "SessionId": "session",
+                        "To": "to",
+                        "Properties": { "text": "a", "number": 1, "flag": true }
+                      }
+                    }
+                  },
+                  {
+                    "Name": "sql",
+                    "Properties": { "FilterType": "Sql", "SqlFilter": { "SqlExpression": "priority > 5" } }
+                  }
+                ]
+              },
+              { "Name": "everything", "Properties": {}, "Rules": [] }
+            ]
+          }
+        ]
+      }
+    ],
+    "Logging": { "Type": "Console" }
+  }
+}

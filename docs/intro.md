@@ -17,6 +17,8 @@ Route127.Azure is planned in two forms, both using the same broker and protocol 
 - **Docker image:** works with any language. It is designed as a drop-in replacement for Microsoft's Service Bus emulator, with the same `Config.json`, ports and connection string.
 - **NuGet package:** runs inside a .NET application's own process, mainly for tests. Tests can control its clock through `TimeProvider`.
 
+Two more NuGet packages start the Docker image from .NET: `Route127.Azure.Testcontainers` for tests, and `Route127.Azure.Aspire.Hosting` for Aspire.
+
 ### Planned for the first release
 
 - Queues, topics and subscriptions

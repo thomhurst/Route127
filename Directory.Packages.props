@@ -7,8 +7,11 @@
   <ItemGroup>
     <!-- For tests only. The server has its own AMQP code. -->
     <PackageVersion Include="AMQPNetLite.Core" Version="2.5.5" />
-    <!-- For tests/integrations only. The version of Aspire.AppHost.Sdk is in the project file, and must be the same. -->
+    <!-- For the worker in tests/integrations/route127-aspire only. -->
+    <PackageVersion Include="Aspire.Azure.Messaging.ServiceBus" Version="17.0.2" />
+    <!-- For Route127.Azure.Aspire.Hosting and tests/integrations. The version of Aspire.AppHost.Sdk is in the project files, and must be the same. -->
     <PackageVersion Include="Aspire.Hosting.Azure.ServiceBus" Version="17.0.2" />
+    <PackageVersion Include="Aspire.Hosting.Dotnet" Version="17.0.2" />
     <PackageVersion Include="Aspire.Hosting.Testing" Version="17.0.2" />
     <PackageVersion Include="Azure.Messaging.ServiceBus" Version="7.21.0" />
     <!-- 0.15.8, the latest stable version, cannot run benchmarks with Native AOT for .NET 11. -->
@@ -25,8 +28,10 @@
     <!-- The lowest version that supports every target framework, so that an embedding application can use its own. -->
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
-    <!-- For tests/Route127.Azure.PackageConsumer only. Its test.sh sets the version to the one that it packed. -->
+    <!-- For the package consumers in tests/ only. test.sh sets the version to the one that it packed. -->
     <PackageVersion Include="Route127.Azure" Version="[$(Route127PackageVersion)]" Condition="'$(Route127PackageVersion)' != ''" />
+    <PackageVersion Include="Route127.Azure.Aspire.Hosting" Version="[$(Route127PackageVersion)]" Condition="'$(Route127PackageVersion)' != ''" />
+    <PackageVersion Include="Route127.Azure.Testcontainers" Version="[$(Route127PackageVersion)]" Condition="'$(Route127PackageVersion)' != ''" />
     <PackageVersion Include="System.CommandLine" Version="3.0.1" />
     <!-- For tests only, to create PFX files. .NET 11 has it in the ASP.NET Core framework. -->
     <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />

@@ -1,6 +1,6 @@
 name: Release
 
-# Publishes the Docker image and the NuGet package when a person publishes the draft that release-draft.yml keeps. The tag of
+# Publishes the Docker image and the NuGet packages when a person publishes the draft that release-draft.yml keeps. The tag of
 # the release is the version. docs/releasing.md describes the steps and the settings that this needs.
 # The trusted publishing policy on nuget.org names this file and the environment `release`.
 on:
@@ -96,7 +96,7 @@ jobs:
           # Provides the runtimes for the net10.0 tests.
           dotnet-version: 10.0.x
 
-      - name: Pack Route127.Azure and test the package
+      - name: Pack the NuGet packages and test them
         env:
           VERSION: ${{ needs.validate.outputs.version }}
         run: tests/Route127.Azure.PackageConsumer/test.sh --version "$VERSION"
@@ -340,6 +340,8 @@ jobs:
           docker pull $IMAGE:$VERSION
           docker pull ${DOCKER_HUB_IMAGE#docker.io/}:$VERSION
           dotnet add package Route127.Azure --version $VERSION
+          dotnet add package Route127.Azure.Testcontainers --version $VERSION
+          dotnet add package Route127.Azure.Aspire.Hosting --version $VERSION
           \`\`\`
 
           Both images are the same, and run on \`linux/amd64\` and \`linux/arm64\`. On amd64, .NET 11 needs a CPU with \`x86-64-v2\`. The digest is \`$DIGEST\`.
@@ -384,13 +386,15 @@ jobs:
           user: ${{ vars.NUGET_USER }}
 
       # The version can exist only from an earlier attempt, because nuget.org never replaces one.
-      - name: Push the package
+      - name: Push the packages
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
-          dotnet nuget push "package/Route127.Azure.$VERSION.nupkg" --skip-duplicate \
-            --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY"
+          for name in Route127.Azure Route127.Azure.Testcontainers Route127.Azure.Aspire.Hosting; do
+            dotnet nuget push "package/$name.$VERSION.nupkg" --skip-duplicate \
+              --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY"
+          done
 
   docker-hub:
     needs: [validate, publish]
