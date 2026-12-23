@@ -150,6 +150,15 @@ Only links to the same node count. When several links match a rule, the most rec
 
 `ManagementNode` accepts the links to `<entity>/$management` for every kind of entity, and `ManagementRequestHandler` answers their requests. Each operation is a class that implements `IManagementOperation`, with one line in `ManagementOperations`. An operation gets the bytes of the request in a `ref struct`, so the compiler stops it from keeping them after it returns. It answers with a `BrokerError` or a writer for the body, and the handler writes the status and the error conditions. The session operations ask an `ISessionLinkFinder` for the lock of the link that a request names, so that a receiver without its session cannot change the session of the next one.
 
+## Transaction coordinator
+
+`CoordinatorNode` accepts the links on which clients start and end transactions. `ServiceBusLinkResolver` does not use it until [#35](https://github.com/thomhurst/Route127/issues/35), so clients still get `amqp:not-implemented`.
+
+- **Owner.** A transaction belongs to its `ConnectionInfo`, so every coordinator link of the connection can end it.
+- **Order.** `CoordinatorLink` completes a command before `OnMessage` returns. The next frame of the connection, which can settle the same message again, then finds the transaction ended.
+- **End of a link.** It rolls back the active transactions that were declared on that link. The link keeps only their ids, because a time-out or another link can end them first. `CoordinatorNode.OnConnectionEnded` rolls back whatever a connection still has.
+- **Failures.** Each gets a `rejected` outcome, and the link stays open. A command that was sent settled has no outcome, so its failure is logged as a warning.
+
 ## Errors
 
 Expected refusals are values: `BrokerError`, `BrokerResult<T>` or `LinkAttachResult.Refusal`. Exceptions are only for programming errors. `BrokerErrorCode` is the complete list of reasons for which the broker can refuse something. The broker never names an AMQP condition; the protocol layer translates the codes.

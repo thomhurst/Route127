@@ -9,7 +9,7 @@ These tests talk to the server in raw frames, without an SDK. They need no Docke
 | `Management/` | Requests to `<entity>/$management`, with the real protocol layer and broker behind the engine. The expected replies are literal bytes |
 | `Smoke/` | The same client over TCP |
 | `Fuzzing/` | Whole conversations, and mutations of them, that the engine must survive. [tests/corpus](../corpus/README.md) has the inputs and says what to do when one fails |
-| `Harness/` | The client, the server and the tests of the client |
+| `Harness/` | The client, the server and the tests of the client. `Route127.Azure.Protocol.Tests` compiles the client and the server too, for tests of internal nodes |
 
 ## Rules that the engine does not enforce
 

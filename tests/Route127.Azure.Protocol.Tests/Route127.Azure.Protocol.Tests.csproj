@@ -7,6 +7,8 @@
 
   <ItemGroup>
     <Compile Include="../Route127.Amqp.Tests/Wire.cs" Link="Wire.cs" />
+    <!-- A client that sends raw frames to the real engine. -->
+    <Compile Include="../Route127.Amqp.ProtocolTests/Harness/*.cs" Exclude="../Route127.Amqp.ProtocolTests/Harness/*Tests.cs" LinkBase="Harness" />
   </ItemGroup>
 
 </Project>
