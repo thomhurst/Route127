@@ -51,6 +51,11 @@ internal sealed partial class AmqpConnection
 
     private const int ProtocolHeaderSize = 8;
 
+    // A descriptor in its longest numeric form: the constructor, the type and 8 bytes.
+    private const int MaxDescriptorSize = 10;
+
+    private const string OutOfMemoryText = "The server ran out of memory.";
+
     // The longest name in DNS. A longer one is not worth its memory.
     private const int MaxHostNameLength = 255;
 
@@ -61,9 +66,11 @@ internal sealed partial class AmqpConnection
     private readonly AsyncSignal _wake = new();
 
     // Also the lock for itself and for _isWorkRefused.
-    private readonly Queue<Action> _work = new();
+    private readonly Queue<(AmqpSession Session, Action Action)> _work = new();
     private bool _isWorkRefused;
-    private readonly Dictionary<ushort, AmqpSession> _sessions = [];
+
+    // Null for a session that was refused, until the client's end frame arrives.
+    private readonly Dictionary<ushort, AmqpSession?> _sessions = [];
 
     private Phase _phase;
     private ushort _channelMax = ChannelMax;
@@ -198,8 +205,10 @@ internal sealed partial class AmqpConnection
         LogEnded(Info.ConnectionId);
     }
 
-    /// <summary>Runs an action on the read loop, unless the connection has ended by then. Called on any thread.</summary>
-    public void RunOnReadLoop(Action action)
+    /// <summary>
+    /// Runs an action for a session on the read loop, unless the connection has ended by then. Called on any thread.
+    /// </summary>
+    public void RunOnReadLoop(AmqpSession session, Action action)
     {
         lock (_work)
         {
@@ -208,7 +217,7 @@ internal sealed partial class AmqpConnection
                 return;
             }
 
-            _work.Enqueue(action);
+            _work.Enqueue((session, action));
         }
 
         Wake();
@@ -408,7 +417,25 @@ internal sealed partial class AmqpConnection
             return true;
         }
 
-        var copy = ArrayPool<byte>.Shared.Rent(header.BodyLength);
+        byte[]? copy = null;
+        OutOfMemoryException? failure = null;
+        try
+        {
+            copy = Host.RentFrame(header.BodyLength);
+        }
+        catch (OutOfMemoryException exception)
+        {
+            failure = exception;
+        }
+
+        if (copy is null)
+        {
+            Span<byte> start = stackalloc byte[Math.Min(header.BodyLength, MaxDescriptorSize)];
+            body.Slice(0, start.Length).CopyTo(start);
+            OnFrameFailed(header, start, failure!);
+            return true;
+        }
+
         try
         {
             body.CopyTo(copy);
@@ -463,8 +490,64 @@ internal sealed partial class AmqpConnection
         }
         catch (Exception exception)
         {
-            OnHandlerFailed(exception);
+            OnFrameFailed(header, body, exception);
+        }
+    }
+
+    /// <summary>Ends the session of a frame that was not processed, or the whole connection when that is not enough.</summary>
+    /// <param name="header">The header of the frame.</param>
+    /// <param name="body">The body, or only its start.</param>
+    /// <param name="exception">What has happened.</param>
+    private void OnFrameFailed(in FrameHeader header, ReadOnlySpan<byte> body, Exception exception)
+    {
+        OnHandlerFailed(exception);
+        if (exception is not OutOfMemoryException || !IsSessionFrame(header, body)
+            || !_sessions.TryGetValue(header.Channel, out var session) || session is null || !TryEndSession(session))
+        {
             CloseWithError(AmqpErrorConditions.InternalError, "The server failed to process a frame.");
+        }
+    }
+
+    /// <summary>
+    /// Whether a frame can have changed only the session on its channel. A begin frame has none yet, and an end frame none any more.
+    /// </summary>
+    private bool IsSessionFrame(in FrameHeader header, ReadOnlySpan<byte> body)
+    {
+        if (_phase != Phase.Opened || header.Type != FrameType.Amqp)
+        {
+            return false;
+        }
+
+        try
+        {
+            return AmqpDescriptor.Peek(body).Code is >= AmqpDescriptor.Attach and <= AmqpDescriptor.Detach;
+        }
+        catch (AmqpDecodeException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Ends a session for which there was not enough memory. Its window, its deliveries or its links can be wrong, but the other
+    /// sessions do not use those. Returns false when it had ended before or cannot be ended, so that the connection has to close.
+    /// </summary>
+    private bool TryEndSession(AmqpSession session)
+    {
+        if (session.IsEnded)
+        {
+            return false;
+        }
+
+        try
+        {
+            session.End(new AmqpErrorInfo(AmqpErrorConditions.InternalError, OutOfMemoryText));
+            return true;
+        }
+        catch (Exception exception)
+        {
+            OnHandlerFailed(exception);
+            return false;
         }
     }
 
@@ -588,11 +671,11 @@ internal sealed partial class AmqpConnection
         {
             AmqpEnd.Decode(body);
             _sessions.Remove(channel);
-            session.End(error: null);
+            session?.End(error: null);
             return;
         }
 
-        if (session.IsEnded)
+        if (session is null or { IsEnded: true })
         {
             // The client sent it before it saw our end frame.
             return;
@@ -690,18 +773,36 @@ internal sealed partial class AmqpConnection
     private void ProcessBegin(ushort channel, ReadOnlySpan<byte> body)
     {
         var begin = AmqpBegin.Decode(body);
-        var session = new AmqpSession(this, channel, begin);
-        _sessions.Add(channel, session);
-        session.TrySend(new AmqpBegin
+
+        // First, because a session that is not in the table would never be told that the connection has ended.
+        _sessions.Add(channel, null);
+        AmqpSession session;
+        try
         {
-            RemoteChannel = channel,
-            NextOutgoingId = SessionWindow.InitialOutgoingId,
-            IncomingWindow = SessionWindow.Size,
-            OutgoingWindow = SessionWindow.Size,
-            HandleMax = session.HandleMax,
-        });
+            session = new AmqpSession(this, channel, begin);
+        }
+        catch (OutOfMemoryException exception)
+        {
+            var error = new AmqpErrorInfo(AmqpErrorConditions.InternalError, OutOfMemoryText);
+            OnHandlerFailed(exception);
+            Outbox.RefuseSession(channel, CreateBegin(channel, AmqpSession.GetHandleMax(begin)), error);
+            OnSessionEnded(channel, error);
+            return;
+        }
+
+        _sessions[channel] = session;
+        session.TrySend(CreateBegin(channel, session.HandleMax));
         LogSessionBegun(Info.ConnectionId, channel);
     }
+
+    private static AmqpBegin CreateBegin(ushort channel, uint handleMax) => new()
+    {
+        RemoteChannel = channel,
+        NextOutgoingId = SessionWindow.InitialOutgoingId,
+        IncomingWindow = SessionWindow.Size,
+        OutgoingWindow = SessionWindow.Size,
+        HandleMax = handleMax,
+    };
 
     // The links are released first. A client that has seen the close frame can then use at once what they held, on another
     // connection.
@@ -714,9 +815,17 @@ internal sealed partial class AmqpConnection
 
     private void EndSessions()
     {
-        foreach (var session in _sessions.Values)
+        foreach (var (_, session) in _sessions)
         {
-            session.End(error: null);
+            // Each session must be told, whatever happens to the others.
+            try
+            {
+                session?.End(error: null);
+            }
+            catch (Exception exception)
+            {
+                OnHandlerFailed(exception);
+            }
         }
 
         _sessions.Clear();
@@ -771,24 +880,54 @@ internal sealed partial class AmqpConnection
             try
             {
                 Outbox.NotifyWritable();
-                while (TryDequeueWork(out var action))
-                {
-                    action();
-                }
             }
             catch (Exception exception)
             {
-                OnHandlerFailed(exception);
-                CloseWithError(AmqpErrorConditions.InternalError, "The server failed to process a link.");
+                // Links of any session can have missed that they can send again.
+                OnWorkFailed(session: null, exception);
+                return;
+            }
+
+            while (TryDequeueWork(out var session, out var action))
+            {
+                try
+                {
+                    action();
+                }
+                catch (Exception exception)
+                {
+                    if (!OnWorkFailed(session, exception))
+                    {
+                        return;
+                    }
+                }
             }
         }
     }
 
-    private bool TryDequeueWork([NotNullWhen(true)] out Action? action)
+    /// <summary>
+    /// Ends the session of work that has failed, or the whole connection when that is not enough. Returns whether the connection
+    /// stays.
+    /// </summary>
+    private bool OnWorkFailed(AmqpSession? session, Exception exception)
+    {
+        OnHandlerFailed(exception);
+        if (exception is OutOfMemoryException && session is not null && TryEndSession(session))
+        {
+            return true;
+        }
+
+        CloseWithError(AmqpErrorConditions.InternalError, "The server failed to process a link.");
+        return false;
+    }
+
+    private bool TryDequeueWork([NotNullWhen(true)] out AmqpSession? session, [NotNullWhen(true)] out Action? action)
     {
         lock (_work)
         {
-            return _work.TryDequeue(out action);
+            var isFound = _work.TryDequeue(out var work);
+            (session, action) = work;
+            return isFound;
         }
     }
 
@@ -800,7 +939,7 @@ internal sealed partial class AmqpConnection
     {
         while (true)
         {
-            while (TryDequeueWork(out var action))
+            while (TryDequeueWork(out _, out var action))
             {
                 try
                 {

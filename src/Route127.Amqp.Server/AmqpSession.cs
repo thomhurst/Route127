@@ -21,11 +21,14 @@ internal sealed class AmqpSession
     public AmqpSession(AmqpConnection connection, ushort channel, in AmqpBegin begin)
     {
         _connection = connection;
-        HandleMax = Math.Min(begin.HandleMax, MaxHandle);
+        HandleMax = GetHandleMax(begin);
         Window = new SessionWindow(channel, begin.NextOutgoingId, begin.IncomingWindow, connection.Memory.UnsettledOutgoing);
         _handler = connection.Host.CreateHandler(this);
         Host.OnSessionBegun();
     }
+
+    /// <summary>Returns the highest handle that both sides accept in a session that the client begins.</summary>
+    public static uint GetHandleMax(in AmqpBegin begin) => Math.Min(begin.HandleMax, MaxHandle);
 
     public ConnectionInfo Connection => _connection.Info;
 
@@ -69,7 +72,7 @@ internal sealed class AmqpSession
         Outbox.TrySend(Window, performative);
 
     /// <summary>Runs an action on the read loop, unless the connection has ended by then.</summary>
-    public void RunOnReadLoop(Action action) => _connection.RunOnReadLoop(action);
+    public void RunOnReadLoop(Action action) => _connection.RunOnReadLoop(this, action);
 
     /// <summary>Logs an exception that a link endpoint or its resolver has thrown.</summary>
     public void OnHandlerFailed(Exception exception) => _connection.OnHandlerFailed(exception);
@@ -85,16 +88,14 @@ internal sealed class AmqpSession
 
         IsEnded = true;
         Host.OnSessionEnded();
-        Outbox.StopSession(Window);
-        _connection.OnSessionEnded(Window.Channel, error);
-        if (_links is { } links)
+        try
         {
-            _links = null;
-            _connection.LinkCount -= links.Count;
-            foreach (var link in links.Values)
-            {
-                EndLink(link);
-            }
+            Outbox.StopSession(Window);
+            _connection.OnSessionEnded(Window.Channel, error);
+        }
+        finally
+        {
+            EndLinks();
         }
 
         Outbox.SendEnd(Window, error);
@@ -138,7 +139,17 @@ internal sealed class AmqpSession
             return;
         }
 
-        (_links ??= []).Add(attach.Handle, link);
+        try
+        {
+            (_links ??= []).Add(attach.Handle, link);
+        }
+        catch
+        {
+            // Nobody else knows the link.
+            EndLink(link);
+            throw;
+        }
+
         _connection.LinkCount++;
     }
 
@@ -192,10 +203,21 @@ internal sealed class AmqpSession
 
         if (TryFindLink(detach.Handle, out var link))
         {
-            _links!.Remove(detach.Handle);
-            LinkTable.Shrink(_links);
+            var links = _links!;
+            links.Remove(detach.Handle);
             _connection.LinkCount--;
-            link.OnDetach(detach);
+            try
+            {
+                link.OnDetach(detach);
+            }
+            catch
+            {
+                // It may still hold something, and is no longer in the table.
+                EndLink(link);
+                throw;
+            }
+
+            LinkTable.Shrink(links);
         }
     }
 
@@ -209,6 +231,23 @@ internal sealed class AmqpSession
 
         End(new AmqpErrorInfo(AmqpErrorConditions.UnattachedHandle, "The handle is not attached."));
         return false;
+    }
+
+    private void EndLinks()
+    {
+        if (_links is not { } links)
+        {
+            return;
+        }
+
+        _links = null;
+        _connection.LinkCount -= links.Count;
+
+        // Not through Values, which allocates.
+        foreach (var (_, link) in links)
+        {
+            EndLink(link);
+        }
     }
 
     // Each link must be told, whatever happens to the others.

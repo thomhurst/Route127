@@ -157,7 +157,9 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
 
     public void Clear()
     {
-        total.Change(-_deliveries.Count);
+        var count = _deliveries.Count;
+        _deliveries.Clear();
+        total.Change(-count);
         Reset();
     }
 
@@ -182,13 +184,20 @@ internal sealed class DeliveryTracker(UnsettledTotal total)
         return new ArraySegment<uint>(found, 0, count);
     }
 
-    /// <summary>Forgets the table. Not for each message, because the next delivery needs a new one.</summary>
+    /// <summary>Forgets the table, which is empty. Not for each message, because the next delivery needs a new one.</summary>
     private void Reset()
     {
         SetSparseCapacity(0);
         if (_deliveries.Capacity > 0)
         {
-            _deliveries = [];
+            try
+            {
+                _deliveries = [];
+            }
+            catch (OutOfMemoryException)
+            {
+                // The old table does the same, and the deliveries must not stay counted because of this.
+            }
         }
     }
 

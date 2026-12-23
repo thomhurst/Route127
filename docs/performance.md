@@ -110,7 +110,7 @@ The hosted machines do not all have the same processor, and a budget comes from 
 - **Latency rises early.** At 30% of the peak, the raw client has a p99 of 4 to 5 ms. At 60%, the .NET SDK client has a p99 of about 1 second, and at 90% a queue builds up with both clients. The server and the client together use about 3.5 of the 4 CPUs in these runs, so this can be the machine and not the server.
 - **More CPUs give little more throughput on one queue.** Peek-lock and complete reaches 136,000 messages/s on amd64 with 1 CPU for the server, and 173,000 with 4. On arm64 it is 80,000 and 85,000. The shared machine has a part in this too, because the client needs about 2 CPUs. But [with CPUs of its own](#cpus-for-the-server-alone), each message also costs the server over 50% more CPU time with 2 CPUs than with 1. [#325](https://github.com/thomhurst/Route127/issues/325)
 - **The sockets use much of the CPU time.** See [the profiles](#where-the-cpu-time-goes).
-- **The server can run out of memory** when clients keep a full budget busy. It is more likely with a larger budget than [the default](#the-default-memory-budget). A [limit for the number of heaps](#the-number-of-heaps) made it rare: it happened in 1 of 180 runs, with a budget of 60%. When it happens in a small object, the client loses its connection. [#349](https://github.com/thomhurst/Route127/issues/349)
+- **The server can run out of memory** when clients keep a full budget busy. It is more likely with a larger budget than [the default](#the-default-memory-budget). A [limit for the number of heaps](#the-number-of-heaps) made it rare: it happened in 1 of 180 runs, with a budget of 60%. When it happens in a small object, the client usually loses [only the session](architecture.md#errors) that needed it, and not its connection.
 - **Expiry costs memory.** A message in a queue with a time-to-live needs about 70 bytes more. [#304](https://github.com/thomhurst/Route127/issues/304)
 
 ## Many clients on one queue
@@ -618,7 +618,7 @@ Failed runs on GitHub with 4 CPUs, [before](https://github.com/thomhurst/Route12
 | 256 MB | 1 | 0 | 8 | 0 | 16 | 0 |
 | 512 MB | 0 | 0 | 0 | 0 | 3 | 1 |
 
-- **60% is still not safe.** The failed run sent batches of 1 KB messages, on arm64. The server had no memory for a small object of a new session, and closed the connection. The second attempt is only for the content of messages, so it does not help there.
+- **60% is still not safe.** The failed run sent batches of 1 KB messages, on arm64. The server had no memory for a small object of a new session, and closed the connection. The second attempt is only for the content of messages, so it does not help there. The server now [refuses only that session](architecture.md#errors). This was not measured again.
 - **50% had no failure either,** but the default stays at 40%, because the runs cover only 4 CPUs and two sizes. More CPUs made it worse before the limit: on an arm64 laptop with 10 CPUs for the server, 40% failed in 1 of 8 runs with each size. The percentages have not been compared with more than 4 CPUs since.
 
 The peak resident memory with 40%, in MB, from the later run. Each value is the median of 3 rounds, with the lowest and highest in brackets. In these units, the containers have 268 and 537 MB:

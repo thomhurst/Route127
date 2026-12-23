@@ -333,16 +333,18 @@ internal sealed class ConnectionOutbox
             {
                 if (!queue.IsRefused)
                 {
+                    _refused.Add(queue);
                     queue.IsRefused = true;
                     queue.IsRefusedUnsettled = true;
-                    _refused.Add(queue);
                 }
 
                 queue.IsRefusedUnsettled &= !transfer.Settled;
                 return false;
             }
 
+            // Everything that allocates comes before the first change that matters. A queue without items may have a turn.
             var item = CreateItem(transfer);
+            Schedule(queue);
             _items.Enqueue(queue, item);
             queue.LastFlow = null;
             queue.Session.QueuedDeliveries++;
@@ -359,7 +361,6 @@ internal sealed class ConnectionOutbox
             _queuedDeliveries++;
             _queuedBytes += item.Length;
             _isAboveMark = _queuedBytes >= HighWaterBytes || _queuedDeliveries >= HighWaterDeliveries;
-            Schedule(queue);
         }
 
         WakeWriter();
@@ -425,10 +426,12 @@ internal sealed class ConnectionOutbox
         lock (_lock)
         {
             queue.IsClosed = true;
-            queue.Session.Unpark(queue);
             _refused.Remove(queue);
             var wasFull = queue.Session.IsUnsettledFull;
             DropItems(queue);
+
+            // Last, because it can allocate. The items of a queue that is in no list would never be dropped.
+            queue.Session.Unpark(queue);
             wake = LeaveHighWaterMark() | (wasFull && _refused.Count > 0);
         }
 
@@ -486,6 +489,26 @@ internal sealed class ConnectionOutbox
         {
             _wakeReadLoop();
         }
+    }
+
+    /// <summary>
+    /// Refuses a session. A begin frame has no field for an error (part 2, section 2.7.2), so the end frame follows at once.
+    /// </summary>
+    public void RefuseSession(ushort channel, in AmqpBegin begin, AmqpErrorInfo error)
+    {
+        lock (_lock)
+        {
+            if (_isSealed)
+            {
+                return;
+            }
+
+            _control.TryAppend(FrameType.Amqp, channel, begin, _maxFrameSize);
+            AppendError(channel, new ErrorFrame(AmqpDescriptor.End, error));
+            UpdateControlFull();
+        }
+
+        WakeWriter();
     }
 
     /// <summary>
@@ -1022,8 +1045,8 @@ internal sealed class ConnectionOutbox
     {
         if (!queue.IsScheduled)
         {
-            queue.IsScheduled = true;
             _ready.Enqueue(queue);
+            queue.IsScheduled = true;
         }
     }
 
@@ -1154,7 +1177,17 @@ internal sealed class ConnectionOutbox
             }
         }
 
-        _refused.RemoveAll(queue => queue.Session == session);
+        // Not with RemoveAll, which needs a delegate: a session has to end also when there is no memory.
+        var kept = 0;
+        for (var i = 0; i < _refused.Count; i++)
+        {
+            if (_refused[i].Session != session)
+            {
+                _refused[kept++] = _refused[i];
+            }
+        }
+
+        _refused.RemoveRange(kept, _refused.Count - kept);
     }
 
     private void DropAll()

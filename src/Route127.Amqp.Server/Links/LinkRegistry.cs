@@ -41,8 +41,17 @@ internal sealed class LinkRegistry(AmqpSession session, ILinkEndpointResolver re
             : new OutgoingLink(this, attach.Handle, request);
         if (!Session.IsEnded)
         {
-            _links[key] = link;
-            link.Start(resolver);
+            try
+            {
+                _links[key] = link;
+                link.Start(resolver);
+            }
+            catch
+            {
+                // The session never gets the link, so it cannot tell it. The endpoint can exist already.
+                link.OnSessionEnded();
+                throw;
+            }
         }
 
         return link;

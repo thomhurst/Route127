@@ -352,14 +352,32 @@ internal abstract class Link : TransferQueue, ILinkHandler, IAmqpLink
         }
 
         IsReleased = true;
-        Registry.Remove(this);
         if (IsAttached)
         {
             Owner.Host.OnLinkEnded(Direction);
         }
 
-        // The callbacks belong to the resolver, so they must not run on the read loop.
-        _ = _ended.CancelAsync();
+        // Each step is done also when there was no memory for the one before, because nobody tries again.
+        try
+        {
+            // The callbacks belong to the resolver, so they must not run on the read loop.
+            _ = _ended.CancelAsync();
+        }
+        finally
+        {
+            try
+            {
+                Registry.Remove(this);
+            }
+            finally
+            {
+                ReleaseEndpoint();
+            }
+        }
+    }
+
+    private void ReleaseEndpoint()
+    {
         try
         {
             DetachEndpoint();
