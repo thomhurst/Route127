@@ -35,6 +35,42 @@ internal sealed class TopicSize
     public void Release(long bytes) => Interlocked.Add(ref _bytes, -bytes);
 }
 
+/// <summary>The part of a <see cref="TopicSize"/> that one send reserves, payload by payload, before it stores anything.</summary>
+/// <remarks>
+/// Reserving each payload when it is made limits the memory of a send that many rules change, also when several run at the same
+/// time. The price is that a send can be refused because of the space of another one that is refused later.
+/// </remarks>
+internal struct TopicReservation(TopicSize size, long limit)
+{
+    private long _bytes;
+
+    /// <summary>Reserves bytes, or returns false and reserves nothing when they do not fit.</summary>
+    public bool TryAdd(long bytes)
+    {
+        if (!size.TryReserve(bytes, limit))
+        {
+            return false;
+        }
+
+        _bytes += bytes;
+
+        return true;
+    }
+
+    /// <summary>Leaves the bytes to the payloads, which return them when their last record is gone.</summary>
+    public void Commit() => _bytes = 0;
+
+    /// <summary>Returns what was reserved and not committed.</summary>
+    public void Release()
+    {
+        if (_bytes != 0)
+        {
+            size.Release(_bytes);
+            _bytes = 0;
+        }
+    }
+}
+
 /// <summary>
 /// A message that the records of several subscriptions can share, with its part of a <see cref="TopicSize"/>. That part ends when
 /// the last record is gone.

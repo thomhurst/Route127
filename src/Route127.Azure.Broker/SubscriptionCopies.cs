@@ -35,10 +35,14 @@ internal static class SubscriptionCopies
     /// counts as not matching.
     /// </param>
     /// <param name="rewriter">Makes the changed copies.</param>
+    /// <param name="reservation">
+    /// Gets the size of each changed copy as soon as it exists. The caller reserves that of <paramref name="published"/>.
+    /// </param>
     /// <param name="copies">Gets the copies. What it already holds stays, so one list can serve many subscriptions.</param>
-    public static void Add(
+    /// <returns>False when a changed copy does not fit. The copies are then incomplete.</returns>
+    public static bool Add(
         ref PublishedMessage published, ReadOnlySpan<StoredRule> rules, bool deadLetterOnError, IMessageRewriter rewriter,
-        List<SubscriptionCopy> copies)
+        ref TopicReservation reservation, List<SubscriptionCopy> copies)
     {
         var start = copies.Count;
         var hasUnchangedCopy = false;
@@ -64,6 +68,11 @@ internal static class SubscriptionCopies
 
                 if (TryRewrite(published, changes, name, rewriter, out var changed, out error))
                 {
+                    if (!reservation.TryAdd(changed.Message.Bytes.Length))
+                    {
+                        return false;
+                    }
+
                     copies.Add(changed);
                     continue;
                 }
@@ -89,6 +98,8 @@ internal static class SubscriptionCopies
             copies.Add(new SubscriptionCopy(
                 published.Message, published.SessionId, DeadLetterReason: DeadLettering.FilterException, DeadLetterDescription: firstError));
         }
+
+        return true;
     }
 
     private static bool TryRewrite(

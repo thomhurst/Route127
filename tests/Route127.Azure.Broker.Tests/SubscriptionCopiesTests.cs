@@ -12,6 +12,7 @@ public class SubscriptionCopiesTests
     private readonly FakeMessagePropertyReaderFactory _properties = new();
     private readonly FakeMessageRewriter _rewriter;
     private readonly EncodedMessage _message;
+    private TopicReservation _reservation = new(new TopicSize(), long.MaxValue);
 
     public SubscriptionCopiesTests()
     {
@@ -168,7 +169,7 @@ public class SubscriptionCopiesTests
         var copies = new List<SubscriptionCopy>();
 
         var published = Publish();
-        SubscriptionCopies.Add(ref published, rules, deadLetterOnError: true, rewriter, copies);
+        SubscriptionCopies.Add(ref published, rules, deadLetterOnError: true, rewriter, ref _reservation, copies);
 
         await Assert.That(rewriter.Calls).IsEqualTo(2);
         await Assert.That(copies.Count).IsEqualTo(3);
@@ -197,7 +198,8 @@ public class SubscriptionCopiesTests
         var copies = new List<SubscriptionCopy>();
 
         var published = Publish();
-        SubscriptionCopies.Add(ref published, [Rule("a", Set("Color", "blue"))], deadLetterOnError: false, rewriter, copies);
+        SubscriptionCopies.Add(
+            ref published, [Rule("a", Set("Color", "blue"))], deadLetterOnError: false, rewriter, ref _reservation, copies);
 
         await Assert.That(rewriter.Calls).IsEqualTo(1);
         await Assert.That(copies).IsEmpty();
@@ -215,7 +217,8 @@ public class SubscriptionCopiesTests
         });
 
         var published = Publish();
-        SubscriptionCopies.Add(ref published, [Rule("a", evaluator), Rule("b", evaluator)], deadLetterOnError: true, _rewriter, []);
+        SubscriptionCopies.Add(
+            ref published, [Rule("a", evaluator), Rule("b", evaluator)], deadLetterOnError: true, _rewriter, ref _reservation, []);
 
         await Assert.That(seen.Count).IsEqualTo(2);
         await Assert.That(seen.All(properties => ReferenceEquals(properties, reader))).IsTrue();
@@ -230,7 +233,7 @@ public class SubscriptionCopiesTests
 
         SubscriptionCopies.Add(
             ref published, [Rule("a", Set("Color", "blue")), Rule("b", FakeRuleEvaluator.MatchAll())],
-            deadLetterOnError: true, _rewriter, copies);
+            deadLetterOnError: true, _rewriter, ref _reservation, copies);
 
         await Assert.That(copies.Count).IsEqualTo(3);
         await Assert.That(copies[0]).IsEqualTo(other);
@@ -261,7 +264,8 @@ public class SubscriptionCopiesTests
         var copies = new List<SubscriptionCopy>();
 
         SubscriptionCopies.Add(
-            ref published, [Rule("a", evaluator), Rule("b", FakeRuleEvaluator.MatchAll())], deadLetterOnError: true, _rewriter, copies);
+            ref published, [Rule("a", evaluator), Rule("b", FakeRuleEvaluator.MatchAll())], deadLetterOnError: true, _rewriter,
+            ref _reservation, copies);
 
         await Assert.That(copies.Select(copy => $"{copy.SessionId} {copy.TimeToLive}"))
             .IsEquivalentTo(["old ", "new 00:01:00"], CollectionOrdering.Matching);
@@ -299,7 +303,7 @@ public class SubscriptionCopiesTests
         var allocated = Allocations.Measure(() =>
         {
             copies.Clear();
-            SubscriptionCopies.Add(ref published, rules, deadLetterOnError: true, _rewriter, copies);
+            SubscriptionCopies.Add(ref published, rules, deadLetterOnError: true, _rewriter, ref _reservation, copies);
         });
 
         await Assert.That(allocated).IsEqualTo(0);
@@ -319,7 +323,7 @@ public class SubscriptionCopiesTests
     {
         var copies = new List<SubscriptionCopy>();
         var published = Publish();
-        SubscriptionCopies.Add(ref published, rules, deadLetterOnError, _rewriter, copies);
+        SubscriptionCopies.Add(ref published, rules, deadLetterOnError, _rewriter, ref _reservation, copies);
 
         return copies;
     }

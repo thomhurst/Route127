@@ -307,6 +307,52 @@ public class TopicPublishTests
     }
 
     [Test]
+    [Arguments(1, 5, 1)]
+    [Arguments(5, 1, 1)]
+    [Arguments(1, 1, 5)]
+    public async Task Send_makes_no_more_changed_copies_than_fit(int subscriptions, int rules, int messages)
+    {
+        var rewriter = new CallbackRewriter();
+        var fixture = new TopicFixture(rewriter);
+        var entities = Enumerable.Range(0, subscriptions)
+            .Select(s => fixture.Subscribe(
+                $"s{s}", [.. Enumerable.Range(0, rules).Select(r => ($"r{r}", (IRuleEvaluator)TopicFixture.Set("Color", "blue")))]))
+            .ToArray();
+        var batch = Enumerable.Repeat(new EnqueueItem(TopicFixture.CreateLarge(400), default), messages).ToArray();
+
+        // The limit is 1,024 MB, so the third copy is the first that does not fit.
+        await Assert.That(fixture.Topic.EnqueueBatch(batch, new long[messages]).Code).IsEqualTo(BrokerErrorCode.QuotaExceeded);
+        await Assert.That(rewriter.Calls).IsEqualTo(3);
+        await AssertEmpty(fixture, entities);
+    }
+
+    [Test]
+    public async Task Exception_during_a_send_returns_the_space_of_the_copies_made_before()
+    {
+        var fixture = new TopicFixture(new CallbackRewriter());
+        var subscription = fixture.Subscribe(
+            "sub", ("a", TopicFixture.Set("Color", "blue")), ("b", new FakeRuleEvaluator(_ => throw new InvalidOperationException("bug"))));
+
+        await Assert.That(() => fixture.Send()).Throws<InvalidOperationException>();
+        await AssertEmpty(fixture, subscription);
+    }
+
+    [Test]
+    public async Task Changed_copy_that_is_dead_lettered_counts_once()
+    {
+        var fixture = new TopicFixture();
+        var subscription = fixture.Subscribe(
+            new SubscriptionDescription("topic", "sub") { RequiresSession = true }, ("a", TopicFixture.Set("Color", "blue")));
+
+        fixture.Send();
+
+        await Assert.That(fixture.Topic.Size.Bytes)
+            .IsEqualTo(TopicFixture.Peek(subscription.DeadLetterQueue!).Single().Message.Bytes.Length);
+        BrokerFixture.Receive(subscription.DeadLetterQueue!, credit: 1);
+        await AssertEmpty(fixture, subscription);
+    }
+
+    [Test]
     public async Task Space_is_free_again_when_the_last_subscription_lets_go_of_a_message()
     {
         var fixture = new TopicFixture();
@@ -474,13 +520,16 @@ public class TopicPublishTests
             CreateWithSessions(fixture, "sessions"),
         ];
 
-        var sending = Task.Run(() => fixture.Send(), ct);
+        var message = TestMessages.CreateText();
+        var sending = Task.Run(() => fixture.Send(message), ct);
         for (var i = 0; i < subscriptions.Length; i++)
         {
             await rewriting.WaitAsync(ct);
 
-            // Nothing is stored before the last rewrite, and each of these takes the lock of an entity.
-            await AssertEmpty(fixture, subscriptions);
+            // Nothing is stored before the last rewrite, and each of these takes the lock of an entity. The space of the copies
+            // that are ready is reserved.
+            await AssertNothingStored(subscriptions);
+            await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(i * message.Bytes.Length);
             release.Release();
         }
 
@@ -617,12 +666,16 @@ public class TopicPublishTests
 
     private static async Task AssertEmpty(TopicFixture fixture, params MessageEntity[] subscriptions)
     {
+        await AssertNothingStored(subscriptions);
+        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
+    }
+
+    private static async Task AssertNothingStored(MessageEntity[] subscriptions)
+    {
         foreach (var subscription in subscriptions)
         {
             await Assert.That(subscription.SizeInBytes + subscription.DeadLetterQueue!.SizeInBytes).IsEqualTo(0);
         }
-
-        await Assert.That(fixture.Topic.Size.Bytes).IsEqualTo(0);
     }
 
     private sealed class DiscardingSink : IDeliverySink

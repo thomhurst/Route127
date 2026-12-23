@@ -4,8 +4,9 @@ namespace Route127.Azure.Broker;
 
 /// <summary>Gives the messages that are sent to a topic to its subscriptions.</summary>
 /// <remarks>
-/// It first decides about every copy, without a lock, and reserves their size. After that nothing can fail, so a send is accepted
-/// for all matching subscriptions or for none. Then it takes the lock of one subscription after the other.
+/// It first decides about every copy, without a lock, and reserves the size of each one as it makes it. After that nothing can
+/// fail, so a send is accepted for all matching subscriptions or for none. Then it takes the lock of one subscription after the
+/// other.
 /// </remarks>
 internal sealed class TopicPublisher(
     TopicEntity topic, TimeProvider clock, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers)
@@ -36,10 +37,18 @@ internal sealed class TopicPublisher(
 
         // An exception, for example of a rule, leaves the lists to the garbage collector.
         var lists = Interlocked.Exchange(ref _spare, null) ?? new Lists();
-        error = Collect(items, lists);
-        if (error.IsSuccess)
+        var reservation = new TopicReservation(topic.Size, topic.MaxSizeInBytes);
+        try
         {
-            error = Store(items.Length, sequenceNumbers, lists);
+            error = Collect(items, lists, ref reservation);
+            if (error.IsSuccess)
+            {
+                error = Store(items.Length, sequenceNumbers, lists, ref reservation);
+            }
+        }
+        finally
+        {
+            reservation.Release();
         }
 
         lists.Clear();
@@ -72,7 +81,7 @@ internal sealed class TopicPublisher(
     }
 
     /// <summary>Decides which copies each subscription gets. Stores nothing.</summary>
-    private BrokerError Collect(ReadOnlySpan<EnqueueItem> items, Lists lists)
+    private BrokerError Collect(ReadOnlySpan<EnqueueItem> items, Lists lists, ref TopicReservation reservation)
     {
         var messages = lists.StartMessages(items.Length);
         for (var i = 0; i < items.Length; i++)
@@ -97,7 +106,11 @@ internal sealed class TopicPublisher(
             for (var i = 0; i < messages.Length; i++)
             {
                 lists.Decided.Clear();
-                SubscriptionCopies.Add(ref messages[i], rules, deadLetterOnError, rewriter, lists.Decided);
+                if (!SubscriptionCopies.Add(ref messages[i], rules, deadLetterOnError, rewriter, ref reservation, lists.Decided))
+                {
+                    return QuotaExceeded();
+                }
+
                 foreach (var copy in lists.Decided)
                 {
                     if (copy.TimeToLive is not null)
@@ -106,7 +119,12 @@ internal sealed class TopicPublisher(
                         return MessageEntity.NotSupported("Message time-to-live");
                     }
 
-                    lists.Copies.Add(Prepare(copy, i, entity.Sessions is not null, ref messages[i], ref lists.Bytes));
+                    if (!TryPrepare(copy, i, entity.Sessions is not null, ref messages[i], ref reservation, out var prepared))
+                    {
+                        return QuotaExceeded();
+                    }
+
+                    lists.Copies.Add(prepared);
                 }
             }
 
@@ -119,31 +137,44 @@ internal sealed class TopicPublisher(
         return default;
     }
 
-    /// <summary>Adds the reason to a copy for the dead-letter subqueue, and counts the size of a payload that is new.</summary>
-    private TopicCopy Prepare(in SubscriptionCopy copy, int index, bool requiresSession, ref PublishedMessage published, ref long bytes)
+    /// <summary>
+    /// Adds the reason to a copy for the dead-letter subqueue, and reserves the size of a payload that is new. Returns false when it
+    /// does not fit.
+    /// </summary>
+    private bool TryPrepare(
+        in SubscriptionCopy copy, int index, bool requiresSession, ref PublishedMessage published, ref TopicReservation reservation,
+        out TopicCopy prepared)
     {
-        TopicPayload payload;
+        TopicPayload? payload;
         var isDeadLettered = true;
         if (copy.DeadLetterReason is not null)
         {
             var message = DeadLettering.AddReason(copy.Message, copy.DeadLetterReason, copy.DeadLetterDescription, rewriter);
-            payload = GetPayload(message, ref published, ref bytes);
+            payload = GetPayload(message, copy.Message, ref published, ref reservation);
         }
         else if (DeadLettering.IsHeaderTooLarge(copy.Message) || (requiresSession && copy.SessionId is null))
         {
             // The sender's message is accepted, but no consumer can have this copy.
             payload = ReferenceEquals(copy.Message, published.Message)
-                ? published.DeadLettered ??= GetPayload(AddRefusal(copy.Message), ref published, ref bytes)
-                : GetPayload(AddRefusal(copy.Message), ref published, ref bytes);
+                ? published.DeadLettered ??= GetPayload(AddRefusal(copy.Message), copy.Message, ref published, ref reservation)
+                : GetPayload(AddRefusal(copy.Message), copy.Message, ref published, ref reservation);
         }
         else
         {
-            payload = GetPayload(copy.Message, ref published, ref bytes);
+            payload = GetPayload(copy.Message, copy.Message, ref published, ref reservation);
             isDeadLettered = false;
         }
 
+        if (payload is null)
+        {
+            prepared = default;
+            return false;
+        }
+
         // When the send is refused, nobody releases this hold: the payload is dropped, and its reserved size is returned as a whole.
-        return new TopicCopy(payload.Hold(), index, copy.SessionId, isDeadLettered);
+        prepared = new TopicCopy(payload.Hold(), index, copy.SessionId, isDeadLettered);
+
+        return true;
     }
 
     /// <summary>
@@ -154,8 +185,15 @@ internal sealed class TopicPublisher(
         ? DeadLettering.AddReason(message, DeadLettering.HeaderSizeExceeded, DeadLettering.HeaderSizeExceededDescription, rewriter)
         : DeadLettering.AddReason(message, DeadLettering.SessionIdIsNull, DeadLettering.SessionIdIsNullDescription, rewriter);
 
-    /// <summary>Returns the payload that all unchanged copies share, or a new one for a changed copy.</summary>
-    private TopicPayload GetPayload(EncodedMessage message, ref PublishedMessage published, ref long bytes)
+    /// <summary>
+    /// Returns the payload that all unchanged copies share, or a new one for a changed copy. Null when a new one does not fit.
+    /// </summary>
+    /// <param name="message">The message to store.</param>
+    /// <param name="decided">The message before a reason was added. When a rule changed it, its size is already reserved.</param>
+    /// <param name="published">The message of the sender.</param>
+    /// <param name="reservation">Gets the size that is not reserved yet.</param>
+    private TopicPayload? GetPayload(
+        EncodedMessage message, EncodedMessage decided, ref PublishedMessage published, ref TopicReservation reservation)
     {
         var isUnchanged = ReferenceEquals(message, published.Message);
         if (isUnchanged && published.Payload is { } shared)
@@ -163,7 +201,12 @@ internal sealed class TopicPublisher(
             return shared;
         }
 
-        bytes += message.Bytes.Length;
+        var reserved = ReferenceEquals(decided, published.Message) ? 0 : decided.Bytes.Length;
+        if (message.Bytes.Length != reserved && !reservation.TryAdd(message.Bytes.Length - reserved))
+        {
+            return null;
+        }
+
         var payload = new TopicPayload(topic.Size, message);
         if (isUnchanged)
         {
@@ -173,23 +216,22 @@ internal sealed class TopicPublisher(
         return payload;
     }
 
-    /// <summary>Accepts the messages and appends their copies, or stores nothing when it returns an error.</summary>
-    private BrokerError Store(int count, Span<long> sequenceNumbers, Lists lists)
-    {
-        // A message without copies takes no space, so a full topic accepts it.
-        if (lists.Bytes > 0 && !topic.Size.TryReserve(lists.Bytes, topic.MaxSizeInBytes))
-        {
-            return new BrokerError(BrokerErrorCode.QuotaExceeded, $"The topic '{topic.Path}' has reached its maximum size.");
-        }
+    // A message without copies reserves nothing, so a full topic accepts it.
+    private BrokerError QuotaExceeded() =>
+        new(BrokerErrorCode.QuotaExceeded, $"The topic '{topic.Path}' has reached its maximum size.");
 
+    /// <summary>Accepts the messages and appends their copies, or stores nothing when it returns an error.</summary>
+    private BrokerError Store(int count, Span<long> sequenceNumbers, Lists lists, ref TopicReservation reservation)
+    {
         // Read after the rules, because it also starts the locks of messages that are delivered at once.
         var now = clock.GetUtcNow().UtcTicks;
         var error = topic.Accept(count, now, out var firstNumber);
         if (!error.IsSuccess)
         {
-            topic.Size.Release(lists.Bytes);
             return error;
         }
+
+        reservation.Commit();
 
         var copies = CollectionsMarshal.AsSpan(lists.Copies);
         foreach (ref readonly var target in CollectionsMarshal.AsSpan(lists.Targets))
@@ -216,9 +258,6 @@ internal sealed class TopicPublisher(
         public readonly List<TopicCopy> Copies = [];
         public readonly List<Target> Targets = [];
 
-        // The size of all payloads, each counted once.
-        public long Bytes;
-
         private PublishedMessage[] _messages = new PublishedMessage[1];
         private int _messageCount;
 
@@ -244,7 +283,6 @@ internal sealed class TopicPublisher(
             Targets.Clear();
             _messages.AsSpan(0, _messageCount).Clear();
             _messageCount = 0;
-            Bytes = 0;
         }
     }
 }
