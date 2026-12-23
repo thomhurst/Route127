@@ -91,8 +91,9 @@ public class LoadRunTests
     [Test]
     public async Task Losing_one_message_fails_the_run()
     {
-        // The rate and the duration give 200 messages. The limit is far away until all but the lost one have arrived, and only
-        // then does the clock move towards it. A pause of the machine therefore cannot look like a loss.
+        // The rate and the duration give 200 messages. The limits are far away until every send has finished and all but the
+        // lost message have arrived, and only then does the clock move towards them. A pause of the machine therefore cannot
+        // look like a loss or a slow send.
         const int Sent = 200;
         var time = new FakeTimeProvider();
         var target = new InMemoryTarget { Drop = number => number == 100 };
@@ -103,12 +104,13 @@ public class LoadRunTests
             Duration = TimeSpan.FromSeconds(2),
             DrainLimit = TimeSpan.FromDays(1),
         };
-        var run = new LoadRun(target, options, time, (timestamp, token) => WaitAsync(time, timestamp, token), () => null)
-            .RunAsync(CancellationToken.None);
+        var load = new LoadRun(target, options, time, (timestamp, token) => WaitAsync(time, timestamp, token), () => null);
+        var run = load.RunAsync(CancellationToken.None);
 
         while (!run.IsCompleted)
         {
-            time.Advance(target.Delivered < Sent - 1 ? TimeSpan.FromMilliseconds(5) : TimeSpan.FromMinutes(5));
+            var onlyLossIsLeft = load.IsDraining && target.Delivered == Sent - 1;
+            time.Advance(onlyLossIsLeft ? TimeSpan.FromMinutes(5) : TimeSpan.FromMilliseconds(5));
             await Task.Delay(1);
         }
 

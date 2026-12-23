@@ -1,4 +1,5 @@
 # Builds the Java smoke test. The context is the parent directory, which has settings.xml. See ../README.md.
+# Build it with `--target smoke`: the last stage has only the downloads.
 
 # Empty, so Maven downloads everything. `--build-context maven-repository=<directory>` replaces it with saved downloads.
 FROM scratch AS maven-repository
