@@ -91,6 +91,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Run the same tests against the in-process server, without Docker | `dotnet run --project tests/Route127.Azure.Conformance.InProcess -c Release -f net11.0`, and again with `-f net10.0` |
 | Run the Java smoke test, after building the image | `tests/interop/java/smoke/run.sh` |
 | Check Testcontainers, Aspire and Compose with the image, after building it | `tests/integrations/run.sh <tool>`, as [tests/integrations/README.md](tests/integrations/README.md) explains |
+| Check the links between the Markdown files, also part of the run of all tests | `dotnet test --project tests/Route127.Documentation.Checks -c Release` |
 | Build the documentation site, with Node.js 24 | `npm --prefix website ci`, then `npm --prefix website run build` |
 | Run the Java SDK suite, which takes about 20 minutes | `tests/interop/java/route127.sh`, as [tests/interop/java/README.md](tests/interop/java/README.md) explains |
 | Test the Java suite's tooling, after building its image | `tests/interop/java/test.sh` |
@@ -169,6 +170,7 @@ Changes that only edit documentation (including this file and the agent skills),
 - Compile the project after editing XML documentation comments, because warnings are errors.
 - Run `Route127.Azure.Server.Tests` and `Route127.Azure.Tests` after editing `docs/configuration.md`, because they compare it with the source and load its example.
 - Build the documentation site after editing `docs/`, because a broken link stops it from being published. In `docs/`, link to files outside that folder with full GitHub URLs.
+- Check the links before you push a change to a Markdown file, with the command in [Build and test](#build-and-test). No CI runs then, and a broken link fails the next pull request.
 - Rebase on the latest `origin/main`, then push. Never force-push `main`. GitHub reports that the push bypassed the required `CI Passed` check, which is expected here.
 - An open pull request that qualifies does not need to wait for a missing review. Under its lock, address any findings, merge its head into an up-to-date `main` with `git merge --no-ff`, and push. GitHub then marks it as merged. This is the only exception to merging with `scripts/Enable-AutoMerge.ps1` or `scripts/Merge-Pr.ps1`.
 

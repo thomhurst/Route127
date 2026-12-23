@@ -6,6 +6,8 @@ The other projects in this directory are unit tests. They need no Docker and run
 
 A unit test that hangs fails after 5 minutes, and the run then ends by itself. The limit is in [`Shared/HangLimit.cs`](Shared/HangLimit.cs) for every test project in the solution, and in [`HangLimitTests.cs`](Route127.Azure.PackageConsumer/HangLimitTests.cs) for the tests of the NuGet packages. A test that needs longer can have its own with `[Timeout]`. Do not give a test a shorter one, because a busy machine can make any test many times slower. When a test timed out, fix it first: its thread continues until the run ends, and can make other tests fail.
 
+`Route127.Documentation.Checks`, which checks the links between the Markdown files, is in the solution too, but sets the same limit itself.
+
 ## Run the suite
 
 From the repository root:
