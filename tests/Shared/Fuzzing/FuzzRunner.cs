@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Security.Cryptography;
 
 namespace Route127.Tests.Shared.Fuzzing;
@@ -37,7 +36,7 @@ internal sealed class FuzzRunner(Action<byte[]> target)
     /// <summary>Gives the mutation with a number. It must depend only on its arguments.</summary>
     public Func<IReadOnlyList<byte[]>, ulong, int, byte[]> Mutate { get; init; } = Mutator.Mutate;
 
-    /// <summary>Measures the length of a run. The limits of a single input do not use it.</summary>
+    /// <summary>Measures the length of a run and <see cref="RunLimit"/>. The processor time of an input does not use it.</summary>
     public TimeProvider Clock { get; init; } = TimeProvider.System;
 
     /// <summary>Where to save the bytes of an input that failed, or null to only report them.</summary>
@@ -92,13 +91,13 @@ internal sealed class FuzzRunner(Action<byte[]> target)
                         return;
                     }
 
-                    Run(new Case($"Input '{input.Name}'", seed, input.Bytes));
+                    Run(new Case($"Input '{input.Name}'", seed, input.Bytes, Clock));
                 }
 
                 byte[][] bytes = [.. inputs.Select(input => input.Bytes)];
                 for (; !Volatile.Read(ref isAbandoned) && hasMutation(mutations); mutations++)
                 {
-                    Run(new Case($"Mutation {mutations}", seed, Mutate(bytes, seed, mutations)));
+                    Run(new Case($"Mutation {mutations}", seed, Mutate(bytes, seed, mutations), Clock));
                 }
 
                 completion.SetResult();
@@ -125,7 +124,7 @@ internal sealed class FuzzRunner(Action<byte[]> target)
         {
             try
             {
-                await completion.Task.WaitAsync(limit);
+                await completion.Task.WaitAsync(limit, Clock);
                 return mutations;
             }
             catch (TimeoutException)
@@ -183,15 +182,17 @@ internal sealed class FuzzRunner(Action<byte[]> target)
 
     private TimeSpan GetProcessorTime() => MeasuresAllThreads ? ProcessorTime.OfProcess : ProcessorTime.OfCurrentThread;
 
-    private sealed record Case(string Name, ulong Seed, byte[] Bytes)
+    private sealed class Case(string name, ulong seed, byte[] bytes, TimeProvider clock)
     {
-        private readonly long _start = Stopwatch.GetTimestamp();
+        private readonly long _start = clock.GetTimestamp();
+
+        public byte[] Bytes => bytes;
 
         /// <summary>The real time since the input started.</summary>
-        public TimeSpan Elapsed => Stopwatch.GetElapsedTime(_start);
+        public TimeSpan Elapsed => clock.GetElapsedTime(_start);
 
         public FuzzFailureException Fail(string problem, Exception? cause = null) =>
-            new($"{Name} with seed {Seed} {problem}\nInput ({Bytes.Length} bytes): {Convert.ToHexStringLower(Bytes)}", Bytes, cause);
+            new($"{name} with seed {seed} {problem}\nInput ({bytes.Length} bytes): {Convert.ToHexStringLower(bytes)}", bytes, cause);
     }
 }
 

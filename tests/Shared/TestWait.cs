@@ -29,6 +29,7 @@ internal static class TestWait
 
     /// <summary>A shorter <see cref="Limit"/>, for a wait inside another one that must not end first.</summary>
     /// <param name="earlier">How long before the other wait this one ends.</param>
+    /// <remarks>The order is not certain when the test has almost no time left, because no limit is shorter than a second.</remarks>
     public static TimeSpan GetLimitBefore(TimeSpan earlier)
     {
         // A thread that does not belong to a test has no context.
