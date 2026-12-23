@@ -168,6 +168,34 @@ public class FuzzRunnerTests
     }
 
     [Test]
+    public async Task Work_fails_the_run_when_it_takes_too_much_processor_time()
+    {
+        var runner = new FuzzRunner(static _ =>
+        {
+            var start = ProcessorTime.OfCurrentThread;
+            while (ProcessorTime.OfCurrentThread - start < TimeSpan.FromMilliseconds(20))
+            {
+                Thread.SpinWait(100);
+            }
+        })
+        {
+            TimeLimit = TimeSpan.FromMilliseconds(10),
+        };
+
+        await Assert.That(() => runner.RunAsync([Input], seed: 1, mutations: 0)).Throws<FuzzFailureException>()
+            .WithMessageMatching("Input 'list' with seed 1 took * seconds of processor time*");
+    }
+
+    [Test]
+    public async Task Time_without_a_processor_does_not_count()
+    {
+        // A sleep stands for a busy machine that does not run the thread. A longer pause than this one changes nothing.
+        var runner = new FuzzRunner(static _ => Thread.Sleep(300)) { TimeLimit = TimeSpan.FromMilliseconds(200) };
+
+        await Assert.That(await runner.RunAsync([Input], seed: 1, mutations: 0)).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task An_input_that_never_ends_fails_the_run()
     {
         using var release = new ManualResetEventSlim();

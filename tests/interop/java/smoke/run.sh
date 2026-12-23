@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Runs the Java smoke test against a Route127 image, with the default Config.json. Usage: run.sh [image]
+# ROUTE127_MAVEN_REPOSITORY can name a directory with saved Maven downloads. Without it, Maven downloads everything.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -13,8 +14,18 @@ cleanup() {
 }
 trap cleanup EXIT
 
+arguments=()
+if [[ -n ${ROUTE127_MAVEN_REPOSITORY:-} ]]; then
+  [[ $ROUTE127_MAVEN_REPOSITORY == /* ]] || { echo "ROUTE127_MAVEN_REPOSITORY must be an absolute path" >&2; exit 2; }
+  if [[ -d $ROUTE127_MAVEN_REPOSITORY ]]; then
+    arguments+=(--build-context "maven-repository=$ROUTE127_MAVEN_REPOSITORY")
+  else
+    echo "No saved Maven downloads in $ROUTE127_MAVEN_REPOSITORY, so Maven downloads everything."
+  fi
+fi
+
 # A tag of its own, so that runs at the same time do not use each other's image.
-docker build -f smoke/Dockerfile -t "$name" .
+docker build -f smoke/Dockerfile --target smoke -t "$name" ${arguments[@]+"${arguments[@]}"} .
 docker network create "$name" >/dev/null
 docker run -d --name "$name" --network "$name" "$image" >/dev/null
 

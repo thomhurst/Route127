@@ -74,6 +74,34 @@ public sealed class Route127ContainerTests
     }
 
     [Test]
+    public async Task A_restart_starts_the_server_again_on_the_same_ports(CancellationToken ct)
+    {
+        await using var server = await Route127Container.StartAsync(new() { CanRestart = true }, ct);
+        var amqp = server.AmqpEndPoint;
+        var http = server.HttpBaseAddress;
+        using var docker = Route127Image.CreateDockerClient();
+        var before = (await docker.Containers.InspectContainerAsync(server.Id, ct)).State!.StartedAt;
+
+        await server.RestartAsync(ct);
+
+        var after = (await docker.Containers.InspectContainerAsync(server.Id, ct)).State!.StartedAt;
+        await Assert.That(after).IsNotEqualTo(before);
+        await Assert.That(server.AmqpEndPoint).IsEqualTo(amqp);
+        await Assert.That(server.HttpBaseAddress).IsEqualTo(http);
+        using var client = new HttpClient { BaseAddress = http };
+        using var health = await client.GetAsync("/health", ct);
+        await Assert.That(health.StatusCode).IsEqualTo(HttpStatusCode.OK);
+    }
+
+    [Test]
+    public async Task A_restart_needs_the_option_that_keeps_the_ports(CancellationToken ct)
+    {
+        await using var server = await Route127Container.StartAsync(cancellationToken: ct);
+
+        await Assert.That(async () => await server.RestartAsync(ct)).Throws<InvalidOperationException>().WithMessageContaining("CanRestart");
+    }
+
+    [Test]
     public async Task An_early_exit_fails_at_once_with_the_log(CancellationToken ct) =>
         await Assert.That(async () => await Route127Container.StartAsync(
                 new() { Environment = new Dictionary<string, string> { ["EMULATOR_HTTP_PORT"] = "5672" } }, ct))

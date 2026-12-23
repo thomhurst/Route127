@@ -151,19 +151,18 @@ public sealed class ContainerFaultTests
             """;
 
         /// <summary>
-        /// Restarts the server and sends the proxy to its new port. Until then, the proxy refuses connections. Docker can give
-        /// the old port to a container of another test, and the client would then use that server.
+        /// Restarts the server. Until it is back, the proxy refuses connections, so that the client sees the same with every
+        /// Docker engine. Some accept a connection to a port although nothing listens on it in the container.
         /// </summary>
         public async Task RestartAsync(FaultProxy proxy, CancellationToken ct)
         {
             proxy.RefuseNew();
             await Container.RestartAsync(ct);
-            proxy.Target = Container.AmqpEndPoint;
             proxy.AcceptNew();
         }
 
         public static async Task<StartedServer> CreateAsync(CancellationToken cancellationToken) =>
-            new(await Route127Container.StartAsync(new() { ConfigJson = Json }, cancellationToken));
+            new(await Route127Container.StartAsync(new() { ConfigJson = Json, CanRestart = true }, cancellationToken));
 
         public ServiceBusClient CreateClient() => new(Container.ConnectionString);
 

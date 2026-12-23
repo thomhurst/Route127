@@ -9,6 +9,7 @@ namespace Route127.Azure.Tests;
 public class DisconnectTests
 {
     private const int MessageCount = 200;
+    private const int MinCuts = 6;
 
     private const string ConfigJson = """
         {
@@ -38,7 +39,7 @@ public class DisconnectTests
 
         // Each task has its own client, so that they lose their connections at different moments.
         var sends = Enumerable.Range(0, 2).Select(part =>
-            SendAsync(proxy.Port, transport, expected.Where((_, index) => index % 2 == part), cancellationToken));
+            SendAsync(proxy, transport, expected.Where((_, index) => index % 2 == part).ToArray(), cancellationToken));
         using var done = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var receives = Enumerable.Range(0, 3).Select(_ => ReceiveAsync(proxy.Port, transport, received, done.Token)).ToArray();
 
@@ -56,7 +57,7 @@ public class DisconnectTests
         await Task.WhenAll(receives);
 
         await Assert.That(received.Keys.Order()).IsEquivalentTo(expected.Order());
-        await Assert.That(proxy.Cuts).IsGreaterThan(5);
+        await Assert.That(proxy.Cuts).IsGreaterThanOrEqualTo(MinCuts);
 
         await proxy.DisposeAsync();
         while (queue.ConsumerCount > 0 || server.Amqp.Resolver.ConnectionCount > 0)
@@ -66,12 +67,15 @@ public class DisconnectTests
     }
 
     private static async Task SendAsync(
-        int port, ServiceBusTransportType transport, IEnumerable<string> bodies, CancellationToken cancellationToken)
+        FaultyProxy proxy, ServiceBusTransportType transport, string[] bodies, CancellationToken cancellationToken)
     {
-        await using var client = CreateClient(port, transport);
+        await using var client = CreateClient(proxy.Port, transport);
         var sender = client.CreateSender("queue");
-        foreach (var body in bodies)
+        // How many bytes a message needs depends on the speed of the machine, and so does the number of cuts. More copies of the
+        // messages keep the connections busy until there were enough.
+        for (var index = 0; index < bodies.Length || proxy.Cuts < MinCuts; index++)
         {
+            var body = bodies[index % bodies.Length];
             // A send that failed may have arrived. Sending it again can only add a copy.
             while (!await TryAsync(() => sender.SendMessageAsync(new ServiceBusMessage(body), cancellationToken)))
             {

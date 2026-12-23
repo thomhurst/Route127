@@ -70,6 +70,7 @@ public sealed class QueueTests(Route127Session broker)
 - `RawProtocolTests` sends raw frames instead of using the SDK, for what the SDK cannot do, such as a wrong protocol header. It uses the client of [Route127.Amqp.ProtocolTests](Route127.Amqp.ProtocolTests/README.md). Test details of the protocol there, without a container.
 - Tests use TCP. `TransportTests` repeats the most used operations over WebSockets, with `CreateClientFor(route)`. Add an operation there only when the transport can make a difference.
 - By default, a client has a 15 second try timeout and 3 retries. Pass other options to `CreateClient` when the test expects a timeout or a retriable error.
+- Follow [Reliable tests](../AGENTS.md#reliable-tests): the result must not depend on the speed or load of the machine.
 - Do not add retries to a test. A test that fails once shows a defect in the server or in the test.
 
 When a test fails, its output includes the debug log of the server from the time of the test. Tests that ran at the same time also wrote to that log. The output also says when the clocks of Docker and the tests differ by more than two seconds, because tests of lock renewal then fail in a confusing way. Restart Docker to correct it.
@@ -96,7 +97,7 @@ await proxied.AssertServerHoldsNoConnectionAsync(ct);
 - `proxied.WaitForReconnectAsync` shows that the client has connected again. The client may not have noticed a reset yet when the next line of the test runs.
 - Do not use reflection to break a connection inside the SDK, as its own live tests do.
 - Assertions in a handler of a processor do not fail the test by themselves. Use [`ProcessorErrors`](Route127.Azure.Conformance/Recovery/ProcessorErrors.cs), which reports them.
-- After `Route127Container.RestartAsync`, set `Proxy.Target` to the new `AmqpEndPoint`, because Docker can choose another port.
+- A test that calls `Route127Container.RestartAsync` starts its container with `CanRestart`, so that the server keeps its ports. Without it, Docker can give them to the container of another test.
 
 ## Add a topology
 

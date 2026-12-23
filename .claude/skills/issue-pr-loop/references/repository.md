@@ -49,6 +49,7 @@ Priority tiers in `pick-an-issue.md` map to `p0` (`priority:critical`), then `p1
 
 - Commands are in `AGENTS.md` § Build and test. Run the test projects that cover the change, then the whole solution before opening the PR.
 - Publish the server with Native AOT when you change code it includes. Trimming and AOT warnings are errors.
+- Check new and changed tests against `AGENTS.md` § Reliable tests. For a test with threads, timers, connections or containers, repeat it while every core is busy.
 - Use TUnit filters for focused runs: `dotnet test --project <project> -c Release --treenode-filter '/*/*/<Class>/*'`.
 - A script that runs a command with a time limit must stop the whole process group, not only the shell. Otherwise `dotnet test` and the test process continue. In Python, `subprocess.run(..., shell=True, timeout=...)` stops only the shell: use `Popen(..., start_new_session=True)`, and `os.killpg` at the limit. On `ubuntu-24.04`, `timeout --signal=KILL` also stops the group, as `bench.yml` explains.
 - Never connect to real Azure. Report container validation you could not run because Docker was unavailable.

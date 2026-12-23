@@ -124,7 +124,20 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 - Conformance tests use the official SDKs against the Route127 container and the in-process package. Base their expectations on existing SDK tests or documentation, and cite the source.
 - Look for existing tests to adapt before writing new ones, starting with the Azure SDK repositories. Check the source licence, keep the required notices, and note the original file in the adapted test.
 - Do not weaken, skip or delete a failing conformance test to get a passing build. If the test itself is wrong, fix it and cite the evidence.
-- Wait on conditions or a controlled clock, not fixed sleeps.
+- Design every test so that it cannot be flaky, as [Reliable tests](#reliable-tests) describes.
+
+### Reliable tests
+
+The result of a test must depend only on the code, not on the speed or load of the machine. Assume that any thread can pause for seconds at any point, that every core is busy, and that other tests, containers and applications run at the same time.
+
+- **Waiting:** wait on a condition or a controlled clock, not a fixed sleep. A real-time limit may only stop a test that hangs, so make it generous. A passing test never comes near it.
+- **Time limits under test:** use a fake clock, and move it towards a limit only after the work that must come first has finished. A short real limit, such as 200 ms, fails when the machine pauses.
+- **Speed:** do not assert real elapsed time or throughput. To catch slow code, measure processor time or allocations, or count operations.
+- **Amounts of work:** do not assume how much happens before a moment, such as the number of retries or disconnects. Continue until enough has happened, then assert.
+- **Order:** do not rely on the order in which threads or tasks run. Control it with a signal.
+- **Shared resources:** let the operating system choose ports, and keep a port open for as long as the test needs it. Use unique names and directories. Do not assert on state that other tests can change.
+- **Network:** a test must not need an external service while it runs. Pin and cache what a build downloads.
+- **Fixing a flaky test:** find the cause and remove the dependency. Do not add a retry, a longer limit or a looser assertion instead. Run the test repeatedly while every core is busy, and report that in the pull request.
 
 ## Working on issues
 
