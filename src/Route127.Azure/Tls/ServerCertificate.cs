@@ -1,3 +1,4 @@
+using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 
 namespace Route127.Azure.Tls;
@@ -17,6 +18,9 @@ internal sealed class ServerCertificate : IDisposable
 
     /// <summary>The other certificates of the file, which clients need when they trust only the root. Send only their public parts.</summary>
     public X509Certificate2Collection Intermediates { get; }
+
+    /// <summary>Prepares the certificate for handshakes. Never uses the network, so a start cannot wait for it.</summary>
+    public SslStreamCertificateContext CreateContext() => SslStreamCertificateContext.Create(Certificate, Intermediates, offline: true);
 
     /// <summary>The certificate of the server as PEM, without its private key.</summary>
     public string ExportPublicPem() => Certificate.ExportCertificatePem();

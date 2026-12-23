@@ -1,6 +1,7 @@
 using System.Net;
 using Microsoft.Extensions.Logging;
 using Route127.Azure.Admin;
+using Route127.Azure.Tls;
 
 namespace Route127.Azure;
 
@@ -8,7 +9,7 @@ namespace Route127.Azure;
 internal sealed class EmulatorServerOptions
 {
     /// <summary>
-    /// The address that both listeners use. <see cref="IPAddress.IPv6Any"/> means every interface, over IPv4 and, where
+    /// The address that all listeners use. <see cref="IPAddress.IPv6Any"/> means every interface, over IPv4 and, where
     /// the system supports it, IPv6.
     /// </summary>
     public IPAddress ListenAddress { get; init; } = IPAddress.Loopback;
@@ -19,6 +20,12 @@ internal sealed class EmulatorServerOptions
     /// <summary>The port for HTTP only. 0 lets the operating system choose a free port.</summary>
     public int HttpPort { get; init; }
 
+    /// <summary>The port for AMQP and HTTP over TLS, when <see cref="Tls"/> turns it on. 0 lets the operating system choose a free port.</summary>
+    public int TlsPort { get; init; }
+
+    /// <summary>The certificate for a listener with TLS. Without it, or when its options name no certificate, there is no such listener.</summary>
+    public TlsOptions? Tls { get; init; }
+
     /// <summary>
     /// The most connections that each listener keeps open. It closes further connections at once. The default is the
     /// Azure Service Bus quota for concurrent AMQP connections to a namespace:
@@ -27,7 +34,7 @@ internal sealed class EmulatorServerOptions
     public int MaxConnectionsPerListener { get; init; } = 5_000;
 
     /// <summary>
-    /// The most AMQP connections over WebSockets, on both listeners together. Further ones are refused with status 503. They do
+    /// The most AMQP connections over WebSockets, on all listeners together. Further ones are refused with status 503. They do
     /// not count for <see cref="MaxConnectionsPerListener"/>.
     /// </summary>
     public int MaxWebSocketConnections { get; init; } = 5_000;

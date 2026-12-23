@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Hosting;
@@ -11,25 +12,28 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Route127.Azure.Admin;
 using Route127.Azure.Broker;
+using Route127.Azure.Tls;
 
 namespace Route127.Azure;
 
 /// <summary>
-/// One running emulator: a listener for AMQP and HTTP, and one for HTTP only. Both accept AMQP over WebSockets. Several can run
-/// in one process.
+/// One running emulator: a listener for AMQP and HTTP, one for HTTP only, and optionally one for AMQP and HTTP over TLS. All
+/// accept AMQP over WebSockets. Several can run in one process.
 /// </summary>
 internal sealed partial class EmulatorServer : IAsyncDisposable
 {
     private readonly WebApplication _app;
+    private readonly ServerCertificate? _certificate;
     private readonly ILogger _logger;
     private readonly Lock _stopLock = new();
     private Task? _stopTask;
 
     private EmulatorServer(
         WebApplication app, AmqpConnectionHandler amqp, ConfiguredBroker configured, MemoryTrimmer? trimmer, ReadinessState readiness,
-        ILogger logger, int amqpPort, int httpPort)
+        ServerCertificate? certificate, ILogger logger, int amqpPort, int httpPort, int? tlsPort)
     {
         _app = app;
+        _certificate = certificate;
         Amqp = amqp;
         _logger = logger;
         Broker = configured.Broker;
@@ -38,6 +42,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         Readiness = readiness;
         AmqpPort = amqpPort;
         HttpPort = httpPort;
+        TlsPort = tlsPort;
     }
 
     /// <summary>The port in use for AMQP and HTTP, also when the operating system chose it.</summary>
@@ -45,6 +50,9 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
 
     /// <summary>The port in use for HTTP only, also when the operating system chose it.</summary>
     public int HttpPort { get; }
+
+    /// <summary>The port in use for AMQP and HTTP over TLS, also when the operating system chose it. Null when TLS is off.</summary>
+    public int? TlsPort { get; }
 
     public ReadinessState Readiness { get; }
 
@@ -64,10 +72,11 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
     internal AmqpConnectionHandler Amqp { get; }
 
     /// <summary>
-    /// Creates the entities of the configuration, starts a server and returns it when it is ready. Throws, and releases both
+    /// Creates the entities of the configuration, starts a server and returns it when it is ready. Throws, and releases all
     /// ports, when it cannot start.
     /// </summary>
     /// <exception cref="ConfigFileException">The configuration cannot be used.</exception>
+    /// <exception cref="TlsOptionsException">A TLS option cannot be used.</exception>
     public static async Task<EmulatorServer> StartAsync(EmulatorServerOptions options, CancellationToken cancellationToken = default)
     {
         var server = await StartListenersAsync(options, cancellationToken).ConfigureAwait(false);
@@ -81,6 +90,26 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         var loggerFactory = options.LoggerFactory ?? NullLoggerFactory.Instance;
         // First, so that no client can connect before all entities exist.
         var configured = await ConfigLoader.LoadAsync(options, loggerFactory, cancellationToken).ConfigureAwait(false);
+        var certificate = options.Tls is null
+            ? null
+            : await ServerCertificateLoader.LoadAsync(
+                options.Tls, configured.Clocks.Connection, loggerFactory.CreateLogger(typeof(ServerCertificateLoader)), cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await OpenListenersAsync(options, loggerFactory, configured, certificate, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            certificate?.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>The server that this returns owns the certificate.</summary>
+    private static async Task<EmulatorServer> OpenListenersAsync(
+        EmulatorServerOptions options, ILoggerFactory loggerFactory, ConfiguredBroker configured, ServerCertificate? certificate,
+        CancellationToken cancellationToken)
+    {
         // Before a client can use memory. Its timer does not run until much is released, so a failed start leaves nothing behind.
         var trimmer = options.TrimMemory ? new MemoryTrimmer(configured.Memory, configured.Clocks.Connection) : null;
         var amqp = new AmqpConnectionHandler(configured.Broker, configured.Memory, configured.Clocks.Connection, loggerFactory);
@@ -90,9 +119,12 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
             readiness,
             new ManagementEndpoint(
                 new AdminHandler(configured.Broker.Namespace, configured.NamespaceName, configured.Clocks.Broker),
-                loggerFactory.CreateLogger<ManagementEndpoint>()));
+                loggerFactory.CreateLogger<ManagementEndpoint>()),
+            // Not one from a file, because its owner can give it to the clients.
+            options.Tls is { SelfSigned: true } ? certificate?.ExportPublicPem() : null);
         ListenOptions? amqpListener = null;
         ListenOptions? httpListener = null;
+        ListenOptions? tlsListener = null;
 
         // The empty builder reads no configuration files or environment variables and adds no log providers.
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
@@ -102,7 +134,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
             kestrel.AddServerHeader = false;
             // Kestrel applies this to each listener separately. Its default is no limit.
             kestrel.Limits.MaxConcurrentConnections = options.MaxConnectionsPerListener;
-            // Kestrel stops counting a connection there when it becomes a WebSocket. This limit is for both listeners together.
+            // Kestrel stops counting a connection there when it becomes a WebSocket. This limit is for all listeners together.
             kestrel.Limits.MaxConcurrentUpgradedConnections = options.MaxWebSocketConnections;
 
             Listen(kestrel, options.ListenAddress, options.AmqpPort, listener =>
@@ -117,6 +149,18 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
                 httpListener = listener;
                 listener.Protocols = HttpProtocols.Http1;
             });
+
+            if (certificate is not null)
+            {
+                Listen(kestrel, options.ListenAddress, options.TlsPort, listener =>
+                {
+                    tlsListener = listener;
+                    listener.Protocols = HttpProtocols.Http1;
+                    // Before the detection, which must see the decrypted bytes.
+                    listener.UseRoute127Tls(certificate);
+                    listener.UseRoute127ProtocolDetection(amqp.RunAsync, configured.Clocks.Connection);
+                });
+            }
         });
 
         // Registered as an instance, so disposing the host does not dispose the caller's factory.
@@ -140,7 +184,13 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
 
             var logger = loggerFactory.CreateLogger<EmulatorServer>();
             LogListening(logger, amqpPort, httpPort);
-            return new EmulatorServer(app, amqp, configured, trimmer, readiness, logger, amqpPort, httpPort);
+            var tlsPort = tlsListener?.IPEndPoint!.Port;
+            if (tlsPort is { } port)
+            {
+                LogListeningWithTls(logger, port, certificate!.Certificate.GetCertHashString(HashAlgorithmName.SHA256));
+            }
+
+            return new EmulatorServer(app, amqp, configured, trimmer, readiness, certificate, logger, amqpPort, httpPort, tlsPort);
         }
         catch
         {
@@ -191,6 +241,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         {
             await _app.DisposeAsync().ConfigureAwait(false);
             Trimmer?.Dispose();
+            _certificate?.Dispose();
         }
     }
 
@@ -209,6 +260,9 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
 
     [LoggerMessage(EventId = 2, Level = LogLevel.Information, Message = "Listening for AMQP on port {AmqpPort} and HTTP on port {HttpPort}.")]
     private static partial void LogListening(ILogger logger, int amqpPort, int httpPort);
+
+    [LoggerMessage(EventId = 12, Level = LogLevel.Information, Message = "Listening for AMQP and HTTP over TLS on port {TlsPort}. The SHA-256 fingerprint of the certificate is {Fingerprint}.")]
+    private static partial void LogListeningWithTls(ILogger logger, int tlsPort, string fingerprint);
 
     [LoggerMessage(EventId = 7, Level = LogLevel.Warning, Message = "Some connections did not close within {Milliseconds} ms after the server was asked to stop, so they were aborted.")]
     private static partial void LogAborted(ILogger logger, double milliseconds);

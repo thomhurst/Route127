@@ -1,0 +1,415 @@
+// Adapted from Azure/azure-sdk-for-net at 49790d3ee99e4327abe31819607cb6e2b62c3093
+//   sdk/servicebus/Azure.Messaging.ServiceBus/tests/Client/ServiceBusClientLiveTests.cs
+//   (ClientCanConnectWhenCustomValidationAcceptsTheCertificate, ClientCannotConnectWhenCustomValidationAcceptsTheCertificate)
+// Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+
+using System.IO.Pipelines;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Azure.Messaging.ServiceBus;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.Logging.Abstractions;
+using Route127.Azure.Tls;
+
+namespace Route127.Azure.Tests.Tls;
+
+/// <summary>The listener with TLS, through Kestrel.</summary>
+[NotInParallel]
+public class TlsListenerTests
+{
+    private const string ConfigJson =
+        """{ "UserConfig": { "Namespaces": [{ "Name": "sbemulatorns", "Queues": [{ "Name": "queue" }] }] } }""";
+
+    // Only stops a broken test from hanging. No assertion depends on its length.
+    private static readonly TimeSpan HangLimit = TimeSpan.FromSeconds(30);
+
+    private static readonly byte[] SaslHeader = [.. "AMQP"u8, 3, 1, 0, 0];
+
+    // The SDK does not pass its callback to the WebSocket, so the conformance tests cover that transport.
+    [Test]
+    public async Task Sdk_client_that_accepts_the_certificate_sends_receives_and_completes()
+    {
+        await using var server = await StartAsync();
+        var presented = new List<string>();
+        await using var client = CreateClient(server, (_, certificate, _, _) =>
+        {
+            lock (presented)
+            {
+                presented.Add(certificate!.GetCertHashString());
+            }
+
+            return true;
+        });
+
+        await client.CreateSender("queue").SendMessageAsync(new ServiceBusMessage("hello"));
+        var receiver = client.CreateReceiver("queue");
+        var received = await receiver.ReceiveMessageAsync(HangLimit);
+        await receiver.CompleteMessageAsync(received);
+
+        await Assert.That(received.Body.ToString()).IsEqualTo("hello");
+        using var expected = await GetCertificateAsync(server);
+        await Assert.That(presented.Distinct()).IsEquivalentTo([expected.GetCertHashString()]);
+    }
+
+    [Test]
+    public async Task Sdk_client_that_rejects_the_certificate_cannot_connect()
+    {
+        await using var server = await StartAsync();
+        await using var client = CreateClient(server, (_, _, _, _) => false);
+
+        await Assert.That(async () => await client.CreateSender("queue").SendMessageAsync(new ServiceBusMessage("hello")))
+            .Throws<AuthenticationException>();
+    }
+
+    [Test]
+    public async Task Health_and_the_management_api_answer_over_https_with_https_links()
+    {
+        await using var server = await StartAsync();
+        using var trusted = await GetCertificateAsync(server);
+        using var http = CreateHttpClient(trusted);
+
+        using var health = await http.GetAsync($"https://localhost:{server.TlsPort}/health");
+        var queue = await http.GetStringAsync($"https://localhost:{server.TlsPort}/queue?api-version=2021-05");
+
+        await Assert.That(health.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(health.Version).IsEqualTo(HttpVersion.Version11);
+        await Assert.That(queue).Contains($"https://localhost:{server.TlsPort}/queue");
+    }
+
+    [Test]
+    public async Task Websocket_over_tls_reaches_the_amqp_engine()
+    {
+        await using var server = await StartAsync();
+        using var trusted = await GetCertificateAsync(server);
+        using var hang = new CancellationTokenSource(HangLimit);
+        using var client = new ClientWebSocket();
+        client.Options.AddSubProtocol("AMQPWSB10");
+        client.Options.RemoteCertificateValidationCallback = (_, certificate, _, _) => certificate!.GetCertHashString() == trusted.GetCertHashString();
+
+        await client.ConnectAsync(new Uri($"wss://localhost:{server.TlsPort}/$servicebus/websocket"), hang.Token);
+        await client.SendAsync(SaslHeader, WebSocketMessageType.Binary, endOfMessage: true, hang.Token);
+        var answer = new byte[SaslHeader.Length];
+        await client.ReceiveAsync(answer, hang.Token);
+
+        await Assert.That(answer.SequenceEqual(SaslHeader)).IsTrue();
+    }
+
+    [Test]
+    [Arguments(null, null)]
+    [Arguments("http/1.1", "http/1.1")]
+    [Arguments("h2,http/1.1", "http/1.1")]
+    public async Task Only_http_1_1_is_negotiated_and_a_client_can_ask_for_nothing(string? offered, string? expected)
+    {
+        await using var server = await StartAsync();
+
+        await using var client = await ConnectAsync(server.TlsPort!.Value, new SslClientAuthenticationOptions
+        {
+            ApplicationProtocols = offered?.Split(',').Select(name => new SslApplicationProtocol(name)).ToList(),
+        });
+
+        await Assert.That(client.NegotiatedApplicationProtocol).IsEqualTo(expected is null ? default : new SslApplicationProtocol(expected));
+        await ExchangeAmqpHeadersAsync(client);
+    }
+
+    [Test]
+    public async Task The_name_that_the_client_asks_for_does_not_matter()
+    {
+        await using var server = await StartAsync();
+
+        await using var client = await ConnectAsync(server.TlsPort!.Value, new SslClientAuthenticationOptions { TargetHost = "example.servicebus.windows.net" });
+
+        await ExchangeAmqpHeadersAsync(client);
+    }
+
+    [Test]
+    public async Task Bytes_without_tls_close_the_connection_and_are_logged_only_at_debug_level()
+    {
+        using var loggerFactory = new RecordingLoggerFactory();
+        await using var server = await StartAsync(loggerFactory: loggerFactory);
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, server.TlsPort!.Value);
+
+        await client.GetStream().WriteAsync(SaslHeader);
+
+        await Assert.That(await ReadToEndAsync(client.GetStream())).IsEqualTo(0);
+        var entries = loggerFactory.Entries.Where(entry => entry.Contains("HttpsConnectionMiddleware", StringComparison.Ordinal)).ToList();
+        await Assert.That(entries).HasSingleItem();
+        await Assert.That(entries[0]).StartsWith("Debug ");
+    }
+
+    [Test]
+    public async Task Stopping_closes_an_idle_connection_without_a_warning()
+    {
+        using var loggerFactory = new RecordingLoggerFactory();
+        await using var server = await StartAsync(loggerFactory: loggerFactory);
+        await using var client = await ConnectAsync(server.TlsPort!.Value, new SslClientAuthenticationOptions());
+        await ExchangeAmqpHeadersAsync(client);
+
+        await server.StopAsync(HangLimit);
+
+        // The server had offered its SASL mechanisms.
+        await ReadToEndAsync(client);
+        await Assert.That(loggerFactory.Entries.Where(entry => entry.StartsWith("Warning", StringComparison.Ordinal))).IsEmpty();
+    }
+
+    [Test]
+    public async Task Without_tls_there_is_no_listener_and_no_certificate()
+    {
+        using var loggerFactory = new RecordingLoggerFactory();
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+
+        await Assert.That(server.TlsPort).IsNull();
+        await Assert.That(await GetCertificateStatusAsync(server)).IsEqualTo(HttpStatusCode.NotFound);
+        await Assert.That(loggerFactory.Entries.Where(entry => entry.Contains("TLS", StringComparison.Ordinal))).IsEmpty();
+    }
+
+    [Test]
+    public async Task Generated_certificate_is_served_without_its_key_and_its_fingerprint_is_logged_once()
+    {
+        using var loggerFactory = new RecordingLoggerFactory();
+        await using var server = await StartAsync(loggerFactory: loggerFactory);
+        using var http = new HttpClient();
+
+        using var response = await http.GetAsync($"http://127.0.0.1:{server.HttpPort}{HttpEndpoints.CertificatePath}");
+        var pem = await response.Content.ReadAsStringAsync();
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(pem).StartsWith("-----BEGIN CERTIFICATE-----").And.DoesNotContain("PRIVATE KEY");
+        using var certificate = X509Certificate2.CreateFromPem(pem);
+        var fingerprint = certificate.GetCertHashString(HashAlgorithmName.SHA256);
+        await Assert.That(loggerFactory.Entries.Count(entry => entry.Contains(fingerprint, StringComparison.Ordinal))).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Certificate_from_a_file_is_presented_with_its_intermediate_but_not_served()
+    {
+        using var files = new TestCertificates();
+        await using var server = await StartAsync(new TlsOptions
+        {
+            CertificatePath = files.Write("tls.crt", files.ChainPem),
+            KeyPath = files.Write("tls.key", files.KeyPem),
+        });
+        // Trusts only the root.
+        using var http = CreateHttpClient(files.Root);
+
+        using var health = await http.GetAsync($"https://localhost:{server.TlsPort}/health");
+
+        await Assert.That(health.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(await GetCertificateStatusAsync(server)).IsEqualTo(HttpStatusCode.NotFound);
+    }
+
+    [Test]
+    public async Task Start_throws_and_releases_the_other_listeners_when_the_tls_port_is_in_use()
+    {
+        using var occupied = new TcpListener(IPAddress.Loopback, 0);
+        occupied.Start();
+        var amqpPort = GetFreePort();
+
+        await Assert.That(async () => await EmulatorServer.StartAsync(new EmulatorServerOptions
+        {
+            AmqpPort = amqpPort,
+            TlsPort = ((IPEndPoint)occupied.LocalEndpoint).Port,
+            Tls = new TlsOptions { SelfSigned = true },
+        })).Throws<IOException>();
+
+        using var client = new TcpClient();
+        await Assert.That(async () => await client.ConnectAsync(IPAddress.Loopback, amqpPort)).Throws<SocketException>();
+    }
+
+    [Test]
+    public async Task Start_throws_for_an_option_that_cannot_be_used()
+    {
+        await Assert.That(async () => await StartAsync(new TlsOptions { CertificatePath = "/missing/tls.crt" })).Throws<TlsOptionsException>();
+    }
+
+    /// <summary>
+    /// The AMQP engine wakes its read loop with <see cref="PipeReader.CancelPendingRead"/>, which cancels a read of the
+    /// <see cref="SslStream"/>. This must not lose or change any byte.
+    /// </summary>
+    [Test]
+    public async Task Cancelled_reads_lose_no_bytes()
+    {
+        const int Length = 4 * 1024 * 1024;
+        using var hang = new CancellationTokenSource(HangLimit);
+        using var certificate = (await ServerCertificateLoader.LoadAsync(new TlsOptions { SelfSigned = true }, TimeProvider.System, NullLogger.Instance))!;
+        var result = new TaskCompletionSource<(byte[] Hash, int Cancelled)>();
+        ListenOptions? endpoint = null;
+        var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
+        builder.WebHost.UseKestrelCore().ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0, listener =>
+        {
+            endpoint = listener;
+            listener.UseRoute127Tls(certificate);
+            listener.Use(_ => async connection =>
+            {
+                try
+                {
+                    result.TrySetResult(await HashWithCancelledReadsAsync(connection.Transport.Input, Length));
+                }
+                catch (Exception exception)
+                {
+                    result.TrySetException(exception);
+                }
+            });
+        }));
+        await using var app = builder.Build();
+        await app.StartAsync(hang.Token);
+        var sent = new byte[Length];
+        new Random(1).NextBytes(sent);
+
+        await using var client = await ConnectAsync(endpoint!.IPEndPoint!.Port, new SslClientAuthenticationOptions());
+        var random = new Random(2);
+        for (var offset = 0; offset < Length;)
+        {
+            // Small and large pieces, so that reads wait at every place in a TLS record.
+            var count = Math.Min(random.Next(1, 20_000), Length - offset);
+            await client.WriteAsync(sent.AsMemory(offset, count), hang.Token);
+            offset += count;
+        }
+
+        var (hash, cancelled) = await result.Task.WaitAsync(hang.Token);
+        await Assert.That(hash.SequenceEqual(SHA256.HashData(sent))).IsTrue();
+        await Assert.That(cancelled).IsGreaterThan(0);
+    }
+
+    private static async Task<(byte[] Hash, int Cancelled)> HashWithCancelledReadsAsync(PipeReader input, int length)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var stop = new CancellationTokenSource();
+        var cancelling = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                input.CancelPendingRead();
+                await Task.Yield();
+            }
+        });
+        var received = 0L;
+        var cancelled = 0;
+
+        while (received < length)
+        {
+            var read = await input.ReadAsync();
+            cancelled += read.IsCanceled ? 1 : 0;
+            foreach (var segment in read.Buffer)
+            {
+                hash.AppendData(segment.Span);
+            }
+
+            received += read.Buffer.Length;
+            input.AdvanceTo(read.Buffer.End);
+            if (read.IsCompleted)
+            {
+                break;
+            }
+        }
+
+        await stop.CancelAsync();
+        await cancelling;
+        return (hash.GetHashAndReset(), cancelled);
+    }
+
+    private static Task<EmulatorServer> StartAsync(TlsOptions? tls = null, RecordingLoggerFactory? loggerFactory = null) =>
+        EmulatorServer.StartAsync(new EmulatorServerOptions
+        {
+            ConfigJson = ConfigJson,
+            Tls = tls ?? new TlsOptions { SelfSigned = true },
+            LoggerFactory = loggerFactory,
+        });
+
+    // Without UseDevelopmentEmulator=true, so the client uses TLS. The address keeps it on this machine.
+    private static ServiceBusClient CreateClient(EmulatorServer server, RemoteCertificateValidationCallback validate) => new(
+        "Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;",
+        new ServiceBusClientOptions
+        {
+            CustomEndpointAddress = new Uri($"sb://localhost:{server.TlsPort}"),
+            CertificateValidationCallback = validate,
+            RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = HangLimit },
+        });
+
+    private static HttpClient CreateHttpClient(X509Certificate2 trusted)
+    {
+        var policy = new X509ChainPolicy { TrustMode = X509ChainTrustMode.CustomRootTrust, RevocationMode = X509RevocationMode.NoCheck };
+        policy.CustomTrustStore.Add(trusted);
+        return new HttpClient(new SocketsHttpHandler { SslOptions = new SslClientAuthenticationOptions { CertificateChainPolicy = policy } });
+    }
+
+    private static async Task<X509Certificate2> GetCertificateAsync(EmulatorServer server)
+    {
+        using var http = new HttpClient();
+        return X509Certificate2.CreateFromPem(await http.GetStringAsync($"http://127.0.0.1:{server.HttpPort}{HttpEndpoints.CertificatePath}"));
+    }
+
+    private static async Task<HttpStatusCode> GetCertificateStatusAsync(EmulatorServer server)
+    {
+        using var http = new HttpClient();
+        using var response = await http.GetAsync($"http://127.0.0.1:{server.HttpPort}{HttpEndpoints.CertificatePath}");
+        return response.StatusCode;
+    }
+
+    private static async Task<SslStream> ConnectAsync(int port, SslClientAuthenticationOptions options)
+    {
+        using var hang = new CancellationTokenSource(HangLimit);
+        var tcp = new TcpClient();
+        try
+        {
+            await tcp.ConnectAsync(IPAddress.Loopback, port, hang.Token);
+            var stream = new SslStream(tcp.GetStream());
+            options.TargetHost ??= "localhost";
+            options.RemoteCertificateValidationCallback = (_, _, _, _) => true;
+            await stream.AuthenticateAsClientAsync(options, hang.Token);
+            return stream;
+        }
+        catch
+        {
+            tcp.Dispose();
+            throw;
+        }
+    }
+
+    private static async Task ExchangeAmqpHeadersAsync(Stream stream)
+    {
+        using var hang = new CancellationTokenSource(HangLimit);
+        var answer = new byte[SaslHeader.Length];
+
+        await stream.WriteAsync(SaslHeader, hang.Token);
+        await stream.ReadExactlyAsync(answer, hang.Token);
+
+        await Assert.That(answer.SequenceEqual(SaslHeader)).IsTrue();
+    }
+
+    /// <summary>Returns the number of bytes until the server closed the connection.</summary>
+    private static async Task<int> ReadToEndAsync(Stream stream)
+    {
+        using var hang = new CancellationTokenSource(HangLimit);
+        var buffer = new byte[1024];
+        var total = 0;
+        try
+        {
+            while (await stream.ReadAsync(buffer, hang.Token) is > 0 and var count)
+            {
+                total += count;
+            }
+        }
+        catch (IOException)
+        {
+            // An aborted connection is reset instead of closed.
+        }
+
+        return total;
+    }
+
+    private static int GetFreePort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+}

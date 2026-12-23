@@ -70,8 +70,7 @@ public class HandshakeTests
         var accepting = server.AuthenticateAsServerAsync(
             new SslServerAuthenticationOptions
             {
-                // Kestrel creates the same context from its ServerCertificate and ServerCertificateChain options.
-                ServerCertificateContext = SslStreamCertificateContext.Create(certificate.Certificate, certificate.Intermediates, offline: true),
+                ServerCertificateContext = certificate.CreateContext(),
                 EnabledSslProtocols = protocol,
             },
             timeout.Token);
