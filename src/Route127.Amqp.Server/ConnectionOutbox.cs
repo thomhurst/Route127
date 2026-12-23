@@ -30,8 +30,8 @@ internal sealed class ConnectionOutbox
     public const int HighWaterDeliveries = 1000;
 
     /// <summary>
-    /// What a queued settled delivery costs besides the content of its two arrays: its item, the headers of the arrays, and the
-    /// objects around its payload.
+    /// What a queued settled delivery costs besides the content of its two arrays: its item, in a queue that can be half empty,
+    /// and the headers of the arrays. Rounded up.
     /// </summary>
     public const int SettledDeliveryCost = 200;
 

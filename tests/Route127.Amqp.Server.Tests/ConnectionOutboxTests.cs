@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Microsoft.Extensions.Time.Testing;
 using Route127.Testing;
@@ -594,25 +596,38 @@ public class ConnectionOutboxTests
         await Assert.That(test.Memory.Calls).IsEqualTo(0);
     }
 
-    // The broker has let go of the message object too, so it is part of what the outbox keeps.
     [Test]
-    public async Task Counted_bytes_are_close_to_the_memory_of_the_settled_deliveries()
+    public async Task A_settled_delivery_counts_both_arrays_and_a_fixed_cost()
     {
         const int Count = 200;
+        const int Length = 1024;
         var test = new OutboxTest();
         var link = test.CreateLink(0);
         var tag = new byte[16];
         var prefix = new byte[60];
-
-        var before = GC.GetAllocatedBytesForCurrentThread();
         for (var i = 0; i < Count; i++)
         {
-            test.Outbox.TryEnqueue(link, new LinkTransfer { Settled = true, DeliveryTag = tag, Prefix = prefix, Payload = new byte[1024] });
+            test.Outbox.TryEnqueue(link, new LinkTransfer { Settled = true, DeliveryTag = tag, Prefix = prefix, Payload = new byte[Length] });
         }
 
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        TestContext.Current!.Output.WriteLine($"{test.Memory.Used} bytes counted, {allocated} allocated");
-        await Assert.That((double)test.Memory.Used / allocated).IsBetween(0.75, 1.25);
+        // The pool decides the size of the array that holds the tag and the prefix.
+        var head = ArrayPool<byte>.Shared.Rent(tag.Length + prefix.Length);
+        var cost = Count * (long)(Length + head.Length + ConnectionOutbox.SettledDeliveryCost);
+        ArrayPool<byte>.Shared.Return(head);
+        await Assert.That(test.Memory.Used).IsEqualTo(cost / ConnectionOutbox.SettledBlockSize * ConnectionOutbox.SettledBlockSize);
+    }
+
+    // Computed instead of measured, because what a runtime allocates for the same code can change.
+    [Test]
+    public async Task The_fixed_cost_of_a_settled_delivery_covers_its_item_and_the_headers_of_its_arrays()
+    {
+        // The header, the method table and the length, on a 64-bit runtime.
+        const int ArrayHeader = 24;
+
+        // The queue doubles its array when it is full, so up to half of the array is empty.
+        var needed = (2 * Unsafe.SizeOf<TransferQueue.Item>()) + (2 * ArrayHeader);
+
+        await Assert.That(needed).IsBetween(ConnectionOutbox.SettledDeliveryCost / 2, ConnectionOutbox.SettledDeliveryCost);
     }
 
     private sealed class TestQueue(SessionWindow session, uint handle) : TransferQueue(session, handle)
