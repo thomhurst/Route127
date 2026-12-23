@@ -167,7 +167,8 @@ public sealed class TopicTests(Route127Session broker)
         var message = new ServiceBusMessage("body") { ApplicationProperties = { ["color"] = "red" } };
         await client.CreateSender(scope["topic"]).SendMessageAsync(message, ct);
 
-        await using var receiver = client.CreateReceiver(scope["topic"], "five-rules", new ServiceBusReceiverOptions { PrefetchCount = 3 });
+        // One more than the three expected copies, so that a fourth can arrive.
+        await using var receiver = client.CreateReceiver(scope["topic"], "five-rules", new ServiceBusReceiverOptions { PrefetchCount = 4 });
         var received = await receiver.ReceiveManyAsync(3, ct);
 
         await Assert.That(received.Select(copy => $"{Get(copy, "RuleName")},{Get(copy, "color")},{Get(copy, "size")},{copy.Body}"))

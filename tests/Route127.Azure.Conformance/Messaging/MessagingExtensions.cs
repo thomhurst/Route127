@@ -32,6 +32,8 @@ internal static class MessagingExtensions
     /// such a message for the next call. The count has to cover every delivery that the receiver gets, also those after an
     /// abandon, because the client asks for more only after it has settled two thirds of that count:
     /// https://github.com/Azure/azure-amqp/blob/v2.7.0/Microsoft.Azure.Amqp/Amqp/AmqpLink.cs#L772-L798
+    /// A test that then checks that nothing else arrives, without settling the messages first, needs a count of at least one
+    /// more. Otherwise the client has no credit left, and the check passes even when the entity has another message.
     /// </remarks>
     public static async Task<IReadOnlyList<ServiceBusReceivedMessage>> ReceiveManyAsync(
         this ServiceBusReceiver receiver, int count, CancellationToken cancellationToken)

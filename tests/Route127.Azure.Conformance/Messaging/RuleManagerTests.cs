@@ -266,7 +266,9 @@ public sealed class RuleManagerTests(Route127Session broker)
             await manager.DeleteRuleAsync("all", ct);
         }
 
-        await using var receiver = client.CreateReceiver(scope["topic"], Subscription, new ServiceBusReceiverOptions { PrefetchCount = 20 });
+        // One more than expected, so that a message that should not be there can arrive.
+        await using var receiver = client.CreateReceiver(
+            scope["topic"], Subscription, new ServiceBusReceiverOptions { PrefetchCount = expected.Count + 1 });
         var received = await receiver.ReceiveManyAsync(expected.Count, ct);
 
         await Assert.That(received.Select(message => message.Body.ToString())).IsEquivalentTo(expected, CollectionOrdering.Matching);
@@ -348,7 +350,9 @@ public sealed class RuleManagerTests(Route127Session broker)
         ServiceBusClient client, string topic, IEnumerable<Order> expected, CancellationToken ct)
     {
         var bodies = expected.Select(order => order.ToString()).ToArray();
-        await using var receiver = client.CreateReceiver(topic, Subscription, new ServiceBusReceiverOptions { PrefetchCount = Orders.Length });
+        // One more than expected, so that a message that should not be there can arrive.
+        await using var receiver = client.CreateReceiver(
+            topic, Subscription, new ServiceBusReceiverOptions { PrefetchCount = bodies.Length + 1 });
         var received = await receiver.ReceiveManyAsync(bodies.Length, ct);
 
         await Assert.That(received.Select(message => message.Body.ToString())).IsEquivalentTo(bodies, CollectionOrdering.Matching);
