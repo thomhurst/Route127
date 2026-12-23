@@ -1,6 +1,6 @@
-name: TLS interop
+name: TLS and documentation interop
 
-# Tests the port with TLS with the SDKs of five languages.
+# Tests the port with TLS, and the programs of docs/connecting.md, with the SDKs of five languages.
 on:
   pull_request:
     # Drafts skip every job. Marking a PR ready runs them, and converting it back to a draft cancels the run.
@@ -9,13 +9,16 @@ on:
       - .github/actions/maven-cache/**
       - .github/workflows/interop-tls.yml
       - docker/**
+      - docs/connecting.md
       - src/**
+      - tests/interop/connecting/**
       - tests/interop/tls/**
       # Files that the containers share with other tests.
       - tests/interop/java/settings.xml
       - tests/interop/java/smoke/pom.xml
       - tests/interop/java/smoke/Dockerfile
       - tests/interop/python/requirements-*.txt
+      - tests/interop/go/go-1.11.0.*
       # Files that decide the build of the image.
       - .dockerignore
       - Directory.Build.props
@@ -54,3 +57,8 @@ jobs:
         env:
           ROUTE127_MAVEN_REPOSITORY: ${{ steps.maven.outputs.repository }}
         run: tests/interop/tls/run.sh
+
+      - name: Run the programs of the documentation
+        env:
+          ROUTE127_MAVEN_REPOSITORY: ${{ steps.maven.outputs.repository }}
+        run: tests/interop/connecting/run.sh

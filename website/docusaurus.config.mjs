@@ -132,7 +132,7 @@ const config = {
       prism: {
         theme: route127Light,
         darkTheme: route127Dark,
-        additionalLanguages: ['csharp', 'bash', 'json'],
+        additionalLanguages: ['csharp', 'java', 'bash', 'json'],
       },
     }),
 };

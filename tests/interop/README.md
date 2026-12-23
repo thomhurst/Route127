@@ -13,6 +13,14 @@ tests/interop/tls/run.sh
 
 It covers the .NET and JavaScript SDKs over secure WebSockets, Java, Python, Go and JavaScript over AMQP, and the administration clients of Java, Python and Go. Add names such as `go` to run only some, or `--image` first to test another image. The containers share a network without internet access, because their connection strings do not have `UseDevelopmentEmulator=true`.
 
+[connecting](connecting) has the programs of [docs/connecting.md](../../docs/connecting.md), and runs them without changes, on the network of the server so that `localhost` works:
+
+```bash
+tests/interop/connecting/run.sh
+```
+
+It needs Python 3 too, and has the same options as the TLS test. It first checks that the code on the page is the code in this directory. Lines with `docs:start` and `docs:end` mark the parts of a file that the page shows. Without them it shows the whole file. After a change, copy the code that the error prints to the page.
+
 [azure-cli](azure-cli) shows which `az servicebus` commands of the Azure CLI work against Route127:
 
 ```bash

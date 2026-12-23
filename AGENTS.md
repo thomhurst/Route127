@@ -93,6 +93,7 @@ These commands need the .NET SDK from `global.json` and the .NET 10 runtimes. Ru
 | Run the Java SDK suite, which takes about 20 minutes | `tests/interop/java/route127.sh`, as [tests/interop/java/README.md](tests/interop/java/README.md) explains |
 | Test the Java suite's tooling, after building its image | `tests/interop/java/test.sh` |
 | Run the interop scenarios of the other SDKs | `tests/interop/route127.sh`, as [tests/interop/README.md](tests/interop/README.md) explains |
+| Run the programs of `docs/connecting.md`, after building the image | `tests/interop/connecting/run.sh` |
 | Test TLS with the SDKs, after building the image | `tests/interop/tls/run.sh` |
 | Show which `az servicebus` commands work, after building the image | `tests/interop/azure-cli/run.sh` |
 | Test the interop tooling | `tests/interop/test.sh`, then `tests/interop/test.sh python`, `tests/interop/test.sh js` and `tests/interop/test.sh go` |
@@ -157,6 +158,7 @@ Changes that only edit documentation (including this file and the agent skills),
 
 - Read the full diff first. Every changed line must be documentation text or a comment. If anything else changed, use a pull request for the whole change.
 - These do not qualify: comments that tools act on (such as `#pragma` or `// ReSharper disable`), workflow files, configuration and dependencies.
+- Programs in `docs/connecting.md` do not qualify either. They must match the tested code in `tests/interop/connecting`, which only CI on a pull request runs.
 - Compile the project after editing XML documentation comments, because warnings are errors.
 - Build the documentation site after editing `docs/`, because a broken link stops it from being published. In `docs/`, link to files outside that folder with full GitHub URLs.
 - Rebase on the latest `origin/main`, then push. Never force-push `main`. GitHub reports that the push bypassed the required `CI Passed` check, which is expected here.
