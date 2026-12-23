@@ -62,6 +62,56 @@ public class ScheduleMessageOperationTests
             CollectionOrdering.Matching);
     }
 
+    [Test]
+    public async Task Receivers_see_the_values_that_an_entry_adds_to_its_message()
+    {
+        var broker = new Broker.Broker(new BrokerClocks(new FakeTimeProvider(DateTimeOffset.UnixEpoch), new FakeTimeProvider()), new MessageRewriter());
+        broker.Namespace.CreateQueue(new QueueDescription("orders") { RequiresSession = true });
+        broker.TryGetEntity("orders", out var queue);
+        var fixture = new ManagementFixture(broker, "orders");
+        var message = Join(
+            Annotations(("x-opt-scheduled-enqueue-time", OneSecond)), Properties((3, Text("subject"))), Wire.Bytes(Data));
+
+        var response = fixture.Send(
+            Schedule, ("messages", List(Entry(message, ("message-id", "53 07"), ("session-id", Text("s")), ("partition-key", Text("s"))))));
+
+        await Assert.That(response.Properties).IsEqualTo(Ok);
+        var peeked = new OutgoingDelivery[1];
+        await Assert.That(queue!.Peek(0, "s", peeked).Value).IsEqualTo(1);
+        var decoded = MessageDecoder.TryDecode(peeked[0].Message.Bytes.Span, out var item, out _);
+        await Assert.That(decoded).IsTrue();
+        await Assert.That(item.Options).IsEqualTo(new SendOptions
+        {
+            MessageId = "7", SessionId = "s", PartitionKey = "s", ScheduledEnqueueTime = DateTimeOffset.UnixEpoch.AddSeconds(1),
+        });
+        await Assert.That(Wire.Hex(item.Message.GetSection(item.Message.Sections.Properties))).Contains(Text("subject"));
+    }
+
+    [Test]
+    public async Task Added_values_count_towards_the_size_of_the_message()
+    {
+        var largest = CreateBody(1024 - 8);
+
+        var response = Send(Entry(largest, ("session-id", Text("s"))));
+
+        await AssertFailure(response, 403, "amqp:link:message-size-exceeded", "but can have at most 1024.");
+        await Assert.That(_fixture.Entity.Enqueued).IsEmpty();
+    }
+
+    [Test]
+    public async Task Request_can_have_as_many_messages_as_a_cancel_can_have_numbers()
+    {
+        var entry = Entry(Wire.Bytes(Data));
+        string[] entries = [.. Enumerable.Repeat(entry, 10_000)];
+
+        var refused = Send([.. entries, entry]);
+        await AssertFailure(refused, 400, OutOfRange, "'messages' has 10001 entries, but can have at most 10000.");
+        await Assert.That(_fixture.Entity.Enqueued).IsEmpty();
+
+        await Assert.That(Send(entries).Properties).IsEqualTo(Ok);
+        await Assert.That(_fixture.Entity.Enqueued.Count).IsEqualTo(10_000);
+    }
+
     // .NET sends null for a message without an id, and Go sends the type that the application chose.
     [Test]
     [Arguments(null, null)]

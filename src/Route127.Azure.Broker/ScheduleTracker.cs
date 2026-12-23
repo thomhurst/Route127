@@ -45,6 +45,7 @@ internal sealed class ScheduleTracker
     /// Reports that a scheduled message was removed from the store before its time. After the last one, call
     /// <see cref="AdjustTimer"/>.
     /// </summary>
+    /// <remarks>The heap only compares the time with "never", so any other value reports the removal.</remarks>
     public void OnRemoved() => _times.OnRemoved(expiryTicks: 0);
 
     /// <summary>

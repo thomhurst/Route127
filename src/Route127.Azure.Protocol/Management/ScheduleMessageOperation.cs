@@ -13,6 +13,11 @@ namespace Route127.Azure.Protocol.Management;
 /// <param name="namespaceManager">Has the size limits of the entities that the requests are for.</param>
 internal sealed class ScheduleMessageOperation(INamespaceManager namespaceManager) : IManagementOperation
 {
+    /// <summary>The most messages in one request. Our own choice, so that one request can also cancel all of them.</summary>
+    internal const int MaxMessages = ReceiveBySequenceNumberOperation.MaxSequenceNumbers;
+
+    private static readonly MessageRewriter Rewriter = new();
+
     /// <inheritdoc/>
     public string Name => "com.microsoft:schedule-message";
 
@@ -42,6 +47,13 @@ internal sealed class ScheduleMessageOperation(INamespaceManager namespaceManage
         if (count == 0)
         {
             return Invalid("The list 'messages' is empty.");
+        }
+
+        if (count > MaxMessages)
+        {
+            return new BrokerError(
+                BrokerErrorCode.ArgumentOutOfRange,
+                string.Create(CultureInfo.InvariantCulture, $"The list 'messages' has {count} entries, but can have at most {MaxMessages}."));
         }
 
         var items = ArrayPool<EnqueueItem>.Shared.Rent(count);
@@ -82,11 +94,10 @@ internal sealed class ScheduleMessageOperation(INamespaceManager namespaceManage
             return Invalid("The key 'message' is missing.");
         }
 
-        if (message.Length > maxMessageSize)
+        error = CheckSize(message.Length, maxMessageSize);
+        if (!error.IsSuccess)
         {
-            return new BrokerError(
-                BrokerErrorCode.MessageSizeExceeded,
-                string.Create(CultureInfo.InvariantCulture, $"The message has {message.Length} bytes, but can have at most {maxMessageSize}."));
+            return error;
         }
 
         if (!MessageDecoder.TryDecode(message, out item, out var invalid))
@@ -97,9 +108,21 @@ internal sealed class ScheduleMessageOperation(INamespaceManager namespaceManage
                 : new BrokerError(invalid.Code, invalid.Text);
         }
 
-        return AddMissingValues(in entry, ref item);
+        var original = item.Message;
+        error = AddMissingValues(in entry, ref item);
+
+        return error.IsSuccess && !ReferenceEquals(item.Message, original) ? CheckSize(item.Message.Bytes.Length, maxMessageSize) : error;
     }
 
+    private static BrokerError CheckSize(int size, long maxMessageSize) => size > maxMessageSize
+        ? new BrokerError(
+            BrokerErrorCode.MessageSizeExceeded,
+            string.Create(CultureInfo.InvariantCulture, $"The message has {size} bytes, but can have at most {maxMessageSize}."))
+        : default;
+
+    /// <summary>
+    /// Adds the values to the message too, so that receivers see them. The SDKs repeat what the message has, which adds nothing.
+    /// </summary>
     private static BrokerError AddMissingValues(in ManagementBody entry, ref EnqueueItem item)
     {
         if (!entry.TryReadText("session-id"u8, out var sessionId, out var error)
@@ -118,16 +141,30 @@ internal sealed class ScheduleMessageOperation(INamespaceManager namespaceManage
             return new BrokerError(invalid.Code, invalid.Text);
         }
 
-        item = item with
+        List<PropertyChange>? changes = null;
+        options = options with
         {
-            Options = options with
-            {
-                MessageId = options.MessageId ?? messageId,
-                SessionId = options.SessionId ?? sessionId,
-                PartitionKey = options.PartitionKey ?? partitionKey,
-            },
+            MessageId = AddMissing("MessageId", options.MessageId, messageId, ref changes),
+            SessionId = AddMissing("SessionId", options.SessionId, sessionId, ref changes),
+            PartitionKey = AddMissing("PartitionKey", options.PartitionKey, partitionKey, ref changes),
         };
+        if (changes is not null)
+        {
+            item = new EnqueueItem(Rewriter.Apply(item.Message, changes), options);
+        }
+
         return default;
+    }
+
+    /// <summary>Returns the value of the message, or else that of the entry, which is then a change of the message.</summary>
+    private static string? AddMissing(string name, string? own, string? added, ref List<PropertyChange>? changes)
+    {
+        if (own is null && added is not null)
+        {
+            (changes ??= []).Add(new PropertyChange(name, IsSystem: true, IsRemoval: false, PropertyValue.FromString(added)));
+        }
+
+        return own ?? added;
     }
 
     /// <summary>
