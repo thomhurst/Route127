@@ -13,7 +13,8 @@ internal sealed class TopicPublisher(
     // Lists that grew larger than this are not kept for the next send.
     private const int KeptEntries = 4_096;
 
-    // The lists of the last send. A send takes them, so that one that runs at the same time creates its own.
+    // The lists of the last send. A send takes them, so that one that runs at the same time creates its own. When both return
+    // theirs, one of the two is dropped.
     private Lists? _spare;
 
     /// <summary>Publishes all messages, or none when it returns an error. Called without a lock.</summary>

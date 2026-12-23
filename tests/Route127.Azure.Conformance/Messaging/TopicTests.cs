@@ -67,6 +67,39 @@ public sealed class TopicTests(Route127Session broker)
         await Assert.That(await first.ReceiveMessageAsync(ShortWait, ct)).IsNull();
     }
 
+    // Peek and lock renewal use <topic>/Subscriptions/<name>/$management. Each subscription answers for its own copies.
+    // https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-browsing
+    // https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-transfers-locks-settlement#renew-locks
+    [Test]
+    public async Task Subscription_messages_can_be_peeked_and_their_locks_renewed(CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.Topic, ct);
+        await using var client = broker.CreateClient();
+        var sent = await client.CreateSender(scope["topic"]).SendManyAsync(2, ct);
+        await using var first = client.CreateReceiver(scope["topic"], "first");
+        await using var second = client.CreateReceiver(scope["topic"], "second");
+        await MessagingExtensions.AssertSameAsync(await first.PeekMessagesAsync(10, fromSequenceNumber: 1, ct), sent);
+
+        var received = await first.ReceiveManyAsync(2, ct);
+        var firstEnd = received[0].LockedUntil;
+        await Eventually.AssertAsync(
+            async token =>
+            {
+                await first.RenewMessageLockAsync(received[0], token);
+                return received[0].LockedUntil;
+            },
+            end => end > firstEnd,
+            TimeSpan.FromSeconds(10),
+            ct);
+        foreach (var message in received)
+        {
+            await first.CompleteMessageAsync(message, ct);
+        }
+
+        await Assert.That(await first.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
+        await MessagingExtensions.AssertSameAsync(await second.PeekMessagesAsync(10, fromSequenceNumber: 1, ct), sent);
+    }
+
     // The original also lists the rules, which needs https://github.com/thomhurst/Route127/issues/32. Both tests send at once here.
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/RuleManager/RuleManagerLiveTests.cs#L130-L151
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/RuleManager/RuleManagerLiveTests.cs#L199-L232
@@ -187,8 +220,7 @@ public sealed class TopicTests(Route127Session broker)
         await Assert.That(others.All(message => message.DeadLetterReason is null)).IsTrue();
     }
 
-    // The original sleeps until the lock has expired. Here, a second delivery shows that it has. Renewing the lock needs
-    // https://github.com/thomhurst/Route127/issues/18.
+    // The original sleeps until the lock has expired. Here, a second delivery shows that it has.
     // https://github.com/Azure/azure-sdk-for-python/blob/e8924c9a16d17c7e2691e0d4546b6815a212ad4a/sdk/servicebus/azure-servicebus/tests/test_subscriptions.py#L255-L299
     [Test]
     public async Task Subscription_message_expiry(CancellationToken ct)
@@ -203,6 +235,8 @@ public sealed class TopicTests(Route127Session broker)
 
         var exception = await Assert.That(async () => await receiver.CompleteMessageAsync(message, ct)).Throws<ServiceBusException>();
 
+        await Assert.That(exception!.Reason).IsEqualTo(ServiceBusFailureReason.MessageLockLost);
+        exception = await Assert.That(async () => await receiver.RenewMessageLockAsync(message, ct)).Throws<ServiceBusException>();
         await Assert.That(exception!.Reason).IsEqualTo(ServiceBusFailureReason.MessageLockLost);
         await Assert.That(again.DeliveryCount).IsEqualTo(2);
         await second.CompleteMessageAsync(again, ct);
