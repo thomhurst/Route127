@@ -46,7 +46,7 @@ CI fails when a benchmark allocates more than its value in [`Micro/allocations.j
 dotnet run --project bench/Micro -c Release -- allocations
 ```
 
-It takes about a minute, most of it to compile with Native AOT. Each value is the bytes for one operation, rounded to whole bytes. The check calls each benchmark a fixed number of times, so its times mean nothing.
+It takes six to nine minutes on a GitHub-hosted runner. Each value is the bytes for one operation, rounded to whole bytes. The check calls each benchmark a fixed number of times, so its times mean nothing.
 
 When you add, rename or remove a benchmark, or allocate less, write the new values with `allocations --update` and commit the file. To raise a value, do the same and explain in the pull request why the memory is needed.
 

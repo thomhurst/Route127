@@ -38,7 +38,10 @@
     "TopicPublishBenchmarks.Publish[Subscriptions=1, SqlFilter=False]": 40,
     "TopicPublishBenchmarks.Publish[Subscriptions=1, SqlFilter=True]": 152,
     "TopicPublishBenchmarks.Publish[Subscriptions=100, SqlFilter=False]": 40,
-    "TopicPublishBenchmarks.Publish[Subscriptions=100, SqlFilter=True]": 152
+    "TopicPublishBenchmarks.Publish[Subscriptions=100, SqlFilter=True]": 152,
+    "TransactionBenchmarks.CompleteAndCommit": 864,
+    "TransactionBenchmarks.SendAndCommit": 1464,
+    "TransactionBenchmarks.SendViaAndCommit": 944
   },
   "in-process-native-aot": {
     "BatchDeleteBenchmarks.FindNothingInBacklog": 0,
@@ -79,6 +82,9 @@
     "TopicPublishBenchmarks.Publish[Subscriptions=1, SqlFilter=False]": 40,
     "TopicPublishBenchmarks.Publish[Subscriptions=1, SqlFilter=True]": 152,
     "TopicPublishBenchmarks.Publish[Subscriptions=100, SqlFilter=False]": 40,
-    "TopicPublishBenchmarks.Publish[Subscriptions=100, SqlFilter=True]": 152
+    "TopicPublishBenchmarks.Publish[Subscriptions=100, SqlFilter=True]": 152,
+    "TransactionBenchmarks.CompleteAndCommit": 864,
+    "TransactionBenchmarks.SendAndCommit": 1464,
+    "TransactionBenchmarks.SendViaAndCommit": 944
   }
 }

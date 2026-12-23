@@ -18,9 +18,6 @@ public class ForwardingBenchmarks
     /// </summary>
     private const int Messages = 8 * MessageSegment.BlockSize;
 
-    // Only ends a call that would never return.
-    private static readonly TimeSpan HangLimit = TimeSpan.FromMinutes(5);
-
     private readonly EnqueueItem[] _items = new EnqueueItem[Messages];
     private readonly long[] _sequenceNumbers = new long[Messages];
     private readonly CountingSink _sink = new();
@@ -90,18 +87,7 @@ public class ForwardingBenchmarks
 
         // The forwarder removes a message from the source after it has delivered it. The source is only asked at the end, because
         // that takes the lock that the forwarder needs.
-        var start = Environment.TickCount64;
-        var spinner = new SpinWait();
-        while (_sink.Count < Messages || _source.GetMessageCounts().Active > 0)
-        {
-            if (Environment.TickCount64 - start > HangLimit.TotalMilliseconds)
-            {
-                throw new InvalidOperationException($"Only {_sink.Count} of {Messages} messages arrived. {_source.GetMessageCounts()}");
-            }
-
-            // Never sleeps, because a sleep would take longer than the forwarder.
-            spinner.SpinOnce(sleep1Threshold: -1);
-        }
+        Waiting.Until(this, static benchmark => benchmark._sink.Count >= Messages && benchmark._source.GetMessageCounts().Active == 0);
     }
 
     private static void Check(BrokerError error)
@@ -109,34 +95,6 @@ public class ForwardingBenchmarks
         if (!error.IsSuccess)
         {
             throw new InvalidOperationException($"The broker refused an operation: {error}");
-        }
-    }
-
-    /// <summary>Counts the messages, and allocates nothing.</summary>
-    private sealed class CountingSink : IDeliverySink
-    {
-        private int _count;
-
-        /// <summary>The messages since it was set to 0. The forwarder adds to it while the benchmark reads it.</summary>
-        public int Count
-        {
-            get => Volatile.Read(ref _count);
-            set => Volatile.Write(ref _count, value);
-        }
-
-        // One at a time, under the lock of the destination.
-        public bool TryDeliver(in OutgoingDelivery delivery)
-        {
-            Count++;
-            return true;
-        }
-
-        public void OnDrained()
-        {
-        }
-
-        public void OnClosed(BrokerError reason)
-        {
         }
     }
 }
