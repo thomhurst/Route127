@@ -26,6 +26,9 @@ internal struct StoredMessage
     // An EncodedMessage, or a TopicPayload in a subscription. One field for both, because only messages of topics need the second.
     private object _content;
 
+    /// <summary>The overhead of a record that does not share its message.</summary>
+    public const int OwnedOverhead = MemoryOverhead.Record + MemoryOverhead.Message;
+
     /// <summary>Creates a record for a message that did not come from a topic.</summary>
     public StoredMessage(EncodedMessage message) => _content = message;
 
@@ -51,18 +54,38 @@ internal struct StoredMessage
 
     /// <summary>
     /// Returns a record with another message, or the same one, and with the other values of this one. Both records hold their
-    /// messages afterwards.
+    /// messages afterwards, and both count.
     /// </summary>
-    public readonly StoredMessage CopyWith(EncodedMessage message)
+    public readonly StoredMessage CopyWith(EncodedMessage message, EntitySize size)
     {
         var copy = this;
-        copy._content = _content is TopicPayload payload ? payload.HoldFor(message) : message;
+        if (_content is TopicPayload payload)
+        {
+            copy._content = payload.HoldFor(message);
+            size.Add(0, MemoryOverhead.Record);
+        }
+        else
+        {
+            copy._content = message;
+            size.Add(message.Bytes.Length, OwnedOverhead);
+        }
 
         return copy;
     }
 
-    /// <summary>Lets go of the message when the record is removed or replaced. The size of a topic depends on it.</summary>
-    public readonly void Release() => (_content as TopicPayload)?.Release();
+    /// <summary>Lets go of the message when the record is removed or replaced, and stops counting both.</summary>
+    public readonly void Release(EntitySize size)
+    {
+        if (_content is TopicPayload payload)
+        {
+            payload.Release();
+            size.Release(0, MemoryOverhead.Record);
+        }
+        else
+        {
+            size.Release(Message.Bytes.Length, OwnedOverhead);
+        }
+    }
 
     /// <summary>Describes the message for a consumer or a peek, without a lock.</summary>
     public readonly OutgoingDelivery ToDelivery(long sequenceNumber, StoredState state) => new()

@@ -141,6 +141,29 @@ public class ConfigurationTests
     }
 
     [Test]
+    public async Task Memory_budget_comes_from_the_options_or_the_available_memory()
+    {
+        using var loggerFactory = new RecordingLoggerFactory();
+        await using var custom = await EmulatorServer.StartAsync(
+            new EmulatorServerOptions { MemoryBudgetInBytes = 5 * 1024 * 1024, LoggerFactory = loggerFactory });
+        await using var standard = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+
+        var budget = ((Broker.Broker)standard.Broker).Memory.LimitInBytes;
+        var available = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        await Assert.That(((Broker.Broker)custom.Broker).Memory.LimitInBytes).IsEqualTo(5 * 1024 * 1024);
+        await Assert.That(budget / (double)available).IsBetween(0.599, 0.601);
+        await Assert.That(loggerFactory.Entries.Count(entry => entry.EndsWith(
+            "Messages can use 5 MB of memory, from the settings.", StringComparison.Ordinal))).IsEqualTo(1);
+        await Assert.That(loggerFactory.Entries.Count(entry => entry.EndsWith(
+            $"Messages can use {budget / (1024 * 1024)} MB of memory, from 60% of the available memory.", StringComparison.Ordinal))).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Memory_budget_must_be_positive() =>
+        await Assert.That(async () => await EmulatorServer.StartAsync(new EmulatorServerOptions { MemoryBudgetInBytes = 0 }))
+            .Throws<ArgumentOutOfRangeException>();
+
+    [Test]
     public async Task Warnings_are_logged_with_their_path()
     {
         using var loggerFactory = new RecordingLoggerFactory();

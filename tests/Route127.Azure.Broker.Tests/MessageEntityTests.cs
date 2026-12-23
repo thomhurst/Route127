@@ -253,7 +253,7 @@ public class MessageEntityTests
         var settings = new EntitySettings(fixture.Entity.Description);
         var clocks = new BrokerClocks(TimeProvider.System, TimeProvider.System);
 
-        await Assert.That(() => new MessageEntity(1, "name", kind, settings, clocks, fixture.Rewriter, createdTicks: 0))
+        await Assert.That(() => new MessageEntity(1, "name", kind, settings, clocks, fixture.Rewriter, createdTicks: 0, TestSize.Create()))
             .Throws<ArgumentOutOfRangeException>();
     }
 

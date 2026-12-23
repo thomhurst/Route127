@@ -1,0 +1,111 @@
+using Route127.Testing;
+
+namespace Route127.Azure.Broker.Tests;
+
+/// <summary>Compares what the memory budget counts with the real growth of the heap.</summary>
+/// <remarks>Alone, because other tests would change the heap at the same time.</remarks>
+[NotInParallel]
+public class MemoryChargeTests
+{
+    private const int Messages = 50_000;
+    private const int BodySize = 1024;
+
+    [Test]
+    [Arguments(0)]
+    [Arguments(Messages)]
+    public async Task Queue_uses_what_is_counted(int locked)
+    {
+        var fixture = new BrokerFixture();
+        fixture.CreateQueue();
+        var queue = fixture.GetEntity();
+
+        await AssertChargeAsync(fixture, () =>
+        {
+            for (var i = 0; i < Messages; i++)
+            {
+                BrokerFixture.Require(queue.Enqueue(Create(), default).Error);
+            }
+
+            if (locked > 0)
+            {
+                BrokerFixture.Require(queue.AddConsumer(new AcceptingSink(), new ConsumerOptions(ReceiveMode.PeekLock)))
+                    .UpdateCredit((uint)locked, drain: false);
+            }
+        });
+    }
+
+    [Test]
+    [Arguments(1)]
+    [Arguments(Messages)]
+    public async Task Queue_with_sessions_uses_what_is_counted(int sessions)
+    {
+        var fixture = new BrokerFixture();
+        BrokerFixture.Require(fixture.Namespace.CreateQueue(new QueueDescription("queue") { RequiresSession = true }));
+        var queue = fixture.GetEntity();
+
+        await AssertChargeAsync(fixture, () =>
+        {
+            for (var i = 0; i < Messages; i++)
+            {
+                BrokerFixture.Require(queue.Enqueue(Create(), new SendOptions { SessionId = $"session {i % sessions}" }).Error);
+            }
+        });
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Topic_uses_what_is_counted(bool isLocked)
+    {
+        var fixture = new TopicFixture();
+        for (var i = 0; i < 3; i++)
+        {
+            var subscription = fixture.Subscribe($"sub-{i}");
+            if (isLocked)
+            {
+                BrokerFixture.Require(subscription.AddConsumer(new AcceptingSink(), new ConsumerOptions(ReceiveMode.PeekLock)))
+                    .UpdateCredit(uint.MaxValue, drain: false);
+            }
+        }
+
+        await AssertChargeAsync(fixture.Broker, () =>
+        {
+            for (var i = 0; i < Messages; i++)
+            {
+                fixture.Send(Create());
+            }
+        });
+    }
+
+    private static EncodedMessage Create() => new(new byte[BodySize], default);
+
+    private static async Task AssertChargeAsync(BrokerFixture fixture, Action store)
+    {
+        var before = Heap.GetLiveBytes();
+        store();
+        var growth = Heap.GetLiveBytes() - before;
+
+        var charged = fixture.Memory.UsedInBytes;
+        TestContext.Current!.Output.WriteLine(
+            $"Heap growth {(double)growth / Messages:F0} bytes per message, counted {(double)charged / Messages:F0}");
+
+        // The next test measures as well, and something can still refer to this fixture then.
+        fixture.Namespace.DeleteQueue("queue");
+        fixture.Namespace.DeleteTopic("topic");
+        await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(0);
+        await Assert.That((double)charged / growth).IsBetween(0.75, 1.25);
+    }
+
+    private sealed class AcceptingSink : IDeliverySink
+    {
+        public bool TryDeliver(in OutgoingDelivery delivery) => true;
+
+        public void OnDrained()
+        {
+        }
+
+        public void OnClosed(BrokerError reason)
+        {
+        }
+    }
+}

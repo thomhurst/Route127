@@ -1,0 +1,178 @@
+namespace Route127.Azure.Broker;
+
+/// <summary>
+/// The encoded size of what one queue or topic holds, with its dead-letter subqueues and, for a topic, its subscriptions. A
+/// payload that several subscriptions share counts once. The state of sessions counts as well.
+/// </summary>
+/// <remarks>
+/// Each change also goes to the <see cref="MemoryBudget"/> of the broker, together with the overhead of storing. Overhead does
+/// not count towards the size of an entity. Any thread can use it without a lock.
+/// The state of a session: https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-sessions
+/// </remarks>
+internal sealed class EntitySize(MemoryBudget memory)
+{
+    private long _bytes;
+
+    /// <summary>The budget of the broker.</summary>
+    public MemoryBudget Memory { get; } = memory;
+
+    public long Bytes => Interlocked.Read(ref _bytes);
+
+    /// <summary>
+    /// Counts bytes that are about to be stored, or counts nothing and returns the reason:
+    /// <see cref="BrokerErrorCode.QuotaExceeded"/> when they do not fit in the entity, or
+    /// <see cref="BrokerErrorCode.ServerBusy"/> when they do not fit in the budget of the broker.
+    /// </summary>
+    /// <param name="bytes">The encoded size.</param>
+    /// <param name="overhead">The bytes of <see cref="MemoryOverhead"/>.</param>
+    /// <param name="limit">The size limit of the entity.</param>
+    public BrokerError TryReserve(long bytes, long overhead, long limit)
+    {
+        // Overhead alone always fits in the entity, also when it is over its limit.
+        if (bytes > 0 && !TryCount(bytes, limit))
+        {
+            return new BrokerError(BrokerErrorCode.QuotaExceeded);
+        }
+
+        if (Memory.TryReserve(bytes + overhead))
+        {
+            return default;
+        }
+
+        Interlocked.Add(ref _bytes, -bytes);
+
+        return Memory.Refusal;
+    }
+
+    /// <summary>Counts bytes that are stored whatever the limits are, because their message was accepted before.</summary>
+    public void Add(long bytes, long overhead)
+    {
+        if (bytes != 0)
+        {
+            Interlocked.Add(ref _bytes, bytes);
+        }
+
+        Memory.Add(bytes + overhead);
+    }
+
+    /// <summary>Stops counting bytes that were reserved or added.</summary>
+    public void Release(long bytes, long overhead) => Add(-bytes, -overhead);
+
+    private bool TryCount(long bytes, long limit)
+    {
+        var current = Bytes;
+        while (bytes <= limit - current)
+        {
+            var found = Interlocked.CompareExchange(ref _bytes, current + bytes, current);
+            if (found == current)
+            {
+                return true;
+            }
+
+            current = found;
+        }
+
+        return false;
+    }
+}
+
+/// <summary>The part of an <see cref="EntitySize"/> that one send to a topic reserves before it stores anything.</summary>
+/// <remarks>
+/// Reserving each payload when it is made limits the memory of a send that many rules change, also when several run at the same
+/// time. The price is that a send can be refused because of the space of another one that is refused later.
+/// </remarks>
+internal struct TopicReservation(EntitySize size, long limit)
+{
+    private long _bytes;
+    private long _overhead;
+    private long _recordOverhead;
+
+    /// <summary>The reason why something did not fit.</summary>
+    public BrokerError Error { get; private set; }
+
+    /// <summary>Reserves bytes, or returns false and reserves nothing when they do not fit.</summary>
+    public bool TryAdd(long bytes, long overhead)
+    {
+        Error = size.TryReserve(bytes, overhead, limit);
+        if (!Error.IsSuccess)
+        {
+            return false;
+        }
+
+        _bytes += bytes;
+        _overhead += overhead;
+
+        return true;
+    }
+
+    /// <summary>Remembers the overhead of a record that will hold a payload. <see cref="TryAddRecords"/> reserves it.</summary>
+    public void AddRecord(int overhead) => _recordOverhead += overhead;
+
+    /// <summary>Reserves the overhead of all records in one step, or returns false when it does not fit.</summary>
+    public bool TryAddRecords()
+    {
+        var overhead = _recordOverhead;
+        _recordOverhead = 0;
+
+        return overhead == 0 || TryAdd(0, overhead);
+    }
+
+    /// <summary>Leaves the bytes to the payloads and records, which return them when they are gone.</summary>
+    public void Commit() => _bytes = _overhead = 0;
+
+    /// <summary>Returns what was reserved and not committed.</summary>
+    public void Release()
+    {
+        if ((_bytes | _overhead) != 0)
+        {
+            size.Release(_bytes, _overhead);
+            Commit();
+        }
+    }
+}
+
+/// <summary>
+/// A message that the records of several subscriptions can share, with its part of an <see cref="EntitySize"/>. That part ends when
+/// the last record is gone.
+/// </summary>
+/// <remarks>
+/// Any thread can use it without a lock. Each record holds it once. Creating it counts no bytes: a send reserves them before.
+/// </remarks>
+internal sealed class TopicPayload(EntitySize size, EncodedMessage message)
+{
+    private int _holders;
+
+    public EncodedMessage Message { get; } = message;
+
+    /// <summary>Adds a record. Once the payload is stored, only a caller whose own record holds it can do this.</summary>
+    public TopicPayload Hold()
+    {
+        Interlocked.Increment(ref _holders);
+
+        return this;
+    }
+
+    /// <summary>Removes a record.</summary>
+    public void Release()
+    {
+        if (Interlocked.Decrement(ref _holders) == 0)
+        {
+            size.Release(Message.Bytes.Length, MemoryOverhead.Payload);
+        }
+    }
+
+    /// <summary>
+    /// Returns the payload for another record with this message or with a changed one, which counts as new. That record holds it.
+    /// </summary>
+    public TopicPayload HoldFor(EncodedMessage message)
+    {
+        if (ReferenceEquals(message, Message))
+        {
+            return Hold();
+        }
+
+        size.Add(message.Bytes.Length, MemoryOverhead.Payload);
+
+        return new TopicPayload(size, message).Hold();
+    }
+}

@@ -15,10 +15,13 @@ public sealed class Broker : IBroker
     /// <param name="maxMessageSizeInKilobytes">
     /// The size limit of one message for entities whose description does not set one, from 1 to 1024.
     /// </param>
-    /// <exception cref="ArgumentOutOfRangeException">The size limit is not one that a description could have.</exception>
+    /// <param name="memoryBudgetInBytes">The memory that the entities may hold for clients. The default is no limit.</param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// The size limit is not one that a description could have, or the memory budget is not positive.
+    /// </exception>
     public Broker(
         BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers, IRuleCompiler ruleCompiler,
-        long maxMessageSizeInKilobytes = 256)
+        long maxMessageSizeInKilobytes = 256, long memoryBudgetInBytes = long.MaxValue)
     {
         ArgumentNullException.ThrowIfNull(clocks);
         ArgumentNullException.ThrowIfNull(rewriter);
@@ -27,11 +30,15 @@ public sealed class Broker : IBroker
         ArgumentOutOfRangeException.ThrowIfLessThan(maxMessageSizeInKilobytes, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maxMessageSizeInKilobytes, EntityValidation.MaxMessageSizeInKilobytes);
 
-        Namespace = new NamespaceManager(_registry, clocks, rewriter, readers, ruleCompiler, maxMessageSizeInKilobytes);
+        Memory = new MemoryBudget(memoryBudgetInBytes);
+        Namespace = new NamespaceManager(_registry, clocks, rewriter, readers, ruleCompiler, maxMessageSizeInKilobytes, Memory);
     }
 
     /// <inheritdoc/>
     public INamespaceManager Namespace { get; }
+
+    /// <summary>The memory that the entities hold for clients.</summary>
+    public MemoryBudget Memory { get; }
 
     /// <inheritdoc/>
     public ITransactionManager Transactions { get; } = new UnsupportedTransactions();

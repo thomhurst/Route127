@@ -31,19 +31,21 @@ internal sealed class TopicEntity : IMessageEntity
     /// <param name="rewriter">Changes the properties of messages.</param>
     /// <param name="readers">Creates the readers with which rules look at a message.</param>
     /// <param name="createdTicks">The time of creation, from <see cref="EntityTimes.GetTicks"/>. Passed in, because the caller holds a lock.</param>
+    /// <param name="memory">The memory budget of the broker.</param>
     public TopicEntity(
         long id, EntitySettings settings, BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers,
-        long createdTicks)
+        long createdTicks, MemoryBudget memory)
     {
         Id = id;
         Path = settings.Description.Name;
+        Size = new EntitySize(memory);
         _settings = settings;
         _sorted = new SortedSnapshot<Subscription>(_subscriptions);
         _publisher = new TopicPublisher(this, clocks.Broker, rewriter, readers);
         _times = new EntityTimes(createdTicks);
         if (settings.DuplicateDetectionWindow is { } window)
         {
-            Duplicates = new DuplicateDetector(Path, window, clocks.Broker, _lock);
+            Duplicates = new DuplicateDetector(window, clocks.Broker, _lock, memory);
         }
     }
 
@@ -64,8 +66,8 @@ internal sealed class TopicEntity : IMessageEntity
     /// <summary>The size limit of all messages at this moment.</summary>
     public long MaxSizeInBytes => _settings.MaxSizeInBytes;
 
-    /// <summary>The size of the messages that the subscriptions hold.</summary>
-    public TopicSize Size { get; } = new();
+    /// <summary>The size of what the subscriptions hold.</summary>
+    public EntitySize Size { get; }
 
     /// <summary>Null when the topic does not look for duplicates. Whether it does never changes.</summary>
     public DuplicateDetector? Duplicates { get; }

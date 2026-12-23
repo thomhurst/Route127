@@ -27,7 +27,7 @@ internal static partial class ServerCommand
     // Only a blocked output needs this long.
     private static readonly TimeSpan ReadyFlushLimit = TimeSpan.FromSeconds(1);
 
-    public static async Task<int> RunAsync(int httpPort, LogLevel logLevel)
+    public static async Task<int> RunAsync(int httpPort, LogLevel logLevel, long? memoryBudgetInBytes)
     {
         // Not disposed, because a second signal can still arrive while the process ends.
         var shutdown = new CancellationTokenSource();
@@ -53,6 +53,7 @@ internal static partial class ServerCommand
                     AmqpPort = EmulatorPorts.Amqp,
                     HttpPort = httpPort,
                     ConfigPath = ConfigPath,
+                    MemoryBudgetInBytes = memoryBudgetInBytes,
                     LoggerFactory = loggerFactory,
                     LoggingConfigured = logging =>
                     {

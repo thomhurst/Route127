@@ -26,9 +26,16 @@ internal static class Program
             return Fail(error);
         }
 
+        var available = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        if (!MemoryBudgetSetting.TryParse(
+            Environment.GetEnvironmentVariable(MemoryBudgetSetting.Variable), available, out var memoryBudget, out error))
+        {
+            return Fail(error);
+        }
+
         try
         {
-            return await ServerCommand.RunAsync(httpPort, logLevel);
+            return await ServerCommand.RunAsync(httpPort, logLevel, memoryBudget);
         }
         catch (ConfigFileException exception)
         {

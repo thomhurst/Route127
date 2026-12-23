@@ -28,7 +28,12 @@ internal sealed class EntitySettings
             TopicDescription { RequiresDuplicateDetection: true } topic => topic.DuplicateDetectionHistoryTimeWindow,
             _ => null,
         };
-        MaxSizeInBytes = 1024 * 1024 * ((description as TopicDescription)?.MaxSizeInMegabytes ?? 0);
+        MaxSizeInBytes = 1024 * 1024 * description switch
+        {
+            QueueDescription queue => queue.MaxSizeInMegabytes ?? 0,
+            TopicDescription topic => topic.MaxSizeInMegabytes ?? 0,
+            _ => 0,
+        };
         MaxMessageSizeInBytes = 1024 * description switch
         {
             QueueDescription queue => queue.MaxMessageSizeInKilobytes ?? 0,
@@ -58,9 +63,7 @@ internal sealed class EntitySettings
     /// <summary>How long message ids are remembered. Null when the entity does not look for duplicates.</summary>
     public TimeSpan? DuplicateDetectionWindow { get; }
 
-    /// <summary>
-    /// The size limit of a topic. Zero for other entities: that of a queue is https://github.com/thomhurst/Route127/issues/24.
-    /// </summary>
+    /// <summary>The size limit of the whole entity. Zero for a subscription, whose topic has it.</summary>
     public long MaxSizeInBytes { get; }
 
     /// <summary>The size limit of one message. Zero for a subscription, whose topic has it.</summary>

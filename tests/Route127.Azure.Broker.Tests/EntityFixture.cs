@@ -35,7 +35,7 @@ internal sealed class EntityFixture
 
         return new MessageEntity(
             id: 1, "queue", EntityKind.Queue, new EntitySettings(EntityDefaults.Fill(description, maxMessageSizeInKilobytes: 256)),
-            new BrokerClocks(clock, new FakeTimeProvider()), rewriter, EntityTimes.GetTicks(clock));
+            new BrokerClocks(clock, new FakeTimeProvider()), rewriter, EntityTimes.GetTicks(clock), TestSize.Create());
     }
 
     /// <summary>Changes the settings of the queue.</summary>

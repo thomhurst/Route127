@@ -33,7 +33,7 @@ public class StoreMemoryTests
     public async Task Empty_store_does_not_keep_the_capacity_of_its_peak()
     {
         const int Segments = 100;
-        var store = new MessageStore();
+        var store = new MessageStore(TestSize.Create());
         var idle = store.SegmentCapacity;
         var message = TestMessages.CreateText();
         for (var i = 0; i < Segments * MessageSegment.SlotCount; i++)
@@ -55,7 +55,7 @@ public class StoreMemoryTests
     public async Task Store_with_one_message_per_segment_stays_small()
     {
         const int Remaining = 500;
-        var store = new MessageStore();
+        var store = new MessageStore(TestSize.Create());
         var message = TestMessages.CreateText();
 
         var before = GC.GetAllocatedBytesForCurrentThread();

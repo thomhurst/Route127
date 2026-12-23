@@ -10,7 +10,7 @@ namespace Route127.Azure.Broker;
 /// It looks for duplicates twice: first to spend no work and no space on them, and again when the topic accepts the messages,
 /// because the same id can arrive on another connection in between. Only then are the ids remembered, since a send that fails
 /// must not turn its own repetition into a duplicate.
-/// A send that finds no space looks once more, because the original can have filled the topic. Like any other send, it is still
+/// A send that finds no space looks once more, because the original can have filled the topic or the memory budget. Like any other send, it is still
 /// refused when the space belongs to a send that is not accepted yet.
 /// </remarks>
 internal sealed class TopicPublisher(
@@ -127,7 +127,7 @@ internal sealed class TopicPublisher(
         while (true)
         {
             var error = Collect(items, isDuplicate, lists, ref reservation);
-            if (error.Code != BrokerErrorCode.QuotaExceeded || topic.Duplicates is null)
+            if (error.Code is not (BrokerErrorCode.QuotaExceeded or BrokerErrorCode.ServerBusy) || topic.Duplicates is null)
             {
                 return error;
             }
@@ -176,7 +176,7 @@ internal sealed class TopicPublisher(
                 lists.Decided.Clear();
                 if (!SubscriptionCopies.Add(ref messages[i], rules, deadLetterOnError, rewriter, ref reservation, lists.Decided))
                 {
-                    return QuotaExceeded();
+                    return Refuse(reservation.Error);
                 }
 
                 foreach (var copy in lists.Decided)
@@ -189,9 +189,10 @@ internal sealed class TopicPublisher(
 
                     if (!TryPrepare(copy, i, entity.Sessions is not null, ref messages[i], ref reservation, out var prepared))
                     {
-                        return QuotaExceeded();
+                        return Refuse(reservation.Error);
                     }
 
+                    reservation.AddRecord(prepared.GetOverhead(entity.Sessions is not null));
                     lists.Copies.Add(prepared);
                 }
             }
@@ -202,7 +203,7 @@ internal sealed class TopicPublisher(
             }
         }
 
-        return default;
+        return reservation.TryAddRecords() ? default : Refuse(reservation.Error);
     }
 
     /// <summary>
@@ -270,7 +271,7 @@ internal sealed class TopicPublisher(
         }
 
         var reserved = ReferenceEquals(decided, published.Message) ? 0 : decided.Bytes.Length;
-        if (message.Bytes.Length != reserved && !reservation.TryAdd(message.Bytes.Length - reserved))
+        if (!reservation.TryAdd(message.Bytes.Length - reserved, MemoryOverhead.Payload))
         {
             return null;
         }
@@ -284,9 +285,11 @@ internal sealed class TopicPublisher(
         return payload;
     }
 
-    // A message without copies reserves nothing, so a full topic accepts it.
-    private BrokerError QuotaExceeded() =>
-        new(BrokerErrorCode.QuotaExceeded, $"The topic '{topic.Path}' has reached its maximum size.");
+    // A message without copies reserves nothing, so a full topic accepts it, and so does a broker without memory when the topic
+    // does not remember its id.
+    private BrokerError Refuse(BrokerError error) => error.Code == BrokerErrorCode.QuotaExceeded
+        ? new BrokerError(error.Code, $"The topic '{topic.Path}' has reached its maximum size.")
+        : error;
 
     /// <summary>Accepts the messages and appends their copies, or stores nothing when it returns an error.</summary>
     private BrokerError Store(

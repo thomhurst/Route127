@@ -9,7 +9,8 @@ namespace Route127.Azure.Broker;
 /// The sessions of one entity with their messages and locks. Holds the data and keeps it consistent; <see cref="SessionManager"/>
 /// decides what happens. Not thread-safe: every member is called under the entity lock.
 /// </summary>
-internal sealed class SessionTable
+/// <param name="size">Counts the sessions, their messages and their state.</param>
+internal sealed class SessionTable(EntitySize size)
 {
     // Memory for this many entries is never given back, so that common use does not allocate it again and again.
     private const int KeptEntries = 256;
@@ -27,6 +28,10 @@ internal sealed class SessionTable
     private long _lastDelivery;
     private long _lastLock;
 
+    // What the sessions count, without their messages.
+    private long _stateSize;
+    private long _sessionOverhead;
+
     /// <summary>The number of sessions in memory.</summary>
     public int Count => _sessions.Count;
 
@@ -43,20 +48,31 @@ internal sealed class SessionTable
 
     public Session? Find(string id) => _sessions.GetValueOrDefault(id);
 
+    /// <summary>
+    /// Finds a session, or creates it to lock it. A new one counts whatever the memory budget is, because a client must always be
+    /// able to receive. The number of locks has a limit of its own.
+    /// </summary>
     public Session GetOrAdd(string id)
     {
-        ref var session = ref CollectionsMarshal.GetValueRefOrAddDefault(_sessions, id, out _);
+        if (TryAdd(id, out var session))
+        {
+            size.Add(0, MemoryOverhead.GetSession(id));
+        }
 
-        return session ??= new Session(id);
+        return session;
     }
 
     /// <summary>
     /// Adds a message that the store just added, so its number is the highest. It cannot be delivered before
-    /// <see cref="MakeReady"/>.
+    /// <see cref="MakeReady"/>. The caller has reserved <see cref="MemoryOverhead.GetSessionMessage"/>.
     /// </summary>
     public void Add(long number, string sessionId, bool isScheduled = false)
     {
-        var session = GetOrAdd(sessionId);
+        if (!TryAdd(sessionId, out var session))
+        {
+            size.Release(0, MemoryOverhead.GetSession(sessionId));
+        }
+
         var message = new SessionMessage(number, session, isScheduled);
         _messages.Add(number, message);
         session.Messages.AddLast(message);
@@ -126,6 +142,7 @@ internal sealed class SessionTable
             return;
         }
 
+        size.Release(0, MemoryOverhead.SessionMessage);
         LeaveGroup(message);
         var session = message.Session;
         session.Messages.Remove(message);
@@ -220,6 +237,36 @@ internal sealed class SessionTable
         return message;
     }
 
+    /// <summary>
+    /// Replaces the state of a session, or returns why the new one does not fit. A state that is not larger always fits.
+    /// </summary>
+    /// <param name="session">The session. It is locked, so it stays, also without state.</param>
+    /// <param name="state">The new state, or null to clear it.</param>
+    /// <param name="limit">The size limit of the entity.</param>
+    /// <param name="now">The time in UTC ticks.</param>
+    public BrokerError SetState(Session session, byte[]? state, long limit, long now)
+    {
+        var growth = (state?.Length ?? 0) - (session.State?.Length ?? 0);
+        if (growth > 0)
+        {
+            var error = size.TryReserve(growth, 0, limit);
+            if (!error.IsSuccess)
+            {
+                return error;
+            }
+        }
+        else
+        {
+            size.Release(-growth, 0);
+        }
+
+        _stateSize += growth;
+        session.State = state;
+        session.StateChangedTicks = now;
+
+        return default;
+    }
+
     /// <summary>Removes everything and ends every lock.</summary>
     public void Clear()
     {
@@ -231,6 +278,8 @@ internal sealed class SessionTable
             held.Fetched = default;
         }
 
+        size.Release(_stateSize, _sessionOverhead + ((long)_messages.Count * MemoryOverhead.SessionMessage));
+        _stateSize = _sessionOverhead = 0;
         _locks.Clear();
         _sessions.Clear();
         _messages.Clear();
@@ -295,6 +344,21 @@ internal sealed class SessionTable
         }
     }
 
+    /// <summary>Finds a session, or creates it and returns true. The caller counts a new one in <see cref="EntitySize"/>.</summary>
+    private bool TryAdd(string id, out Session session)
+    {
+        ref var entry = ref CollectionsMarshal.GetValueRefOrAddDefault(_sessions, id, out var exists);
+        session = entry ??= new Session(id);
+        if (exists)
+        {
+            return false;
+        }
+
+        _sessionOverhead += MemoryOverhead.GetSession(id);
+
+        return true;
+    }
+
     private void LeaveGroup(SessionMessage message)
     {
         if (message.Group == SessionMessageGroup.Ready)
@@ -333,6 +397,9 @@ internal sealed class SessionTable
         if (session.MessageCount == 0 && session.State is null && session.Lock is null)
         {
             _sessions.Remove(session.Id);
+            var overhead = MemoryOverhead.GetSession(session.Id);
+            _sessionOverhead -= overhead;
+            size.Release(0, overhead);
             LimitMemory(_sessions);
         }
     }

@@ -8,7 +8,7 @@ public class ExpiryTrackerTests
     private const long Start = 1_000_000_000;
     private const int Maximum = 256;
 
-    private readonly MessageStore _store = new();
+    private readonly MessageStore _store = new(TestSize.Create());
     private readonly EncodedMessage _message = TestMessages.CreateText();
     private readonly ExpiryTracker _tracker;
 

@@ -108,7 +108,7 @@ A queue or topic that requires it has a `DuplicateDetector`, which uses the lock
 - **When an id is recorded.** In the same lock as the acceptance of the message, and after everything else that can refuse it. A send that fails can therefore be repeated.
 - **Topics.** The topic checks before it evaluates rules, so that a duplicate costs no work and no space, but records nothing. It checks again when it accepts the messages, because the same id can arrive on another connection in between. The copies of such a message are dropped. A send that finds no space also checks once more, and tries again without the new duplicates, because the original can have filled the topic.
 - **Removal.** Each send removes up to 64 expired ids. The timer removes the rest, at most once a second, so an entity without traffic gives its memory back.
-- **Limit.** `DuplicateDetector.MaximumBytes`, for each entity, until [#24](https://github.com/thomhurst/Route127/issues/24) adds a budget for the whole broker. A full history refuses new ids and never forgets one early.
+- **Limit.** The ids use the [memory budget](#memory) of the broker. When it is used, new ids are refused, and none is forgotten early. A send that finds no room looks for known ids before it is refused, because a duplicate needs none.
 
 ## Scheduled messages
 
@@ -136,13 +136,24 @@ Libraries keep no mutable static state, so several brokers can run in one proces
 
 A pass does not prove that a library has no shared state. The test finds static fields that are not `readonly`, and `static readonly` fields declared as a collection that can change. It cannot see other objects that can change, such as a `StringBuilder`, an array or a collection in a field declared as `object`. Check those in review.
 
+## Memory
+
+`MemoryBudget` limits what the entities of one broker hold for clients. `EntitySize` counts for one queue, or for one topic with its subscriptions, and passes each change on to the budget with the overhead from `MemoryOverhead`.
+
+- **Reserve, then store.** A send reserves the size of everything that it will store, without a lock and before it stores anything. If it is then refused for another reason, it gives the whole reservation back.
+- **Release where it goes.** `MessageStore`, `SessionTable`, `DedupIndex` and `TopicPayload` release what they let go of. Whoever adds something to them has reserved it, except that `DedupIndex` reserves its ids itself.
+- **Never refuse the way out.** Receiving, settling, dead-lettering and accepting a session count with `EntitySize.Add`, which has no limit. The budget can therefore be exceeded by a little.
+- **New features** that keep data of clients reserve it in the same way. `MemoryBudgetTests` checks that the budget returns to zero, and `MemoryChargeTests` compares the counted bytes with the heap.
+
+What connections hold is not counted yet: [#182](https://github.com/thomhurst/Route127/issues/182).
+
 ## Buffer ownership
 
 | Memory | Owner | Rule |
 |---|---|---|
 | Spans in `IncomingDelivery` and `DeliveryOutcome` | The caller | Invalid after the call returns. The receiver copies the payload once, into an array of the exact size |
 | `EncodedMessage.Bytes` | The message, for life | Nothing modifies or pools it, so many subscriptions can hold the same instance |
-| `TopicPayload` | The records of the subscriptions that hold it | Counts its records. The last one to go returns the bytes to the size of the topic, so every record that is removed or replaced must call `StoredMessage.Release` once |
+| `TopicPayload` | The records of the subscriptions that hold it | Counts its records. The last one to go returns the bytes to the size of the topic and to the memory budget, so every record that is removed or replaced must call `StoredMessage.Release` once |
 | `LinkTransfer.DeliveryTag` and `LinkTransfer.Prefix` | The caller | The engine copies them during `TrySend` |
 | `LinkTransfer.Payload` | The message | The engine refers to it until it has been written |
 

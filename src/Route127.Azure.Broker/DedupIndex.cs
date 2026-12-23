@@ -41,7 +41,7 @@ internal sealed class DedupIndex
     // A power of two, so that a mask can wrap a position.
     private const int MinimumCapacity = 4;
 
-    private readonly long _maximumBytes;
+    private readonly MemoryBudget _memory;
 
     // From an id to the position of its entry. Every entry in the buffer is in here, and the other way round.
     private readonly Dictionary<string, long> _positions = new(MinimumCapacity, StringComparer.Ordinal);
@@ -58,13 +58,12 @@ internal sealed class DedupIndex
 
     /// <summary>Creates an empty history.</summary>
     /// <param name="window">How long an id is remembered.</param>
-    /// <param name="maximumBytes">The highest value that <see cref="SizeInBytes"/> can reach.</param>
-    public DedupIndex(TimeSpan window, long maximumBytes)
+    /// <param name="memory">Each entry reserves its charge here, and releases it when it is removed.</param>
+    public DedupIndex(TimeSpan window, MemoryBudget memory)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(window, TimeSpan.Zero);
-        ArgumentOutOfRangeException.ThrowIfNegative(maximumBytes);
         _windowTicks = window.Ticks;
-        _maximumBytes = maximumBytes;
+        _memory = memory;
     }
 
     /// <summary>The number of stored entries, with the expired ones that are not removed yet.</summary>
@@ -105,14 +104,13 @@ internal sealed class DedupIndex
 
     /// <summary>Looks an id up, and remembers it from now on when it is not known.</summary>
     /// <remarks>
-    /// Removes expired entries only when it needs their room. The caller checks that an id has at most 128 characters, so a few
-    /// of them are enough.
+    /// Removes expired entries only when it needs their room. There are few of them, because the caller also removes them.
     /// </remarks>
     public DedupResult Add(string id, long nowTicks)
     {
         ArgumentNullException.ThrowIfNull(id);
         var charge = ChargeOf(id);
-        while (charge > _maximumBytes - SizeInBytes)
+        while (!_memory.TryReserve(charge))
         {
             if (!IsFirstExpired(nowTicks))
             {
@@ -143,6 +141,8 @@ internal sealed class DedupIndex
         }
         else
         {
+            _memory.Release(charge);
+
             return DedupResult.Duplicate;
         }
 
@@ -226,7 +226,14 @@ internal sealed class DedupIndex
     private void Forget(string id)
     {
         _positions.Remove(id);
-        SizeInBytes -= ChargeOf(id);
+        Release(id);
+    }
+
+    private void Release(string id)
+    {
+        var charge = ChargeOf(id);
+        SizeInBytes -= charge;
+        _memory.Release(charge);
     }
 
     /// <summary>Frees the place of an expired entry whose id is about to be added again.</summary>
@@ -239,7 +246,7 @@ internal sealed class DedupIndex
         ref var expired = ref Slot(position);
         ref var first = ref Slot(_head);
         _forgottenTicks = Math.Max(_forgottenTicks, expired.AddedTicks);
-        SizeInBytes -= ChargeOf(expired.Id);
+        Release(expired.Id);
         if (position != _head)
         {
             expired = first;

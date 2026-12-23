@@ -9,7 +9,8 @@ namespace Route127.Azure.Broker;
 /// The ends of the session locks, with the timer for all locks of the entity. A message of a session has no lock of its own there.
 /// </param>
 /// <param name="connectionClock">The clock for the time that a caller waits.</param>
-internal sealed class SessionManager(MessageEntity entity, LockTracker ends, TimeProvider connectionClock) : ISessionManager
+/// <param name="size">Counts what the sessions hold.</param>
+internal sealed class SessionManager(MessageEntity entity, LockTracker ends, TimeProvider connectionClock, EntitySize size) : ISessionManager
 {
     /// <summary>The largest number of characters in a session id.</summary>
     /// <remarks>https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas</remarks>
@@ -34,7 +35,7 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
     // The longest time that a timer accepts, about 49 days.
     private static readonly TimeSpan MaxTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
-    private readonly SessionTable _table = new();
+    private readonly SessionTable _table = new(size);
     private LinkedItems<SessionWaiter, SessionWaiter.Waiting> _waiters;
     private int _waiterCount;
 
@@ -151,7 +152,6 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
     {
         ArgumentNullException.ThrowIfNull(sessionId);
 
-        // Nothing charges the state to the size of the entity yet: https://github.com/thomhurst/Route127/issues/24.
         var maximum = entity.MaxMessageSizeInBytes;
         var refusal = default(BrokerError);
         byte[]? copy = null;
@@ -186,9 +186,7 @@ internal sealed class SessionManager(MessageEntity entity, LockTracker ends, Tim
 
             if (error.IsSuccess)
             {
-                // The session is locked, so it stays, also without state.
-                session!.State = copy;
-                session.StateChangedTicks = now;
+                error = _table.SetState(session!, copy, entity.MaxSizeInBytes, now);
             }
         }
 

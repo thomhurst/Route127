@@ -44,6 +44,12 @@ internal sealed class EmulatorServerOptions
     /// <summary>The text of a <c>Config.json</c>, instead of <see cref="ConfigPath"/>.</summary>
     public string? ConfigJson { get; init; }
 
+    /// <summary>
+    /// The memory that messages and other data of clients may use. At the limit, the server refuses to store more until clients
+    /// have received enough. Null means 60% of the memory that is available to the heap of the process.
+    /// </summary>
+    public long? MemoryBudgetInBytes { get; init; }
+
     /// <summary>Receives all log output. The caller keeps ownership. Without it, the server logs nothing.</summary>
     public ILoggerFactory? LoggerFactory { get; init; }
 

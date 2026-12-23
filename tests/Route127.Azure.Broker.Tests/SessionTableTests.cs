@@ -9,7 +9,7 @@ public class SessionTableTests
     [Test]
     public async Task Scheduled_message_makes_its_session_ready_when_it_activates()
     {
-        var table = new SessionTable();
+        var table = new SessionTable(TestSize.Create());
         table.Add(1, "a", isScheduled: true);
         var session = table.Find("a")!;
         await Assert.That(session.Ready.First).IsNull();
@@ -25,7 +25,7 @@ public class SessionTableTests
     [Test]
     public async Task Cancelled_scheduled_message_leaves_no_session()
     {
-        var table = new SessionTable();
+        var table = new SessionTable(TestSize.Create());
         table.Add(1, "a", isScheduled: true);
         table.Add(2, "a", isScheduled: true);
 
@@ -39,7 +39,7 @@ public class SessionTableTests
     [Test]
     public async Task Session_that_loses_its_last_ready_message_is_not_available()
     {
-        var table = new SessionTable();
+        var table = new SessionTable(TestSize.Create());
         table.Add(1, "a");
         table.Add(2, "a");
         table.MakeAvailable(table.MakeReady(1));
@@ -54,7 +54,7 @@ public class SessionTableTests
     public async Task Fetched_messages_are_kept_in_the_order_of_the_request_so_none_is_searched_for_a_place()
     {
         const int Messages = 1_000;
-        var table = new SessionTable();
+        var table = new SessionTable(TestSize.Create());
         for (var number = 1; number <= Messages; number++)
         {
             table.Add(number, "a");
@@ -90,7 +90,7 @@ public class SessionTableTests
         var random = new Random(127);
         for (var round = 0; round < 20; round++)
         {
-            var table = new SessionTable();
+            var table = new SessionTable(TestSize.Create());
             for (var number = 1; number <= Messages; number++)
             {
                 table.Add(number, "a");

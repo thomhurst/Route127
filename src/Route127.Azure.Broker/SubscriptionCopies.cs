@@ -68,7 +68,7 @@ internal static class SubscriptionCopies
 
                 if (TryRewrite(published, changes, name, rewriter, out var changed, out error))
                 {
-                    if (!reservation.TryAdd(changed.Message.Bytes.Length))
+                    if (!reservation.TryAdd(changed.Message.Bytes.Length, overhead: 0))
                     {
                         return false;
                     }

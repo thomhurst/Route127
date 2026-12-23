@@ -10,7 +10,7 @@ namespace Route127.Azure.Broker;
 /// </remarks>
 internal sealed class NamespaceManager(
     EntityRegistry registry, BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers,
-    IRuleCompiler ruleCompiler, long maxMessageSizeInKilobytes) : INamespaceManager
+    IRuleCompiler ruleCompiler, long maxMessageSizeInKilobytes, MemoryBudget memory) : INamespaceManager
 {
     private const string DefaultRuleName = "$Default";
 
@@ -36,6 +36,11 @@ internal sealed class NamespaceManager(
             if (error.IsSuccess)
             {
                 error = CheckForwardingTargets(created);
+            }
+
+            if (error.IsSuccess)
+            {
+                error = CheckMemory();
             }
 
             if (!error.IsSuccess)
@@ -107,12 +112,17 @@ internal sealed class NamespaceManager(
         lock (_lock)
         {
             error = registry.CheckCanAdd(created.Name);
+            if (error.IsSuccess)
+            {
+                error = CheckMemory();
+            }
+
             if (!error.IsSuccess)
             {
                 return new BrokerResult<TopicDescription>(error, null);
             }
 
-            registry.Add(new TopicEntity(++_lastId, new EntitySettings(created), clocks, rewriter, readers, now));
+            registry.Add(new TopicEntity(++_lastId, new EntitySettings(created), clocks, rewriter, readers, now, memory));
         }
 
         return new BrokerResult<TopicDescription>(default, created);
@@ -191,6 +201,11 @@ internal sealed class NamespaceManager(
                 error = CheckForwardingTargets(created);
             }
 
+            if (error.IsSuccess)
+            {
+                error = CheckMemory();
+            }
+
             if (!error.IsSuccess)
             {
                 return new BrokerResult<SubscriptionDescription>(error, null);
@@ -259,6 +274,11 @@ internal sealed class NamespaceManager(
             }
 
             var error = parent.CheckFilterLimit(removed: null, added.Value);
+            if (error.IsSuccess)
+            {
+                error = CheckMemory();
+            }
+
             if (!error.IsSuccess)
             {
                 return error;
@@ -475,8 +495,14 @@ internal sealed class NamespaceManager(
         var id = _lastId + 1;
         _lastId += 2;
 
-        return new MessageEntity(id, path, kind, new EntitySettings(description), clocks, rewriter, nowTicks, topic);
+        return new MessageEntity(
+            id, path, kind, new EntitySettings(description), clocks, rewriter, nowTicks, topic?.Size ?? new EntitySize(memory), topic);
     }
+
+    /// <summary>
+    /// Refuses something new while the memory budget is used up. The last check, so that a client still learns that an entity exists.
+    /// </summary>
+    private BrokerError CheckMemory() => memory.HasRoom() ? default : memory.Refusal;
 
     /// <summary>Checks and compiles a rule. Called without a lock, because compiling can take long.</summary>
     private BrokerResult<StoredRule> Prepare(RuleDescription rule)
