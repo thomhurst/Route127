@@ -634,7 +634,8 @@ public class IdleDeletionTests
         var enough = TimeSpan.FromSeconds(30);
         var hang = TimeSpan.FromSeconds(60);
         var started = Stopwatch.GetTimestamp();
-        for (var round = 0; round < 300 && (round == 0 || Stopwatch.GetElapsedTime(started) < enough); round++)
+        var round = 0;
+        for (; round < 300 && (round == 0 || Stopwatch.GetElapsedTime(started) < enough); round++)
         {
             var fixture = new BrokerFixture();
             BrokerFixture.Require(fixture.Namespace.CreateTopic(new TopicDescription("topic") { AutoDeleteOnIdle = Idle }));
@@ -654,7 +655,11 @@ public class IdleDeletionTests
                 ? failed.Peek(0, null, new OutgoingDelivery[1]).Error
                 : new BrokerError(BrokerErrorCode.EntityNotFound));
             var operations = Task.WhenAll(advance, send, peek, update, peekFailed);
-            if (await Task.WhenAny(operations, Task.Delay(hang, ct)) != operations)
+            try
+            {
+                await operations.WaitAsync(hang, ct);
+            }
+            catch (TimeoutException) when (!operations.IsCompleted)
             {
                 (string Name, Task Task)[] all =
                     [(nameof(advance), advance), (nameof(send), send), (nameof(peek), peek), (nameof(update), update), (nameof(peekFailed), peekFailed)];
@@ -693,6 +698,8 @@ public class IdleDeletionTests
                 },
                 ct, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
+
+        Console.WriteLine($"{round} rounds were done.");
     }
 
     /// <summary>

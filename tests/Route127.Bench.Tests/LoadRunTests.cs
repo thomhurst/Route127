@@ -121,12 +121,13 @@ public class LoadRunTests
     [Test]
     [Arguments(true)]
     [Arguments(false)]
-    public async Task A_pause_of_the_tool_and_the_server_is_not_a_loss(bool whileMeasuring)
+    public async Task A_pause_of_the_tool_and_the_server_is_not_a_loss(bool whileMeasuring, CancellationToken ct)
     {
-        // The first message stays under way over the pause: before the end of the measurement, or after it.
-        var time = new FakeTimeProvider();
+        // The first messages stay under way over the pause: before the end of the measurement, or after it. The clock moves
+        // only when the run waits for it, so the pause always falls in the intended phase.
+        var time = new TimerSignalTimeProvider();
         var isSending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var resumed = new TaskCompletionSource();
+        var resumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var target = new InMemoryTarget
         {
             BeforeSend = () =>
@@ -139,33 +140,31 @@ public class LoadRunTests
         {
             Messages = whileMeasuring ? 100 : null,
             Duration = TimeSpan.FromSeconds(1),
-            DrainLimit = TimeSpan.FromSeconds(30),
+            DrainLimit = TimeSpan.FromDays(1),
         };
         var run = new LoadRun(target, options, time, (timestamp, token) => WaitAsync(time, timestamp, token), () => null)
-            .RunAsync(CancellationToken.None);
-        await isSending.Task;
+            .RunAsync(ct);
+        await isSending.Task.WaitAsync(ct);
+        if (!whileMeasuring)
+        {
+            // The first timer is the duration. After it, the run waits for the sends.
+            await time.WaitForNextTimerAsync(ct);
+            time.Advance(options.Duration);
+        }
 
-        // Two seconds are more than the duration, so the run then waits for the sends.
-        await AdvanceAsync(steps: 400);
-        time.Advance(TimeSpan.FromHours(1));
-        await AdvanceAsync(steps: 20);
+        await time.WaitForNextTimerAsync(ct);
+        time.Advance(options.DrainLimit * 10);
+
+        // The run has looked once after the pause when it waits again, or when it has given up.
+        await Task.WhenAny(time.WaitForNextTimerAsync(ct), run);
         resumed.SetResult();
         while (!run.IsCompleted)
         {
-            await AdvanceAsync(steps: 1);
+            time.Advance(TimeSpan.FromMilliseconds(5));
+            await Task.Delay(1, ct);
         }
 
-        var failure = (await run).Failure;
-        await Assert.That(failure).IsEqualTo(whileMeasuring ? null : "no message was measured");
-
-        async Task AdvanceAsync(int steps)
-        {
-            for (var step = 0; step < steps; step++)
-            {
-                time.Advance(TimeSpan.FromMilliseconds(5));
-                await Task.Delay(1);
-            }
-        }
+        await Assert.That((await run).Failure).IsEqualTo(whileMeasuring ? null : "no message was measured");
     }
 
     [Test]
@@ -397,5 +396,21 @@ public class LoadRunTests
         {
             await Task.Delay(remaining, time, cancellationToken);
         }
+    }
+
+    /// <summary>A controlled clock that tells when the run has started to wait for it.</summary>
+    private sealed class TimerSignalTimeProvider : FakeTimeProvider
+    {
+        private readonly SemaphoreSlim _created = new(0);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            _created.Release();
+            return timer;
+        }
+
+        /// <summary>Waits for one more timer than the calls before.</summary>
+        public Task WaitForNextTimerAsync(CancellationToken cancellationToken) => _created.WaitAsync(cancellationToken);
     }
 }
