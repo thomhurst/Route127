@@ -27,7 +27,7 @@
          memory while much of it is free. DOTNET_GCMaxHeapCount replaces this value. docs/performance.md has the measurements. -->
     <RuntimeHostConfigurationOption Include="System.GC.MaxHeapCount" Value="2" />
     <!-- Only tests make allocations fail. This makes the switch a constant, so that the code for it is not in the executable. -->
-    <RuntimeHostConfigurationOption Include="Route127.Amqp.Server.AllocationFaults" Value="false" Trim="true" />
+    <RuntimeHostConfigurationOption Include="Route127.AllocationFaults" Value="false" Trim="true" />
   </ItemGroup>
 
   <ItemGroup>

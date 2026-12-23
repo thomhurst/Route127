@@ -690,18 +690,24 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
             // Read again for every group: finishing one takes time, in which the lock of the session can end.
             var now = GetNow();
             var followUp = default(FollowUp);
-            lock (_lock)
+            try
             {
-                // A lock that is over returns its message first, so the result does not depend on the timer.
-                hasMore = EndLocks(now, ref followUp);
-                if (!hasMore)
+                lock (_lock)
                 {
-                    error = ReceiveDeferred(sequenceNumbers, mode, sessionId, destination, now, ref followUp);
-                    RecordReceive(error, now);
+                    // A lock that is over returns its message first, so the result does not depend on the timer.
+                    hasMore = EndLocks(now, ref followUp);
+                    if (!hasMore)
+                    {
+                        error = ReceiveDeferred(sequenceNumbers, mode, sessionId, destination, now, ref followUp);
+                        RecordReceive(error, now);
+                    }
                 }
             }
-
-            Finish(followUp);
+            finally
+            {
+                // Also when there was no memory for all of it: locks can have ended before.
+                Finish(followUp);
+            }
         }
         while (hasMore);
 
@@ -725,30 +731,36 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         {
             var now = GetNow();
             var followUp = default(FollowUp);
-            lock (_lock)
+            try
             {
-                // A lock that is over returns its message first, so the result does not depend on the timer.
-                hasMore = EndLocks(now, ref followUp);
-                if (!hasMore)
+                lock (_lock)
                 {
-                    error = StartReceive(now);
-                    if (error.IsSuccess && _sessions is null)
+                    // A lock that is over returns its message first, so the result does not depend on the timer.
+                    hasMore = EndLocks(now, ref followUp);
+                    if (!hasMore)
                     {
-                        error = CheckNoSession(isNamed: sessionId is not null);
-                    }
+                        error = StartReceive(now);
+                        if (error.IsSuccess && _sessions is null)
+                        {
+                            error = CheckNoSession(isNamed: sessionId is not null);
+                        }
 
-                    if (error.IsSuccess)
-                    {
-                        count = sessionId is null
-                            ? BatchDeletion.Remove(this, _store, maxCount, before)
-                            : BatchDeletion.Remove(this, _store, _sessions!.FindFirstReady(sessionId), maxCount, before);
-                    }
+                        if (error.IsSuccess)
+                        {
+                            count = sessionId is null
+                                ? BatchDeletion.Remove(this, _store, maxCount, before)
+                                : BatchDeletion.Remove(this, _store, _sessions!.FindFirstReady(sessionId), maxCount, before);
+                        }
 
-                    RecordReceive(error, now);
+                        RecordReceive(error, now);
+                    }
                 }
             }
-
-            Finish(followUp);
+            finally
+            {
+                // Also when there was no memory for all of it: locks can have ended before.
+                Finish(followUp);
+            }
         }
         while (hasMore);
 
@@ -915,17 +927,23 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         }
     }
 
-    /// <summary>Adds a message that could not be sent via the entity of this subqueue. Takes the lock of the subqueue.</summary>
+    /// <summary>
+    /// Adds a message that could not be sent via the entity of this subqueue. Takes the lock of the subqueue. Changes nothing when there
+    /// is no memory for it.
+    /// </summary>
     internal void AddFailedTransfer(EncodedMessage message, in ForwardedValues values, long now)
     {
         lock (_lock)
         {
             if (!_isDeleted)
             {
+                _store.Reserve();
+                var record = CreateRecord(message, values, now);
+
                 // The entity that sends it holds the chunks of a large one until this has returned.
                 _size.Add(message.Length, StoredMessage.OwnedOverhead + message.GetChunkOverhead(withChunks: false));
                 message.HoldChunks(_size.Memory, isReserved: false);
-                _store.Add(CreateRecord(message, values, now), StoredState.Ready);
+                _store.Add(record, StoredState.Ready);
                 DispatchAndMarkAccessed(now);
             }
         }
@@ -936,6 +954,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     /// longer leave. Expired messages are removed or dead-lettered instead. Called under the lock, and followed by
     /// <see cref="UpdateTimers"/> when the entity has messages that expire.
     /// </summary>
+    /// <remarks>Whatever fails for lack of memory comes before the change, so that no message is claimed without the caller knowing.</remarks>
     internal bool TryClaimTransfer(long now, out ClaimedMessage transfer)
     {
         transfer = default;
@@ -967,8 +986,6 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
             Expire(number);
         }
 
-        _store.SetState(number, StoredState.Transferring);
-        _sessions?.SetAside(number);
         ref readonly var stored = ref _store[number];
         var credit = stored.GetForwardingCredit();
         if (_sessions is not null)
@@ -988,6 +1005,8 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         }
 
         transfer = new ClaimedMessage(number, stored.Message, destination, values, Options: null);
+        _store.SetState(number, StoredState.Transferring);
+        _sessions?.SetAside(number);
 
         return true;
     }
@@ -1027,8 +1046,9 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
 
     /// <summary>
     /// Moves a claimed message to a subqueue. This is the only place that chooses which one. Returns false when it did not move,
-    /// because the entity was deleted or the move threw an exception, which is logged. Called without a lock.
+    /// because the entity was deleted or a defect threw an exception, which is logged. Called without a lock.
     /// </summary>
+    /// <exception cref="OutOfMemoryException">The message is still claimed, so the caller can try again.</exception>
     /// <remarks>
     /// Unconfirmed, see docs/compatibility.md: https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-dead-letter-queues
     /// names both subqueues. A message in the dead-letter subqueue can only go to the other one.
@@ -1054,7 +1074,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
                 isMoved = true;
             }
         }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             // As in DeadLetter: this runs on the thread pool, where an exception would end the process.
             BrokerLog.DeadLetteringFailed(_logger, exception, number, Path);
@@ -1234,11 +1254,37 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         {
             // Not thrown again: a timer can be the caller, and would end the process with all messages.
             BrokerLog.DeadLetteringFailed(_logger, exception, sequenceNumber, Path);
+
+            // One whose header is too large was never available, and is in no session.
+            if (exception is OutOfMemoryException && reason != DeadLettering.HeaderSizeExceeded)
+            {
+                ReturnUnmoved(sequenceNumber, now);
+            }
         }
 
         // Not all timers, because expiry itself calls this method.
         _expiry?.UpdateTimer();
         DeadLetterQueue!.UpdateTimers();
+    }
+
+    /// <summary>
+    /// Makes a message available again that could not move to the dead-letter subqueue. It would otherwise stay locked for ever. The
+    /// next dispatch, after <see cref="LockTimer.RetryDelay"/>, expires it again if its time is over. One that failed too often gets
+    /// one more delivery. Needs no memory. Called without a lock.
+    /// </summary>
+    private void ReturnUnmoved(long number, long now)
+    {
+        lock (_lock)
+        {
+            if (_store.TryGetState(number, out var state) && state == StoredState.Locked)
+            {
+                _store.SetState(number, StoredState.Ready);
+                _sessions?.MakeReady(number, now);
+                _locks.RetryAt(now + LockTimer.RetryDelay.Ticks);
+            }
+        }
+
+        _locks.UpdateTimer();
     }
 
     // Without the reason of the client, which can contain anything. Called without a lock.
@@ -1471,7 +1517,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
 
     /// <summary>
     /// Makes a message that has no lock available again at its original position, or deferred again. One that has expired is
-    /// removed or dead-lettered instead. Called under the lock.
+    /// removed or dead-lettered instead. Changes nothing when there is no memory for it. Called under the lock.
     /// </summary>
     internal void MakeReady(long number, long now)
     {
@@ -1497,7 +1543,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     /// <summary>
     /// Makes a message without a lock available again after a failed delivery. When it failed too often, it keeps its state
     /// instead, so that nobody receives it, and <see cref="Finish"/> dead-letters it. When it has also expired, only that counts.
-    /// Called under the lock.
+    /// Changes nothing when there is no memory for it, so call it before the lock of the message is removed. Called under the lock.
     /// </summary>
     /// <remarks>
     /// A deferred message is deferred again, however often it failed. That is unconfirmed: see docs/compatibility.md.
@@ -1505,16 +1551,56 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     internal void CountFailedDelivery(long number, long now, ref FollowUp followUp)
     {
         ref var stored = ref _store[number];
+        var kind = GetReturn(number, isFailure: true, now);
+        ReserveReturn(kind, ref followUp);
         stored.DeliveryCount++;
-        var maximum = Settings.MaxDeliveryCount;
-        if (DeadLetterQueue is not null && stored.DeliveryCount >= maximum && !stored.IsDeferred && GetExpiryTicks(number) > now)
+        if (kind == ReturnKind.Exhausted)
         {
-            followUp.DeadLetter(new ExhaustedMessage(number, stored.Message, maximum));
+            followUp.DeadLetter(new ExhaustedMessage(number, stored.Message, Settings.MaxDeliveryCount));
             return;
         }
 
         MakeReady(number, now);
     }
+
+    /// <summary>
+    /// Returns what becomes of a message that <see cref="MakeReady"/> or, after a failure, <see cref="CountFailedDelivery"/> returns.
+    /// Called under the lock.
+    /// </summary>
+    internal ReturnKind GetReturn(long number, bool isFailure, long now)
+    {
+        ref readonly var stored = ref _store[number];
+        if (stored.IsDeferred)
+        {
+            return ReturnKind.Available;
+        }
+
+        if (GetExpiryTicks(number) <= now)
+        {
+            return ReturnKind.Expired;
+        }
+
+        return isFailure && DeadLetterQueue is not null && stored.DeliveryCount + 1 >= Settings.MaxDeliveryCount
+            ? ReturnKind.Exhausted
+            : ReturnKind.Available;
+    }
+
+    /// <summary>Gets the memory for messages that return, so that returning them cannot fail. Called under the lock.</summary>
+    internal void ReserveReturns(int exhausted, int expired, ref FollowUp followUp)
+    {
+        if (exhausted > 0)
+        {
+            followUp.Reserve(exhausted);
+        }
+
+        if (expired > 0 && _settings.DeadLettersExpired)
+        {
+            _expiry!.ReserveSetAside(expired);
+        }
+    }
+
+    private void ReserveReturn(ReturnKind kind, ref FollowUp followUp) =>
+        ReserveReturns(kind == ReturnKind.Exhausted ? 1 : 0, kind == ReturnKind.Expired ? 1 : 0, ref followUp);
 
     /// <summary>Does what an operation leaves for after the lock. Called without any broker lock.</summary>
     internal void Finish(in FollowUp followUp)
@@ -1805,8 +1891,8 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
                 return default;
             }
 
-            _locks.Remove(lockToken);
             CountFailedDelivery(number, now, ref followUp);
+            _locks.Remove(lockToken);
             DispatchAndMarkAccessed(now);
         }
         else if (_locks.IsSuspended(lockToken))
@@ -1821,28 +1907,34 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
 
     /// <summary>
     /// Settles a message whose lock is valid. Called under the lock. A transaction that commits dispatches after all of its changes,
-    /// so it passes false for <paramref name="dispatches"/>.
+    /// so it passes false for <paramref name="dispatches"/>. The lock stays when there is no memory for the change.
     /// </summary>
     private void Apply(
         Guid lockToken, long number, SettlementKind kind, EncodedMessage? changed, long now, ref FollowUp followUp, bool dispatches = true)
     {
-        if (_sessions is null)
+        // What needs memory comes before the end of the lock.
+        if (kind == SettlementKind.DeadLetter)
         {
-            _locks.Remove(lockToken);
-        }
-        else
-        {
-            _sessions.EndDelivery(lockToken);
+            MoveToSubqueue(DeadLetterQueue!, number, changed ?? _store[number].Message, now, dispatches);
+            EndLock(lockToken);
+            return;
         }
 
+        if (kind is SettlementKind.Release or SettlementKind.Abandon)
+        {
+            ReserveReturn(GetReturn(number, isFailure: kind == SettlementKind.Abandon, now), ref followUp);
+        }
+
+        if (changed is not null)
+        {
+            _store.Replace(number, changed);
+        }
+
+        EndLock(lockToken);
         switch (kind)
         {
             case SettlementKind.Complete:
                 RemoveMessage(number);
-                break;
-
-            case SettlementKind.DeadLetter:
-                MoveToSubqueue(DeadLetterQueue!, number, changed ?? _store[number].Message, now, dispatches);
                 break;
 
             case SettlementKind.Release:
@@ -1855,11 +1947,6 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
                 break;
 
             case SettlementKind.Abandon:
-                if (changed is not null)
-                {
-                    _store.Replace(number, changed);
-                }
-
                 CountFailedDelivery(number, now, ref followUp);
                 if (dispatches)
                 {
@@ -1869,11 +1956,6 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
                 break;
 
             case SettlementKind.Defer:
-                if (changed is not null)
-                {
-                    _store.Replace(number, changed);
-                }
-
                 ref var deferred = ref _store[number];
                 deferred.IsDeferred = true;
                 deferred.DeliveryCount++;
@@ -1882,6 +1964,18 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
 
             default:
                 throw new ArgumentOutOfRangeException(nameof(kind), kind, null);
+        }
+    }
+
+    private void EndLock(Guid lockToken)
+    {
+        if (_sessions is null)
+        {
+            _locks.Remove(lockToken);
+        }
+        else
+        {
+            _sessions.EndDelivery(lockToken);
         }
     }
 
@@ -2021,10 +2115,16 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
 
     /// <summary>
     /// Removes a message that has expired and that no receiver holds. When it has to be dead-lettered, it stays until
-    /// <see cref="UpdateTimers"/>, and nobody can receive it meanwhile. Called under the lock.
+    /// <see cref="UpdateTimers"/>, and nobody can receive it meanwhile. Changes nothing when there is no memory for it. Called under the
+    /// lock.
     /// </summary>
     private void Expire(long number)
     {
+        if (_settings.DeadLettersExpired)
+        {
+            _expiry!.ReserveSetAside(1);
+        }
+
         _expiry!.OnExpired();
         if (!_settings.DeadLettersExpired)
         {
@@ -2150,20 +2250,22 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
 
     /// <summary>
     /// Moves a message under both locks, so that it is always in exactly one of the two entities. Called under the lock
-    /// of this entity, which comes before that of the subqueue. The caller updates the timer of the subqueue.
+    /// of this entity, which comes before that of the subqueue. The caller updates the timer of the subqueue. Changes nothing when there
+    /// is no memory for it.
     /// </summary>
     private void MoveToSubqueue(MessageEntity target, long number, EncodedMessage message, long now, bool dispatches = true)
     {
-        var moved = _store[number].CopyWith(message, _size);
-        moved.IsDeferred = false;
-        moved.HasOwnTimeToLive = false;
-        if (moved.EnqueuedSequenceNumber == 0)
-        {
-            moved.EnqueuedSequenceNumber = number;
-        }
-
         lock (target._lock)
         {
+            target._store.Reserve();
+            var moved = _store[number].CopyWith(message, _size);
+            moved.IsDeferred = false;
+            moved.HasOwnTimeToLive = false;
+            if (moved.EnqueuedSequenceNumber == 0)
+            {
+                moved.EnqueuedSequenceNumber = number;
+            }
+
             // Without an expiry time, because messages in a subqueue never expire.
             target._store.Add(moved, StoredState.Ready);
             RemoveMessage(number);
@@ -2195,7 +2297,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
             }
             finally
             {
-                // Also when there was no memory for all of it. The locks that have ended are not found again.
+                // Also when there was no memory for all of it. The messages of the locks that have ended are not found again.
                 Finish(followUp);
             }
         }
@@ -2208,7 +2310,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     private bool EndLocks(long now, ref FollowUp followUp)
     {
         var count = 0;
-        while (count < ExpiryGroupSize && _locks.TryTakeEnded(now, out var number))
+        while (count < ExpiryGroupSize && _locks.TryGetEnded(now, out var token, out var number))
         {
             count++;
             if (_sessions is null)
@@ -2219,15 +2321,19 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
             {
                 _sessions.Expire(number, now, ref followUp);
             }
+
+            // Last, so that the lock is found again when there was no memory for this.
+            _locks.Remove(token);
         }
 
+        _locks.EndRetry();
         DispatchAndMarkAccessed(now);
         return count == ExpiryGroupSize;
     }
 
     /// <summary>
     /// Locks or removes deferred messages, and writes them in the order of their numbers in the request. Changes nothing when it
-    /// returns an error. Called under the lock.
+    /// returns an error or when there is no memory for the locks. Called under the lock.
     /// </summary>
     private BrokerError ReceiveDeferred(
         ReadOnlySpan<long> sequenceNumbers, ReceiveMode mode, string? sessionId, Span<OutgoingDelivery> destination, long now,
@@ -2258,6 +2364,11 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
             return error;
         }
 
+        if (mode == ReceiveMode.PeekLock)
+        {
+            ReserveDeferredLocks(sequenceNumbers);
+        }
+
         var end = session?.Lock!.EndTicks ?? now + Settings.LockDuration.Ticks;
         for (var i = 0; i < sequenceNumbers.Length; i++)
         {
@@ -2274,7 +2385,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
             if (session is null)
             {
                 token = Guid.NewGuid();
-                _locks.Add(token, new MessageLock(number, end));
+                _locks.Add(token, new MessageLock(number, end), following: sequenceNumbers.Length - i - 1);
             }
             else
             {
@@ -2285,6 +2396,30 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         }
 
         return default;
+    }
+
+    /// <summary>
+    /// Gets the memory for the locks of all messages that <see cref="DeferredMessages.Reserve"/> has reserved, or returns them. After
+    /// that, because a request can name any number of messages that do not exist.
+    /// </summary>
+    private void ReserveDeferredLocks(ReadOnlySpan<long> sequenceNumbers)
+    {
+        try
+        {
+            if (_sessions is null)
+            {
+                _locks.Reserve(sequenceNumbers.Length);
+            }
+            else
+            {
+                _sessions.ReserveDeliveries(sequenceNumbers.Length);
+            }
+        }
+        catch (OutOfMemoryException)
+        {
+            DeferredMessages.Return(_store, sequenceNumbers);
+            throw;
+        }
     }
 
     private void SetCredit(Consumer consumer, uint credit)
@@ -2304,13 +2439,41 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     /// Hands ready messages to waiting consumers, one per turn, until either runs out. Without a waiting consumer or a ready
     /// message it looks at nothing. Expired messages are removed or dead-lettered instead. Called under the lock.
     /// </summary>
+    /// <remarks>
+    /// The caller has changed something before, so this does not throw when there is no memory for a lock. The message stays ready, and
+    /// the timer of the locks dispatches again after <see cref="LockTimer.RetryDelay"/>.
+    /// </remarks>
     /// <param name="now">The time in UTC ticks at which message locks start.</param>
     /// <returns>Whether a consumer received a message.</returns>
     private bool Dispatch(long now)
     {
         // An entity that forwards has no consumers.
         WakeForwarder();
+        if (_waiting.First is null)
+        {
+            return false;
+        }
+
         var isDelivered = false;
+        try
+        {
+            HandOver(now, ref isDelivered);
+        }
+        catch (OutOfMemoryException)
+        {
+            _locks.RetryAt(now + LockTimer.RetryDelay.Ticks);
+        }
+
+        if (isDelivered)
+        {
+            _size.Memory.RecordTraffic();
+        }
+
+        return isDelivered;
+    }
+
+    private void HandOver(long now, ref bool isDelivered)
+    {
         var expired = 0;
         while (_waiting.First is { } consumer)
         {
@@ -2357,13 +2520,6 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
                 _waiting.MoveToEnd(consumer);
             }
         }
-
-        if (isDelivered)
-        {
-            _size.Memory.RecordTraffic();
-        }
-
-        return isDelivered;
     }
 
     private bool TryFindReady(Consumer consumer, long now, out long number) =>
@@ -2416,7 +2572,17 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
             return true;
         }
 
+        // Before the consumer has the message, because nobody can take it back.
         var sessionLock = consumer.SessionLock;
+        if (sessionLock is null)
+        {
+            _locks.Reserve();
+        }
+        else
+        {
+            _sessions!.ReserveDeliveries(1);
+        }
+
         var token = sessionLock is null ? Guid.NewGuid() : _sessions!.CreateToken(consumer);
         var end = sessionLock?.EndTicks ?? now + Settings.LockDuration.Ticks;
         if (!consumer.Sink.TryDeliver(delivery with { LockToken = token, LockedUntil = new DateTimeOffset(end, TimeSpan.Zero) }))

@@ -1,3 +1,5 @@
+using Route127.Memory;
+
 namespace Route127.Azure.Broker;
 
 /// <summary>The segments of a <see cref="MessageStore"/> in ascending order. Under the same lock.</summary>
@@ -29,14 +31,19 @@ internal sealed class SegmentList
         }
     }
 
-    /// <summary>Adds a segment at the end.</summary>
-    public void Add(MessageSegment segment)
+    /// <summary>Gets the memory for one more segment.</summary>
+    public void Reserve()
     {
         if (Count == _items.Length)
         {
             Resize(_items.Length * 2);
         }
+    }
 
+    /// <summary>Adds a segment at the end.</summary>
+    public void Add(MessageSegment segment)
+    {
+        Reserve();
         Slot(Count++) = segment;
     }
 
@@ -82,7 +89,14 @@ internal sealed class SegmentList
         // Halving at a quarter leaves room in both directions, so a count that goes up and down does not resize every time.
         if (_items.Length > MinimumCapacity && Count <= _items.Length / 4)
         {
-            Resize(_items.Length / 2);
+            try
+            {
+                Resize(_items.Length / 2);
+            }
+            catch (OutOfMemoryException)
+            {
+                // The segment is gone, and the caller has more to do. The next removal tries again.
+            }
         }
     }
 
@@ -90,6 +104,7 @@ internal sealed class SegmentList
 
     private void Resize(int capacity)
     {
+        AllocationFaults.BeforeAllocation();
         var items = new MessageSegment?[capacity];
         for (var i = 0; i < Count; i++)
         {

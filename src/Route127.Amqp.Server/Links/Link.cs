@@ -1,3 +1,5 @@
+using Route127.Memory;
+
 namespace Route127.Amqp.Server.Links;
 
 /// <summary>One link, from the client's attach to its detach. The derived types handle the messages of one direction.</summary>

@@ -31,15 +31,21 @@ internal static class DeferredMessages
                 continue;
             }
 
-            foreach (var reserved in sequenceNumbers[..i])
-            {
-                store.SetState(reserved, StoredState.Deferred);
-            }
+            Return(store, sequenceNumbers[..i]);
 
             return new BrokerError(
                 BrokerErrorCode.MessageNotFound, $"There is no deferred message with the sequence number {number} that can be received.");
         }
 
         return default;
+    }
+
+    /// <summary>Undoes <see cref="Reserve"/> for messages that have no lock yet.</summary>
+    public static void Return(MessageStore store, ReadOnlySpan<long> sequenceNumbers)
+    {
+        foreach (var number in sequenceNumbers)
+        {
+            store.SetState(number, StoredState.Deferred);
+        }
     }
 }

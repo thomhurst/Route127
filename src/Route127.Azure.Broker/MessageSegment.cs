@@ -59,6 +59,9 @@ internal sealed class MessageSegment
         block[slot % BlockSize] = expiryTicks;
     }
 
+    /// <summary>Whether a message can be stored in a slot without a new block.</summary>
+    public bool HasBlock(int slot) => _blocks[slot / BlockSize] is not null;
+
     /// <summary>Stores a message in a free slot.</summary>
     /// <param name="slot">The slot.</param>
     /// <param name="message">The message.</param>

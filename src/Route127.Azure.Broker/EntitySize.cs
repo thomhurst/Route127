@@ -319,13 +319,16 @@ internal sealed class TopicPayload(EntitySize size, EncodedMessage message)
             return Hold();
         }
 
+        // Before it is counted, because this can fail for lack of memory.
+        var payload = new TopicPayload(size, message);
+
         // The record that holds this payload now lets go of it afterwards. When another record does that at this moment, the growth is
         // more than what is added, which only leaves more room.
         var charged = message.Bytes.Length + MemoryOverhead.Payload;
         size.AddGrowth(
             message.Length, MemoryOverhead.Payload + message.GetChunkOverhead(withChunks: false),
             growth: charged - (IsShared ? 0 : ChargedBytes));
-        var payload = new TopicPayload(size, message).Hold();
+        payload.Hold();
         if (payload.MustHoldChunks)
         {
             // This payload holds them too, so they are counted.

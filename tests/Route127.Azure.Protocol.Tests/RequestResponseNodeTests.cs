@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using Route127.Amqp;
 using Route127.Amqp.Server;
+using Route127.Amqp.Server.Tests;
 using Route127.Amqp.Tests;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Management;
@@ -697,6 +698,32 @@ public class RequestResponseNodeTests
             var receiver = client.OpenReceiver(session, address: Path, credit: credit);
             return (client.OpenSender(session, address: Path), receiver);
         }
+    }
+
+    [Test]
+    public async Task Response_that_cannot_wait_for_lack_of_memory_gives_its_room_back()
+    {
+        var (sender, receiver) = OpenPair(credit: 0);
+        for (var i = 0; i < ResponseLink.MaxPending; i++)
+        {
+            await Assert.That(AllocationFault.Run(1, () => sender.Send(Request("53 01")))).IsTrue();
+        }
+
+        // Every place is free again, and no more than those.
+        for (var i = 0; i < ResponseLink.MaxPending; i++)
+        {
+            sender.Send(Request("53 02"));
+        }
+
+        await Assert.That(sender.Outcomes.Count(outcome => outcome.StartsWith("Rejected", StringComparison.Ordinal))).IsEqualTo(0);
+        sender.Send(Request("53 03"));
+        await Assert.That(sender.Outcomes[^1]).IsEqualTo("Rejected com.microsoft:server-busy");
+
+        // Making the queue smaller fails as well, and the client still gets everything.
+        AllocationFault.RunWithoutMemory(() => receiver.Flow(ResponseLink.MaxPending, drain: true));
+        await Assert.That(receiver.Link.Transfers.Count).IsEqualTo(ResponseLink.MaxPending);
+        await Assert.That(receiver.Link.CompletedDrains).IsEqualTo(1);
+        await Assert.That(_memory.UsedInBytes).IsEqualTo(0);
     }
 
     [Test]

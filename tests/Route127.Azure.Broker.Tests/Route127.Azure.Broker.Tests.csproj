@@ -5,4 +5,10 @@
     <ProjectReference Include="../Route127.Testing/Route127.Testing.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Makes allocations fail. The switch turns the marks for it on. -->
+    <Compile Include="../Route127.Amqp.Server.Tests/AllocationFault.cs" Link="AllocationFault.cs" />
+    <RuntimeHostConfigurationOption Include="Route127.AllocationFaults" Value="true" Trim="true" />
+  </ItemGroup>
+
 </Project>

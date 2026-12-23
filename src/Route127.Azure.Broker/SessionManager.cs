@@ -78,36 +78,42 @@ internal sealed partial class SessionManager(
         SessionWaiter? waiter = null;
         BrokerError error;
         SessionLock? accepted = null;
-        lock (entity.SyncRoot)
+        try
         {
-            error = entity.StartReceive(now);
-            if (error.IsSuccess)
+            lock (entity.SyncRoot)
             {
-                error = sessionId is null ? AcceptNext(now, ref followUp, out accepted) : Accept(sessionId, now, ref followUp, out accepted);
-            }
+                error = entity.StartReceive(now);
+                if (error.IsSuccess)
+                {
+                    error = sessionId is null ? AcceptNext(now, ref followUp, out accepted) : Accept(sessionId, now, ref followUp, out accepted);
+                }
 
-            if (error.Code == BrokerErrorCode.Timeout && timeout != TimeSpan.Zero)
-            {
-                if (_waiterCount >= MaxWaiters)
+                if (error.Code == BrokerErrorCode.Timeout && timeout != TimeSpan.Zero)
                 {
-                    error = new BrokerError(BrokerErrorCode.ServerBusy, $"{MaxWaiters} callers already wait for a session.");
+                    if (_waiterCount >= MaxWaiters)
+                    {
+                        error = new BrokerError(BrokerErrorCode.ServerBusy, $"{MaxWaiters} callers already wait for a session.");
+                    }
+                    else if (!HasRoomForLock(now, ref followUp))
+                    {
+                        error = CreateTooManyLocksError();
+                    }
+                    else
+                    {
+                        waiter = new SessionWaiter();
+                        _waiters.AddLast(waiter);
+                        _waiterCount++;
+                    }
                 }
-                else if (!HasRoomForLock(now, ref followUp))
-                {
-                    error = CreateTooManyLocksError();
-                }
-                else
-                {
-                    waiter = new SessionWaiter();
-                    _waiters.AddLast(waiter);
-                    _waiterCount++;
-                }
-            }
 
-            entity.RecordReceive(error, now);
+                entity.RecordReceive(error, now);
+            }
         }
-
-        entity.Finish(followUp);
+        finally
+        {
+            // Also when there was no memory for all of it: locks can have ended before.
+            entity.Finish(followUp);
+        }
 
         return waiter is null
             ? ValueTask.FromResult(new BrokerResult<ISessionLock>(error, accepted))
@@ -128,8 +134,11 @@ internal sealed partial class SessionManager(
             if (error.IsSuccess)
             {
                 var held = session!.Lock!;
-                held.EndTicks = now + entity.LockDuration.Ticks;
-                ends.Renew(_table.GetTrackerKey(held), held.EndTicks);
+                var end = now + entity.LockDuration.Ticks;
+
+                // First, because it can fail for lack of memory.
+                ends.Renew(_table.GetTrackerKey(held), end);
+                held.EndTicks = end;
                 lockedUntil = held.LockedUntil;
             }
         }
@@ -376,6 +385,12 @@ internal sealed partial class SessionManager(
     /// <summary>Creates the token for the next delivery to a consumer. Called under the lock.</summary>
     public Guid CreateToken(Consumer consumer) => _table.CreateToken(consumer.SessionLock!);
 
+    /// <summary>
+    /// Gets the memory for more deliveries, so that <see cref="OnDelivered"/> and <see cref="DeliverDeferred"/> cannot fail. Called
+    /// under the lock.
+    /// </summary>
+    public void ReserveDeliveries(int count) => _table.Reserve(count);
+
     /// <summary>Records that a consumer accepted its next message. Called under the lock.</summary>
     public void OnDelivered(Consumer consumer, Guid token) => _table.Deliver(consumer.SessionLock!, token);
 
@@ -496,8 +511,8 @@ internal sealed partial class SessionManager(
                 else
                 {
                     // Unpin ends it.
-                    held.IsReleased = true;
                     CloseConsumer(held, now, ref followUp);
+                    held.IsReleased = true;
                 }
             }
         }
@@ -537,7 +552,17 @@ internal sealed partial class SessionManager(
             return new BrokerError(BrokerErrorCode.SessionCannotBeLocked);
         }
 
-        accepted = Lock(session, now);
+        try
+        {
+            accepted = Lock(session, now);
+        }
+        catch (OutOfMemoryException)
+        {
+            // It can be new, and nothing else would remove it.
+            _table.RemoveIfUnused(session);
+            throw;
+        }
+
         return default;
     }
 
@@ -545,9 +570,8 @@ internal sealed partial class SessionManager(
     private BrokerError AcceptNext(long now, ref FollowUp followUp, out SessionLock? accepted)
     {
         // Locks that are over make their sessions available, also when the timer has not rung yet.
-        while (_table.FirstAvailable is null && ends.TryTakeEnded(now, out var lockId))
+        while (_table.FirstAvailable is null && TryEndFirst(now, ref followUp))
         {
-            Expire(lockId, now, ref followUp);
         }
 
         accepted = null;
@@ -573,36 +597,65 @@ internal sealed partial class SessionManager(
     {
         while (_table.LockCount + _waiterCount >= MaxLocks)
         {
-            if (!ends.TryTakeEnded(now, out var lockId))
+            if (!TryEndFirst(now, ref followUp))
             {
                 return false;
             }
-
-            Expire(lockId, now, ref followUp);
         }
 
         return true;
     }
 
+    /// <summary>Ends the lock whose time is over for longest. Returns false when there is none.</summary>
+    private bool TryEndFirst(long now, ref FollowUp followUp)
+    {
+        if (!ends.TryGetEnded(now, out var key, out var lockId))
+        {
+            return false;
+        }
+
+        Expire(lockId, now, ref followUp);
+        ends.Remove(key);
+
+        return true;
+    }
+
+    /// <summary>Locks a session. Changes nothing when there is no memory for it.</summary>
     private SessionLock Lock(Session session, long now)
     {
+        ends.Reserve();
         var added = _table.Lock(session, this, now + entity.LockDuration.Ticks);
         ends.Add(_table.GetTrackerKey(added), new MessageLock(added.Id, added.EndTicks));
 
         return added;
     }
 
-    /// <summary>Gives a session with a ready message to the caller that waits longest, or lets it wait for one.</summary>
+    /// <summary>
+    /// Gives a session with a ready message to the caller that waits longest, or lets it wait for one. Never fails, because the caller
+    /// is in the middle of a change. Without memory for the lock, the session waits for the next call that asks for one.
+    /// </summary>
     private void Offer(Session session, long now)
     {
-        if (_waiters.First is { } waiter)
+        if (_waiters.First is { } waiter && TryLock(session, now) is { } held)
         {
             entity.RecordActivity(now);
-            Complete(waiter, new BrokerResult<ISessionLock>(default, Lock(session, now)));
+            Complete(waiter, new BrokerResult<ISessionLock>(default, held));
         }
         else
         {
             _table.MakeAvailable(session);
+        }
+    }
+
+    private SessionLock? TryLock(Session session, long now)
+    {
+        try
+        {
+            return Lock(session, now);
+        }
+        catch (OutOfMemoryException)
+        {
+            return null;
         }
     }
 
@@ -626,10 +679,12 @@ internal sealed partial class SessionManager(
     }
 
     /// <summary>
-    /// Ends a lock. Its messages return first, so that the next receiver gets them in order.
+    /// Ends a lock. Its messages return first, so that the next receiver gets them in order. Changes nothing when there is no memory for
+    /// it: the lock then ends when its time is over.
     /// </summary>
     private void End(SessionLock held, bool countFailures, long now, ref FollowUp followUp)
     {
+        ReserveReturns(held, countFailures, now, ref followUp);
         CloseConsumer(held, now, ref followUp);
         while ((held.Delivered.First ?? held.Fetched.First) is { } message)
         {
@@ -659,13 +714,34 @@ internal sealed partial class SessionManager(
         }
     }
 
+    /// <summary>Gets the memory for the return of all messages of a lock, so that it cannot fail after the first one.</summary>
+    private void ReserveReturns(SessionLock held, bool countFailures, long now, ref FollowUp followUp)
+    {
+        var exhausted = 0;
+        var expired = 0;
+        Count(held.Delivered.First);
+        Count(held.Fetched.First);
+        entity.ReserveReturns(exhausted, expired, ref followUp);
+
+        void Count(SessionMessage? message)
+        {
+            for (; message is not null; message = message.NextInGroup)
+            {
+                var kind = entity.GetReturn(message.Number, countFailures, now);
+                exhausted += kind == ReturnKind.Exhausted ? 1 : 0;
+                expired += kind == ReturnKind.Expired ? 1 : 0;
+            }
+        }
+    }
+
+    /// <summary>Removes the consumer of a lock. Changes nothing when there is no memory to notify it.</summary>
     private void CloseConsumer(SessionLock held, long now, ref FollowUp followUp)
     {
         if (held.Consumer is { } consumer)
         {
+            followUp.NotifyClosed(consumer);
             entity.RecordEndOfReceive(consumer, now);
             entity.RemoveConsumer(consumer);
-            followUp.NotifyClosed(consumer);
         }
     }
 

@@ -31,7 +31,7 @@ internal static partial class BrokerLog
     [LoggerMessage(EventId = 8, Level = LogLevel.Warning, Message = "The reason {Reason} does not fit in a message of {Entity}: {Error}. It is dead-lettered without a reason. Others since the last such warning, at most one a minute: {UnloggedRefusals}.")]
     public static partial void ReasonRefused(ILogger logger, LogText reason, LogText entity, BrokerErrorCode error, long unloggedRefusals);
 
-    [LoggerMessage(EventId = 9, Level = LogLevel.Error, Message = "Message {SequenceNumber} of {Entity} could not be moved to the dead-letter queue. If it is still in {Entity}, it stays locked and nobody can receive it.")]
+    [LoggerMessage(EventId = 9, Level = LogLevel.Error, Message = "Message {SequenceNumber} of {Entity} could not be moved to the dead-letter queue. If there was no memory for it, it is available again. Otherwise it stays locked and nobody can receive it.")]
     public static partial void DeadLetteringFailed(ILogger logger, Exception exception, long sequenceNumber, LogText entity);
 
     [LoggerMessage(EventId = 10, Level = LogLevel.Debug, Message = "Moved message {SequenceNumber} of {Entity} to its dead-letter queue: {Reason}.")]
@@ -63,7 +63,7 @@ internal static partial class BrokerLog
     [LoggerMessage(EventId = 18, Level = LogLevel.Error, Message = "Forwarding the messages of {Entity} stopped because there was no memory. It tries again in a second.")]
     public static partial void ForwarderFailed(ILogger logger, Exception exception, LogText entity);
 
-    [LoggerMessage(EventId = 19, Level = LogLevel.Error, Message = "There was no memory to return message {SequenceNumber} to {Entity} after it could not be forwarded. If it is still there, nobody can receive it.")]
+    [LoggerMessage(EventId = 19, Level = LogLevel.Error, Message = "There was no memory to return message {SequenceNumber} to {Entity} after it could not be forwarded. The server tries again in a second.")]
     public static partial void ReturningFailed(ILogger logger, Exception exception, long sequenceNumber, LogText entity);
 
     [LoggerMessage(EventId = 20, Level = LogLevel.Error, Message = "There was no memory to end the wait for a session of {Entity}. The server tries again in a second.")]

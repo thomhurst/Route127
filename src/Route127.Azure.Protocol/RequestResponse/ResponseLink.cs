@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Text;
+using Route127.Memory;
 using Route127.Amqp.Server;
 
 namespace Route127.Azure.Protocol.RequestResponse;
@@ -128,7 +129,18 @@ internal sealed class ResponseLink : IOutgoingLink
                 return;
             }
 
-            _responses.Enqueue(response);
+            try
+            {
+                AllocationFaults.BeforeAllocation();
+                _responses.Enqueue(response);
+            }
+            catch (OutOfMemoryException)
+            {
+                // Nobody will send it, so nothing else would end its reservation.
+                _pending--;
+                throw;
+            }
+
             _waitingBytes += response.Length;
             _connection.Add(response);
         }
@@ -194,7 +206,15 @@ internal sealed class ResponseLink : IOutgoingLink
         // large queue.
         if (_responses.Capacity > KeptCapacity && _responses.Count < _responses.Capacity / 4)
         {
-            _responses.TrimExcess(Math.Max(2 * _responses.Count, KeptCapacity));
+            try
+            {
+                AllocationFaults.BeforeAllocation();
+                _responses.TrimExcess(Math.Max(2 * _responses.Count, KeptCapacity));
+            }
+            catch (OutOfMemoryException)
+            {
+                // The caller has more to do. The next response tries again.
+            }
         }
     }
 

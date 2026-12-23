@@ -326,6 +326,13 @@ internal sealed class BrokerTransaction : IBrokerTransaction
             }
         }
 
+        /// <summary>Gets the memory for one more operation, so that <see cref="Add"/> cannot fail.</summary>
+        public void Reserve()
+        {
+            var operations = _transaction!._operations;
+            Room.Ensure(ref operations);
+        }
+
         /// <summary>Makes the operation part of the transaction. Called once, when nothing can fail any more.</summary>
         public void Add(TransactionOperation operation)
         {

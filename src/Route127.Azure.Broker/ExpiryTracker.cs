@@ -1,3 +1,5 @@
+using Route127.Memory;
+
 namespace Route127.Azure.Broker;
 
 /// <summary>
@@ -127,13 +129,28 @@ internal sealed class ExpiryTracker
 
     /// <summary>
     /// Keeps at least half of the heap entries current, and gives memory back after a peak. Each scan reads fewer than two
-    /// entries for each removal reported since the last one, so on average a message pays for a constant number of them.
+    /// entries for each removal reported since the last one, so on average a message pays for a constant number of them. Without the
+    /// memory for that, everything stays as it is until the next change, because the caller is in the middle of one.
     /// </summary>
     private void LimitMemory()
+    {
+        try
+        {
+            TrimMemory();
+        }
+        catch (OutOfMemoryException)
+        {
+            // Each step changes nothing when it fails, except that this heap can have a part of the entries.
+            _spareDeadlines.Clear();
+        }
+    }
+
+    private void TrimMemory()
     {
         _staleCount = Math.Min(_staleCount, _deadlines.Count);
         if (_deadlines.Count > MinimumEntries && _staleCount > _deadlines.Count / 2)
         {
+            AllocationFaults.BeforeAllocation();
             foreach (var (sequenceNumber, deadline) in _deadlines.UnorderedItems)
             {
                 if (_isStored(sequenceNumber))
@@ -150,11 +167,13 @@ internal sealed class ExpiryTracker
         var enough = 4 * Math.Max(_deadlines.Count, KeptEntries);
         if (_deadlines.Capacity > enough)
         {
+            AllocationFaults.BeforeAllocation();
             _deadlines.TrimExcess();
         }
 
         if (_spareDeadlines.Capacity > enough)
         {
+            AllocationFaults.BeforeAllocation();
             _spareDeadlines.TrimExcess();
         }
     }
