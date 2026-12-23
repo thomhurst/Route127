@@ -388,26 +388,6 @@ public class ScheduledMessageTests
         await Assert.That(fixture.DeadLetterQueue.PeekOne().EnqueuedSequenceNumber).IsEqualTo(3);
     }
 
-    // Until https://github.com/thomhurst/Route127/issues/172. The scheduled time must not be ignored.
-    [Test]
-    public async Task Topic_refuses_a_scheduled_message()
-    {
-        var fixture = new TopicFixture();
-        var subscription = fixture.Subscribe("sub");
-        var now = fixture.Broker.Clock.GetUtcNow();
-        var later = new EnqueueItem(TestMessages.CreateText(), new SendOptions { ScheduledEnqueueTime = now.AddHours(1) });
-        var past = new EnqueueItem(TestMessages.CreateText(), new SendOptions { ScheduledEnqueueTime = now });
-
-        await Assert.That(fixture.Topic.Enqueue(later.Message, later.Options).Error.Code).IsEqualTo(BrokerErrorCode.NotSupported);
-        await Assert.That(fixture.Topic.EnqueueBatch([past, later], new long[2]).Code).IsEqualTo(BrokerErrorCode.NotSupported);
-        await Assert.That(fixture.Topic.CancelScheduled([1]).Code).IsEqualTo(BrokerErrorCode.NotSupported);
-        await Assert.That(TopicFixture.Peek(subscription)).IsEmpty();
-
-        // A time that has passed schedules nothing.
-        await Assert.That(fixture.Topic.Enqueue(past.Message, past.Options).Error.IsSuccess).IsTrue();
-        await Assert.That(TopicFixture.Peek(subscription).Length).IsEqualTo(1);
-    }
-
     private static long Schedule(EntityFixture fixture, DateTimeOffset time, EncodedMessage? message = null)
     {
         var result = fixture.Entity.Enqueue(message ?? TestMessages.CreateText(), new SendOptions { ScheduledEnqueueTime = time });

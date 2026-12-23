@@ -470,43 +470,19 @@ internal sealed class MessageEntity : IMessageEntity
 
     public BrokerError CancelScheduled(ReadOnlySpan<long> sequenceNumbers, IBrokerTransaction? transaction = null)
     {
-        // https://github.com/thomhurst/Route127/issues/34
-        var error = transaction is not null ? NotSupported("Cancelling scheduled messages in a transaction")
-            : sequenceNumbers.IsEmpty ? new BrokerError(BrokerErrorCode.InvalidArgument, "There are no sequence numbers to cancel.")
-            : default;
+        var error = ScheduleTracker.CheckCancel(sequenceNumbers, transaction);
         lock (_lock)
         {
             var stateError = CheckCanSend();
-            if (!stateError.IsSuccess || !error.IsSuccess)
+            error = stateError.IsSuccess ? error : stateError;
+            if (error.IsSuccess)
             {
-                return stateError.IsSuccess ? error : stateError;
+                error = _schedule?.Cancel(sequenceNumbers, RemoveMessage) ?? new BrokerError(BrokerErrorCode.MessageNotFound);
             }
-
-            // All or none: check every number before the first message is removed.
-            foreach (var number in sequenceNumbers)
-            {
-                if (!IsScheduled(number))
-                {
-                    return new BrokerError(BrokerErrorCode.MessageNotFound);
-                }
-            }
-
-            // A message can only be scheduled after AddSent created the tracker.
-            foreach (var number in sequenceNumbers)
-            {
-                // The same number can occur twice.
-                if (IsScheduled(number))
-                {
-                    RemoveMessage(number);
-                    _schedule!.OnRemoved();
-                }
-            }
-
-            _schedule!.AdjustTimer();
         }
 
         UpdateTimers();
-        return default;
+        return error;
     }
 
     public SendResult EnqueueTransfer(string destinationPath, EncodedMessage message, in SendOptions options, IBrokerTransaction transaction) =>
@@ -715,8 +691,9 @@ internal sealed class MessageEntity : IMessageEntity
     /// <remarks>Called without a lock. Takes the lock of the subscription and then, on its own, that of the subqueue.</remarks>
     /// <param name="copies">The copies. Does not keep the span.</param>
     /// <param name="firstNumber">The number in the topic of the first message of the batch.</param>
-    /// <param name="now">When the topic accepted the messages, in UTC ticks.</param>
-    internal void AddCopies(ReadOnlySpan<TopicCopy> copies, long firstNumber, long now)
+    /// <param name="now">When the topic accepted the messages, or when they became active, in UTC ticks.</param>
+    /// <param name="enqueuedTicks">The enqueued time of each message of the batch when they were scheduled. Otherwise empty.</param>
+    internal void AddCopies(ReadOnlySpan<TopicCopy> copies, long firstNumber, long now, ReadOnlySpan<long> enqueuedTicks = default)
     {
         var hasDeadLettered = false;
         bool isCollecting;
@@ -733,7 +710,7 @@ internal sealed class MessageEntity : IMessageEntity
                         continue;
                     }
 
-                    var record = CreateRecord(copy, firstNumber, now);
+                    var record = CreateRecord(copy, firstNumber, now, enqueuedTicks);
                     AddReady(record, copy.TimeToLive, copy.SessionId, now);
                 }
 
@@ -754,7 +731,7 @@ internal sealed class MessageEntity : IMessageEntity
         UpdateTimers();
         if (hasDeadLettered)
         {
-            DeadLetterQueue!.AddDeadLetteredCopies(copies, firstNumber, now);
+            DeadLetterQueue!.AddDeadLetteredCopies(copies, firstNumber, now, enqueuedTicks);
         }
     }
 
@@ -1336,14 +1313,14 @@ internal sealed class MessageEntity : IMessageEntity
     private static StoredMessage CreateRecord(EncodedMessage message, long now) =>
         new(message) { EnqueuedTicks = EntityTimes.ToMilliseconds(now) };
 
-    private static StoredMessage CreateRecord(in TopicCopy copy, long firstNumber, long now) => new(copy.Payload)
+    private static StoredMessage CreateRecord(in TopicCopy copy, long firstNumber, long now, ReadOnlySpan<long> enqueuedTicks) => new(copy.Payload)
     {
-        EnqueuedTicks = EntityTimes.ToMilliseconds(now),
+        EnqueuedTicks = enqueuedTicks.IsEmpty ? EntityTimes.ToMilliseconds(now) : enqueuedTicks[copy.Index],
         EnqueuedSequenceNumber = firstNumber + copy.Index,
     };
 
     /// <summary>Stores the copies of a topic that go straight to this dead-letter subqueue. Called without a lock.</summary>
-    private void AddDeadLetteredCopies(ReadOnlySpan<TopicCopy> copies, long firstNumber, long now)
+    private void AddDeadLetteredCopies(ReadOnlySpan<TopicCopy> copies, long firstNumber, long now, ReadOnlySpan<long> enqueuedTicks)
     {
         lock (_lock)
         {
@@ -1360,7 +1337,7 @@ internal sealed class MessageEntity : IMessageEntity
                     continue;
                 }
 
-                _store.Add(CreateRecord(copy, firstNumber, now), StoredState.Ready);
+                _store.Add(CreateRecord(copy, firstNumber, now, enqueuedTicks), StoredState.Ready);
             }
 
             DispatchAndMarkAccessed(now);
@@ -1391,7 +1368,7 @@ internal sealed class MessageEntity : IMessageEntity
         if (options.TimeToLive is { } timeToLive)
         {
             // The time-to-live starts at the scheduled time. Activate then applies that of the entity.
-            var activationTicks = GetActivationTicks(options.ScheduledEnqueueTime.GetValueOrDefault().UtcTicks);
+            var activationTicks = ScheduleTracker.GetEnqueuedTicks(options.ScheduledEnqueueTime.GetValueOrDefault().UtcTicks);
             record.HasOwnTimeToLive = true;
             expiryTicks = ExpiryTime.Calculate(timeToLive, TimeSpan.MaxValue, activationTicks);
         }
@@ -1522,15 +1499,10 @@ internal sealed class MessageEntity : IMessageEntity
     /// Moves a scheduled message to the end of the queue as if it had just been sent, and returns its new number. The caller
     /// dispatches, and dead-letters it after the lock when its header is too large. Called under the lock.
     /// </summary>
-    /// <remarks>
-    /// The enqueued time is the scheduled time and not that of the timer, which rings a little later. Clients compare the two in
-    /// whole seconds, and it must not be earlier, so a part of a millisecond is rounded up.
-    /// https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-sequencing
-    /// </remarks>
     private long Activate(long number, EncodedMessage message, long scheduledTicks, long now, out bool isHeaderTooLarge)
     {
         isHeaderTooLarge = DeadLettering.IsHeaderTooLarge(message);
-        var enqueuedTicks = GetActivationTicks(scheduledTicks);
+        var enqueuedTicks = ScheduleTracker.GetEnqueuedTicks(scheduledTicks);
         var expiryTicks = isHeaderTooLarge
             ? ExpiryTime.Never
             : Math.Min(_store.GetExpiryTicks(number), ExpiryTime.Calculate(null, MaxTimeToLive, enqueuedTicks));
@@ -1548,9 +1520,6 @@ internal sealed class MessageEntity : IMessageEntity
 
         return activated;
     }
-
-    private static long GetActivationTicks(long scheduledTicks) =>
-        EntityTimes.ToMilliseconds(scheduledTicks + TimeSpan.TicksPerMillisecond - 1);
 
     /// <summary>Moves a message that <see cref="AddSent"/> did not make available. Called without a lock.</summary>
     private void DeadLetterLargeHeader(long number, EncodedMessage message) =>

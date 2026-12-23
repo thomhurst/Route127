@@ -35,18 +35,22 @@ public class MemoryChargeTests
     }
 
     [Test]
-    public async Task Scheduled_messages_use_what_is_counted()
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task Scheduled_messages_use_what_is_counted(bool isTopic, bool hasSession)
     {
         var fixture = new BrokerFixture();
-        fixture.CreateQueue();
-        var queue = fixture.GetEntity();
+        _ = isTopic ? (object)fixture.CreateTopic() : fixture.CreateQueue();
+        var entity = fixture.GetEntity(isTopic ? "topic" : "queue");
         var time = fixture.Clock.GetUtcNow().AddHours(1);
 
         await AssertChargeAsync(fixture, () =>
         {
             for (var i = 0; i < Messages; i++)
             {
-                BrokerFixture.Require(queue.Enqueue(Create(), new SendOptions { ScheduledEnqueueTime = time.AddSeconds(i) }).Error);
+                var options = new SendOptions { ScheduledEnqueueTime = time.AddSeconds(i), SessionId = hasSession ? $"session {i}" : null };
+                BrokerFixture.Require(entity.Enqueue(Create(), options).Error);
             }
         });
     }

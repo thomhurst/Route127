@@ -95,6 +95,7 @@ internal sealed class EntitySize(MemoryBudget memory)
 /// <remarks>
 /// Reserving each payload when it is made limits the memory of a send that many rules change, also when several run at the same
 /// time. The price is that a send can be refused because of the space of another one that is refused later.
+/// Scheduled messages that become active were accepted before, so nothing is refused for them. See <see cref="ForAccepted"/>.
 /// </remarks>
 internal struct TopicReservation(EntitySize size, long limit)
 {
@@ -102,16 +103,37 @@ internal struct TopicReservation(EntitySize size, long limit)
     private long _overhead;
     private long _recordOverhead;
 
+    // What the accepted messages are still counted for, and their copies have not used yet.
+    private long _heldBytes;
+    private long _heldOverhead;
+
+    /// <summary>Whether the messages were accepted before, so that their copies are stored whatever the limits are.</summary>
+    public bool IsAccepted { get; private init; }
+
     /// <summary>The reason why something did not fit.</summary>
     public BrokerError Error { get; private set; }
+
+    /// <summary>
+    /// Creates the reservation for messages that the topic already holds. Their copies take over what is counted for them, and
+    /// only what is missing is added. In this way the bytes of a message never count twice, and never stop counting.
+    /// </summary>
+    public static TopicReservation ForAccepted(EntitySize size, long bytes, long overhead) =>
+        new(size, long.MaxValue) { IsAccepted = true, _heldBytes = bytes, _heldOverhead = overhead };
 
     /// <summary>Reserves bytes, or returns false and reserves nothing when they do not fit.</summary>
     public bool TryAdd(long bytes, long overhead)
     {
-        Error = size.TryReserve(bytes, overhead, limit);
-        if (!Error.IsSuccess)
+        if (IsAccepted)
         {
-            return false;
+            TakeHeld(bytes, overhead);
+        }
+        else
+        {
+            Error = size.TryReserve(bytes, overhead, limit);
+            if (!Error.IsSuccess)
+            {
+                return false;
+            }
         }
 
         _bytes += bytes;
@@ -132,17 +154,40 @@ internal struct TopicReservation(EntitySize size, long limit)
         return overhead == 0 || TryAdd(0, overhead);
     }
 
-    /// <summary>Leaves the bytes to the payloads and records, which return them when they are gone.</summary>
-    public void Commit() => _bytes = _overhead = 0;
+    /// <summary>
+    /// Leaves the bytes to the payloads and records, which return them when they are gone. What accepted messages held and no
+    /// copy uses is returned here.
+    /// </summary>
+    public void Commit()
+    {
+        _bytes = _overhead = 0;
+        Release();
+    }
 
     /// <summary>Returns what was reserved and not committed, and forgets the records, so that another try can start.</summary>
     public void Release()
     {
         _recordOverhead = 0;
-        if ((_bytes | _overhead) != 0)
+        var bytes = _bytes + _heldBytes;
+        var overhead = _overhead + _heldOverhead;
+        if ((bytes | overhead) != 0)
         {
-            size.Release(_bytes, _overhead);
-            Commit();
+            size.Release(bytes, overhead);
+            _bytes = _overhead = _heldBytes = _heldOverhead = 0;
+        }
+    }
+
+    private void TakeHeld(long bytes, long overhead)
+    {
+        _heldBytes -= bytes;
+        _heldOverhead -= overhead;
+        var missingBytes = Math.Max(-_heldBytes, 0);
+        var missingOverhead = Math.Max(-_heldOverhead, 0);
+        if ((missingBytes | missingOverhead) != 0)
+        {
+            size.Add(missingBytes, missingOverhead);
+            _heldBytes += missingBytes;
+            _heldOverhead += missingOverhead;
         }
     }
 }

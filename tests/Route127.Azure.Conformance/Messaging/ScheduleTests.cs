@@ -221,6 +221,63 @@ public sealed class ScheduleTests(Route127Session broker)
         await Assert.That((await receiver.PeekMessageAsync(cancellationToken: ct)).SequenceNumber).IsEqualTo(number);
     }
 
+    // Expected results: https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-sequencing
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Scheduled_messages_on_a_topic_reach_the_matching_subscriptions_unless_cancelled(
+        bool useScheduleOperation, CancellationToken ct)
+    {
+        await using var scope = await broker.CreateAsync(Topologies.FilteredTopic, ct);
+        await using var client = broker.CreateClient();
+        var sender = client.CreateSender(scope["topic"]);
+        await using var red = client.CreateReceiver(scope["topic"], "red");
+        await using var blue = client.CreateReceiver(scope["topic"], "blue");
+        ServiceBusMessage[] sent = [CreateColored("red"), CreateColored("blue")];
+
+        // Opens the link before the short times start, and shows that a subscription does not see a message that waits.
+        var distant = CreateColored("red");
+        distant.ScheduledEnqueueTime = GetTime(TimeSpan.FromHours(10));
+        await sender.SendMessageAsync(distant, ct);
+        await OpenScheduleLinkAsync(sender, ct);
+        await Assert.That(await red.PeekMessageAsync(cancellationToken: ct)).IsNull();
+
+        var time = GetTime(TimeSpan.FromSeconds(4));
+        var cancelled = await sender.ScheduleMessagesAsync([CreateColored("red"), CreateColored("blue")], time.AddMilliseconds(-500), ct);
+        if (useScheduleOperation)
+        {
+            await sender.ScheduleMessagesAsync(sent, time, ct);
+        }
+        else
+        {
+            foreach (var message in sent)
+            {
+                message.ScheduledEnqueueTime = time;
+            }
+
+            await sender.SendMessagesAsync(sent, ct);
+        }
+
+        await sender.CancelScheduledMessagesAsync(cancelled, ct);
+
+        // The cancelled messages would come first.
+        foreach (var (receiver, expected) in new[] { (red, sent[0]), (blue, sent[1]) })
+        {
+            var received = (await receiver.ReceiveManyAsync(1, ct))[0];
+            await Assert.That(received.MessageId).IsEqualTo(expected.MessageId);
+            await AssertActivatedAsync(received, time);
+            await Assert.That(received.ExpiresAt).IsEqualTo(received.EnqueuedTime.AddHours(1));
+            await receiver.CompleteMessageAsync(received, ct);
+            await Assert.That(await receiver.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
+        }
+
+        static ServiceBusMessage CreateColored(string color) =>
+            new(color)
+            {
+                MessageId = Guid.NewGuid().ToString(), TimeToLive = TimeSpan.FromHours(1), ApplicationProperties = { ["color"] = color },
+            };
+    }
+
     /// <summary>Checks what the Python tests check, which holds for the first message after the scheduled time.</summary>
     private static async Task AssertActivatedAsync(ServiceBusReceivedMessage message, DateTimeOffset time)
     {

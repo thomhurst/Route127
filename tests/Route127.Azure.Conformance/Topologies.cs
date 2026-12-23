@@ -92,6 +92,22 @@ public static class Topologies
         ],
     };
 
+    /// <summary>One topic with two subscriptions that get messages by the value of the property <c>color</c>.</summary>
+    public static Topology FilteredTopic { get; } = new()
+    {
+        Topics =
+        [
+            new("topic")
+            {
+                Subscriptions =
+                [
+                    new("red") { Rules = [new("color", new SqlRuleFilter("color = 'red'"))] },
+                    new("blue") { Rules = [new("color", new CorrelationRuleFilter { ApplicationProperties = { ["color"] = "blue" } })] },
+                ],
+            },
+        ],
+    };
+
     /// <summary>One topic with two subscriptions that require sessions.</summary>
     public static Topology SessionTopic { get; } = new()
     {

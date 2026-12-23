@@ -682,13 +682,14 @@ public class DuplicateDetectionTests
         await Assert.That(fixture.Broker.Timers.Created.Any(timer => timer.IsSet)).IsFalse();
     }
 
-    // Topics cannot schedule yet: https://github.com/thomhurst/Route127/issues/172
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task Scheduled_and_direct_sends_are_checked_against_each_other(bool isScheduledFirst)
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task Scheduled_and_direct_sends_are_checked_against_each_other(bool isTopic, bool isScheduledFirst)
     {
-        var fixture = new Fixture(isTopic: false);
+        var fixture = new Fixture(isTopic);
         var time = fixture.Clock.GetUtcNow() + (Window / 2);
         var first = TestMessages.CreateText("first");
 
@@ -702,9 +703,11 @@ public class DuplicateDetectionTests
     }
 
     [Test]
-    public async Task Scheduled_message_is_checked_when_it_is_sent_and_not_when_it_activates()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Scheduled_message_is_checked_when_it_is_sent_and_not_when_it_activates(bool isTopic)
     {
-        var fixture = new Fixture(isTopic: false);
+        var fixture = new Fixture(isTopic);
         fixture.Send("a", scheduledTime: fixture.Clock.GetUtcNow() + (Window * 2));
         fixture.Clock.Advance(Window);
         fixture.Send("a");
@@ -717,9 +720,11 @@ public class DuplicateDetectionTests
 
     // Unconfirmed: that cancelling does not free the id, and the error for the number of a duplicate.
     [Test]
-    public async Task Cancelling_does_not_free_the_id_and_fails_for_the_number_of_a_duplicate()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Cancelling_does_not_free_the_id_and_fails_for_the_number_of_a_duplicate(bool isTopic)
     {
-        var fixture = new Fixture(isTopic: false);
+        var fixture = new Fixture(isTopic);
         var time = fixture.Clock.GetUtcNow() + (Window / 2);
         var numbers = new long[2];
         var item = new EnqueueItem(TestMessages.CreateText(), new SendOptions { MessageId = "a", ScheduledEnqueueTime = time });
@@ -727,10 +732,12 @@ public class DuplicateDetectionTests
 
         await Assert.That(numbers).IsEquivalentTo([1L, 2L], CollectionOrdering.Matching);
         await Assert.That(fixture.Target.CancelScheduled(numbers).Code).IsEqualTo(BrokerErrorCode.MessageNotFound);
-        await Assert.That(fixture.Stored().Single().SequenceNumber).IsEqualTo(1);
+        await Assert.That(fixture.ScheduledCount).IsEqualTo(1);
 
         BrokerFixture.Require(fixture.Target.CancelScheduled([1]));
         fixture.Send("a");
+        fixture.Clock.Advance(Window / 2);
+        await Assert.That(fixture.ScheduledCount).IsEqualTo(0);
         await Assert.That(fixture.Stored()).IsEmpty();
     }
 
@@ -787,6 +794,9 @@ public class DuplicateDetectionTests
 
             return result.SequenceNumber;
         }
+
+        public long ScheduledCount =>
+            ((Target as TopicEntity)?.GetRuntimeInfo() ?? Store.GetRuntimeInfo())!.Value.ScheduledMessageCount;
 
         public OutgoingDelivery[] Stored() => TopicFixture.Peek(Store);
 
