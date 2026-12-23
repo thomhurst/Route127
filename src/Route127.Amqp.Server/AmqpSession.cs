@@ -22,7 +22,7 @@ internal sealed class AmqpSession
     {
         _connection = connection;
         HandleMax = Math.Min(begin.HandleMax, MaxHandle);
-        Window = new SessionWindow(channel, begin.NextOutgoingId, begin.IncomingWindow);
+        Window = new SessionWindow(channel, begin.NextOutgoingId, begin.IncomingWindow, connection.Memory.UnsettledOutgoing);
         _handler = connection.Host.CreateHandler(this);
     }
 

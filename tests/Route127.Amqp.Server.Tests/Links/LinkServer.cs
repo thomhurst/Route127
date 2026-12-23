@@ -32,6 +32,9 @@ internal sealed class LinkServer : ILinkEndpointResolver
 
     public ConcurrentQueue<Feed> Feeds { get; } = new();
 
+    /// <summary>The sessions in the order in which they began.</summary>
+    public ConcurrentQueue<AmqpSession> Sessions { get; } = new();
+
     public AttachContext[] Attaches => [.. _attaches];
 
     public TestConnection Connection { get; private set; } = null!;
@@ -40,7 +43,7 @@ internal sealed class LinkServer : ILinkEndpointResolver
 
     public async Task<LinkServer> BeginAsync(byte[]? begin = null, byte[]? open = null, ILogger? logger = null)
     {
-        Connection = await TestConnection.OpenAsync(session => new LinkRegistry(session, this), open: open, logger: logger, memory: Memory);
+        Connection = await TestConnection.OpenAsync(CreateHandler, open: open, logger: logger, memory: Memory);
         await Connection.SendAsync(begin ?? Frames.Begin());
         await Received.ReadAsync(AmqpDescriptor.Begin);
         return this;
@@ -111,6 +114,12 @@ internal sealed class LinkServer : ILinkEndpointResolver
     {
         _attaches.Enqueue(context);
         return Answer?.Invoke(context, ct) ?? new(Accept(context));
+    }
+
+    private LinkRegistry CreateHandler(AmqpSession session)
+    {
+        Sessions.Enqueue(session);
+        return new LinkRegistry(session, this);
     }
 }
 

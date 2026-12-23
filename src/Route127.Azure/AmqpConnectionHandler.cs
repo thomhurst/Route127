@@ -20,7 +20,7 @@ internal sealed class AmqpConnectionHandler
     /// <param name="loggerFactory">Creates the loggers.</param>
     public AmqpConnectionHandler(IBroker broker, MemoryBudget memory, TimeProvider connectionClock, ILoggerFactory loggerFactory)
     {
-        Resolver = new ServiceBusLinkResolver(broker, connectionClock, loggerFactory);
+        Resolver = new ServiceBusLinkResolver(broker, memory, connectionClock, loggerFactory);
         var version = typeof(AmqpConnectionHandler).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
         _engine = new AmqpConnectionHost(
             new AmqpServerIdentity("Route127.Azure", version), Resolver, new EngineMemory(memory, connectionClock), connectionClock,

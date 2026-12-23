@@ -64,6 +64,47 @@ public sealed class NetworkFaultTests(Route127Session broker)
         }
     }
 
+    // The stopped client holds the locks of what was on its way to it. Those messages follow when the locks expire.
+    [Test]
+    public async Task Client_that_stops_reading_does_not_stop_another_one_on_the_same_queue(CancellationToken ct)
+    {
+        const int Batches = 40;
+
+        // 200 KB, which is below the largest batch.
+        const int BatchSize = 25;
+        await using var scope = await broker.CreateAsync(Topologies.MinimalLockQueue, ct);
+        await using var direct = broker.CreateClient();
+        await using var proxied = broker.CreateProxiedClient(RecoveryExtensions.FastRetries);
+        await using var sender = direct.CreateSender(scope["queue"]);
+        await using var stopped = proxied.Client.CreateReceiver(
+            scope["queue"], new ServiceBusReceiverOptions { PrefetchCount = 2 * Batches * BatchSize });
+        await sender.SendMessageAsync(new ServiceBusMessage("first"), ct);
+        await stopped.CompleteMessageAsync(await stopped.ReceiveMessageAsync(cancellationToken: ct), ct);
+
+        // It has given credit for all messages.
+        proxied.Proxy.BlackHole();
+        var body = new BinaryData(new byte[8_000]);
+        for (var batch = 0; batch < Batches; batch++)
+        {
+            await sender.SendMessagesAsync(
+                Enumerable.Range(batch * BatchSize, BatchSize).Select(number => new ServiceBusMessage(body) { MessageId = $"{number}" }), ct);
+        }
+
+        await using var receiver = direct.CreateReceiver(scope["queue"]);
+        var received = new HashSet<string>();
+        while (received.Count < Batches * BatchSize)
+        {
+            foreach (var message in await receiver.ReceiveMessagesAsync(BatchSize, TimeSpan.FromSeconds(1), ct))
+            {
+                await receiver.CompleteMessageAsync(message, ct);
+                received.Add(message.MessageId);
+            }
+        }
+
+        proxied.Proxy.Reset();
+        await proxied.AssertServerHoldsNoConnectionAsync(ct);
+    }
+
     [Test]
     public async Task Cut_inside_a_frame_loses_no_message(CancellationToken ct)
     {

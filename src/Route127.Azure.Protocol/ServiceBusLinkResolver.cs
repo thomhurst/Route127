@@ -3,6 +3,7 @@ using Route127.Amqp.Server;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Cbs;
 using Route127.Azure.Protocol.Management;
+using Route127.Azure.Protocol.RequestResponse;
 using Route127.Azure.Protocol.Sessions;
 
 namespace Route127.Azure.Protocol;
@@ -16,28 +17,31 @@ public sealed class ServiceBusLinkResolver : ILinkEndpointResolver
 
     /// <summary>Creates a resolver for the links of one server.</summary>
     /// <param name="broker">Holds the entities.</param>
+    /// <param name="memory">Counts the responses that wait for a client. Normally the budget of the broker.</param>
     /// <param name="connectionClock">The clock for the expiry of tokens and the times in errors. Never the broker clock.</param>
     /// <param name="loggerFactory">Creates the loggers. They never receive a token or the content of a message.</param>
-    public ServiceBusLinkResolver(IBroker broker, TimeProvider connectionClock, ILoggerFactory loggerFactory)
-        : this(broker, connectionClock, loggerFactory, [])
+    public ServiceBusLinkResolver(IBroker broker, MemoryBudget memory, TimeProvider connectionClock, ILoggerFactory loggerFactory)
+        : this(broker, memory, connectionClock, loggerFactory, [])
     {
     }
 
     /// <summary>Creates a resolver with further nodes, which are asked in their order and before the entities.</summary>
     internal ServiceBusLinkResolver(
-        IBroker broker, TimeProvider connectionClock, ILoggerFactory loggerFactory, ReadOnlySpan<ILinkNode> furtherNodes)
+        IBroker broker, MemoryBudget memory, TimeProvider connectionClock, ILoggerFactory loggerFactory, ReadOnlySpan<ILinkNode> furtherNodes)
     {
         ArgumentNullException.ThrowIfNull(broker);
+        ArgumentNullException.ThrowIfNull(memory);
         ArgumentNullException.ThrowIfNull(connectionClock);
         ArgumentNullException.ThrowIfNull(loggerFactory);
 
-        _cbs = new CbsNode(connectionClock, loggerFactory.CreateLogger<CbsNode>());
+        var waitingResponses = new WaitingResponses(memory);
+        _cbs = new CbsNode(waitingResponses, connectionClock, loggerFactory.CreateLogger<CbsNode>());
         _nodes =
         [
             _cbs,
             .. furtherNodes,
 
-            new ManagementNode(broker, _sessionLinks, connectionClock, loggerFactory.CreateLogger<ManagementNode>()),
+            new ManagementNode(broker, _sessionLinks, waitingResponses, connectionClock, loggerFactory.CreateLogger<ManagementNode>()),
 
             // https://github.com/thomhurst/Route127/issues/35
             new UnsupportedNode(static context => context.IsCoordinator, "Transactions are not supported yet.", connectionClock),

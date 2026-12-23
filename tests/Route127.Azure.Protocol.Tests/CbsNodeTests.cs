@@ -4,7 +4,9 @@ using Microsoft.Extensions.Time.Testing;
 using Route127.Amqp;
 using Route127.Amqp.Server;
 using Route127.Amqp.Tests;
+using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Cbs;
+using Route127.Azure.Protocol.RequestResponse;
 using Route127.Testing;
 using static Route127.Azure.Protocol.Tests.TestMessage;
 
@@ -29,7 +31,7 @@ public class CbsNodeTests
 
     public CbsNodeTests()
     {
-        _node = new CbsNode(_clock, _logger);
+        _node = new CbsNode(new WaitingResponses(new MemoryBudget(long.MaxValue)), _clock, _logger);
         _client = new TestClient(context => _node.TryAttach(context, CancellationToken.None, out var result)
             ? result.Result
             : new LinkAttachResult { Refusal = new AmqpErrorInfo("not-this-node", null) });
@@ -121,7 +123,7 @@ public class CbsNodeTests
     [Arguments("amqps://localhost/$cbs")]
     public async Task Resolver_finds_the_node_by_the_last_part_of_the_address(string address)
     {
-        var client = TestClient.For(new ServiceBusLinkResolver(new FakeBroker(), _clock, _logger));
+        var client = TestClient.For(new ServiceBusLinkResolver(new FakeBroker(), new MemoryBudget(long.MaxValue), _clock, _logger));
         var sender = client.OpenSender(_session, address: address);
         var receiver = client.OpenReceiver(_session, address: "$cbs");
 
@@ -137,7 +139,7 @@ public class CbsNodeTests
     [Arguments(null)]
     public async Task Resolver_refuses_other_addresses(string? address)
     {
-        var client = TestClient.For(new ServiceBusLinkResolver(new FakeBroker(), _clock, _logger));
+        var client = TestClient.For(new ServiceBusLinkResolver(new FakeBroker(), new MemoryBudget(long.MaxValue), _clock, _logger));
 
         var result = client.Attach(_session, new FakeAmqpLink(), "link", LinkDirection.Incoming, address);
 
@@ -148,7 +150,7 @@ public class CbsNodeTests
     public async Task Resolver_can_get_further_nodes()
     {
         var expected = new LinkAttachResult { Incoming = new RecordingIncomingLink() };
-        var client = TestClient.For(new ServiceBusLinkResolver(new FakeBroker(), _clock, _logger, [new OtherNode("a", new()), new OtherNode("b", expected)]));
+        var client = TestClient.For(new ServiceBusLinkResolver(new FakeBroker(), new MemoryBudget(long.MaxValue), _clock, _logger, [new OtherNode("a", new()), new OtherNode("b", expected)]));
 
         var result = client.Attach(_session, new FakeAmqpLink(), "link", LinkDirection.Incoming, "b");
 
@@ -415,7 +417,7 @@ public class CbsNodeTests
     [Test]
     public async Task Token_is_never_logged()
     {
-        var client = TestClient.For(new ServiceBusLinkResolver(new FakeBroker(), _clock, _logger));
+        var client = TestClient.For(new ServiceBusLinkResolver(new FakeBroker(), new MemoryBudget(long.MaxValue), _clock, _logger));
         var sender = client.OpenSender(_session);
         sender.Send(Request());
         client.OpenReceiver(_session, credit: 2000);

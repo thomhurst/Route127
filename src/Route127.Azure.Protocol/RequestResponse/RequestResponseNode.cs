@@ -22,10 +22,11 @@ internal sealed record RequestResponseOptions(string StatusCodeName, string Stat
 /// </remarks>
 /// <param name="handler">Processes the requests.</param>
 /// <param name="options">What differs from other nodes.</param>
+/// <param name="waitingResponses">Counts the responses that wait. The same for all nodes of a server.</param>
 /// <param name="connectionClock">The clock for the times in error texts. Never the broker clock.</param>
 /// <param name="logger">Gets every request that is rejected or fails.</param>
 internal sealed partial class RequestResponseNode(
-    IRequestHandler handler, RequestResponseOptions options, TimeProvider connectionClock, ILogger logger)
+    IRequestHandler handler, RequestResponseOptions options, WaitingResponses waitingResponses, TimeProvider connectionClock, ILogger logger)
 {
     /// <summary>The number of requests that a client may send ahead on one link. Our own choice.</summary>
     public const uint RequestCredit = 100;
@@ -53,7 +54,7 @@ internal sealed partial class RequestResponseNode(
         var group = Join(new LinkGroupKey(context.SessionKey, entityPath));
         if (context.Direction == LinkDirection.Outgoing)
         {
-            var responseLink = new ResponseLink(this, group, context);
+            var responseLink = new ResponseLink(this, group, context, waitingResponses.Get(context.Connection));
             group.Add(responseLink);
             return new LinkAttachResult { Outgoing = responseLink };
         }

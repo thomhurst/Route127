@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Route127.Amqp;
 using Route127.Amqp.Server;
 using Route127.Amqp.Tests;
+using Route127.Azure.Broker;
 using Route127.Azure.Protocol.RequestResponse;
 using static Route127.Azure.Protocol.Tests.TestMessage;
 
@@ -14,15 +15,18 @@ public class RequestResponseNodeTests
     private const string Path = "orders/$management";
     private const string Ok = "statusCode=71 00 00 00 c8;statusDescription=a1 02 4f 4b";
 
+    private readonly MemoryBudget _memory = new(long.MaxValue);
     private readonly RecordingLogger _logger = new();
     private readonly EchoHandler _handler = new();
     private readonly object _session = new();
+    private readonly WaitingResponses _waitingResponses;
     private readonly RequestResponseNode _node;
     private readonly TestClient _client;
 
     public RequestResponseNodeTests()
     {
-        _node = new RequestResponseNode(_handler, new RequestResponseOptions("statusCode", "statusDescription", 1000), TimeProvider.System, _logger);
+        _waitingResponses = new WaitingResponses(_memory);
+        _node = new RequestResponseNode(_handler, new RequestResponseOptions("statusCode", "statusDescription", 1000), _waitingResponses, TimeProvider.System, _logger);
         _client = new TestClient(context => _node.Attach(context, context.Address!));
     }
 
@@ -420,6 +424,98 @@ public class RequestResponseNodeTests
         link.OnDetached();
 
         await Assert.That(link.TryReserve()).IsTrue();
+    }
+
+    [Test]
+    public async Task Waiting_responses_use_the_memory_budget_until_they_are_sent()
+    {
+        var (sender, receiver) = OpenPair(credit: 0);
+        sender.Send(Request("53 01"));
+        sender.Send(Request("53 02"));
+        var both = _memory.UsedInBytes;
+
+        receiver.Flow(1);
+        var one = both - receiver.Link.Transfers.Single().Payload.Length - ConnectionResponses.Overhead;
+        await Assert.That(_memory.UsedInBytes).IsEqualTo(one);
+
+        receiver.Flow(1);
+        await Assert.That(_memory.UsedInBytes).IsEqualTo(0);
+        await Assert.That(both).IsEqualTo(receiver.Link.Transfers.Sum(transfer => transfer.Payload.Length + ConnectionResponses.Overhead));
+    }
+
+    [Test]
+    public async Task Link_that_ends_gives_the_memory_of_its_responses_back_once()
+    {
+        var pending = new TaskCompletionSource<NodeResponse>();
+        var (sender, receiver) = OpenPair(credit: 0);
+        sender.Send(Request("53 01"));
+        _handler.Answer = _ => new(pending.Task);
+        sender.Send(Request("53 02"));
+        await Assert.That(_memory.UsedInBytes).IsGreaterThan(0);
+
+        receiver.Endpoint.OnDetached();
+        await Assert.That(_memory.UsedInBytes).IsEqualTo(0);
+
+        // Its response has nowhere to go.
+        pending.SetResult(new NodeResponse(200, "OK"));
+        await Assert.That(_memory.UsedInBytes).IsEqualTo(0);
+    }
+
+    // Requests settle messages and renew locks, so a used budget must not stop them.
+    [Test]
+    public async Task Responses_wait_also_when_the_memory_budget_is_used()
+    {
+        _memory.Add(long.MaxValue / 2);
+        _memory.RecordRefusal(BrokerErrorCode.ServerBusy);
+        var (sender, receiver) = OpenPair(credit: 0);
+
+        sender.Send(Request("53 01"));
+        receiver.Flow(1);
+
+        await Assert.That(sender.Outcomes).IsEquivalentTo(["Accepted"]);
+        await Assert.That(Ids(receiver)).IsEquivalentTo(["53 01"]);
+    }
+
+    [Test]
+    public async Task Bytes_of_waiting_responses_are_limited_for_all_links_of_a_connection()
+    {
+        _handler.Answer = _ => new(LargeResponse(ResponseLink.MaxWaitingBytes));
+        var first = OpenPair(credit: 0);
+        first.Sender.Send(Request("53 01"));
+
+        // Another node with the same connection. One full link does not stop it.
+        var node = new RequestResponseNode(
+            _handler, new RequestResponseOptions("statusCode", "statusDescription", 1000), _waitingResponses, TimeProvider.System, _logger);
+        var others = new TestClient(context => node.Attach(context, context.Address!)) { Connection = _client.Connection };
+        var secondReceiver = others.OpenReceiver(_session, address: "$cbs", credit: 0);
+        var secondSender = others.OpenSender(_session, address: "$cbs");
+        secondSender.Send(Request("53 02"));
+        await Assert.That(secondSender.Outcomes).IsEquivalentTo(["Accepted"]);
+
+        // Now the connection is full, also for a link on which nothing waits.
+        var thirdSession = new object();
+        var thirdReceiver = _client.OpenReceiver(thirdSession, address: Path, credit: 0);
+        var thirdSender = _client.OpenSender(thirdSession, address: Path);
+        thirdSender.Send(Request("53 03"));
+        await Assert.That(thirdSender.Outcomes).IsEquivalentTo(["Rejected com.microsoft:server-busy"]);
+
+        // Another connection is not affected.
+        var otherConnection = new TestClient(context => _node.Attach(context, context.Address!));
+        var otherSession = new object();
+        var otherReceiver = otherConnection.OpenReceiver(otherSession, address: Path);
+        var otherSender = otherConnection.OpenSender(otherSession, address: Path);
+        otherSender.Send(Request("53 04"));
+        await Assert.That(otherSender.Outcomes).IsEquivalentTo(["Accepted"]);
+        await Assert.That(CorrelationIds(otherReceiver)).IsEqualTo("53 04");
+
+        // A link that ends makes room.
+        secondReceiver.Endpoint.OnDetached();
+        thirdSender.Send(Request("53 05"));
+        await Assert.That(thirdSender.Outcomes[^1]).IsEqualTo("Accepted");
+
+        first.Receiver.Endpoint.OnDetached();
+        thirdReceiver.Endpoint.OnDetached();
+        await Assert.That(_memory.UsedInBytes).IsEqualTo(0);
     }
 
     [Test]

@@ -15,7 +15,7 @@ internal sealed class EntityLinkFixture
     {
         Queue = Broker.Add(new FakeMessageEntity("orders"));
         Broker.Add(new FakeMessageEntity("orders/$DeadLetterQueue", EntityKind.DeadLetterQueue));
-        Resolver = new ServiceBusLinkResolver(Broker, new FakeTimeProvider(), Logger);
+        Resolver = new ServiceBusLinkResolver(Broker, new MemoryBudget(long.MaxValue), new FakeTimeProvider(), Logger);
         Client = TestClient.For(Resolver);
     }
 

@@ -1,7 +1,7 @@
 // Adapted from Azure/azure-sdk-for-net at 49790d3ee99e4327abe31819607cb6e2b62c3093
 //   sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs
 //   (ReceiverDrainsOnClosing, ReceiveMessagesWhenQueueEmpty, CancelingDoesNotLoseMessages, ReceiveMessagesInPeekLockMode,
-//   ReceiveMessagesInReceiveAndDeleteMode, MaxWaitTimeRespected)
+//   ReceiveMessagesInReceiveAndDeleteMode, MaxWaitTimeRespected, CanHaveManyUnsettledMessages)
 // Copyright (c) Microsoft Corporation. Licensed under the MIT License.
 
 using System.Diagnostics;
@@ -86,6 +86,27 @@ public sealed class ReceiverTests(Route127Session broker)
         watch.Restart();
         await Assert.That(await receiver.ReceiveMessageAsync(cancellationToken: ct)).IsNull();
         await Assert.That(watch.Elapsed).IsGreaterThan(TimeSpan.FromSeconds(10));
+    }
+
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Receiver/ReceiverLiveTests.cs#L1236-L1261
+    [Test]
+    public async Task CanHaveManyUnsettledMessages(CancellationToken ct)
+    {
+        const int SentCount = 6000;
+        const int MessagesPerBatch = 1000;
+        await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
+        await using var client = broker.CreateClient();
+        await using var sender = client.CreateSender(scope["queue"]);
+        for (var i = 0; i < SentCount / MessagesPerBatch; i++)
+        {
+            await sender.SendManyAsync(MessagesPerBatch, ct);
+        }
+
+        await using var receiver = client.CreateReceiver(scope["queue"]);
+
+        var received = await receiver.ReceiveManyAsync(SentCount, ct);
+
+        await Assert.That(received.Select(message => message.MessageId).Distinct().Count()).IsEqualTo(SentCount);
     }
 
     // A client drains its link when it closes. A message that arrives during that must not wait for its lock to expire.

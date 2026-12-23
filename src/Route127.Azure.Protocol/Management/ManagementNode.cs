@@ -28,16 +28,18 @@ internal sealed class ManagementNode : ILinkNode
     /// <summary>Creates the node for the entities of one broker.</summary>
     /// <param name="broker">Holds the entities.</param>
     /// <param name="sessionLinks">Finds the links that have locked a session of these entities.</param>
+    /// <param name="waitingResponses">Counts the responses that wait.</param>
     /// <param name="connectionClock">The clock for the times in errors. Never the broker clock.</param>
     /// <param name="logger">Gets the refused requests.</param>
-    public ManagementNode(IBroker broker, ISessionLinkFinder sessionLinks, TimeProvider connectionClock, ILogger logger)
+    public ManagementNode(
+        IBroker broker, ISessionLinkFinder sessionLinks, WaitingResponses waitingResponses, TimeProvider connectionClock, ILogger logger)
     {
         _broker = broker;
         _connectionClock = connectionClock;
         var operations = ManagementOperations.CreateAll(broker.Namespace, sessionLinks);
         var handler = new ManagementRequestHandler(broker, connectionClock, logger, operations);
         _requests = new RequestResponseNode(
-            handler, new RequestResponseOptions("statusCode", "statusDescription", MaxRequestSize), connectionClock, logger);
+            handler, new RequestResponseOptions("statusCode", "statusDescription", MaxRequestSize), waitingResponses, connectionClock, logger);
     }
 
     /// <inheritdoc/>
