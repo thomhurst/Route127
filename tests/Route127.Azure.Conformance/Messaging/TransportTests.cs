@@ -164,7 +164,7 @@ public sealed class TransportTests(Route127Session broker)
     {
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
         await using var other = broker.CreateClient();
-        var client = broker.CreateClientFor(route);
+        var client = broker.CreateClientFor(route, out var connections);
         await using var receiver = client.CreateReceiver(scope["queue"]);
         // The first receive shows that the link is open.
         await other.CreateSender(scope["queue"]).SendManyAsync(1, ct);
@@ -177,6 +177,9 @@ public sealed class TransportTests(Route127Session broker)
         // How the client ends the call is its own affair.
         await Task.WhenAny(waiting).WaitAsync(ct);
         _ = waiting.Exception;
+
+        // The client can finish before the server has read the close. Until then, the old receiver may still get a message.
+        await connections.AssertEndedAsync(HangingTest.WaitLimit, ct);
 
         // The closed client does not hold a later message.
         await other.CreateSender(scope["queue"]).SendManyAsync(1, ct);

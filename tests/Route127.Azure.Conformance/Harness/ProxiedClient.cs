@@ -9,21 +9,11 @@ namespace Route127.Azure.Conformance.Harness;
 /// </summary>
 public sealed class ProxiedClient : IAsyncDisposable
 {
-    private static int _count;
-
-    private readonly Func<DateTimeOffset, CancellationToken, Task<string>> _getLogSince;
-    private readonly DateTimeOffset _start = DateTimeOffset.UtcNow;
-    private readonly long _idleTimeout;
+    private readonly ClientConnections _connections;
 
     internal ProxiedClient(DnsEndPoint server, ServiceBusClientOptions options, Func<DateTimeOffset, CancellationToken, Task<string>> getLogSince)
     {
-        _getLogSince = getLogSince;
-
-        // The server logs the idle timeout that a client announces, which is half of this option. The default option is a
-        // minute. A different number of milliseconds for each client tells its connections apart from those of other tests.
-        _idleTimeout = 30_000 + Interlocked.Increment(ref _count);
-        options.ConnectionIdleTimeout = TimeSpan.FromMilliseconds(2 * _idleTimeout);
-
+        _connections = new ClientConnections(options, getLogSince);
         Proxy = new FaultProxy(server);
         Client = new ServiceBusClient(ConnectionStrings.For(Proxy.EndPoint), options);
     }
@@ -52,25 +42,8 @@ public sealed class ProxiedClient : IAsyncDisposable
     /// Waits until the server holds no connection of the client, without closing the client. For a client that the server can
     /// no longer reach.
     /// </summary>
-    public async Task AssertServerDropsConnectionsAsync(TimeSpan deadline, CancellationToken cancellationToken)
-    {
-        // A connection that was cut before the open frame could belong to any test, so all of them have to end. Later ones
-        // cannot be from this client.
-        var unopened = (await ReadConnectionsAsync(cancellationToken))
-            .Where(connection => connection.IdleTimeout is null).Select(connection => connection.Id).ToHashSet();
-        var connections = await Eventually.AssertAsync(
-            ReadOwnConnectionsAsync, own => own.All(connection => !connection.IsHeld), deadline, cancellationToken);
-
-        // Otherwise a change of the log text would make this pass without a check.
-        await Assert.That(connections.Any(connection => connection.IdleTimeout == _idleTimeout)).IsTrue()
-            .Because("the debug log of the server must show the connections of this client");
-
-        async Task<IReadOnlyList<LoggedConnection>> ReadOwnConnectionsAsync(CancellationToken token) =>
-        [
-            .. (await ReadConnectionsAsync(token)).Where(connection =>
-                connection.IdleTimeout == _idleTimeout || (connection.IdleTimeout is null && unopened.Contains(connection.Id))),
-        ];
-    }
+    public Task AssertServerDropsConnectionsAsync(TimeSpan deadline, CancellationToken cancellationToken) =>
+        _connections.AssertEndedAsync(deadline, cancellationToken);
 
     public async ValueTask DisposeAsync()
     {
@@ -78,7 +51,4 @@ public sealed class ProxiedClient : IAsyncDisposable
         await Proxy.DisposeAsync();
         await Client.DisposeAsync();
     }
-
-    private async Task<IReadOnlyList<LoggedConnection>> ReadConnectionsAsync(CancellationToken cancellationToken) =>
-        ServerLog.ReadConnections(await _getLogSince(_start, cancellationToken));
 }
