@@ -66,13 +66,15 @@ public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITest
         ServerLog.ReadConnections(await Server.GetLogSinceAsync(since, cancellationToken));
 
     /// <summary>Creates a client that reaches the broker in one of the ways that it supports. The test disposes it.</summary>
-    public ServiceBusClient CreateClientFor(ClientRoute route) => new(
-        route == ClientRoute.WebSocketToHttpPort ? AdministrationConnectionString : ConnectionString,
-        new ServiceBusClientOptions
-        {
-            TransportType = route == ClientRoute.Tcp ? ServiceBusTransportType.AmqpTcp : ServiceBusTransportType.AmqpWebSockets,
-            RetryOptions = new ServiceBusRetryOptions { TryTimeout = TimeSpan.FromSeconds(15), MaxRetries = 3 },
-        });
+    public ServiceBusClient CreateClientFor(ClientRoute route) => CreateClientFor(route, CreateDefaultOptions());
+
+    /// <summary>The same, for a test that has to know when the server has ended the connections of the client.</summary>
+    public ServiceBusClient CreateClientFor(ClientRoute route, out ClientConnections connections)
+    {
+        var options = CreateDefaultOptions();
+        connections = new ClientConnections(options, Server.GetLogSinceAsync);
+        return CreateClientFor(route, options);
+    }
 
     /// <param name="version">By default the latest version that the SDK knows, as for an application.</param>
     public ServiceBusAdministrationClient CreateAdministrationClient(
@@ -89,6 +91,12 @@ public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITest
         {
             await _server.WriteLogOnFailureAsync(context);
         }
+    }
+
+    private ServiceBusClient CreateClientFor(ClientRoute route, ServiceBusClientOptions options)
+    {
+        options.TransportType = route == ClientRoute.Tcp ? ServiceBusTransportType.AmqpTcp : ServiceBusTransportType.AmqpWebSockets;
+        return new(route == ClientRoute.WebSocketToHttpPort ? AdministrationConnectionString : ConnectionString, options);
     }
 
     private static ServiceBusClientOptions CreateDefaultOptions() => new()

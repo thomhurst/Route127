@@ -81,6 +81,7 @@ public sealed class QueueTests(Route127Session broker)
 - Tests use TCP. `TransportTests` repeats the most used operations over WebSockets, with `CreateClientFor(route)`. Add an operation there only when the transport can make a difference.
 - By default, a client has a 15 second try timeout and 3 retries. Pass other options to `CreateClient` when the test expects a timeout or a retriable error.
 - Do not measure how long a call takes to show that a cancellation or an answer ended it. Use [`HangingTest`](Route127.Azure.Conformance/Harness/HangingTest.cs): its client waits much longer than the test may take, so the test fails when nothing ends the call.
+- A closed client does not show that the server has read the close, so its receivers can still get a message. Before a test sends one for another receiver, it waits with [`ClientConnections`](Route127.Azure.Conformance/Harness/ClientConnections.cs), as `TransportTests` does.
 - Follow [Reliable tests](../AGENTS.md#reliable-tests): the result must not depend on the speed or load of the machine.
 - Do not expect the .NET SDK to throw when the server refuses a message on an open link. The SDK can [report it as sent](../docs/compatibility.md#limitations-of-the-sdks). Check the state of the server, or send raw frames, as `SenderTests` does. Refused links, management requests and settlements are not affected.
 - Do not expect it to throw when the server refuses a commit either. Check the state of the server.
