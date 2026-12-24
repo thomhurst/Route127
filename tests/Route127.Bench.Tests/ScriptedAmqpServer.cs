@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.IO.Pipelines;
 using Route127.Amqp;
 using Route127.Bench.Load.Raw;
+using Route127.Tests.Shared;
 
 namespace Route127.Bench.Tests;
 
@@ -90,7 +91,7 @@ internal sealed class ScriptedAmqpServer : IAsyncDisposable
     private async Task<byte[]> ReadAsync(int count)
     {
         // The limit only ends a test that hangs.
-        using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        using var limit = new CancellationTokenSource(TestWait.Limit);
         var result = await _toServer.Reader.ReadAtLeastAsync(count, limit.Token);
         var bytes = result.Buffer.Slice(0, count);
         var copy = bytes.ToArray();

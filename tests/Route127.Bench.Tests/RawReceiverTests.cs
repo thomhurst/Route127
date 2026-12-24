@@ -1,4 +1,5 @@
 using Route127.Bench.Load;
+using Route127.Tests.Shared;
 
 namespace Route127.Bench.Tests;
 
@@ -45,7 +46,7 @@ public class RawReceiverTests
         server.AttachSender(initialDeliveryCount: uint.MaxValue);
         server.SendTogether(concurrency + 1, settled: !isPeekLock);
 
-        await Assert.That(() => receiving.WaitAsync(TimeSpan.FromMinutes(1)))
+        await Assert.That(() => receiving.WaitAsync(TestWait.Limit))
             .Throws<InvalidDataException>()
             .WithMessageContaining("more messages than the credit");
     }
