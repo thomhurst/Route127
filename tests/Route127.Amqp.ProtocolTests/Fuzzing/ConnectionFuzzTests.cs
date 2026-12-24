@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Route127.Tests.Shared;
 using Route127.Tests.Shared.Fuzzing;
 
 namespace Route127.Amqp.ProtocolTests.Fuzzing;
@@ -47,7 +48,11 @@ public class ConnectionFuzzTests
         var sdkOutcomes = 0;
         foreach (var input in recordings.Concat(Conversations.All()))
         {
-            var target = new ConnectionTarget { TransferLimit = ProtocolClient.Limit / 2 };
+            // A failure of the target does not name the input.
+            Console.WriteLine($"Runs {input.Name}.");
+
+            // The target gives up before this, so an outcome never goes out without its message.
+            var target = new ConnectionTarget { TransferLimit = TestWait.Limit };
             target.Run(input.Bytes);
             await Assert.That(target.Links).IsGreaterThan(0).Because(input.Name);
             await Assert.That(target.Messages + target.Outcomes).IsGreaterThan(0).Because(input.Name);
@@ -99,8 +104,5 @@ public class ConnectionFuzzTests
         {
             MeasuresAllThreads = true,
             Mutate = ConversationMutator.Mutate,
-
-            // The target must reach its own limit first, because it then stops the engine.
-            HangTimeout = ProtocolClient.Limit + TimeSpan.FromSeconds(10),
         };
 }

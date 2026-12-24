@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using Route127.Amqp.Server;
 using Route127.Testing;
+using Route127.Tests.Shared;
 
 namespace Route127.Amqp.ProtocolTests;
 
@@ -50,7 +51,7 @@ internal sealed class TestNode : ILinkEndpointResolver
     {
         for (var i = 0; i < count; i++)
         {
-            if (!await _attached.WaitAsync(ProtocolClient.Limit))
+            if (!await _attached.WaitAsync(TestWait.Limit))
             {
                 throw new ProtocolException($"Waited for {count} links, but only {i} were attached.");
             }

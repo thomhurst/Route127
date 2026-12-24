@@ -10,6 +10,7 @@
 
   <ItemGroup>
     <PackageReference Include="AMQPNetLite.Core" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
   </ItemGroup>
 
 </Project>

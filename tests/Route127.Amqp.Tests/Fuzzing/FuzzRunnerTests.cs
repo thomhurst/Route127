@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using Microsoft.Extensions.Time.Testing;
+using Route127.Tests.Shared;
 using Route127.Tests.Shared.Fuzzing;
 
 namespace Route127.Amqp.Tests.Fuzzing;
@@ -198,12 +200,19 @@ public class FuzzRunnerTests
     [Test]
     public async Task An_input_that_never_ends_fails_the_run()
     {
-        using var release = new ManualResetEventSlim();
-        var runner = new FuzzRunner(_ => release.Wait()) { HangTimeout = TimeSpan.FromMilliseconds(50) };
+        using var target = new HangingTarget();
 
-        await Assert.That(() => runner.RunAsync([Input], seed: 1, mutations: 0)).Throws<FuzzFailureException>()
-            .WithMessageMatching("Input 'list' with seed 1 did not end within*");
-        release.Set();
+        await Assert.That(await target.FailAsync([Input], mutations: 0)).StartsWith(
+            $"Input 'list' with seed 1 had not ended after {50:F1} seconds, when the {50:F1} seconds of the run were over\n");
+    }
+
+    [Test]
+    public async Task A_run_that_failed_does_not_go_on_with_the_next_input()
+    {
+        using var target = new HangingTarget();
+        await target.FailAsync([Input, new("null", [0x40])], mutations: 10);
+
+        await Assert.That(target.EndInput()).IsEqualTo(1);
     }
 
     private static string HashMutations(ulong seed)
@@ -220,6 +229,47 @@ public class FuzzRunnerTests
         }
 
         return Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
+
+    /// <summary>A target that hangs in its first input. The limit of the run is over only after that input has started.</summary>
+    private sealed class HangingTarget : IDisposable
+    {
+        private readonly TaskCompletionSource<Thread> _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ManualResetEventSlim _release = new();
+        private int _calls;
+
+        /// <summary>Runs the inputs until the limit, and returns the message of the failure.</summary>
+        public async Task<string> FailAsync(FuzzInput[] inputs, int mutations)
+        {
+            var clock = new FakeTimeProvider();
+            var limit = TimeSpan.FromSeconds(50);
+            var run = new FuzzRunner(Hang) { RunLimit = limit, Clock = clock }.RunAsync(inputs, seed: 1, mutations);
+
+            // The run already waits with the clock when it returns its task.
+            await _started.Task.WaitAsync(TestWait.Limit);
+            clock.Advance(limit);
+
+            var exception = await Assert.That(async () => await run.WaitAsync(TestWait.Limit)).ThrowsExactly<FuzzFailureException>();
+            return exception!.Message;
+        }
+
+        /// <summary>Lets the input end, waits for the end of the thread, and returns the number of inputs that ran.</summary>
+        public int EndInput()
+        {
+            _release.Set();
+            _started.Task.Result.Join();
+            return _calls;
+        }
+
+        // The event is not disposed, because the thread can still use it.
+        public void Dispose() => _release.Set();
+
+        private void Hang(byte[] input)
+        {
+            _calls++;
+            _started.TrySetResult(Thread.CurrentThread);
+            _release.Wait();
+        }
     }
 
     private sealed class ManualClock : TimeProvider

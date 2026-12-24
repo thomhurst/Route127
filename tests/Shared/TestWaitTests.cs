@@ -15,4 +15,11 @@ public class TestWaitTests
     [Test]
     public async Task The_start_of_the_test_is_known_when_it_runs() =>
         await Assert.That(TestContext.Current!.Execution.TestStart).IsNotNull();
+
+    [Test]
+    public async Task An_inner_wait_ends_first()
+    {
+        var outer = TestWait.Limit;
+        await Assert.That(TestWait.GetLimitBefore(TimeSpan.FromSeconds(10))).IsLessThanOrEqualTo(outer - TimeSpan.FromSeconds(10));
+    }
 }

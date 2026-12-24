@@ -13,12 +13,6 @@ namespace Route127.Tests.Shared;
 /// </remarks>
 internal sealed class HangLimitAttribute() : TimeoutAttribute(Milliseconds)
 {
-    /// <summary>
-    /// The slowest tests take less than a minute, but several times longer when other work keeps every core busy. A CI job of
-    /// 15 minutes, which needs about one for everything else, has time for two hangs in a row.
-    /// </summary>
-    private const int Base = 5 * 60_000;
-
     /// <summary>The limit. The nightly fuzz tests get the time that they are told to run as well.</summary>
-    public static int Milliseconds => checked(Base + (int)FuzzSettings.Duration.GetValueOrDefault().TotalMilliseconds);
+    public static int Milliseconds => checked(TestWait.DefaultTimeout + (int)FuzzSettings.Duration.GetValueOrDefault().TotalMilliseconds);
 }

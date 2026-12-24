@@ -39,6 +39,7 @@
     <Compile Include="../Route127.Amqp.ProtocolTests/Harness/ProtocolClient.cs" LinkBase="Protocol" />
     <Compile Include="../Route127.Amqp.ProtocolTests/Harness/ServerFrames.cs" LinkBase="Protocol" />
     <Compile Include="../Route127.Amqp.ProtocolTests/Smoke/TcpTransport.cs" LinkBase="Protocol" />
+    <Compile Include="../Shared/TestWait.cs" LinkBase="Protocol" />
   </ItemGroup>
 
 </Project>
