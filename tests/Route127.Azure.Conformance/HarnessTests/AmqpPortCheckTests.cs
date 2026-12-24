@@ -61,6 +61,23 @@ public sealed class AmqpPortCheckTests
     }
 
     [Test]
+    public async Task A_port_that_closes_a_late_connection_is_checked_again(CancellationToken ct)
+    {
+        using var listener = Listen(out var endPoint);
+        var clock = new ManualClock();
+        var check = AmqpPortCheck.RequireAsync(endPoint, TestWait.Limit, ct, clock);
+        using (await listener.AcceptSocketAsync(ct))
+        {
+            clock.Advance(FirstBytes.CertainlyInTime);
+        }
+
+        using var server = await listener.AcceptSocketAsync(ct);
+        await server.SendAsync("AMQP\x03\x01\x00\x00"u8.ToArray(), ct);
+
+        await check;
+    }
+
+    [Test]
     public async Task Cancelling_the_test_is_not_reported_as_a_wrong_port(CancellationToken ct)
     {
         using var listener = Listen(out var endPoint);

@@ -201,7 +201,7 @@ public sealed class TransportTests(Route127Session broker)
         // The two clients are open while the requests are answered.
         await tcp.CreateSender(scope["queue"]).SendMessageAsync(new ServiceBusMessage("tcp"), ct);
         await webSocket.CreateSender(scope["queue"]).SendMessageAsync(new ServiceBusMessage("websocket"), ct);
-        using var response = await http.GetAsync(health, ct);
+        using var response = await GetAsync(http, health, ct);
         QueueProperties queue = await administration.GetQueueAsync(scope["queue"], ct);
         var first = await webSocket.CreateReceiver(scope["queue"], ReceiveAndDelete).ReceiveManyAsync(1, ct);
         var second = await tcp.CreateReceiver(scope["queue"], ReceiveAndDelete).ReceiveManyAsync(1, ct);
@@ -234,5 +234,27 @@ public sealed class TransportTests(Route127Session broker)
         {
             await Task.WhenAll(clients.Select(client => client.DisposeAsync().AsTask()));
         }
+    }
+
+    /// <summary>Sends a request to the AMQP port, which closes a connection whose first bytes are late. HttpClient does not connect again.</summary>
+    private static async Task<HttpResponseMessage> GetAsync(HttpClient http, Uri uri, CancellationToken ct)
+    {
+        HttpRequestException? failure = null;
+        var response = await FirstBytes.RetryLateAsync(
+            async () =>
+            {
+                try
+                {
+                    return await http.GetAsync(uri, ct);
+                }
+                catch (HttpRequestException exception)
+                {
+                    failure = exception;
+                    return null;
+                }
+            },
+            response => response is null,
+            ct);
+        return response ?? throw new InvalidOperationException("The server did not answer the request.", failure);
     }
 }
