@@ -56,14 +56,32 @@ internal sealed class MessageStore(EntitySize size)
     /// <exception cref="InvalidOperationException">There is no message with this number.</exception>
     public ref StoredMessage this[long sequenceNumber] => ref GetSegment(sequenceNumber)[SlotOf(sequenceNumber)];
 
+    /// <summary>The number that the next message at the end gets.</summary>
+    public long NextNumber => _nextNumber;
+
     /// <summary>
-    /// Gets the memory for one more message at the end that never expires, so that adding it cannot fail. Keeps it as the spare
-    /// segment and block.
+    /// Gets the memory for one more message at the end, so that adding it cannot fail. Keeps it as the spare segment and blocks.
     /// </summary>
-    public void Reserve()
+    /// <param name="expires">Whether the message has an expiry time.</param>
+    public void Reserve(bool expires = false)
     {
-        var hasSegment = _segments.Count > 0 && _segments[_segments.Count - 1].FirstNumber == FirstNumberOf(_nextNumber);
-        if (!hasSegment)
+        var last = _segments.Count == 0 ? null : _segments[_segments.Count - 1];
+        Reserve(last?.FirstNumber == FirstNumberOf(_nextNumber) ? last : null, _nextNumber, expires);
+    }
+
+    /// <summary>The same as <see cref="Reserve(bool)"/>, for <see cref="AddAt"/>.</summary>
+    public void ReserveAt(long number, bool expires)
+    {
+        var position = FindSegment(FirstNumberOf(number));
+        Reserve(position < 0 ? null : _segments[position], number, expires);
+    }
+
+    /// <param name="segment">The segment of the number, or null when the store does not have it yet.</param>
+    /// <param name="number">The number.</param>
+    /// <param name="expires">Whether the message has an expiry time.</param>
+    private void Reserve(MessageSegment? segment, long number, bool expires)
+    {
+        if (segment is null)
         {
             _segments.Reserve();
             if (_spareSegment is null)
@@ -71,12 +89,19 @@ internal sealed class MessageStore(EntitySize size)
                 AllocationFaults.BeforeAllocation();
                 _spareSegment = new MessageSegment();
             }
+
+            segment = _spareSegment;
         }
 
-        if (_spareBlock is null && !(hasSegment && _segments[_segments.Count - 1].HasBlock(SlotOf(_nextNumber))))
+        if (_spareBlock is null && !segment.HasBlock(SlotOf(number)))
         {
             AllocationFaults.BeforeAllocation();
             _spareBlock = new StoredMessage[MessageSegment.BlockSize];
+        }
+
+        if (expires)
+        {
+            segment.ReserveExpiry(SlotOf(number), ref _spareExpiryBlock);
         }
     }
 
@@ -178,7 +203,7 @@ internal sealed class MessageStore(EntitySize size)
 
     /// <summary>
     /// Moves a message to the end under the next sequence number, and returns that number. It stays counted, so this needs no
-    /// reservation.
+    /// room in the entity. Cannot fail after <see cref="Reserve(bool)"/>.
     /// </summary>
     /// <exception cref="InvalidOperationException">There is no message with this number.</exception>
     public long MoveToEnd(long sequenceNumber, long enqueuedTicks, long expiryTicks, StoredState state)
@@ -187,11 +212,14 @@ internal sealed class MessageStore(EntitySize size)
         var slot = SlotOf(sequenceNumber);
         var previousState = GetState(segment, slot);
         var record = segment[slot];
-        SizeInBytes -= record.Message.Length;
-        RemoveSlot(segment, slot, previousState);
         record.EnqueuedTicks = enqueuedTicks;
 
-        return Add(record, state, expiryTicks);
+        // The new one first, because removing the old one can change which spare segment and blocks there are.
+        var moved = Add(record, state, expiryTicks);
+        SizeInBytes -= record.Message.Length;
+        RemoveSlot(segment, slot, previousState);
+
+        return moved;
     }
 
     /// <summary>Lets go of all messages. The store must not be used afterwards.</summary>
@@ -218,14 +246,17 @@ internal sealed class MessageStore(EntitySize size)
 
     /// <summary>Replaces the encoded message and keeps the other values.</summary>
     /// <exception cref="InvalidOperationException">There is no message with this number.</exception>
-    public void Replace(long sequenceNumber, EncodedMessage message)
+    public void Replace(long sequenceNumber, EncodedMessage message) =>
+        Replace(sequenceNumber, this[sequenceNumber].CopyWith(message, size));
+
+    /// <summary>Replaces the record of a message with one from <see cref="StoredMessage.CopyWith"/>. Needs no memory.</summary>
+    /// <exception cref="InvalidOperationException">There is no message with this number.</exception>
+    public void Replace(long sequenceNumber, in StoredMessage changed)
     {
         ref var stored = ref this[sequenceNumber];
         var previous = stored;
-
-        // First, because it can fail for lack of memory.
-        stored = previous.CopyWith(message, size);
-        SizeInBytes += message.Length - previous.Message.Length;
+        stored = changed;
+        SizeInBytes += changed.Message.Length - previous.Message.Length;
         previous.Release(size);
     }
 

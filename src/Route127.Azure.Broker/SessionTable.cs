@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.Runtime.InteropServices;
 using Route127.Memory;
 
 namespace Route127.Azure.Broker;
@@ -13,7 +12,7 @@ namespace Route127.Azure.Broker;
 /// <param name="size">Counts the sessions, their messages and their state.</param>
 /// <remarks>
 /// <see cref="Reserve"/> gets the memory for <see cref="Deliver"/> and <see cref="DeliverDeferred"/>. The members that end or remove
-/// something need none.
+/// something need none. The others change nothing when there is no memory.
 /// </remarks>
 internal sealed class SessionTable(EntitySize size)
 {
@@ -68,17 +67,28 @@ internal sealed class SessionTable(EntitySize size)
     }
 
     /// <summary>
-    /// Adds a message that the store just added. Its number is the highest, unless a transaction scheduled it. It cannot be delivered
-    /// before <see cref="MakeReady"/>. The caller has reserved <see cref="MemoryOverhead.GetSessionMessage"/>.
+    /// Adds a message that the store is about to add. Its number is the highest, unless a transaction scheduled it. It cannot be
+    /// delivered before <see cref="MakeReady"/>. The caller has reserved <see cref="MemoryOverhead.GetSessionMessage"/>.
     /// </summary>
     public void Add(long number, string sessionId, bool isScheduled = false)
     {
-        if (!TryAdd(sessionId, out var session))
+        var isNew = TryAdd(sessionId, out var session);
+        try
+        {
+            AddMessage(number, session, isScheduled);
+        }
+        catch (OutOfMemoryException) when (isNew)
+        {
+            // Nothing else would remove it. That stops counting it, and it still belongs to the caller.
+            size.Add(0, MemoryOverhead.GetSession(sessionId));
+            RemoveIfUnused(session);
+            throw;
+        }
+
+        if (!isNew)
         {
             size.Release(0, MemoryOverhead.GetSession(sessionId));
         }
-
-        AddMessage(number, session, isScheduled);
     }
 
     /// <summary>
@@ -88,8 +98,8 @@ internal sealed class SessionTable(EntitySize size)
     public void Activate(long number, long newNumber)
     {
         // The new one first, so that the session is never without a message. Removing the old one returns what the new one counts.
-        size.Add(0, MemoryOverhead.SessionMessage);
         AddMessage(newNumber, _messages[number].Session, isScheduled: false);
+        size.Add(0, MemoryOverhead.SessionMessage);
         Remove(number);
     }
 
@@ -465,13 +475,16 @@ internal sealed class SessionTable(EntitySize size)
     /// <summary>Finds a session, or creates it and returns true. The caller counts a new one in <see cref="EntitySize"/>.</summary>
     private bool TryAdd(string id, out Session session)
     {
-        ref var entry = ref CollectionsMarshal.GetValueRefOrAddDefault(_sessions, id, out var exists);
-        session = entry ??= new Session(id);
-        if (exists)
+        if (_sessions.TryGetValue(id, out var existing))
         {
+            session = existing;
             return false;
         }
 
+        Room.Ensure(_sessions, _sessions.Count + 1);
+        AllocationFaults.BeforeAllocation();
+        session = new Session(id);
+        _sessions.Add(id, session);
         _sessionOverhead += MemoryOverhead.GetSession(id);
 
         return true;
@@ -479,6 +492,8 @@ internal sealed class SessionTable(EntitySize size)
 
     private void AddMessage(long number, Session session, bool isScheduled)
     {
+        Room.Ensure(_messages, _messages.Count + 1);
+        AllocationFaults.BeforeAllocation();
         var message = new SessionMessage(number, session, isScheduled);
         _messages.Add(number, message);
         AddInOrder(session, message);

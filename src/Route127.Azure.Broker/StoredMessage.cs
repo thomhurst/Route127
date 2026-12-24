@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using Route127.Memory;
 
 namespace Route127.Azure.Broker;
 
@@ -98,10 +99,26 @@ internal struct StoredMessage
     /// </summary>
     public readonly StoredMessage CopyWith(EncodedMessage message, EntitySize size)
     {
+        // Nothing is held or counted before the last allocation.
         var copy = this;
         if (Content is TopicPayload payload)
         {
-            copy._content = Wrap(payload.HoldFor(message), DeadLetterSource);
+            if (!ReferenceEquals(message, payload.Message))
+            {
+                AllocationFaults.BeforeAllocation();
+                var changed = new TopicPayload(size, message);
+                copy._content = Wrap(changed, DeadLetterSource);
+                changed.CountAsReplacementOf(payload);
+                payload = changed;
+            }
+
+            payload.Hold();
+            if (payload.MustHoldChunks)
+            {
+                // This payload holds them too, so they are counted.
+                payload.HoldChunks(isReserved: false);
+            }
+
             size.Add(0, MemoryOverhead.Record);
         }
         else
@@ -175,7 +192,17 @@ internal struct StoredMessage
         State = IsDeferred ? MessageState.Deferred : state == StoredState.Scheduled ? MessageState.Scheduled : MessageState.Active,
     };
 
-    private static object Wrap(object content, string? source) => source is null ? content : new SourcedContent(content, source);
+    private static object Wrap(object content, string? source)
+    {
+        if (source is null)
+        {
+            return content;
+        }
+
+        AllocationFaults.BeforeAllocation();
+
+        return new SourcedContent(content, source);
+    }
 
     /// <summary>The content of a forwarded dead letter. An object, so that other messages have no field for the source.</summary>
     private sealed record SourcedContent(object Content, string Source);

@@ -134,24 +134,22 @@ internal sealed partial class SessionManager
         public override void Apply(TransactionCommit commit)
         {
             sessions._table.SetReservedState(held, state, commit.Now);
-            End(commit.Now, ref commit[sessions.Entity].FollowUp);
+            sessions._table.EndReservedState(held, state);
         }
+
+        public override void LetGo(TransactionCommit commit) =>
+            sessions.Unpin(held, commit.Now, ref commit[sessions.Entity].FollowUp);
 
         public override void Undo(long now)
         {
             var followUp = default(FollowUp);
             lock (sessions.Entity.SyncRoot)
             {
-                End(now, ref followUp);
+                sessions._table.EndReservedState(held, state);
+                sessions.Unpin(held, now, ref followUp);
             }
 
             sessions.Entity.Finish(followUp);
-        }
-
-        private void End(long now, ref FollowUp followUp)
-        {
-            sessions._table.EndReservedState(held, state);
-            sessions.Unpin(held, now, ref followUp);
         }
     }
 

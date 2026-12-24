@@ -12,6 +12,7 @@ namespace Route127.Azure.Broker;
 internal sealed class ScheduleTracker
 {
     private readonly Func<long, bool> _isScheduled;
+    private readonly Action<long> _remove;
     private readonly LockTimer _timer;
     private ExpiryTracker _times;
 
@@ -19,10 +20,13 @@ internal sealed class ScheduleTracker
     /// <param name="clock">The broker clock.</param>
     /// <param name="onDue">Called without a lock when a message may be due. It has to end with <see cref="RestartTimer"/>.</param>
     /// <param name="isScheduled">Whether the message with a number is still scheduled. Called under the entity lock.</param>
+    /// <param name="remove">Removes a cancelled message from where it is stored. Called under the entity lock.</param>
     /// <param name="retries">Tries again when there is no memory for the timer. Null is only for tests.</param>
-    public ScheduleTracker(TimeProvider clock, Action onDue, Func<long, bool> isScheduled, TimerRetries? retries = null)
+    public ScheduleTracker(
+        TimeProvider clock, Action onDue, Func<long, bool> isScheduled, Action<long> remove, TimerRetries? retries = null)
     {
         _isScheduled = isScheduled;
+        _remove = remove;
         _timer = new LockTimer(clock, onDue, retries);
         _times = new ExpiryTracker(isScheduled);
     }
@@ -32,6 +36,9 @@ internal sealed class ScheduleTracker
 
     /// <summary>The number of heap entries that fit without new memory, for tests.</summary>
     internal int Capacity => _times.Capacity;
+
+    /// <summary>Gets the memory for one more message, so that <see cref="Add"/> cannot fail.</summary>
+    public void Reserve() => _times.Reserve();
 
     /// <summary>Adds a message that the store just added.</summary>
     public void Add(long sequenceNumber, long scheduledTicks)
@@ -56,10 +63,9 @@ internal sealed class ScheduleTracker
     public static BrokerError CheckCancel(ReadOnlySpan<long> sequenceNumbers) =>
         sequenceNumbers.IsEmpty ? new BrokerError(BrokerErrorCode.InvalidArgument, "There are no sequence numbers to cancel.") : default;
 
-    /// <summary>Cancels all of these messages, or none when one of them is not scheduled.</summary>
+    /// <summary>Cancels all of these messages, or none when one of them is not scheduled. Needs no memory.</summary>
     /// <param name="sequenceNumbers">The numbers. The same one can occur twice.</param>
-    /// <param name="remove">Removes a scheduled message from where it is stored.</param>
-    public BrokerError Cancel(ReadOnlySpan<long> sequenceNumbers, Action<long> remove)
+    public BrokerError Cancel(ReadOnlySpan<long> sequenceNumbers)
     {
         foreach (var number in sequenceNumbers)
         {
@@ -73,7 +79,7 @@ internal sealed class ScheduleTracker
         {
             if (_isScheduled(number))
             {
-                remove(number);
+                _remove(number);
                 _times.OnEntryRemoved();
             }
         }
@@ -84,16 +90,18 @@ internal sealed class ScheduleTracker
     }
 
     /// <summary>
-    /// Takes the due message with the earliest time. Messages with the same time are in sequence number order. Returns false when
-    /// none is due.
+    /// Finds the due message with the earliest time. Messages with the same time are in sequence number order. Returns false when
+    /// none is due. It is found again until <see cref="Take"/>, so that it is not lost when there is no memory to make it active.
     /// </summary>
-    public bool TryTakeDue(long nowTicks, out long sequenceNumber, out long scheduledTicks)
+    public bool TryGetDue(long nowTicks, out long sequenceNumber, out long scheduledTicks)
     {
-        sequenceNumber = 0;
-        scheduledTicks = _times.GetNextTicks();
+        scheduledTicks = _times.GetNext(out sequenceNumber);
 
-        return scheduledTicks <= nowTicks && _times.TakeDue(nowTicks, new Span<long>(ref sequenceNumber)) == 1;
+        return scheduledTicks <= nowTicks;
     }
+
+    /// <summary>Forgets the message that <see cref="TryGetDue"/> has just found.</summary>
+    public void Take() => _times.TakeNext();
 
     /// <summary>Sets the timer to another time when messages were removed, or turns it off after the last one.</summary>
     private void AdjustTimer()

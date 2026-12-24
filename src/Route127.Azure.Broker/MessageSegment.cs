@@ -1,4 +1,5 @@
 using System.Numerics;
+using Route127.Memory;
 
 namespace Route127.Azure.Broker;
 
@@ -57,6 +58,24 @@ internal sealed class MessageSegment
         }
 
         block[slot % BlockSize] = expiryTicks;
+    }
+
+    /// <summary>Gets the memory for one call of <see cref="SetExpiryTicks"/>, so that it cannot fail.</summary>
+    /// <param name="slot">The slot.</param>
+    /// <param name="spareBlock">The block for that call. Receives a new one when the slot needs it and there is none.</param>
+    public void ReserveExpiry(int slot, ref long[]? spareBlock)
+    {
+        if (_expiryBlocks is null)
+        {
+            AllocationFaults.BeforeAllocation();
+            _expiryBlocks = new long[BlockCount][];
+        }
+
+        if (_expiryBlocks[slot / BlockSize] is null && spareBlock is null)
+        {
+            AllocationFaults.BeforeAllocation();
+            spareBlock = new long[BlockSize];
+        }
     }
 
     /// <summary>Whether a message can be stored in a slot without a new block.</summary>

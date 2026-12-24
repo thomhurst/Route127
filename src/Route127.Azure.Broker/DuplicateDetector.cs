@@ -58,8 +58,8 @@ internal sealed class DuplicateDetector
 
     /// <summary>
     /// Remembers the ids of messages that are about to be stored, and finds the duplicates among them. Remembers none of them
-    /// when it returns an error. A message without an id is never a duplicate. Called under the entity lock, when nothing else
-    /// can refuse the messages. <see cref="FindRepetitions"/> must treat ids in the same way.
+    /// when it returns an error or when there is no memory. A message without an id is never a duplicate. Called under the entity lock,
+    /// when nothing else can refuse the messages. <see cref="FindRepetitions"/> must treat ids in the same way.
     /// </summary>
     /// <param name="items">The messages, in order. A later one can be a duplicate of an earlier one.</param>
     /// <param name="isDuplicate">
@@ -82,21 +82,23 @@ internal sealed class DuplicateDetector
     }
 
     /// <summary>
-    /// Does the same for the messages of a transaction that commits. It has reserved <see cref="GetIdCharge"/> for each message, so
-    /// this cannot fail, and what duplicates do not need is released. Called under the entity lock.
+    /// The value for <see cref="Undo"/>. Read it under the same hold of the entity lock as the call of <see cref="Add"/> that follows.
     /// </summary>
-    public void AddReserved(ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, long now)
-    {
-        AddIds(items, isDuplicate, now, credit: null, isReserved: true, out var found);
-        for (var i = 0; found > 0 && i < items.Length; i++)
-        {
-            if (isDuplicate[i])
-            {
-                _memory.Release(GetIdCharge(items[i].Options));
-            }
-        }
+    public long NextPosition => _ids.NextPosition;
 
-        RequestRemoval();
+    /// <summary>
+    /// Forgets the ids that were added since <see cref="NextPosition"/> had a value. Needs no memory. Called under the entity lock.
+    /// </summary>
+    /// <param name="position">The value.</param>
+    /// <param name="isReserved">The value for <see cref="Add"/>. If true, what the ids take belongs to the caller again.</param>
+    public void Undo(long position, bool isReserved)
+    {
+        var before = _ids.SizeInBytes;
+        _ids.Undo(position);
+        if (isReserved)
+        {
+            _memory.Add(before - _ids.SizeInBytes);
+        }
     }
 
     /// <summary>Returns the bytes that remembering the id of a message takes.</summary>
@@ -213,25 +215,33 @@ internal sealed class DuplicateDetector
         found = 0;
         _ids.RemoveExpired(now, RemovalGroupSize);
         var position = _ids.NextPosition;
-        for (var i = 0; i < items.Length; i++)
+        try
         {
-            if (isDuplicate[i] || items[i].Options.MessageId is not { Length: > 0 } id)
+            for (var i = 0; i < items.Length; i++)
             {
-                continue;
-            }
+                if (isDuplicate[i] || items[i].Options.MessageId is not { Length: > 0 } id)
+                {
+                    continue;
+                }
 
-            switch (_ids.Add(id, now, credit, isReserved))
-            {
-                case DedupResult.Duplicate:
-                    isDuplicate[i] = true;
-                    found++;
-                    break;
+                switch (_ids.Add(id, now, credit, isReserved))
+                {
+                    case DedupResult.Duplicate:
+                        isDuplicate[i] = true;
+                        found++;
+                        break;
 
-                case DedupResult.NoRoom:
-                    // Forgetting an older id instead would let its duplicate through without anyone noticing.
-                    _ids.Undo(position);
-                    return _memory.GetRefusal(DedupIndex.ChargeOf(id), credit);
+                    case DedupResult.NoRoom:
+                        // Forgetting an older id instead would let its duplicate through without anyone noticing.
+                        _ids.Undo(position);
+                        return _memory.GetRefusal(DedupIndex.ChargeOf(id), credit);
+                }
             }
+        }
+        catch (OutOfMemoryException)
+        {
+            Undo(position, isReserved);
+            throw;
         }
 
         return default;

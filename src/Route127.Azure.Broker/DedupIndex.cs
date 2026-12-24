@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Route127.Memory;
 
 namespace Route127.Azure.Broker;
 
@@ -104,7 +105,8 @@ internal sealed class DedupIndex
 
     /// <summary>Looks an id up, and remembers it from now on when it is not known.</summary>
     /// <remarks>
-    /// Removes expired entries only when it needs their room. There are few of them, because the caller also removes them.
+    /// Removes expired entries only when it needs their room. There are few of them, because the caller also removes them. Remembers and
+    /// reserves nothing when there is no memory for a larger buffer.
     /// </remarks>
     /// <param name="id">The id.</param>
     /// <param name="nowTicks">The current time.</param>
@@ -117,6 +119,14 @@ internal sealed class DedupIndex
     {
         ArgumentNullException.ThrowIfNull(id);
         var charge = ChargeOf(id);
+
+        // First, because it can fail. A stored id is a duplicate or takes the place of its expired entry, so only an unknown one needs a
+        // larger buffer.
+        if (_tail - _head == _entries.Length && !_positions.ContainsKey(id))
+        {
+            Resize(_entries.Length * 2);
+        }
+
         while (!isReserved && !_memory.TryReserve(charge, credit))
         {
             if (!IsFirstExpired(nowTicks))
@@ -126,12 +136,6 @@ internal sealed class DedupIndex
             }
 
             _memory.Release(RemoveFirst());
-        }
-
-        // A stored id is a duplicate or takes the place of its expired entry, so only an unknown one needs a larger buffer.
-        if (_tail - _head == _entries.Length && !_positions.ContainsKey(id))
-        {
-            Resize(_entries.Length * 2);
         }
 
         ref var position = ref CollectionsMarshal.GetValueRefOrAddDefault(_positions, id, out var exists);
@@ -288,17 +292,27 @@ internal sealed class DedupIndex
 
         if (capacity < _entries.Length)
         {
-            Resize(capacity);
+            try
+            {
+                Resize(capacity);
+            }
+            catch (OutOfMemoryException)
+            {
+                // The caller is in the middle of a change. The next removal tries again.
+            }
         }
     }
 
     private void Resize(int capacity)
     {
+        AllocationFaults.BeforeAllocation();
         var entries = new Entry[capacity];
         for (var position = _head; position < _tail; position++)
         {
             entries[(int)position & (capacity - 1)] = Slot(position);
         }
+
+        AllocationFaults.BeforeAllocation();
 
         // Together, so that the dictionary does not double on its own at another count, and gives its memory back as well.
         if (capacity > _entries.Length)

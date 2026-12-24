@@ -5,8 +5,8 @@ namespace Route127.Azure.Broker;
 
 /// <summary>Gives the messages that are sent to a topic to its subscriptions.</summary>
 /// <remarks>
-/// It first decides about every copy, without a lock, and reserves the size of each one as it makes it. After that nothing can
-/// fail, so a send is accepted for all matching subscriptions or for none. Then it takes the lock of one subscription after the
+/// It first decides about every copy, without a lock, and reserves the size of each one as it makes it. After that only a lack of
+/// memory can stop it, so a send is accepted for all matching subscriptions or for none. Then it takes the lock of one subscription after the
 /// other.
 /// It looks for duplicates twice: first to spend no work and no space on them, and again when the topic accepts the messages,
 /// because the same id can arrive on another connection in between. Only then are the ids remembered, since a send that fails
@@ -394,14 +394,33 @@ internal sealed partial class TopicPublisher(
         return default;
     }
 
-    /// <summary>Appends the copies to their subscriptions.</summary>
+    /// <summary>
+    /// Appends the copies to their subscriptions. When there is no memory for those of one subscription, the others still get theirs, and
+    /// the sender learns that not all have.
+    /// </summary>
+    /// <exception cref="OutOfMemoryException">Some subscriptions do not have their copies, which no longer count.</exception>
     private static void Append(
         Lists lists, long firstNumber, in ForwardedValues forwarded, long now, ReadOnlySpan<ActivatedValues> activated)
     {
+        OutOfMemoryException? failure = null;
         var copies = CollectionsMarshal.AsSpan(lists.Copies);
         foreach (ref readonly var target in CollectionsMarshal.AsSpan(lists.Targets))
         {
-            target.Entity.AddCopies(copies.Slice(target.Start, target.Count), firstNumber, forwarded, now, activated);
+            var own = copies.Slice(target.Start, target.Count);
+            try
+            {
+                target.Entity.AddCopies(own, firstNumber, forwarded, now, activated);
+            }
+            catch (OutOfMemoryException exception)
+            {
+                target.Entity.DropCopies(own);
+                failure = exception;
+            }
+        }
+
+        if (failure is not null)
+        {
+            throw failure;
         }
     }
 
@@ -429,7 +448,11 @@ internal sealed partial class TopicPublisher(
     }
 
     /// <summary>A subscription and its part of <see cref="Lists.Copies"/>.</summary>
-    private readonly record struct Target(MessageEntity Entity, int Start, int Count);
+    /// <param name="Entity">The subscription.</param>
+    /// <param name="Start">The position of its first copy.</param>
+    /// <param name="Count">The number of its copies.</param>
+    /// <param name="Stored">Where a commit has stored them.</param>
+    private readonly record struct Target(MessageEntity Entity, int Start, int Count, MessageEntity.StoredCopies Stored = default);
 
     /// <summary>What a send collects before it stores anything. Kept for the next one, so that a send does not allocate it.</summary>
     private sealed class Lists
