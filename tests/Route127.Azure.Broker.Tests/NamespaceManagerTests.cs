@@ -1,4 +1,5 @@
 using Route127.Testing;
+using Route127.Tests.Shared;
 using TUnit.Assertions.Enums;
 
 namespace Route127.Azure.Broker.Tests;
@@ -308,7 +309,7 @@ public class NamespaceManagerTests
             reads++;
             var other = new Thread(() => manager.DeleteQueue("missing")) { IsBackground = true };
             other.Start();
-            blocked += other.Join(TimeSpan.FromSeconds(10)) ? 0 : 1;
+            blocked += other.Join(TestWait.Limit) ? 0 : 1;
         };
 
         BrokerFixture.Require(manager.CreateQueue(new QueueDescription("queue")));
