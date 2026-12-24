@@ -6,7 +6,6 @@
 
 using Azure.Messaging.ServiceBus;
 using Route127.Amqp.ProtocolTests;
-using Route127.Amqp.ProtocolTests.Smoke;
 using Route127.Azure.Conformance.Harness;
 
 namespace Route127.Azure.Conformance.Messaging;
@@ -68,9 +67,9 @@ public sealed class SenderTests(Route127Session broker)
         await using var client = broker.CreateClient();
         var sender = client.CreateSender(scope["queue"]);
 
-        using var transport = await TcpTransport.ConnectAsync(broker.AmqpEndPoint, ct);
+        using var transport = await FirstBytes.ConnectAsync(broker.AmqpEndPoint, (byte[])[.. Frames.AmqpHeader, .. Frames.Open()], ct);
         var raw = transport.CreateClient();
-        await raw.BeginAsync();
+        await raw.BeginAfterOpenAsync();
         await raw.AttachSenderAsync(attach: Frames.AttachSender(0, address: scope["queue"]));
 
         await raw.SendAsync(Frames.Transfer(0, 0, "t", Frames.Message("raw")));

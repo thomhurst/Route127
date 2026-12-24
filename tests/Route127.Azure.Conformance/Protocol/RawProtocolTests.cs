@@ -27,9 +27,8 @@ public sealed class RawProtocolTests(Route127Session broker) : IDisposable
     [Test]
     public async Task Opens_and_closes_with_SASL(CancellationToken ct)
     {
-        var client = await ConnectAsync(ct);
+        var client = await ConnectAsync(Frames.SaslHeader, ct);
 
-        await client.SendRawAsync(Frames.SaslHeader);
         await client.ExpectBytesAsync(Frames.SaslHeader);
         await Assert.That((await client.ExpectAsync<Mechanisms>()).Names).Contains("PLAIN");
         await client.SendAsync(Frames.SaslInit("PLAIN", "\0user\0key"));
@@ -42,8 +41,7 @@ public sealed class RawProtocolTests(Route127Session broker) : IDisposable
     public async Task Sends_a_message(CancellationToken ct)
     {
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
-        var client = await ConnectAsync(ct);
-        await client.BeginAsync();
+        var client = await BeginAsync(ct);
         await client.AttachSenderAsync(attach: Frames.AttachSender(0, address: scope["queue"]));
 
         await client.SendAsync(Frames.Transfer(0, 0, "t", Frames.Message("raw")));
@@ -70,8 +68,7 @@ public sealed class RawProtocolTests(Route127Session broker) : IDisposable
         await using var sdk = broker.CreateClient();
         await using var sender = sdk.CreateSender(scope["queue"]);
         await sender.SendMessageAsync(new(body), ct);
-        var client = await ConnectAsync(ct);
-        await client.BeginAsync();
+        var client = await BeginAsync(ct);
         await client.AttachReceiverAsync(attach: Frames.AttachReceiver(0, address: scope["queue"]));
 
         await client.SendAsync(Frames.LinkFlow(0, credit: 1));
@@ -102,8 +99,7 @@ public sealed class RawProtocolTests(Route127Session broker) : IDisposable
     public async Task Refuses_a_message_above_the_limit_of_its_queue_and_keeps_the_link(CancellationToken ct)
     {
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
-        var client = await ConnectAsync(ct);
-        await client.BeginAsync();
+        var client = await BeginAsync(ct);
         var (attach, _) = await client.AttachSenderAsync(attach: Frames.AttachSender(0, address: scope["queue"]));
         var message = Frames.Message(new byte[(int)attach.MaxMessageSize!.Value]);
         var half = message.Length / 2;
@@ -123,9 +119,7 @@ public sealed class RawProtocolTests(Route127Session broker) : IDisposable
     [Test]
     public async Task Answers_an_unknown_AMQP_header_and_closes_the_socket(CancellationToken ct)
     {
-        var client = await ConnectAsync(ct);
-
-        await client.SendRawAsync("AMQP\x01\x01\x00\x00"u8.ToArray());
+        var client = await ConnectAsync("AMQP\x01\x01\x00\x00"u8.ToArray(), ct);
 
         await client.ExpectBytesAsync(Frames.SaslHeader);
         await client.ExpectClosedTransportAsync();
@@ -135,22 +129,29 @@ public sealed class RawProtocolTests(Route127Session broker) : IDisposable
     [Test]
     public async Task Closes_the_socket_for_bytes_that_are_neither_AMQP_nor_HTTP(CancellationToken ct)
     {
-        var client = await ConnectAsync(ct);
+        // The server also closes a connection whose first byte is late, which would not show that it refuses this one.
+        await FirstBytes.RetryLateAsync(
+            async () =>
+            {
+                using var transport = await TcpTransport.ConnectAsync(broker.AmqpEndPoint, ct);
+                var client = transport.CreateClient();
 
-        // The first byte is enough to decide.
-        await client.SendRawAsync(new byte[] { 0 });
+                // The first byte is enough to decide.
+                await client.SendRawAsync(new byte[] { 0 });
 
-        await client.ExpectClosedTransportAsync();
+                await client.ExpectClosedTransportAsync();
+                return true;
+            },
+            closed => closed,
+            ct);
     }
 
     [Test]
     public async Task A_client_that_vanishes_inside_a_frame_does_not_disturb_another(CancellationToken ct)
     {
         var start = DateTimeOffset.UtcNow;
-        var healthy = await ConnectAsync(ct);
-        await healthy.BeginAsync();
-        var client = await ConnectAsync(ct);
-        await client.BeginAsync(Frames.Open(idleTimeOut: VanishingIdleTimeout));
+        var healthy = await BeginAsync(ct);
+        var client = await BeginAsync(ct, Frames.Open(idleTimeOut: VanishingIdleTimeout));
 
         await client.SendRawAsync(Frames.AttachSender(0).AsMemory(0, 20));
         _transports[^1].Dispose();
@@ -173,9 +174,18 @@ public sealed class RawProtocolTests(Route127Session broker) : IDisposable
         }
     }
 
-    private async Task<ProtocolClient> ConnectAsync(CancellationToken cancellationToken)
+    /// <summary>Opens AMQP without SASL, and a session on channel 0.</summary>
+    private async Task<ProtocolClient> BeginAsync(CancellationToken cancellationToken, byte[]? open = null)
     {
-        var transport = await TcpTransport.ConnectAsync(broker.AmqpEndPoint, cancellationToken);
+        var client = await ConnectAsync([.. Frames.AmqpHeader, .. open ?? Frames.Open()], cancellationToken);
+        await client.BeginAfterOpenAsync();
+        return client;
+    }
+
+    /// <summary>Connects and sends the first bytes. The answer is still unread.</summary>
+    private async Task<ProtocolClient> ConnectAsync(byte[] firstBytes, CancellationToken cancellationToken)
+    {
+        var transport = await FirstBytes.ConnectAsync(broker.AmqpEndPoint, firstBytes, cancellationToken);
         _transports.Add(transport);
         return transport.CreateClient();
     }
