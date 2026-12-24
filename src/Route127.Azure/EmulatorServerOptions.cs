@@ -1,6 +1,7 @@
 using System.Net;
 using Microsoft.Extensions.Logging;
 using Route127.Azure.Admin;
+using Route127.Azure.Broker;
 using Route127.Azure.Tls;
 
 namespace Route127.Azure;
@@ -69,6 +70,9 @@ internal sealed class EmulatorServerOptions
 
     /// <summary>Entities to create after those of the configuration.</summary>
     public CodeEntities Entities { get; init; } = CodeEntities.None;
+
+    /// <summary>The tier that the server reports, which decides how large messages can be.</summary>
+    public NamespaceTier Tier { get; init; }
 
     /// <summary>
     /// The memory that messages and other data of clients may use. At the limit, the server refuses to store more until clients

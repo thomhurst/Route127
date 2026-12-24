@@ -5,7 +5,8 @@ namespace Route127.Azure.Broker;
 
 /// <summary>
 /// The encoded size of what one queue or topic holds, with its dead-letter subqueues and, for a topic, its subscriptions. A
-/// payload that several subscriptions share counts once. The state of sessions counts as well.
+/// payload that several subscriptions share counts once, but a large message counts again for each of its records: see
+/// <see cref="EncodedMessage.RecordSize"/>. The state of sessions counts as well.
 /// </summary>
 /// <remarks>
 /// Each change also goes to the <see cref="MemoryBudget"/> of the broker, together with the overhead of storing. Overhead does

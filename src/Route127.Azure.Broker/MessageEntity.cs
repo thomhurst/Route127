@@ -328,12 +328,12 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         var now = GetNow();
         var error = CheckSend(options);
         var isDeadLetteredAtOnce = IsDeadLetteredAtOnce(message, options, now);
-        var length = message.Bytes.Length;
+        long length = message.Bytes.Length;
         long overhead = GetOverhead(options, isDeadLetteredAtOnce);
-        if (message.Chunks is { } chunks)
+        if (message.Chunks is not null)
         {
-            length += chunks.Length;
-            overhead += message.GetChunkOverhead(withChunks: !forwarded.AreChunksHeld);
+            length = message.OwnedSize;
+            overhead += message.GetOwnedOverhead(withChunks: !forwarded.AreChunksHeld);
         }
 
         var isReserved = TryReserve(length, overhead, forwarded.Credit, ref error);
@@ -908,7 +908,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         TopicEntity topic, BrokerClocks clocks, IMessageRewriter rewriter, Forwarding forwarding, long createdTicks, ILogger logger) =>
         new(
             topic.Id + 1, topic.Path + TransferDeadLetterSuffix, EntityKind.TransferDeadLetterQueue,
-            new EntitySettings(EntityDefaults.Fill(new QueueDescription(topic.Path), EntityValidation.MaxMessageSizeInKilobytes)),
+            new EntitySettings(EntityDefaults.Fill(new QueueDescription(topic.Path), NamespaceTier.Standard.GetMaxMessageSizeInKilobytes())),
             clocks, rewriter, forwarding, createdTicks, topic.Size, parent: null, logger)
         {
             Topic = topic,
@@ -948,7 +948,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
                 var record = CreateRecord(message, values, now);
 
                 // The entity that sends it holds the chunks of a large one until this has returned.
-                _size.Add(message.Length, StoredMessage.OwnedOverhead + message.GetChunkOverhead(withChunks: false));
+                _size.Add(message.OwnedSize, StoredMessage.OwnedOverhead + message.GetOwnedOverhead(withChunks: false));
                 message.HoldChunks(_size.Memory, isReserved: false);
                 _store.Add(record, StoredState.Ready);
                 DispatchAndMarkAccessed(now);
@@ -1704,9 +1704,9 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
             if (isDuplicate.IsEmpty || !isDuplicate[i])
             {
                 var message = items[i].Message;
-                bytes += message.Length;
+                bytes += message.OwnedSize;
                 overhead += GetOverhead(items[i].Options, IsDeadLetteredAtOnce(message, items[i].Options, now))
-                    + message.GetChunkOverhead(withChunks: !areChunksHeld);
+                    + message.GetOwnedOverhead(withChunks: !areChunksHeld);
             }
         }
 

@@ -10,5 +10,13 @@ internal static class ServerUnderTest
         await ToolsImage.FetchAsync(cancellationToken);
     }
 
-    public static async Task<IServerUnderTest> StartAsync() => await Route127Container.StartSharedAsync(new());
+    public static async Task<IServerUnderTest> StartAsync(bool isPremium) => await Route127Container.StartSharedAsync(isPremium
+        ? new()
+        {
+            // The default budget is then 307 MB, so that a message of 100 MB fits beside what a test before it left. MemoryLimitTests
+            // has the smallest container.
+            MemoryLimitInBytes = 1024 * 1024 * 1024,
+            Environment = new Dictionary<string, string> { ["ROUTE127_TIER"] = "Premium" },
+        }
+        : new());
 }

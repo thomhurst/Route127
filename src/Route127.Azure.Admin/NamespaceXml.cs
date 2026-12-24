@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Globalization;
+using Route127.Azure.Broker;
 
 namespace Route127.Azure.Admin;
 
@@ -11,14 +12,22 @@ public static class NamespaceXml
     /// <param name="request">The request.</param>
     /// <param name="startedAt">When the server started, which stands for the times of the namespace.</param>
     /// <param name="now">The time of the response.</param>
+    /// <param name="tier">The tier of the namespace.</param>
     public static void WriteNamespaceInfo(
-        IBufferWriter<byte> output, AdminRequest request, DateTimeOffset startedAt, DateTimeOffset now)
+        IBufferWriter<byte> output, AdminRequest request, DateTimeOffset startedAt, DateTimeOffset now,
+        NamespaceTier tier = NamespaceTier.Standard)
     {
         using var writer = new AtomWriter(output);
         writer.StartEntry(request.Url, request.Url, request.NamespaceName, request.NamespaceName, published: null, now);
         writer.StartDescription("NamespaceInfo");
         writer.Write("CreatedTime", startedAt);
-        writer.Write("MessagingSKU", "Standard");
+        writer.Write("MessagingSKU", tier == NamespaceTier.Premium ? "Premium" : "Standard");
+        if (tier == NamespaceTier.Premium)
+        {
+            // The smallest number that a Premium namespace can have. Only that tier has them.
+            writer.Write("MessagingUnits", 1);
+        }
+
         writer.Write("ModifiedTime", startedAt);
         writer.Write("Name", request.NamespaceName);
         writer.Write("NamespaceType", "Messaging");

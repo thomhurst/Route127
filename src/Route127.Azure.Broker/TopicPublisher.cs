@@ -260,7 +260,7 @@ internal sealed partial class TopicPublisher(
                         return Refuse(reservation.Error);
                     }
 
-                    reservation.AddPending(0, prepared.GetOverhead(entity.Sessions is not null));
+                    reservation.AddPending(prepared.RecordSize, prepared.GetOverhead(entity.Sessions is not null));
                     lists.Copies.Add(prepared);
                 }
             }

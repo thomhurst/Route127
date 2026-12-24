@@ -34,6 +34,11 @@ internal static class Program
             return Fail(error);
         }
 
+        if (!TierSetting.TryParse(Environment.GetEnvironmentVariable(TierSetting.Variable), out var tier, out error))
+        {
+            return Fail(error);
+        }
+
         if (!TlsSettings.TryParse(Environment.GetEnvironmentVariable, httpPort, out var tls, out error))
         {
             return Fail(error);
@@ -41,7 +46,7 @@ internal static class Program
 
         try
         {
-            return await ServerCommand.RunAsync(httpPort, logLevel, memoryBudget, tls);
+            return await ServerCommand.RunAsync(httpPort, logLevel, memoryBudget, tier, tls);
         }
         catch (TlsOptionsException exception)
         {

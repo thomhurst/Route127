@@ -178,6 +178,22 @@ public class GoldenTests
         await Assert.That(actual).IsEqualTo(expected);
     }
 
+    // No recording of a Premium namespace is available. The .NET SDK reads both elements:
+    // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Administration/NamespaceProperties.cs
+    [Test]
+    public async Task Namespace_information_of_Premium_differs_only_in_the_tier_and_its_units()
+    {
+        var expected = Recording.ReadResponse("net-namespace")
+            .Replace("<MessagingSKU>Standard</MessagingSKU>", "<MessagingSKU>Premium</MessagingSKU><MessagingUnits>1</MessagingUnits>", StringComparison.Ordinal);
+
+        var actual = Xml.Write(output => NamespaceXml.WriteNamespaceInfo(
+            output, Recording.Request("/$namespaceinfo?api-version=2021-05&enrich=False"),
+            Recording.ReadTime(expected, "CreatedTime"), Recording.ReadTime(expected, "updated"), NamespaceTier.Premium));
+
+        await Assert.That(expected).Contains("<MessagingUnits>");
+        await Assert.That(actual).IsEqualTo(expected);
+    }
+
     [Test]
     [Arguments("net-queue-create-conflict", 409, "SubCode=40900. Conflict. You're requesting an operation that isn't allowed in the resource's current state. To know more visit https://aka.ms/sbResourceMgrExceptions. . ")]
     [Arguments("net-topic-create-conflict", 409, "SubCode=40900. Conflict. You're requesting an operation that isn't allowed in the resource's current state. To know more visit https://aka.ms/sbResourceMgrExceptions. . ")]

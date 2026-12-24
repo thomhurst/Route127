@@ -11,7 +11,7 @@ namespace Route127.Azure.Broker;
 /// </remarks>
 internal sealed class NamespaceManager(
     EntityRegistry registry, BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers,
-    IRuleCompiler ruleCompiler, Forwarding forwarding, long maxMessageSizeInKilobytes, MemoryBudget memory,
+    IRuleCompiler ruleCompiler, Forwarding forwarding, NamespaceTier tier, long maxMessageSizeInKilobytes, MemoryBudget memory,
     IExpiryObserver? expiryObserver, ILogger logger) : INamespaceManager
 {
     private const string DefaultRuleName = "$Default";
@@ -27,7 +27,7 @@ internal sealed class NamespaceManager(
     public BrokerResult<QueueDescription> CreateQueue(QueueDescription queue)
     {
         ArgumentNullException.ThrowIfNull(queue);
-        if (IsRefused(EntityValidation.Validate(queue), out var error))
+        if (IsRefused(EntityValidation.Validate(queue, tier), out var error))
         {
             return new BrokerResult<QueueDescription>(error, null);
         }
@@ -87,7 +87,7 @@ internal sealed class NamespaceManager(
 
         // This needs no lock, because the settings that it compares with the current ones never change. A comparison with a
         // setting that can change belongs under the lock.
-        if (IsRefused(EntityValidation.ValidateUpdate(validated, current), out var error))
+        if (IsRefused(EntityValidation.ValidateUpdate(validated, current, tier), out var error))
         {
             return new BrokerResult<QueueDescription>(error, null);
         }
@@ -119,7 +119,7 @@ internal sealed class NamespaceManager(
     public BrokerResult<TopicDescription> CreateTopic(TopicDescription topic)
     {
         ArgumentNullException.ThrowIfNull(topic);
-        if (IsRefused(EntityValidation.Validate(topic), out var error))
+        if (IsRefused(EntityValidation.Validate(topic, tier), out var error))
         {
             return new BrokerResult<TopicDescription>(error, null);
         }
@@ -173,7 +173,7 @@ internal sealed class NamespaceManager(
             ? topic with { DuplicateDetectionHistoryTimeWindow = null }
             : topic;
 
-        if (IsRefused(EntityValidation.ValidateUpdate(validated, current), out var error))
+        if (IsRefused(EntityValidation.ValidateUpdate(validated, current, tier), out var error))
         {
             return new BrokerResult<TopicDescription>(error, null);
         }

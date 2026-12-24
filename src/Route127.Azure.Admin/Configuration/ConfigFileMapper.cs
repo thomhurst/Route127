@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Xml;
 using Route127.Azure.Broker;
@@ -5,7 +6,7 @@ using Route127.Azure.Broker;
 namespace Route127.Azure.Admin;
 
 /// <summary>Turns the <c>UserConfig</c> object of one file into descriptions.</summary>
-internal sealed class ConfigFileMapper(ConfigProblems problems)
+internal sealed class ConfigFileMapper(ConfigProblems problems, NamespaceTier tier)
 {
     // The defaults of the schema. Those of the management API differ.
     private const int DefaultMaxDeliveryCount = 3;
@@ -127,6 +128,7 @@ internal sealed class ConfigFileMapper(ConfigProblems problems)
             RequiresDuplicateDetection = properties.TakeBoolean("RequiresDuplicateDetection") ?? false,
             DuplicateDetectionHistoryTimeWindow =
                 ReadDuration(properties, "DuplicateDetectionHistoryTimeWindow") ?? DefaultDuplicateDetectionWindow,
+            MaxMessageSizeInKilobytes = ReadMessageSize(properties),
         };
     }
 
@@ -141,8 +143,13 @@ internal sealed class ConfigFileMapper(ConfigProblems problems)
             RequiresDuplicateDetection = properties.TakeBoolean("RequiresDuplicateDetection") ?? false,
             DuplicateDetectionHistoryTimeWindow =
                 ReadDuration(properties, "DuplicateDetectionHistoryTimeWindow") ?? DefaultDuplicateDetectionWindow,
+            MaxMessageSizeInKilobytes = ReadMessageSize(properties),
         };
     }
+
+    /// <summary>Reads the size limit of one message. In the Standard tier, it stays unread, so that it gives a warning.</summary>
+    private long? ReadMessageSize(ConfigObject properties) =>
+        tier == NamespaceTier.Premium ? ReadCount(properties, "MaxMessageSizeInKilobytes", tier.GetMaxMessageSizeInKilobytes()) : null;
 
     private ConfigFileSubscription ReadSubscription(ConfigObject item, string topicName, string name)
     {
@@ -439,7 +446,7 @@ internal sealed class ConfigFileMapper(ConfigProblems problems)
         return null;
     }
 
-    private int? ReadCount(ConfigObject properties, string name)
+    private int? ReadCount(ConfigObject properties, string name, long maximum = int.MaxValue)
     {
         if (properties.Take(name) is not { } value)
         {
@@ -451,7 +458,7 @@ internal sealed class ConfigFileMapper(ConfigProblems problems)
             return count;
         }
 
-        ConfigObject.AddNotAllowed(problems, properties.PathOf(name), value, "Use a whole number from 1 to 2147483647.");
+        ConfigObject.AddNotAllowed(problems, properties.PathOf(name), value, string.Create(CultureInfo.InvariantCulture, $"Use a whole number from 1 to {maximum}."));
 
         return null;
     }

@@ -43,6 +43,7 @@ You can remove the ignored variables, and the SQL Server container too.
 |---|---|---|
 | `ROUTE127_LOG_LEVEL` | `Information` | The lowest level in the [log](#log): `Trace`, `Debug`, `Information`, `Warning`, `Error` or `None`. Upper and lower case are the same |
 | `ROUTE127_MEMORY_BUDGET_MB` | 40% of the available memory | The [memory](#memory) for messages and other data of clients: a whole number from 1 to the available memory in MB |
+| `ROUTE127_TIER` | `Standard` | The tier of Azure Service Bus that the server behaves like: `Standard` or `Premium`. [Premium](#premium-tier) allows messages of up to 100 MB. Upper and lower case are the same |
 | `ROUTE127_TLS_SELF_SIGNED` | `false` | `true` turns on [TLS](#tls) with a certificate that the server creates |
 | `ROUTE127_TLS_SELF_SIGNED_HOSTS` | | More DNS names or IP addresses for that certificate, separated by commas, for example the name of a Compose service |
 | `ROUTE127_TLS_CERT_PATH` | | Turns on TLS with your own certificate instead: a PEM file, with any intermediates after the certificate of the server, or a PFX file |
@@ -291,6 +292,38 @@ An entity that a client creates, for example with `ServiceBusAdministrationClien
 
 `Config.json` has no property for the other settings, so its entities get the defaults of the management API. The most important ones are a `MaxSizeInMegabytes` of 1,024, a `MaxMessageSizeInKilobytes` of 256, and no `AutoDeleteOnIdle`.
 
+## Premium tier
+
+`ROUTE127_TIER=Premium` turns on messages of up to 100 MB, as the Premium tier of Azure Service Bus has. In the .NET package, the option is `Tier`. Microsoft's emulator has no such setting.
+
+```shell
+docker run --rm --name route127 -p 5672:5672 -p 5300:5300 -m 1g -e ROUTE127_TIER=Premium ghcr.io/thomhurst/route127-azure:latest
+```
+
+| | `Standard` | `Premium` |
+|---|---|---|
+| Largest message of a queue or topic by default | 256 KB | 1,024 KB |
+| Highest `MaxMessageSizeInKilobytes` | 1,024 | 102,400 |
+| Largest batch | The largest message | The largest message, but at most 1 MB |
+| `MaxMessageSizeInKilobytes` in `Config.json` | Ignored, with a warning | Used |
+| Tier in the namespace information | `Standard` | `Premium`, with 1 messaging unit |
+
+Only an entity with a higher limit accepts larger messages. Set `MaxMessageSizeInKilobytes` when a client creates it, or in the `Properties` of a queue or topic in `Config.json`:
+
+```json
+{
+  "Name": "documents",
+  "Properties": {
+    "MaxMessageSizeInKilobytes": 102400
+  }
+}
+```
+
+- **Size of the entity:** a message above 1 MB counts twice towards the size of a queue. In a topic it counts once, and once more for each subscription that gets it. A queue of 1,024 MB is therefore full after five messages of 100 MB.
+- **What stays the same:** partitioned entities and non-exclusive sessions are still refused, although Premium in Azure has both. The state of a session can have at most 1 MB.
+
+[Memory for large messages](#memory-for-large-messages) says how much memory the container needs.
+
 ## Memory
 
 All data is in memory, and is lost when the container stops.
@@ -307,7 +340,21 @@ Messages can use 153 MB of memory, from 40% of the available memory.
 
 **When a queue or topic is full,** it has reached its own `MaxSizeInMegabytes`. It then refuses messages with `amqp:resource-limit-exceeded`, which the SDKs do not try again.
 
-**After a load peak,** when most messages are gone and none was sent or delivered for 10 to 20 seconds, the container gives the memory that it no longer needs back to the system.
+### Memory for large messages
+
+A message above 1 MB uses its own size of the budget, from its first bytes until clients have received or deleted it. All subscriptions of a topic share its body, so more of them need hardly more memory. A few examples with the default budget:
+
+| Memory of the container | Budget | Messages of 100 MB at the same time |
+|---|---|---|
+| 256 MB | 76 MB | None |
+| 512 MB | 153 MB | 1 |
+| 1 GB | 307 MB | 3 |
+
+A message that can never fit into the budget is refused with `amqp:link:message-size-exceeded`, and the error names the budget. One that has no room only because of others is refused as busy, so the SDKs try again.
+
+### After a load peak
+
+When most messages are gone and none was sent or delivered for 10 to 20 seconds, the container gives the memory that it no longer needs back to the system.
 
 ## TLS
 

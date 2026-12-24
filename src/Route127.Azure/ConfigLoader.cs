@@ -42,7 +42,7 @@ internal static partial class ConfigLoader
         var broker = new Broker.Broker(
             clocks, new MessageRewriter(), new MessagePropertyReaderFactory(), ruleCompiler,
             memoryBudgetInBytes: options.MemoryBudgetInBytes ?? GetDefaultBudget(), expiryObserver: expiryObserver,
-            logger: loggerFactory.CreateLogger<Broker.Broker>());
+            logger: loggerFactory.CreateLogger<Broker.Broker>(), tier: options.Tier);
         try
         {
             return await LoadAsync(broker, clocks, options, ruleCompiler, logger, cancellationToken).ConfigureAwait(false);
@@ -68,7 +68,7 @@ internal static partial class ConfigLoader
             return new ConfiguredBroker(broker, broker.Memory, clocks, DefaultNamespaceName);
         }
 
-        var result = ConfigFileReader.Read(json);
+        var result = ConfigFileReader.Read(json, options.Tier);
         if (result.File is { } content)
         {
             options.LoggingConfigured?.Invoke(content.Logging);
@@ -79,7 +79,7 @@ internal static partial class ConfigLoader
             LogWarning(logger, warning.Path, warning.Message);
         }
 
-        var errors = ConfigFileValidator.GetErrors(result, ruleCompiler);
+        var errors = ConfigFileValidator.GetErrors(result, ruleCompiler, options.Tier);
         if (errors.Count > 0)
         {
             throw new ConfigFileException(options.ConfigPath, errors);

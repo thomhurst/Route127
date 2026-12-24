@@ -24,6 +24,7 @@ public sealed class AdminHandler
 
     private readonly INamespaceManager _namespaces;
     private readonly string _namespaceName;
+    private readonly NamespaceTier _tier;
     private readonly TimeProvider _brokerClock;
     private readonly Func<Guid> _createId;
     private readonly DateTimeOffset _startedAt;
@@ -35,13 +36,17 @@ public sealed class AdminHandler
     /// <param name="createId">
     /// Creates the ids in errors and in the feed for a missing entity, or null for random ones. Any thread can call it.
     /// </param>
-    public AdminHandler(INamespaceManager namespaces, string namespaceName, TimeProvider brokerClock, Func<Guid>? createId = null)
+    /// <param name="tier">The tier that the namespace reports.</param>
+    public AdminHandler(
+        INamespaceManager namespaces, string namespaceName, TimeProvider brokerClock, Func<Guid>? createId = null,
+        NamespaceTier tier = NamespaceTier.Standard)
     {
         ArgumentNullException.ThrowIfNull(namespaces);
         ArgumentNullException.ThrowIfNull(namespaceName);
         ArgumentNullException.ThrowIfNull(brokerClock);
         _namespaces = namespaces;
         _namespaceName = namespaceName;
+        _tier = tier;
         _brokerClock = brokerClock;
         _createId = createId ?? Guid.NewGuid;
         _startedAt = brokerClock.GetUtcNow();
@@ -103,7 +108,7 @@ public sealed class AdminHandler
                 NamespaceName = _namespaceName,
                 ApiVersion = target?.ApiVersion ?? AdminApiVersion.V2021_05,
             },
-            _namespaces, _startedAt, _brokerClock.GetUtcNow(), _createId);
+            _namespaces, _startedAt, _brokerClock.GetUtcNow(), _createId, _tier);
     }
 
     /// <summary>Whether a path belongs to the server itself, so that no entity can be managed under it.</summary>

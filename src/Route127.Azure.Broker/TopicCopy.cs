@@ -10,15 +10,18 @@ namespace Route127.Azure.Broker;
 /// <param name="IsDeadLettered">Whether the copy goes to the dead-letter subqueue.</param>
 internal readonly record struct TopicCopy(TopicPayload Payload, int Index, string? SessionId, TimeSpan? TimeToLive, bool IsDeadLettered)
 {
+    /// <summary>What the record for this copy adds to the size of the topic, without its payload.</summary>
+    public int RecordSize => Payload.Message.RecordSize;
+
     /// <summary>Returns the overhead of the record for this copy, without its payload.</summary>
     /// <param name="requiresSession">Whether the subscription requires sessions. Its dead-letter subqueue never does.</param>
     public int GetOverhead(bool requiresSession) =>
-        MemoryOverhead.Record + (requiresSession && !IsDeadLettered ? MemoryOverhead.GetSessionMessage(SessionId!) : 0);
+        MemoryOverhead.Record - RecordSize + (requiresSession && !IsDeadLettered ? MemoryOverhead.GetSessionMessage(SessionId!) : 0);
 
     /// <summary>Lets go of a copy that is not stored after all.</summary>
     public void Drop(bool requiresSession, EntitySize size)
     {
         Payload.Release();
-        size.Release(0, GetOverhead(requiresSession));
+        size.Release(RecordSize, GetOverhead(requiresSession));
     }
 }

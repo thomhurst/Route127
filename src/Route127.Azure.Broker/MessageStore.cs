@@ -43,7 +43,10 @@ internal sealed class MessageStore(EntitySize size)
     // Whether there was ever a message with chunks.
     private bool _hasChunks;
 
-    /// <summary>The encoded size of all messages, without the overhead of storing them.</summary>
+    /// <summary>
+    /// The encoded size of all messages, without the overhead of storing them. A large message counts twice: see
+    /// <see cref="EncodedMessage.RecordSize"/>.
+    /// </summary>
     public long SizeInBytes { get; private set; }
 
     /// <summary>The number of segments in memory, with the spare one.</summary>
@@ -141,10 +144,13 @@ internal sealed class MessageStore(EntitySize size)
         }
 
         var encoded = message.Message;
-        SizeInBytes += encoded.Bytes.Length;
-        if (encoded.Chunks is { } chunks)
+        if (encoded.Chunks is null)
         {
-            SizeInBytes += chunks.Length;
+            SizeInBytes += encoded.Bytes.Length;
+        }
+        else
+        {
+            SizeInBytes += encoded.OwnedSize;
             _hasChunks = true;
         }
 
@@ -187,7 +193,7 @@ internal sealed class MessageStore(EntitySize size)
         var slot = SlotOf(sequenceNumber);
         var previousState = GetState(segment, slot);
         var record = segment[slot];
-        SizeInBytes -= record.Message.Length;
+        SizeInBytes -= record.Message.OwnedSize;
         RemoveSlot(segment, slot, previousState);
         record.EnqueuedTicks = enqueuedTicks;
 
@@ -225,7 +231,7 @@ internal sealed class MessageStore(EntitySize size)
 
         // First, because it can fail for lack of memory.
         stored = previous.CopyWith(message, size);
-        SizeInBytes += message.Length - previous.Message.Length;
+        SizeInBytes += message.OwnedSize - previous.Message.OwnedSize;
         previous.Release(size);
     }
 

@@ -113,6 +113,20 @@ public class EntityLinkResolverTests
         await Assert.That(_fixture.OpenSender("small").Result.MaxMessageSize).IsEqualTo(3_072ul);
     }
 
+    // "the maximum batch size is 1 MB", also for an entity that accepts larger messages:
+    // https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-premium-messaging#large-messages-support
+    [Test]
+    public async Task A_batch_has_at_most_1_MB_when_messages_can_be_larger()
+    {
+        _fixture.Broker.Add(new FakeMessageEntity("large") { SendLimit = 104_857_600 });
+
+        var result = _fixture.OpenSender("large").Result;
+
+        await Assert.That(result.MaxMessageSize).IsEqualTo(104_857_600ul);
+        await Assert.That(result.EncodedProperties.ToArray())
+            .IsEquivalentTo(EntityLinkFixture.Map(("com.microsoft:max-message-batch-size", "81 00 00 00 00 00 10 00 00")));
+    }
+
     [Test]
     public async Task A_sender_to_a_topic_gets_the_size_limit_of_the_topic()
     {

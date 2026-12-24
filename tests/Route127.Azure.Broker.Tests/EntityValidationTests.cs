@@ -120,6 +120,40 @@ public class EntityValidationTests
     }
 
     [Test]
+    [Arguments(1024 + 1, true)]
+    [Arguments(100 * 1024, true)]
+    [Arguments(100 * 1024 + 1, false)]
+    [Arguments(0, false)]
+    public async Task Premium_has_a_higher_limit_for_messages(long size, bool isValid)
+    {
+        var queue = Queue with { MaxMessageSizeInKilobytes = size };
+        var topic = Topic with { MaxMessageSizeInKilobytes = size };
+        foreach (var errors in (IReadOnlyList<EntityPropertyError>[])
+                 [
+                     EntityValidation.Validate(queue, NamespaceTier.Premium), EntityValidation.ValidateUpdate(queue, Queue, NamespaceTier.Premium),
+                     EntityValidation.Validate(topic, NamespaceTier.Premium), EntityValidation.ValidateUpdate(topic, Topic, NamespaceTier.Premium),
+                 ])
+        {
+            await Assert.That(errors.Count).IsEqualTo(isValid ? 0 : 1);
+            if (!isValid)
+            {
+                await Assert.That(errors[0].Error.Code).IsEqualTo(BrokerErrorCode.ArgumentOutOfRange);
+                await Assert.That(errors[0].Range).IsEqualTo(new EntityValueRange(size, 1L, 102_400L));
+            }
+        }
+    }
+
+    // https://github.com/thomhurst/Route127/issues/57 has the reasons.
+    [Test]
+    public async Task Premium_does_not_support_partitioning()
+    {
+        await AssertError(
+            EntityValidation.Validate(Queue with { EnablePartitioning = true }, NamespaceTier.Premium), "EnablePartitioning", BrokerErrorCode.NotSupported);
+        await AssertError(
+            EntityValidation.Validate(Topic with { EnablePartitioning = true }, NamespaceTier.Premium), "EnablePartitioning", BrokerErrorCode.NotSupported);
+    }
+
+    [Test]
     [Arguments(false, true)]
     [Arguments(true, false)]
     public async Task Partitioning_is_not_supported(bool value, bool isValid)
