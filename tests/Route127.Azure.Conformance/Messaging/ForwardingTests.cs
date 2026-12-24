@@ -12,8 +12,6 @@ namespace Route127.Azure.Conformance.Messaging;
 [ClassDataSource<Route127Session>(Shared = SharedType.PerTestSession)]
 public sealed class ForwardingTests(Route127Session broker)
 {
-    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(30);
-
     // Also checks the values that the message has after each step. The original creates the queues with the management API.
     // https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/tests/Administration/ServiceBusManagementClientLiveTests.cs#L857
     [Test]
@@ -199,7 +197,6 @@ public sealed class ForwardingTests(Route127Session broker)
         await Eventually.AssertAsync(
             async token => (await administration.GetQueueRuntimePropertiesAsync(scope["source"], token)).Value.TotalMessageCount,
             count => count == 0,
-            Deadline,
             ct);
     }
 }

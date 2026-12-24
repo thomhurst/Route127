@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Azure.Messaging.ServiceBus;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Conformance.Recovery;
 
@@ -10,8 +11,6 @@ namespace Route127.Azure.Conformance.Recovery;
 /// <param name="isExpected">Chooses the errors that the test allows. By default there are none.</param>
 internal sealed class ProcessorErrors(Func<Exception, bool>? isExpected = null)
 {
-    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(90);
-
     private readonly TaskCompletionSource _unexpected = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Every error, also those that the test allows.</summary>
@@ -29,19 +28,20 @@ internal sealed class ProcessorErrors(Func<Exception, bool>? isExpected = null)
     }
 
     /// <summary>
-    /// Waits for the result of a handler. Throws the first unexpected error instead when that comes first. The deadline is far
-    /// away, because a passing test does not wait for it.
+    /// Waits for the result of a handler. Throws the first unexpected error instead when that comes first. The limit only
+    /// ends a test that hangs.
     /// </summary>
     public async Task WaitAsync(Task result, CancellationToken cancellationToken)
     {
+        var limit = TestWait.Limit;
         try
         {
-            await await Task.WhenAny(result, _unexpected.Task).WaitAsync(Deadline, cancellationToken);
+            await await Task.WhenAny(result, _unexpected.Task).WaitAsync(limit, cancellationToken);
         }
         catch (TimeoutException) when (!result.IsCompleted && !_unexpected.Task.IsCompleted)
         {
             throw new TimeoutException(
-                $"The handlers did not finish within {Deadline}. The processor reported {All.Count} errors, the last ones: {string.Join("\n", All.TakeLast(5))}");
+                $"The handlers did not finish within {limit}. The processor reported {All.Count} errors, the last ones: {string.Join("\n", All.TakeLast(5))}");
         }
     }
 

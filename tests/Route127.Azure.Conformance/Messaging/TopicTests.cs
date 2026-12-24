@@ -110,7 +110,6 @@ public sealed class TopicTests(Route127Session broker)
                 return received[0].LockedUntil;
             },
             end => end > firstEnd,
-            TimeSpan.FromSeconds(10),
             ct);
         foreach (var message in received)
         {

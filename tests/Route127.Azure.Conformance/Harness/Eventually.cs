@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Runtime.CompilerServices;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Conformance.Harness;
 
@@ -14,18 +15,19 @@ public static class Eventually
     /// </summary>
     /// <param name="observe">Reads the value. Its token is cancelled at the deadline.</param>
     /// <param name="condition">Whether the value is the expected one.</param>
-    /// <param name="deadline">How long to wait. Choose it generously, because a passing test does not wait for it.</param>
     /// <param name="cancellationToken">The token of the test.</param>
+    /// <param name="deadline">How long to wait. By default <see cref="TestWait.Limit"/>, which only ends a test that hangs.</param>
     /// <param name="conditionText">Filled in by the compiler.</param>
     public static async Task<T> AssertAsync<T>(
         Func<CancellationToken, Task<T>> observe,
         Func<T, bool> condition,
-        TimeSpan deadline,
-        CancellationToken cancellationToken = default,
+        CancellationToken cancellationToken,
+        TimeSpan? deadline = null,
         [CallerArgumentExpression(nameof(condition))] string conditionText = "")
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(deadline);
+        var time = deadline ?? TestWait.Limit;
+        limit.CancelAfter(time);
 
         var last = "nothing, because the first observation did not finish";
         try
@@ -44,7 +46,29 @@ public static class Eventually
         }
         catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            throw new TimeoutException($"The condition `{conditionText}` did not hold within {deadline}. The last observed value was {last}.");
+            throw new TimeoutException($"The condition `{conditionText}` did not hold within {time}. The last observed value was {last}.");
+        }
+    }
+
+    /// <summary>Waits for a task that something else completes, such as a signal of a handler. The failure names it.</summary>
+    /// <param name="task">The task.</param>
+    /// <param name="cancellationToken">The token of the test.</param>
+    /// <param name="deadline">How long to wait. By default <see cref="TestWait.Limit"/>, which only ends a test that hangs.</param>
+    /// <param name="taskText">Filled in by the compiler.</param>
+    public static async Task CompletesAsync(
+        Task task,
+        CancellationToken cancellationToken,
+        TimeSpan? deadline = null,
+        [CallerArgumentExpression(nameof(task))] string taskText = "")
+    {
+        var time = deadline ?? TestWait.Limit;
+        try
+        {
+            await task.WaitAsync(time, cancellationToken);
+        }
+        catch (TimeoutException) when (!task.IsCompleted)
+        {
+            throw new TimeoutException($"`{taskText}` did not complete within {time}.");
         }
     }
 

@@ -207,7 +207,7 @@ public sealed class NetworkFaultTests(Route127Session broker)
                 // If the client opened the link to B first, the receiver is refused once, and the client starts again.
                 var received = await Eventually.AssertAsync(
                     token => TryAsync(() => receiverA.ReceiveMessageAsync(TimeSpan.FromSeconds(5), token)),
-                    message => message is not null, TimeSpan.FromMinutes(3), ct);
+                    message => message is not null, ct);
                 await Assert.That(received!.MessageId).IsEqualTo("1");
                 using var transaction = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
                 try
@@ -271,6 +271,7 @@ public sealed class NetworkFaultTests(Route127Session broker)
     // https://docs.oasis-open.org/amqp/core/v1.0/os/amqp-core-transport-v1.0-os.html#doc-doc-idle-time-out
     [Test]
     [Explicit]
+    [Timeout(10 * 60_000)]
     public async Task Silent_client_loses_its_connection(CancellationToken ct)
     {
         await using var scope = await broker.CreateAsync(Topologies.Queue, ct);
@@ -279,7 +280,7 @@ public sealed class NetworkFaultTests(Route127Session broker)
 
         proxied.Proxy.BlackHole();
 
-        await proxied.AssertServerDropsConnectionsAsync(TimeSpan.FromSeconds(270), ct);
+        await proxied.AssertServerDropsConnectionsAsync(ct, isSilent: true);
     }
 
     [Test]
@@ -307,7 +308,7 @@ public sealed class NetworkFaultTests(Route127Session broker)
         proxied.Proxy.Close();
 
         // Until then, the server can deliver the message to the closed connection. It would stay locked for a minute.
-        await proxied.AssertServerDropsConnectionsAsync(TimeSpan.FromSeconds(30), ct);
+        await proxied.AssertServerDropsConnectionsAsync(ct);
         await sender.SendMessageAsync(new ServiceBusMessage("during"), ct);
         await RecoveryExtensions.UntilAsync(() => proxied.Proxy.RefusedConnections > 0, ct);
         proxied.Proxy.AcceptNew();

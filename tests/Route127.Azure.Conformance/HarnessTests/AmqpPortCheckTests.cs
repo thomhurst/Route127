@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using Route127.Azure.Conformance.Harness;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Conformance.HarnessTests;
 
@@ -13,7 +14,7 @@ public sealed class AmqpPortCheckTests
     public async Task A_port_that_answers_in_AMQP_passes(CancellationToken ct)
     {
         using var listener = Listen(out var endPoint);
-        var check = AmqpPortCheck.RequireAsync(endPoint, AmqpPortCheck.DefaultLimit, ct);
+        var check = AmqpPortCheck.RequireAsync(endPoint, TestWait.Limit, ct);
         using var server = await listener.AcceptSocketAsync(ct);
 
         // In two parts, because TCP does not keep the bytes of an answer together.
@@ -28,7 +29,7 @@ public sealed class AmqpPortCheckTests
     public async Task A_port_that_answers_in_HTTP_fails_with_the_answer(CancellationToken ct)
     {
         using var listener = Listen(out var endPoint);
-        var check = AmqpPortCheck.RequireAsync(endPoint, AmqpPortCheck.DefaultLimit, ct);
+        var check = AmqpPortCheck.RequireAsync(endPoint, TestWait.Limit, ct);
         using var server = await listener.AcceptSocketAsync(ct);
 
         await server.SendAsync("HTTP/1.1 400 Bad Request\r\n"u8.ToArray(), ct);
@@ -53,7 +54,7 @@ public sealed class AmqpPortCheckTests
     public async Task A_port_that_closes_the_connection_fails(CancellationToken ct)
     {
         using var listener = Listen(out var endPoint);
-        var check = AmqpPortCheck.RequireAsync(endPoint, AmqpPortCheck.DefaultLimit, ct);
+        var check = AmqpPortCheck.RequireAsync(endPoint, TestWait.Limit, ct);
         (await listener.AcceptSocketAsync(ct)).Dispose();
 
         await Assert.That(async () => await check).Throws<AmqpPortException>().WithMessageContaining("Received: nothing");
@@ -64,7 +65,7 @@ public sealed class AmqpPortCheckTests
     {
         using var listener = Listen(out var endPoint);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var check = AmqpPortCheck.RequireAsync(endPoint, AmqpPortCheck.DefaultLimit, stop.Token);
+        var check = AmqpPortCheck.RequireAsync(endPoint, TestWait.Limit, stop.Token);
         using var server = await listener.AcceptSocketAsync(ct);
 
         await stop.CancelAsync();

@@ -1,15 +1,11 @@
 using Azure.Messaging.ServiceBus;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Conformance.Messaging;
 
 /// <summary>Steps that many messaging tests share.</summary>
 internal static class MessagingExtensions
 {
-    /// <summary>
-    /// How long <see cref="ReceiveManyAsync"/> waits for the next message. It only ends a test that would wait forever.
-    /// </summary>
-    private static readonly TimeSpan NextMessageLimit = TimeSpan.FromMinutes(5);
-
     /// <summary>Sends messages with different ids and bodies, in one batch, and returns them.</summary>
     public static async Task<IReadOnlyList<ServiceBusMessage>> SendManyAsync(
         this ServiceBusSender sender, int count, CancellationToken cancellationToken)
@@ -27,7 +23,7 @@ internal static class MessagingExtensions
 
     /// <summary>
     /// Receives until there are <paramref name="count"/> messages. Fails when no message arrives for
-    /// <paramref name="nextMessageLimit"/>, which is 5 minutes by default.
+    /// <paramref name="nextMessageLimit"/>, which only ends a test that hangs by default.
     /// </summary>
     /// <remarks>
     /// The messages can be in another order than in the queue when <paramref name="receiver"/> uses peek-lock without
@@ -46,7 +42,7 @@ internal static class MessagingExtensions
     public static async Task<IReadOnlyList<ServiceBusReceivedMessage>> ReceiveManyAsync(
         this ServiceBusReceiver receiver, int count, CancellationToken cancellationToken, TimeSpan? nextMessageLimit = null)
     {
-        var limit = nextMessageLimit ?? NextMessageLimit;
+        var limit = nextMessageLimit ?? TestWait.Limit;
         var messages = new List<ServiceBusReceivedMessage>(count);
         using var end = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         end.CancelAfter(limit);
@@ -58,6 +54,7 @@ internal static class MessagingExtensions
                 if (received.Count > 0)
                 {
                     messages.AddRange(received);
+                    limit = nextMessageLimit ?? TestWait.Limit;
                     end.CancelAfter(limit);
                 }
             }

@@ -135,7 +135,7 @@ public sealed class TransportTests(Route127Session broker)
         };
 
         await processor.StartProcessingAsync(ct);
-        await done.Task.WaitAsync(ct);
+        await Eventually.CompletesAsync(done.Task, ct);
         await processor.StopProcessingAsync(ct);
 
         await Assert.That(processed.Keys).IsEquivalentTo(sent.Select(message => message.MessageId));
@@ -175,11 +175,11 @@ public sealed class TransportTests(Route127Session broker)
         await client.DisposeAsync();
 
         // How the client ends the call is its own affair.
-        await Task.WhenAny(waiting).WaitAsync(ct);
+        await Eventually.CompletesAsync(Task.WhenAny(waiting), ct);
         _ = waiting.Exception;
 
         // The client can finish before the server has read the close. Until then, the old receiver may still get a message.
-        await connections.AssertEndedAsync(HangingTest.WaitLimit, ct);
+        await connections.AssertEndedAsync(ct);
 
         // The closed client does not hold a later message.
         await other.CreateSender(scope["queue"]).SendManyAsync(1, ct);

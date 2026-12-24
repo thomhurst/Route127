@@ -130,7 +130,6 @@ public sealed class ConfigFileTests
         await Eventually.AssertAsync(
             token => container.GetLogAsync(cancellationToken: token),
             log => paths.All(path => log.Contains($"$.UserConfig.Namespaces[0].{path}", StringComparison.Ordinal)),
-            TimeSpan.FromMinutes(1),
             ct);
     }
 }

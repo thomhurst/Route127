@@ -5,6 +5,7 @@ using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Configurations;
 using DotNet.Testcontainers.Containers;
 using DotNet.Testcontainers.Images;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Conformance.Harness;
 
@@ -47,10 +48,6 @@ public sealed class Route127Container : IServerUnderTest
     // The container that holds the network only sleeps.
     private const long NetworkMemoryLimitInBytes = 16 * 1024 * 1024;
 
-    // Only ends a start that hangs. Testcontainers ends this wait when the container stops. It has a limit of its own, 15 seconds,
-    // for a container that stops before its ports are mapped.
-    private static readonly TimeSpan StartLimit = TimeSpan.FromMinutes(5);
-
     private readonly IContainer _container;
     private readonly IContainer? _network;
     private readonly DirectoryInfo? _fileDirectory;
@@ -74,9 +71,11 @@ public sealed class Route127Container : IServerUnderTest
                     host.NetworkMode = $"container:{_network.Id}";
                 }
             })
+            // The limit only ends a start that hangs. Testcontainers ends this wait when the container stops. It has a limit of its
+            // own, 15 seconds, for a container that stops before its ports are mapped.
             .WithWaitStrategy(Wait.ForUnixContainer().AddCustomWaitStrategy(
                 new UntilHealthy(this),
-                wait => wait.WithTimeout(StartLimit).WithInterval(TimeSpan.FromMilliseconds(100))));
+                wait => wait.WithTimeout(TestWait.Limit).WithInterval(TimeSpan.FromMilliseconds(100))));
 
         if (options.CanRestart)
         {
@@ -195,7 +194,7 @@ public sealed class Route127Container : IServerUnderTest
 
     /// <summary>The wait strategy only checks the HTTP port.</summary>
     private Task CheckAmqpPortAsync(CancellationToken cancellationToken) =>
-        AmqpPortCheck.RequireAsync(AmqpEndPoint, AmqpPortCheck.DefaultLimit, cancellationToken);
+        AmqpPortCheck.RequireAsync(AmqpEndPoint, TestWait.Limit, cancellationToken);
 
     /// <summary>Creates a client behind a proxy of its own, for a test that breaks connections.</summary>
     public ProxiedClient CreateProxiedClient(ServiceBusClientOptions options) =>

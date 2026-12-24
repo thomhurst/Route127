@@ -35,7 +35,8 @@ public sealed class FaultProxyTests
 
         // The server closes its side when the client has closed.
         await Assert.That(await test.Client.ReceiveAsync(new byte[1], ct)).IsEqualTo(0);
-        await Assert.That(await test.ServerEnd.WaitAsync(ct)).IsEqualTo(SocketError.Success);
+        await Eventually.CompletesAsync(test.ServerEnd, ct);
+        await Assert.That(await test.ServerEnd).IsEqualTo(SocketError.Success);
     }
 
     [Test]
@@ -46,7 +47,8 @@ public sealed class FaultProxyTests
         test.Proxy.Reset();
 
         await AssertResetAsync(test.Client, ct);
-        await Assert.That(await test.ServerEnd.WaitAsync(ct)).IsEqualTo(SocketError.ConnectionReset);
+        await Eventually.CompletesAsync(test.ServerEnd, ct);
+        await Assert.That(await test.ServerEnd).IsEqualTo(SocketError.ConnectionReset);
     }
 
     [Test]
@@ -57,7 +59,8 @@ public sealed class FaultProxyTests
         test.Proxy.Close();
 
         await Assert.That(await test.Client.ReceiveAsync(new byte[1], ct)).IsEqualTo(0);
-        await Assert.That(await test.ServerEnd.WaitAsync(ct)).IsEqualTo(SocketError.Success);
+        await Eventually.CompletesAsync(test.ServerEnd, ct);
+        await Assert.That(await test.ServerEnd).IsEqualTo(SocketError.Success);
     }
 
     [Test]
@@ -135,10 +138,11 @@ public sealed class FaultProxyTests
             }
         }
 
-        await cut.WaitAsync(ct);
+        await Eventually.CompletesAsync(cut, ct);
         // A reset can discard bytes that the client has not read, so it gets at most half of the frame.
         await Assert.That(await CountUntilResetAsync(test.Client, ct, isReset)).IsLessThanOrEqualTo(50);
-        await Assert.That(await test.ServerEnd.WaitAsync(ct)).IsEqualTo(SocketError.ConnectionReset);
+        await Eventually.CompletesAsync(test.ServerEnd, ct);
+        await Assert.That(await test.ServerEnd).IsEqualTo(SocketError.ConnectionReset);
     }
 
     [Test]
@@ -155,7 +159,7 @@ public sealed class FaultProxyTests
         await Assert.That(await ReceiveAsync(test.Client, 40, ct)).IsEquivalentTo(current[60..]);
         await Assert.That(cut.IsCompleted).IsFalse();
         await test.Client.SendAsync(Frame(100), ct);
-        await cut.WaitAsync(ct);
+        await Eventually.CompletesAsync(cut, ct);
     }
 
     [Test]
@@ -288,7 +292,7 @@ public sealed class FaultProxyTests
             test.Client = await test.ConnectAsync(ct);
             // So that the proxy knows the connection when the test calls it.
             await Eventually.AssertAsync(
-                _ => Task.FromResult(test.Proxy.AcceptedConnections), count => count == 1, TimeSpan.FromSeconds(10), ct);
+                _ => Task.FromResult(test.Proxy.AcceptedConnections), count => count == 1, ct);
             return test;
         }
 

@@ -2,6 +2,7 @@ using System.Globalization;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using Route127.Azure.Conformance.Harness;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Conformance.Configuration;
 
@@ -88,7 +89,7 @@ public sealed class LoggingTests
 
         for (var completed = 0; completed < count;)
         {
-            var messages = await receiver.ReceiveMessagesAsync(count - completed, TimeSpan.FromSeconds(30), ct);
+            var messages = await receiver.ReceiveMessagesAsync(count - completed, TestWait.Limit, ct);
             await Assert.That(messages).IsNotEmpty();
             await Task.WhenAll(messages.Select(message => receiver.CompleteMessageAsync(message, ct)));
             completed += messages.Count;
@@ -96,19 +97,11 @@ public sealed class LoggingTests
     }
 
     /// <summary>Waits for a line, because the server writes its log in the background.</summary>
-    private static async Task<string> WaitForLogAsync(Route127Container container, string text, CancellationToken ct)
-    {
-        while (true)
-        {
-            var log = await container.GetLogAsync(cancellationToken: ct);
-            if (log.Contains(text, StringComparison.Ordinal))
-            {
-                return log;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(50), ct);
-        }
-    }
+    private static Task<string> WaitForLogAsync(Route127Container container, string text, CancellationToken ct) => Eventually.AssertAsync(
+        token => container.GetLogAsync(cancellationToken: token),
+        log => log.Contains(text, StringComparison.Ordinal),
+        ct,
+        conditionText: $"the log contains '{text}'");
 
     private static int CountLines(string log) => log.Count(character => character == '\n');
 }

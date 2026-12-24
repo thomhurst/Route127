@@ -203,7 +203,7 @@ public sealed class SessionProcessorTests(Route127Session broker)
             }
 
             // No session can have more than its share, so every session has all its calls when this ends.
-            await full.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+            await RecoveryExtensions.UntilSignalledAsync(full.Task, ct);
             await args.CompleteMessageAsync(args.Message, ct);
             Interlocked.Decrement(ref totalActive);
             active.AddOrUpdate(args.SessionId, 0, (_, calls) => calls - 1);
@@ -350,7 +350,7 @@ public sealed class SessionProcessorTests(Route127Session broker)
             await Assert.That(lockToken).IsEqualTo(args.Message.LockToken);
             await Assert.That(exception is null || RecoveryExtensions.IsSessionLost(exception)).IsTrue().Because($"the event had {exception}");
             await Assert.That(args.CancellationToken.IsCancellationRequested).IsFalse();
-            await using var other = await direct.AcceptWhenFreeAsync(scope["queue"], "session", TimeSpan.FromSeconds(15), ct);
+            await using var other = await direct.AcceptWhenFreeAsync(scope["queue"], "session", ct);
             done.SetResult();
         };
 

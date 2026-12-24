@@ -1,5 +1,7 @@
+using System.Runtime.CompilerServices;
 using Azure.Messaging.ServiceBus;
 using Route127.Azure.Conformance.Harness;
+using Route127.Tests.Shared;
 
 namespace Route127.Azure.Conformance.Recovery;
 
@@ -18,9 +20,20 @@ internal static class RecoveryExtensions
         },
     };
 
-    /// <summary>Waits until something that this process can see has happened.</summary>
-    public static Task UntilAsync(Func<bool> condition, CancellationToken cancellationToken, TimeSpan? deadline = null) =>
-        Eventually.AssertAsync(_ => Task.FromResult(condition()), isTrue => isTrue, deadline ?? TimeSpan.FromSeconds(60), cancellationToken);
+    /// <summary>
+    /// The limit of a wait that a handler can do. It ends before the wait of the test for its handlers, because its failure says more.
+    /// </summary>
+    private static TimeSpan HandlerLimit => TestWait.GetLimitBefore(TimeSpan.FromSeconds(10));
+
+    /// <summary>Waits until something that this process can see has happened. Also for handlers.</summary>
+    public static Task UntilAsync(
+        Func<bool> condition, CancellationToken cancellationToken, [CallerArgumentExpression(nameof(condition))] string conditionText = "") =>
+        Eventually.AssertAsync(_ => Task.FromResult(condition()), isTrue => isTrue, cancellationToken, HandlerLimit, conditionText);
+
+    /// <summary>Waits in a handler for a signal from another one.</summary>
+    public static Task UntilSignalledAsync(
+        Task signal, CancellationToken cancellationToken, [CallerArgumentExpression(nameof(signal))] string signalText = "") =>
+        Eventually.CompletesAsync(signal, cancellationToken, HandlerLimit, signalText);
 
     /// <summary>Waits until a lock that nobody renews has ended, also when the clock of the server is a little behind.</summary>
     public static Task UntilExpiredAsync(DateTimeOffset lockedUntil, CancellationToken cancellationToken) =>
@@ -48,11 +61,11 @@ internal static class RecoveryExtensions
         exception is ObjectDisposedException or ServiceBusException { Reason: ServiceBusFailureReason.SessionLockLost };
 
     /// <summary>
-    /// Accepts a session with another client, as soon as the broker gives it away. The caller chooses the deadline, because no
-    /// source says whether a lost connection frees a session at once.
+    /// Accepts a session with another client, as soon as the broker gives it away. No source says whether a lost connection frees a
+    /// session at once, so this also passes when only the end of the lock does. Also for handlers.
     /// </summary>
     public static async Task<ServiceBusSessionReceiver> AcceptWhenFreeAsync(
-        this ServiceBusClient client, string queue, string sessionId, TimeSpan deadline, CancellationToken cancellationToken)
+        this ServiceBusClient client, string queue, string sessionId, CancellationToken cancellationToken)
     {
         var receiver = await Eventually.AssertAsync(
             async token =>
@@ -67,8 +80,8 @@ internal static class RecoveryExtensions
                 }
             },
             accepted => accepted is not null,
-            deadline,
-            cancellationToken);
+            cancellationToken,
+            HandlerLimit);
         return receiver!;
     }
 }
