@@ -8,9 +8,11 @@ namespace Route127.Testing;
 /// </summary>
 public sealed class DuplexPipePair
 {
-    public DuplexPipePair(PipeOptions? options = null)
+    /// <param name="options">The options of both pipes.</param>
+    /// <param name="toServerOptions">Other options for the pipe that the server reads.</param>
+    public DuplexPipePair(PipeOptions? options = null, PipeOptions? toServerOptions = null)
     {
-        var toServer = new Pipe(options ?? PipeOptions.Default);
+        var toServer = new Pipe(toServerOptions ?? options ?? PipeOptions.Default);
         var toClient = new Pipe(options ?? PipeOptions.Default);
 
         Client = new End(toClient.Reader, toServer.Writer);

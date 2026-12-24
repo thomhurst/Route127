@@ -3,7 +3,11 @@ using System.Buffers.Binary;
 using System.IO.Pipelines;
 using System.Net.WebSockets;
 using Microsoft.AspNetCore.Connections;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
+using Route127.Amqp.ProtocolTests;
+using Route127.Amqp.Server;
+using Route127.Testing;
 using Route127.Tests.Shared;
 using TUnit.Assertions.Enums;
 
@@ -386,6 +390,76 @@ public class WebSocketPipeTests
         await connection.Client.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
 
         await disposing.WaitAsync(HangLimit);
+    }
+
+    // The engine has more tests of this, with a pipe instead of a WebSocket.
+    [Test]
+    public async Task Connection_goes_on_when_the_pipe_has_lost_the_read_loop()
+    {
+        var scheduler = new FailingPipeScheduler();
+        var clock = new FakeTimeProvider();
+        var (clientStream, serverStream) = InMemoryStream.CreatePair(toServerLimit: 4096, toClientLimit: 64 * 1024);
+        var client = WebSocket.CreateFromStream(clientStream, new WebSocketCreationOptions { IsServer = false, KeepAliveInterval = TimeSpan.Zero });
+        await using var clientPipe = new WebSocketPipe(client, TimeProvider.System);
+        await using var pipe = new WebSocketPipe(CreateServer(serverStream), TimeProvider.System, scheduler);
+        var engine = new AmqpConnectionHost(
+            new AmqpServerIdentity("Test", "1.2.3"),
+            FakeLinkEndpointResolver.Refusing(new AmqpErrorInfo("amqp:not-found", "No links.")),
+            new FakeMemoryBudget(),
+            clock,
+            NullLogger<AmqpConnectionHost>.Instance);
+        var running = engine.RunAsync(pipe, new ConnectionInfo("c1", null, IsTls: false, IsWebSocket: true), CancellationToken.None);
+        var protocol = new ProtocolClient(clientPipe);
+        await protocol.OpenAsync(Frames.Open(idleTimeOut: 30_000));
+
+        // As the engine wakes its read loop. The wake can get lost only while the read loop waits.
+        scheduler.FailNext();
+        while (scheduler.Failures == 0)
+        {
+            try
+            {
+                pipe.Input.CancelPendingRead();
+                await Task.Yield();
+            }
+            catch (OutOfMemoryException)
+            {
+            }
+        }
+
+        // The timer rings for the heartbeat, and finds the read loop.
+        clock.Advance(TimeSpan.FromSeconds(15));
+        await protocol.SendAsync(Frames.Begin());
+        await protocol.ExpectAsync<Begin>();
+
+        await protocol.SendAsync(Frames.Close());
+        await protocol.ExpectAsync<Close>();
+        await running.WaitAsync(HangLimit);
+    }
+
+    // The pipe waits with more data until the engine has read. It must not wait for ever when that could not be queued.
+    [Test]
+    public async Task Work_runs_at_once_when_the_pool_has_no_memory()
+    {
+        var hasMemory = false;
+        var scheduler = new InlineFallbackScheduler((action, state) =>
+        {
+            if (!hasMemory)
+            {
+                throw new OutOfMemoryException();
+            }
+
+            ThreadPool.UnsafeQueueUserWorkItem(action, state, preferLocal: false);
+        });
+        var pipe = new Pipe(new PipeOptions(writerScheduler: scheduler, pauseWriterThreshold: 1, resumeWriterThreshold: 1));
+
+        foreach (var value in (bool[])[false, true])
+        {
+            hasMemory = value;
+            var write = pipe.Writer.WriteAsync(new byte[] { 1 }).AsTask();
+            await Assert.That(write.IsCompleted).IsFalse();
+            pipe.Reader.AdvanceTo((await pipe.Reader.ReadAsync()).Buffer.End);
+            await write.WaitAsync(HangLimit);
+        }
     }
 
     private static byte[] CreateBytes(int length)

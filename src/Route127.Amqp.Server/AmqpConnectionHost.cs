@@ -128,7 +128,7 @@ public sealed class AmqpConnectionHost : IAmqpConnectionHost
 
     /// <summary>
     /// Wakes the read loop of a connection on another thread, or returns false. Null for the thread pool. A property only so that
-    /// tests can make it fail.
+    /// tests can make it fail. The transport has its own queue, and this one is used when that has failed.
     /// </summary>
     internal Func<IThreadPoolWorkItem, bool>? WakeQueue { get; init; }
 

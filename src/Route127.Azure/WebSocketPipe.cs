@@ -29,12 +29,13 @@ internal sealed class WebSocketPipe : IDuplexPipe, IAsyncDisposable
     private readonly TimeProvider _connectionTime;
 
     // The default thresholds: receiving stops while 64 KB wait that the engine has not looked at.
-    private readonly Pipe _received = new(new PipeOptions(useSynchronizationContext: false));
+    private readonly Pipe _received;
 
     // A flush waits until its bytes are sent, so the next one cannot join its message. The inline scheduler sends on the
     // thread that flushes.
     private readonly Pipe _toSend = new(new PipeOptions(
         readerScheduler: PipeScheduler.Inline,
+        writerScheduler: InlineFallbackScheduler.Instance,
         pauseWriterThreshold: 1,
         resumeWriterThreshold: 1,
         useSynchronizationContext: false));
@@ -50,8 +51,14 @@ internal sealed class WebSocketPipe : IDuplexPipe, IAsyncDisposable
     /// <summary>Starts to receive and send.</summary>
     /// <param name="webSocket">An open WebSocket. This object disposes it.</param>
     /// <param name="connectionTime">The connection clock, not the broker clock. It limits the wait for the end of the connection.</param>
-    public WebSocketPipe(WebSocket webSocket, TimeProvider connectionTime)
+    /// <param name="engineScheduler">Runs the engine when it can read. Null for the thread pool. Tests pass their own.</param>
+    public WebSocketPipe(WebSocket webSocket, TimeProvider connectionTime, PipeScheduler? engineScheduler = null)
     {
+        // The engine can wake its read loop under a lock, so that never runs inline. The engine finds a read loop that got lost.
+        _received = new Pipe(new PipeOptions(
+            readerScheduler: engineScheduler ?? PipeScheduler.ThreadPool,
+            writerScheduler: InlineFallbackScheduler.Instance,
+            useSynchronizationContext: false));
         _webSocket = webSocket;
         _connectionTime = connectionTime;
         _sending = SendAsync();

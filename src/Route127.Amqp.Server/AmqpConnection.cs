@@ -67,6 +67,7 @@ internal sealed partial class AmqpConnection
     private readonly TimeProvider _clock;
     private readonly ILogger _logger;
     private readonly AsyncSignal _wake;
+    private readonly PipeWait<ReadResult> _reads;
 
     // The work for the read loop, and whether more is refused. Guarded by _workLock.
     private readonly Lock _workLock = new();
@@ -110,6 +111,7 @@ internal sealed partial class AmqpConnection
         _clock = host.ConnectionClock;
         _logger = host.Logger;
         _wake = new AsyncSignal(host.WakeQueue);
+        _reads = PipeWait.ForReads(_input, host.WakeQueue);
         _lastReceived = _clock.GetTimestamp();
         Outbox = new ConnectionOutbox(_clock, host.Memory, Wake, _logger, info.ConnectionId, host.WriterQueue);
         Memory = new ConnectionMemory(host.SharedMemory);
@@ -324,7 +326,7 @@ internal sealed partial class AmqpConnection
             ReadResult result;
             try
             {
-                result = await _input.ReadAsync().ConfigureAwait(false);
+                result = await _reads.WaitAsync(_input.ReadAsync()).ConfigureAwait(false);
             }
             catch (Exception exception)
             {
@@ -891,8 +893,12 @@ internal sealed partial class AmqpConnection
         }
         catch (OutOfMemoryException)
         {
-            // The transport could not queue the read loop. The caller cannot do anything about it, and can hold a lock. What the read
-            // loop has to do is noted, so it does that when it runs the next time.
+            // The transport could not queue the read loop, and has forgotten it. The caller cannot do anything about it, and can hold
+            // a lock. What the read loop has to do is noted.
+            if (!_reads.Retry())
+            {
+                _isWakeLost = true;
+            }
         }
     }
 
@@ -1161,10 +1167,12 @@ internal sealed partial class AmqpConnection
             // Not earlier, because what is above can run out of memory too. The next call then still knows it.
             _isWakeLost = false;
             Wake();
-            if (_isWakeLost)
-            {
-                RetryTimer();
-            }
+        }
+
+        // The read always, because nobody tells us when the transport loses the read loop. That also happens when data arrives.
+        if (!_reads.Retry() || _isWakeLost)
+        {
+            RetryTimer();
         }
     }
 
