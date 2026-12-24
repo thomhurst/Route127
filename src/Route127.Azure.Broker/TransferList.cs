@@ -25,15 +25,32 @@ internal sealed class TransferList(
     private readonly Queue<ClaimedMessage> _transfers = new();
     private long _bytes;
 
+    // For how many messages a commit has got the memory without adding them yet.
+    private int _reserved;
+
     /// <summary>The number of messages that were not delivered yet, and their encoded size. Read under the lock of the entity.</summary>
     public (long Count, long Bytes) Waiting => (_transfers.Count, _bytes);
 
     /// <summary>
-    /// Adds a message and has it delivered soon. It counts whatever the limits are, because the transaction has reserved room for it
-    /// and gives that back afterwards. Called under the lock of the entity.
+    /// Gets the memory for more messages, besides those of earlier calls, so that <see cref="Add"/> cannot fail. Followed by
+    /// <see cref="EndReservation"/> under the same hold of the lock.
+    /// </summary>
+    public void Reserve(int count)
+    {
+        Room.Ensure(_transfers, _reserved + count);
+        _reserved += count;
+    }
+
+    /// <summary>Ends <see cref="Reserve"/>, just before the messages are added or because they are not.</summary>
+    public void EndReservation(int count) => _reserved -= count;
+
+    /// <summary>
+    /// Adds a message and has it delivered soon. Changes nothing when there is no memory for it. It counts whatever the limits are, because
+    /// the transaction has reserved room for it and gives that back afterwards. Called under the lock of the entity.
     /// </summary>
     public void Add(string destination, EncodedMessage message, in SendOptions options)
     {
+        Room.Ensure(_transfers);
         var overhead = MemoryOverhead.GetTransfer(options);
         size.Add(message.Length, overhead + message.GetChunkOverhead(withChunks: false));
 
@@ -54,7 +71,7 @@ internal sealed class TransferList(
         }
 
         _transfers.Clear();
-        _transfers.TrimExcess();
+        Room.Trim(_transfers);
         _bytes = 0;
         Stop();
     }

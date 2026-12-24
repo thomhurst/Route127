@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Route127.Memory;
 
 namespace Route127.Azure.Broker;
 
@@ -63,6 +65,10 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
 
     // Null until the settings name a destination for the messages of this entity, and kept when they no longer do.
     private EntityForwarder? _forwarder;
+
+    // The messages whose header is too large, in the state Locked, on their way to the dead-letter subqueue. They stay here until they
+    // have moved, so that the timer of the locks finds them when there was no memory for that. Null until the first one.
+    private Queue<long>? _largeHeaders;
 
     // Null until a transaction sends a message via this entity.
     private TransferList? _transfers;
@@ -338,16 +344,25 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
 
         var isReserved = TryReserve(length, overhead, forwarded.Credit, ref error);
         long number = 0;
-        lock (_lock)
+        try
         {
-            // The state of the entity comes first: a deleted one does not exist, whatever the message asks for.
-            var stateError = CheckCanSend();
-            error = stateError.IsSuccess ? error : stateError;
-            if (error.IsSuccess)
+            lock (_lock)
             {
-                number = AddSent(message, options, forwarded, isDeadLetteredAtOnce, now);
-                DispatchSent(now);
+                // The state of the entity comes first: a deleted one does not exist, whatever the message asks for.
+                var stateError = CheckCanSend();
+                error = stateError.IsSuccess ? error : stateError;
+                if (error.IsSuccess)
+                {
+                    number = AddSent(message, options, forwarded, isDeadLetteredAtOnce, now);
+                    MakeSessionsReady(number, now);
+                    DispatchSent(now);
+                }
             }
+        }
+        catch (OutOfMemoryException) when (isReserved)
+        {
+            _size.Release(length, overhead);
+            throw;
         }
 
         if (!error.IsSuccess)
@@ -365,7 +380,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         UpdateTimers();
         if (isDeadLetteredAtOnce)
         {
-            DeadLetterLargeHeader(number, message);
+            DeadLetterLargeHeaders();
         }
 
         return new SendResult(default, number);
@@ -426,12 +441,9 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         }
 
         UpdateTimers();
-        for (var i = 0; hasLargeHeader && i < items.Length; i++)
+        if (hasLargeHeader)
         {
-            if (IsDeadLetteredAtOnce(items[i].Message, items[i].Options, now) && (isDuplicate.IsEmpty || !isDuplicate[i]))
-            {
-                DeadLetterLargeHeader(sequenceNumbers[i], items[i].Message);
-            }
+            DeadLetterLargeHeaders();
         }
 
         return default;
@@ -473,7 +485,10 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         }
     }
 
-    /// <summary>Reserves room for the messages that are not duplicates and stores them, or changes nothing when it returns an error.</summary>
+    /// <summary>
+    /// Reserves room for the messages that are not duplicates and stores them, or changes nothing when it returns an error or when there
+    /// is no memory.
+    /// </summary>
     private BrokerError Store(
         ReadOnlySpan<EnqueueItem> items, Span<bool> isDuplicate, Span<long> sequenceNumbers, in ForwardedValues forwarded, long now)
     {
@@ -486,27 +501,29 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         var isIdReserved = idCharge > 0 && _size.TryReserve(bytes, overhead + idCharge, MaxSizeInBytes, forwarded.Credit).IsSuccess;
         var isReserved = isIdReserved || TryReserve(bytes, overhead, forwarded.Credit, ref error);
         var found = 0;
-        lock (_lock)
+        try
         {
-            var stateError = CheckCanSend();
-            error = stateError.IsSuccess ? error : stateError;
-            if (error.IsSuccess && Duplicates is not null)
+            lock (_lock)
             {
-                error = Duplicates.Add(items, isDuplicate, now, forwarded.Credit?.Use(bytes + overhead), isIdReserved, out found);
-            }
-
-            if (error.IsSuccess)
-            {
-                for (var i = 0; i < items.Length; i++)
+                var stateError = CheckCanSend();
+                error = stateError.IsSuccess ? error : stateError;
+                var idPosition = Duplicates?.NextPosition ?? 0;
+                if (error.IsSuccess && Duplicates is not null)
                 {
-                    ref readonly var item = ref items[i];
-                    sequenceNumbers[i] = !isDuplicate.IsEmpty && isDuplicate[i]
-                        ? _store.SkipNumber()
-                        : AddSent(item.Message, item.Options, forwarded, IsDeadLetteredAtOnce(item.Message, item.Options, now), now);
+                    error = Duplicates.Add(items, isDuplicate, now, forwarded.Credit?.Use(bytes + overhead), isIdReserved, out found);
                 }
 
-                DispatchSent(now);
+                if (error.IsSuccess)
+                {
+                    AddAllSent(items, isDuplicate, sequenceNumbers, forwarded, idPosition, isIdReserved, now);
+                    DispatchSent(now);
+                }
             }
+        }
+        catch (OutOfMemoryException) when (isReserved)
+        {
+            _size.Release(bytes, overhead + (isIdReserved ? idCharge : 0));
+            throw;
         }
 
         // Give back what was not stored.
@@ -523,6 +540,40 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         }
 
         return error;
+    }
+
+    /// <summary>
+    /// Stores the messages of a batch that are not duplicates. Without memory for all of them, it stores none and forgets their ids. What
+    /// is reserved then still belongs to the caller. Called under the lock.
+    /// </summary>
+    private void AddAllSent(
+        ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<bool> isDuplicate, Span<long> sequenceNumbers, in ForwardedValues forwarded,
+        long idPosition, bool isIdReserved, long now)
+    {
+        var first = _store.NextNumber;
+        var count = 0;
+        try
+        {
+            for (; count < items.Length; count++)
+            {
+                ref readonly var item = ref items[count];
+                sequenceNumbers[count] = !isDuplicate.IsEmpty && isDuplicate[count]
+                    ? _store.SkipNumber()
+                    : AddSent(item.Message, item.Options, forwarded, IsDeadLetteredAtOnce(item.Message, item.Options, now), now);
+            }
+        }
+        catch (OutOfMemoryException)
+        {
+            // Removing the messages gives back what they had, so count it once more before.
+            var (bytes, overhead) = GetCharge(
+                items[..count], isDuplicate.IsEmpty ? isDuplicate : isDuplicate[..count], forwarded.AreChunksHeld, now);
+            _size.Add(bytes, overhead);
+            RemoveAddedFrom(first);
+            Duplicates?.Undo(idPosition, isIdReserved);
+            throw;
+        }
+
+        MakeSessionsReady(first, now);
     }
 
     public BrokerResult<IConsumer> AddConsumer(IDeliverySink sink, in ConsumerOptions options)
@@ -597,7 +648,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
             error = stateError.IsSuccess ? error : stateError;
             if (error.IsSuccess)
             {
-                error = _schedule?.Cancel(sequenceNumbers, RemoveMessage) ?? new BrokerError(BrokerErrorCode.MessageNotFound);
+                error = _schedule?.Cancel(sequenceNumbers) ?? new BrokerError(BrokerErrorCode.MessageNotFound);
             }
         }
 
@@ -914,6 +965,10 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
             Topic = topic,
         };
 
+    /// <summary>The messages that go to another entity via this queue. Created when it is first read. Called under the lock.</summary>
+    internal TransferList Transfers =>
+        _transfers ??= new TransferList(_size, _forwarding, _lock, Path, _reasonLog, GetTransferDeadLetterQueue);
+
     /// <summary>
     /// Adds a message that goes to another entity via this queue. The caller has checked that the destination exists. Can also
     /// be called while the lock of the entity is held, so that it is part of a larger change.
@@ -925,8 +980,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
             var error = CheckCanSend();
             if (error.IsSuccess)
             {
-                _transfers ??= new TransferList(_size, _forwarding, _lock, Path, _reasonLog, GetTransferDeadLetterQueue);
-                _transfers.Add(destination, message, options);
+                Transfers.Add(destination, message, options);
                 _size.Memory.RecordTraffic();
             }
 
@@ -1178,10 +1232,13 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     internal long GetStoredCount() => Volatile.Read(ref _store).Count;
 
     /// <summary>
-    /// Stores the copies that a topic made for this subscription, in order. They are already accepted and their size is reserved,
-    /// so this cannot fail. When the subscription was deleted or stopped collecting meanwhile, it gives up their size instead.
+    /// Stores the copies that a topic made for this subscription, in order. They are already accepted and their size is reserved.
+    /// When the subscription was deleted or stopped collecting meanwhile, it gives up their size instead. Without memory for all of them,
+    /// it stores none, and the caller still has them.
     /// </summary>
-    /// <remarks>Called without a lock. Takes the lock of the subscription and then, on its own, that of the subqueue.</remarks>
+    /// <remarks>
+    /// Called without a lock. Takes the lock of the subscription, and inside it that of the subqueue when it gets some of the copies.
+    /// </remarks>
     /// <param name="copies">The copies. Does not keep the span.</param>
     /// <param name="firstNumber">The number in the topic of the first message of the batch.</param>
     /// <param name="forwarded">What the messages brought from another entity.</param>
@@ -1191,43 +1248,132 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         ReadOnlySpan<TopicCopy> copies, long firstNumber, in ForwardedValues forwarded, long now,
         ReadOnlySpan<ActivatedValues> activated = default)
     {
-        var hasDeadLettered = false;
+        var deadLettered = 0;
+        foreach (ref readonly var copy in copies)
+        {
+            deadLettered += copy.IsDeadLettered ? 1 : 0;
+        }
+
         bool isCollecting;
         lock (_lock)
         {
-            isCollecting = !_isDeleted && IsCollecting;
+            isCollecting = CanCollect;
             if (isCollecting)
             {
-                foreach (ref readonly var copy in copies)
+                var first = _store.NextNumber;
+                if (deadLettered == 0)
                 {
-                    if (copy.IsDeadLettered)
+                    StoreCopies(copies, isDuplicate: default, firstNumber, forwarded, now, activated);
+                }
+                else
+                {
+                    // Nobody may receive one of them before all are stored.
+                    lock (DeadLetterQueue!._lock)
                     {
-                        hasDeadLettered = true;
-                        continue;
+                        StoreCopies(copies, isDuplicate: default, firstNumber, forwarded, now, activated);
+                        DeadLetterQueue.DispatchAndMarkAccessed(now);
                     }
-
-                    var record = CreateRecord(copy, firstNumber, forwarded, now, activated);
-                    AddReady(record, copy.TimeToLive, copy.SessionId, now);
                 }
 
+                MakeSessionsReady(first, now);
                 DispatchSent(now);
             }
         }
 
         if (!isCollecting)
         {
-            foreach (ref readonly var copy in copies)
-            {
-                copy.Drop(_sessions is not null, _size);
-            }
-
+            DropCopies(copies);
             return;
         }
 
         UpdateTimers();
+        if (deadLettered > 0)
+        {
+            LogStoredDeadLettered(deadLettered);
+        }
+    }
+
+    /// <summary>Whether a subscription still gets the messages of its topic. Read under the lock.</summary>
+    private bool CanCollect => !_isDeleted && IsCollecting;
+
+    /// <summary>Lets go of copies that <see cref="AddCopies"/> did not store. Called without a lock, or under any.</summary>
+    internal void DropCopies(ReadOnlySpan<TopicCopy> copies)
+    {
+        foreach (ref readonly var copy in copies)
+        {
+            copy.Drop(_sessions is not null, _size);
+        }
+    }
+
+    /// <summary>
+    /// Stores copies in the subscription and its dead-letter subqueue, or none of them when there is no memory. The caller makes those of
+    /// sessions ready, and dispatches. Called under the lock, and under that of the subqueue if it gets some of the copies.
+    /// </summary>
+    /// <param name="copies">The copies. Afterwards, the entities hold them instead of the caller.</param>
+    /// <param name="isDuplicate">One value per message of the batch. The copies of duplicates are skipped. Empty when there are none.</param>
+    /// <param name="firstNumber">The number in the topic of the first message of the batch.</param>
+    /// <param name="forwarded">What the messages brought from another entity.</param>
+    /// <param name="now">The time in UTC ticks.</param>
+    /// <param name="activated">See <see cref="AddCopies"/>.</param>
+    private void StoreCopies(
+        ReadOnlySpan<TopicCopy> copies, ReadOnlySpan<bool> isDuplicate, long firstNumber, in ForwardedValues forwarded, long now,
+        ReadOnlySpan<ActivatedValues> activated)
+    {
+        var first = _store.NextNumber;
+        var firstDeadLettered = DeadLetterQueue!._store.NextNumber;
+        var count = 0;
+        try
+        {
+            for (; count < copies.Length; count++)
+            {
+                ref readonly var copy = ref copies[count];
+                if (!isDuplicate.IsEmpty && isDuplicate[copy.Index])
+                {
+                    continue;
+                }
+
+                var record = CreateRecord(copy, firstNumber, forwarded, now, activated);
+                if (copy.IsDeadLettered)
+                {
+                    DeadLetterQueue._store.Reserve();
+                    DeadLetterQueue._store.Add(record, StoredState.Ready);
+                }
+                else
+                {
+                    AddReady(record, copy.TimeToLive, copy.SessionId);
+                }
+            }
+        }
+        catch (OutOfMemoryException)
+        {
+            RemoveCopies(copies[..count], isDuplicate, first, firstDeadLettered);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Undoes <see cref="StoreCopies"/>, so that the caller has the copies again with what is reserved for them. Needs no memory. Called
+    /// under the same hold of the locks.
+    /// </summary>
+    private void RemoveCopies(ReadOnlySpan<TopicCopy> copies, ReadOnlySpan<bool> isDuplicate, long first, long firstDeadLettered)
+    {
+        // Removing the messages lets go of the copies, so hold them once more before.
+        var hasDeadLettered = false;
+        foreach (ref readonly var copy in copies)
+        {
+            if (isDuplicate.IsEmpty || !isDuplicate[copy.Index])
+            {
+                hasDeadLettered |= copy.IsDeadLettered;
+                copy.Payload.Hold();
+                _size.Add(0, copy.GetOverhead(_sessions is not null));
+            }
+        }
+
+        RemoveAddedFrom(first);
         if (hasDeadLettered)
         {
-            DeadLetterQueue!.AddDeadLetteredCopies(copies, firstNumber, forwarded, now, activated);
+            // Not without any, because the caller does not have the lock of the subqueue then.
+            DeadLetterQueue!.RemoveAddedFrom(firstDeadLettered);
         }
     }
 
@@ -1262,8 +1408,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
             // Not thrown again: a timer can be the caller, and would end the process with all messages.
             BrokerLog.DeadLetteringFailed(_logger, exception, sequenceNumber, Path);
 
-            // One whose header is too large was never available, and is in no session.
-            if (exception is OutOfMemoryException && reason != DeadLettering.HeaderSizeExceeded)
+            if (exception is OutOfMemoryException)
             {
                 ReturnUnmoved(sequenceNumber, now);
             }
@@ -1502,6 +1647,9 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     /// </summary>
     /// <remarks>Dead-lettering a message frees nothing, because the subqueue counts towards the same limits.</remarks>
     internal bool RemoveExpired() => !_settings.DeadLettersExpired && _expiry is { } expiry && expiry.ExpireDue();
+
+    /// <summary>Whether a message is here, in any state. Called under the lock.</summary>
+    internal bool IsStored(long number) => _store.TryGetState(number, out _);
 
     /// <summary>
     /// Expires a message whose time has come, unless it is in a state in which it cannot expire. Called under the lock.
@@ -1821,6 +1969,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
             _expiry?.Clear(_store);
             _forwarder?.Stop();
             _transfers?.Clear();
+            _largeHeaders = null;
             var reason = EntityErrors.NotFound(Path);
             _sessions?.Clear(reason);
             closed = RemoveConsumers(reason);
@@ -1913,16 +2062,14 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     }
 
     /// <summary>
-    /// Settles a message whose lock is valid. Called under the lock. A transaction that commits dispatches after all of its changes,
-    /// so it passes false for <paramref name="dispatches"/>. The lock stays when there is no memory for the change.
+    /// Settles a message whose lock is valid. Called under the lock. The lock stays when there is no memory for the change.
     /// </summary>
-    private void Apply(
-        Guid lockToken, long number, SettlementKind kind, EncodedMessage? changed, long now, ref FollowUp followUp, bool dispatches = true)
+    private void Apply(Guid lockToken, long number, SettlementKind kind, EncodedMessage? changed, long now, ref FollowUp followUp)
     {
         // What needs memory comes before the end of the lock.
         if (kind == SettlementKind.DeadLetter)
         {
-            MoveToSubqueue(DeadLetterQueue!, number, changed ?? _store[number].Message, now, dispatches);
+            MoveToSubqueue(DeadLetterQueue!, number, changed ?? _store[number].Message, now);
             EndLock(lockToken);
             return;
         }
@@ -1938,6 +2085,19 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         }
 
         EndLock(lockToken);
+        Return(number, kind, now, ref followUp);
+        if (kind is SettlementKind.Release or SettlementKind.Abandon)
+        {
+            DispatchAndMarkAccessed(now);
+        }
+    }
+
+    /// <summary>
+    /// Removes a message whose lock has just ended, or returns it, for every settlement except dead-lettering. The caller dispatches, and
+    /// has called <see cref="ReserveReturns"/>. Called under the lock.
+    /// </summary>
+    private void Return(long number, SettlementKind kind, long now, ref FollowUp followUp)
+    {
         switch (kind)
         {
             case SettlementKind.Complete:
@@ -1946,20 +2106,10 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
 
             case SettlementKind.Release:
                 MakeReady(number, now);
-                if (dispatches)
-                {
-                    DispatchAndMarkAccessed(now);
-                }
-
                 break;
 
             case SettlementKind.Abandon:
                 CountFailedDelivery(number, now, ref followUp);
-                if (dispatches)
-                {
-                    DispatchAndMarkAccessed(now);
-                }
-
                 break;
 
             case SettlementKind.Defer:
@@ -2001,64 +2151,93 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         };
     }
 
-    /// <summary>Stores the copies of a topic that go straight to this dead-letter subqueue. Called without a lock.</summary>
-    private void AddDeadLetteredCopies(
-        ReadOnlySpan<TopicCopy> copies, long firstNumber, in ForwardedValues forwarded, long now, ReadOnlySpan<ActivatedValues> activated)
-    {
-        var count = 0;
-        lock (_lock)
-        {
-            foreach (ref readonly var copy in copies)
-            {
-                if (!copy.IsDeadLettered)
-                {
-                    continue;
-                }
-
-                if (_isDeleted)
-                {
-                    copy.Drop(requiresSession: false, _size);
-                    continue;
-                }
-
-                _store.Add(CreateRecord(copy, firstNumber, forwarded, now, activated), StoredState.Ready);
-                count++;
-            }
-
-            DispatchAndMarkAccessed(now);
-        }
-
-        UpdateTimers();
-        if (count > 0)
-        {
-            BrokerLog.CopiesDeadLettered(_logger, count, _parent!.Path);
-        }
-    }
-
     /// <summary>
     /// Stores a message, and returns its number. It is available at once, with two exceptions. A scheduled one waits for its time.
-    /// Nobody can receive one that <see cref="IsDeadLetteredAtOnce"/>, and the caller dead-letters it after the lock. The caller
-    /// also dispatches, and updates the timers. Called under the lock.
+    /// Nobody can receive one that <see cref="IsDeadLetteredAtOnce"/>, and the caller calls <see cref="DeadLetterLargeHeaders"/> after the
+    /// lock. The caller also calls <see cref="MakeSessionsReady"/>, dispatches, and updates the timers. Changes nothing when there is no
+    /// memory. Called under the lock.
     /// </summary>
     private long AddSent(
         EncodedMessage message, in SendOptions options, in ForwardedValues forwarded, bool isDeadLetteredAtOnce, long now)
     {
-        message.HoldChunks(_size.Memory, isReserved: !forwarded.AreChunksHeld);
+        var record = CreateRecord(message, forwarded, now);
+        long number;
         if (isDeadLetteredAtOnce)
         {
-            return _store.Add(CreateRecord(message, forwarded, now), StoredState.Locked);
+            ReserveLargeHeader();
+            _store.Reserve();
+            number = _store.Add(record, StoredState.Locked);
+            _largeHeaders.Enqueue(number);
         }
-
-        var record = CreateRecord(message, forwarded, now);
-        if (!IsInFuture(options.ScheduledEnqueueTime, now))
+        else
         {
-            return AddReady(record, options.TimeToLive, options.SessionId, now);
+            number = IsInFuture(options.ScheduledEnqueueTime, now)
+                ? AddScheduled(record, options)
+                : AddReady(record, options.TimeToLive, options.SessionId);
         }
 
-        return AddScheduled(record, options);
+        message.HoldChunks(_size.Memory, isReserved: !forwarded.AreChunksHeld);
+
+        return number;
     }
 
-    /// <summary>Stores a message that waits for its scheduled time, and returns its number. Called under the lock.</summary>
+    [MemberNotNull(nameof(_largeHeaders))]
+    private void ReserveLargeHeader()
+    {
+        if (_largeHeaders is null)
+        {
+            AllocationFaults.BeforeAllocation();
+            _largeHeaders = new Queue<long>();
+        }
+
+        Room.Ensure(_largeHeaders);
+    }
+
+    /// <summary>
+    /// Removes every message from a number on, to undo what was added under this hold of the lock. Needs no memory. Called under the lock.
+    /// </summary>
+    private void RemoveAddedFrom(long first)
+    {
+        while (_store.TryFindNext(first, out var number))
+        {
+            RemoveAdded(number);
+        }
+    }
+
+    private void RemoveAdded(long number)
+    {
+        if (IsScheduled(number))
+        {
+            _schedule!.Cancel(new ReadOnlySpan<long>(ref number));
+        }
+        else
+        {
+            RemoveMessage(number);
+        }
+    }
+
+    /// <summary>
+    /// Makes the messages available that were added under this hold of the lock, from a number on, when the entity requires sessions.
+    /// After all of them are stored, because it can give a session to a caller that waits. The caller dispatches. Called under the lock.
+    /// </summary>
+    private void MakeSessionsReady(long first, long now)
+    {
+        if (_sessions is null)
+        {
+            return;
+        }
+
+        while (_store.TryFindReady(first, out var number))
+        {
+            _sessions.MakeReady(number, now);
+            first = number + 1;
+        }
+    }
+
+    /// <summary>
+    /// Stores a message that waits for its scheduled time, and returns its number. Changes nothing when there is no memory. Called under
+    /// the lock.
+    /// </summary>
     /// <param name="record">The message.</param>
     /// <param name="options">What the sender asked for.</param>
     /// <param name="reservedNumber">A number that the client has already, or zero for the next one.</param>
@@ -2073,37 +2252,61 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
             expiryTicks = ExpiryTime.Calculate(timeToLive, TimeSpan.MaxValue, activationTicks);
         }
 
-        var number = reservedNumber;
-        if (number == 0)
+        // What needs memory comes before the message is stored.
+        var number = reservedNumber == 0 ? _store.NextNumber : reservedNumber;
+        _store.ReserveAt(number, expires: expiryTicks != ExpiryTime.Never);
+        _schedule ??= new ScheduleTracker(_clock, ActivateScheduled, IsScheduled, RemoveMessage, _forwarding.TimerRetries);
+        _schedule.Reserve();
+        _sessions?.Add(number, options.SessionId!, isScheduled: true);
+        if (reservedNumber == 0)
         {
-            number = _store.Add(record, StoredState.Scheduled, expiryTicks);
+            _store.Add(record, StoredState.Scheduled, expiryTicks);
         }
         else
         {
             _store.AddAt(number, record, StoredState.Scheduled, expiryTicks);
         }
 
-        _sessions?.AddScheduled(number, options.SessionId!);
-        _schedule ??= new ScheduleTracker(_clock, ActivateScheduled, IsScheduled, _forwarding.TimerRetries);
         _schedule.Add(number, options.ScheduledEnqueueTime.GetValueOrDefault().UtcTicks);
 
         return number;
     }
 
-    /// <summary>Stores a message that is available at once, and returns its number. The caller dispatches. Called under the lock.</summary>
+    /// <summary>
+    /// Stores a message that is available at once, and returns its number. The caller calls <see cref="MakeSessionsReady"/> and dispatches.
+    /// Changes nothing when there is no memory. Called under the lock.
+    /// </summary>
     /// <param name="message">The message.</param>
     /// <param name="timeToLive">Its own time-to-live, or null. That of the entity also applies.</param>
     /// <param name="sessionId">Its session. Not null when the entity requires sessions.</param>
-    /// <param name="now">The time in UTC ticks.</param>
-    private long AddReady(StoredMessage message, TimeSpan? timeToLive, string? sessionId, long now)
+    private long AddReady(StoredMessage message, TimeSpan? timeToLive, string? sessionId)
     {
         message.HasOwnTimeToLive = timeToLive is not null;
         var expiryTicks = ExpiryTime.Calculate(timeToLive, MaxTimeToLive, message.EnqueuedTicks);
+        var isOfEntity = timeToLive is null || timeToLive >= MaxTimeToLive;
+
+        // What needs memory comes before the message is stored.
+        ReserveReady(expiryTicks, isOfEntity);
+        _sessions?.Add(_store.NextNumber, sessionId!);
         var number = _store.Add(message, StoredState.Ready, expiryTicks);
-        TrackExpiry(number, expiryTicks, isOfEntity: timeToLive is null || timeToLive >= MaxTimeToLive);
-        _sessions?.Add(number, sessionId!, now);
+        TrackExpiry(number, expiryTicks, isOfEntity);
 
         return number;
+    }
+
+    /// <summary>
+    /// Gets the memory to store one message at the end and for a call of <see cref="TrackExpiry"/>, so that neither can fail. Called under
+    /// the lock.
+    /// </summary>
+    private void ReserveReady(long expiryTicks, bool isOfEntity)
+    {
+        var expires = expiryTicks != ExpiryTime.Never;
+        _store.Reserve(expires);
+        if (expires)
+        {
+            _expiry ??= new MessageExpiry(this, _store, _clock, _expiryObserver, _forwarding.TimerRetries);
+            _expiry.Reserve(expiryTicks, isOfEntity);
+        }
     }
 
     /// <summary>
@@ -2115,8 +2318,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     {
         if (expiryTicks != ExpiryTime.Never)
         {
-            _expiry ??= new MessageExpiry(this, _store, _clock, _expiryObserver, _forwarding.TimerRetries);
-            _expiry.Add(number, expiryTicks, isOfEntity);
+            _expiry!.Add(number, expiryTicks, isOfEntity);
         }
     }
 
@@ -2180,67 +2382,160 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         do
         {
             var now = GetNow();
-            List<(long Number, EncodedMessage Message)>? large = null;
-            lock (_lock)
+            var hasLargeHeader = false;
+            try
             {
-                var count = 0;
-                while (count < ActivationGroupSize && _schedule!.TryTakeDue(now, out var number, out var scheduledTicks))
+                lock (_lock)
                 {
-                    count++;
-                    var message = _store[number].Message;
-                    var activated = Activate(number, message, scheduledTicks, now, out var isHeaderTooLarge);
-                    if (isHeaderTooLarge)
+                    var count = 0;
+                    try
                     {
-                        (large ??= []).Add((activated, message));
+                        while (count < ActivationGroupSize && _schedule!.TryGetDue(now, out var number, out var scheduledTicks))
+                        {
+                            hasLargeHeader |= Activate(number, scheduledTicks, now);
+
+                            // Last, so that the message is found again when there was no memory for this.
+                            _schedule.Take();
+                            count++;
+                        }
+                    }
+                    finally
+                    {
+                        // Also for those that became active before one that had no memory.
+                        DispatchAndMarkAccessed(now);
+                    }
+
+                    hasMore = count == ActivationGroupSize;
+                    if (!hasMore)
+                    {
+                        _schedule!.RestartTimer();
                     }
                 }
-
-                hasMore = count == ActivationGroupSize;
-                DispatchAndMarkAccessed(now);
-                if (!hasMore)
-                {
-                    _schedule!.RestartTimer();
-                }
             }
-
-            UpdateTimers();
-            foreach (var (number, message) in large ?? [])
+            finally
             {
-                DeadLetterLargeHeader(number, message);
+                UpdateTimers();
+                if (hasLargeHeader)
+                {
+                    DeadLetterLargeHeaders();
+                }
             }
         }
         while (hasMore);
     }
 
     /// <summary>
-    /// Moves a scheduled message to the end of the queue as if it had just been sent, and returns its new number. The caller
-    /// dispatches, and dead-letters it after the lock when its header is too large. Called under the lock.
+    /// Moves a scheduled message to the end of the queue as if it had just been sent. Returns true when its header is too large, so that
+    /// nobody can receive it: the caller then calls <see cref="DeadLetterLargeHeaders"/> after the lock. The caller also dispatches.
+    /// Changes nothing when there is no memory. Called under the lock.
     /// </summary>
-    private long Activate(long number, EncodedMessage message, long scheduledTicks, long now, out bool isHeaderTooLarge)
+    private bool Activate(long number, long scheduledTicks, long now)
     {
-        isHeaderTooLarge = DeadLettering.IsHeaderTooLarge(message);
         var enqueuedTicks = ScheduleTracker.GetEnqueuedTicks(scheduledTicks);
-        var expiryTicks = isHeaderTooLarge
-            ? ExpiryTime.Never
-            : Math.Min(_store.GetExpiryTicks(number), ExpiryTime.Calculate(null, MaxTimeToLive, enqueuedTicks));
-        var activated = _store.MoveToEnd(
-            number, enqueuedTicks, expiryTicks, isHeaderTooLarge ? StoredState.Locked : StoredState.Ready);
-        if (isHeaderTooLarge)
+        ref readonly var stored = ref _store[number];
+        if (DeadLettering.IsHeaderTooLarge(stored.Message))
         {
+            ReserveLargeHeader();
+            _store.Reserve();
+            _largeHeaders.Enqueue(_store.MoveToEnd(number, enqueuedTicks, ExpiryTime.Never, StoredState.Locked));
             _sessions?.Remove(number);
-        }
-        else
-        {
-            TrackExpiry(activated, expiryTicks, isOfEntity: !_store[activated].HasOwnTimeToLive);
-            _sessions?.Activate(number, activated, now);
+
+            return true;
         }
 
-        return activated;
+        var expiryTicks = Math.Min(_store.GetExpiryTicks(number), ExpiryTime.Calculate(null, MaxTimeToLive, enqueuedTicks));
+        var isOfEntity = !stored.HasOwnTimeToLive;
+        ReserveReady(expiryTicks, isOfEntity);
+        _sessions?.Activate(number, _store.NextNumber);
+        var activated = _store.MoveToEnd(number, enqueuedTicks, expiryTicks, StoredState.Ready);
+        TrackExpiry(activated, expiryTicks, isOfEntity);
+        _sessions?.MakeReady(activated, now);
+
+        return false;
     }
 
-    /// <summary>Moves a message that <see cref="AddSent"/> did not make available. Called without a lock.</summary>
-    private void DeadLetterLargeHeader(long number, EncodedMessage message) =>
-        DeadLetter(number, message, DeadLettering.HeaderSizeExceeded, DeadLettering.HeaderSizeExceededDescription);
+    /// <summary>
+    /// Moves the messages whose header is too large to the dead-letter subqueue. Without memory for that, the timer of the locks tries
+    /// again. Called without a lock.
+    /// </summary>
+    private void DeadLetterLargeHeaders()
+    {
+        while (TryGetLargeHeader(out var number, out var message))
+        {
+            message = DeadLettering.AddReason(
+                message, DeadLettering.HeaderSizeExceeded, DeadLettering.HeaderSizeExceededDescription, _rewriter, _reasonLog);
+            var now = GetNow();
+            var isMoved = false;
+            var hasMemory = true;
+            try
+            {
+                lock (_lock)
+                {
+                    // Another thread can have moved it meanwhile.
+                    if (_store.TryGetState(number, out _))
+                    {
+                        MoveToSubqueue(DeadLetterQueue!, number, message, now);
+                        isMoved = true;
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                // Not thrown again, as in DeadLetter.
+                hasMemory = exception is not OutOfMemoryException;
+                BrokerLog.DeadLetteringFailed(_logger, exception, number, Path);
+                lock (_lock)
+                {
+                    if (!hasMemory)
+                    {
+                        _locks.RetryAt(now + LockTimer.RetryDelay.Ticks);
+                    }
+                    else if (_largeHeaders is { Count: > 0 } && _largeHeaders.Peek() == number)
+                    {
+                        // A defect, which would only come again.
+                        _largeHeaders.Dequeue();
+                    }
+                }
+            }
+
+            if (isMoved)
+            {
+                BrokerLog.DeadLettered(_logger, number, Path, DeadLettering.HeaderSizeExceeded);
+            }
+
+            _locks.UpdateTimer();
+            DeadLetterQueue!.UpdateTimers();
+            if (!hasMemory)
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>Finds the first message whose header is too large, and forgets those before it that have moved. Takes the lock.</summary>
+    private bool TryGetLargeHeader(out long number, [NotNullWhen(true)] out EncodedMessage? message)
+    {
+        lock (_lock)
+        {
+            while (_largeHeaders is not null && _largeHeaders.TryPeek(out number))
+            {
+                if (_store.TryGetState(number, out _))
+                {
+                    message = _store[number].Message;
+                    return true;
+                }
+
+                _largeHeaders.Dequeue();
+            }
+
+            // Messages like these are rare, so it keeps no memory for the next ones.
+            _largeHeaders = null;
+            number = 0;
+            message = null;
+
+            return false;
+        }
+    }
 
     /// <summary>Removes a message in any state. Called under the lock.</summary>
     internal void RemoveMessage(long number)
@@ -2260,33 +2555,40 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
     /// of this entity, which comes before that of the subqueue. The caller updates the timer of the subqueue. Changes nothing when there
     /// is no memory for it.
     /// </summary>
-    private void MoveToSubqueue(MessageEntity target, long number, EncodedMessage message, long now, bool dispatches = true)
+    private void MoveToSubqueue(MessageEntity target, long number, EncodedMessage message, long now)
     {
         lock (target._lock)
         {
-            target._store.Reserve();
-            var moved = _store[number].CopyWith(message, _size);
-            moved.IsDeferred = false;
-            moved.HasOwnTimeToLive = false;
-            if (moved.EnqueuedSequenceNumber == 0)
-            {
-                moved.EnqueuedSequenceNumber = number;
-            }
-
-            // Without an expiry time, because messages in a subqueue never expire.
-            target._store.Add(moved, StoredState.Ready);
+            CopyToSubqueue(target, number, message);
             RemoveMessage(number);
-            if (dispatches)
-            {
-                target.DispatchAndMarkAccessed(now);
-            }
+            target.DispatchAndMarkAccessed(now);
         }
+    }
+
+    /// <summary>
+    /// Stores a message in a subqueue as well, and returns its number there. The caller removes one of the two under the same hold of both
+    /// locks. Changes nothing when there is no memory. Called under both locks.
+    /// </summary>
+    private long CopyToSubqueue(MessageEntity target, long number, EncodedMessage message)
+    {
+        target._store.Reserve();
+        var copy = _store[number].CopyWith(message, _size);
+        copy.IsDeferred = false;
+        copy.HasOwnTimeToLive = false;
+        if (copy.EnqueuedSequenceNumber == 0)
+        {
+            copy.EnqueuedSequenceNumber = number;
+        }
+
+        // Without an expiry time, because messages in a subqueue never expire.
+        return target._store.Add(copy, StoredState.Ready);
     }
 
     /// <summary>Ends every lock whose time is over. The callback of the timer.</summary>
     private void ExpireLocks()
     {
         bool hasMore;
+        var hasLargeHeader = false;
         do
         {
             var now = GetNow();
@@ -2299,6 +2601,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
                     if (!hasMore)
                     {
                         _locks.RestartTimer();
+                        hasLargeHeader = _largeHeaders is not null;
                     }
                 }
             }
@@ -2309,6 +2612,12 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
             }
         }
         while (hasMore);
+
+        if (hasLargeHeader)
+        {
+            // There was no memory to move them.
+            DeadLetterLargeHeaders();
+        }
     }
 
     /// <summary>
@@ -2334,6 +2643,7 @@ internal sealed partial class MessageEntity : IMessageEntity, IIdleEntity
         }
 
         _locks.EndRetry();
+        _sessions?.TellWaiters(now);
         DispatchAndMarkAccessed(now);
         return count == ExpiryGroupSize;
     }

@@ -226,8 +226,9 @@ internal sealed partial class TopicEntity : IMessageEntity, IIdleEntity
     }
 
     /// <summary>
-    /// Accepts messages whose copies are ready to be stored, which counts as an access, and holds the scheduled ones. A refusal uses no sequence number and
-    /// remembers no message id. A duplicate is accepted too, and its number then belongs to no message.
+    /// Accepts messages whose copies are ready to be stored, which counts as an access, and holds the scheduled ones. A refusal uses no
+    /// sequence number and remembers no message id, and so does an exception when there is no memory. A duplicate is accepted too, and its
+    /// number then belongs to no message.
     /// </summary>
     /// <param name="items">The messages, in order.</param>
     /// <param name="isDuplicate">
@@ -247,6 +248,7 @@ internal sealed partial class TopicEntity : IMessageEntity, IIdleEntity
         {
             // Checked again, because evaluating the rules took time.
             var error = CheckCanSend();
+            var idPosition = Duplicates?.NextPosition ?? 0;
             if (error.IsSuccess && Duplicates is not null)
             {
                 error = Duplicates.Add(items, isDuplicate, now, credit, isReserved: false, out _);
@@ -255,12 +257,29 @@ internal sealed partial class TopicEntity : IMessageEntity, IIdleEntity
             firstNumber = _lastSequenceNumber + 1;
             if (error.IsSuccess)
             {
-                for (var i = 0; i < items.Length; i++)
+                var count = 0;
+                try
                 {
-                    if (!isDuplicate[i] && TopicPublisher.IsHeld(items[i], sentAt))
+                    for (; count < items.Length; count++)
                     {
-                        HoldScheduled(firstNumber + i, items[i], forwarded);
+                        if (!isDuplicate[count] && TopicPublisher.IsHeld(items[count], sentAt))
+                        {
+                            HoldScheduled(firstNumber + count, items[count], forwarded);
+                        }
                     }
+                }
+                catch (OutOfMemoryException)
+                {
+                    while (count-- > 0)
+                    {
+                        if (!isDuplicate[count] && TopicPublisher.IsHeld(items[count], sentAt))
+                        {
+                            RemoveHeld(firstNumber + count, items[count], forwarded.AreChunksHeld);
+                        }
+                    }
+
+                    Duplicates?.Undo(idPosition, isReserved: false);
+                    throw;
                 }
 
                 _lastSequenceNumber += items.Length;
@@ -343,6 +362,10 @@ internal sealed partial class TopicEntity : IMessageEntity, IIdleEntity
         }
     }
 
+    /// <inheritdoc cref="MessageEntity.Transfers"/>
+    internal TransferList Transfers =>
+        _transfers ??= new TransferList(Size, _forwarding, _lock, Path, _reasonLog, GetTransferDeadLetterQueue);
+
     /// <inheritdoc cref="MessageEntity.AddTransfer"/>
     public BrokerError AddTransfer(string destination, EncodedMessage message, in SendOptions options)
     {
@@ -351,8 +374,7 @@ internal sealed partial class TopicEntity : IMessageEntity, IIdleEntity
             var error = CheckCanSend();
             if (error.IsSuccess)
             {
-                _transfers ??= new TransferList(Size, _forwarding, _lock, Path, _reasonLog, GetTransferDeadLetterQueue);
-                _transfers.Add(destination, message, options);
+                Transfers.Add(destination, message, options);
                 Size.Memory.RecordTraffic();
             }
 
@@ -533,6 +555,7 @@ internal sealed partial class TopicEntity : IMessageEntity, IIdleEntity
 
     /// <summary>Gives every scheduled message whose time has come to the subscriptions. The callback of the timer.</summary>
     /// <remarks>
+    /// The messages that were taken are lost when there is no memory: https://github.com/thomhurst/Route127/issues/464.
     /// The status of the topic does not matter, because the messages were accepted before. The rules are evaluated between two
     /// locks. A cancel in that time can set the timer, so it can ring again: that call leaves its messages to this one, since two
     /// at once would mix up the order.
@@ -550,6 +573,7 @@ internal sealed partial class TopicEntity : IMessageEntity, IIdleEntity
         }
 
         var isEnded = false;
+        var hasMemory = true;
         try
         {
             var due = new DueMessages();
@@ -561,11 +585,16 @@ internal sealed partial class TopicEntity : IMessageEntity, IIdleEntity
 
             isEnded = true;
         }
+        catch (OutOfMemoryException)
+        {
+            hasMemory = false;
+            throw;
+        }
         finally
         {
             if (!isEnded)
             {
-                AbandonActivation();
+                AbandonActivation(restartsTimer: hasMemory);
             }
 
             UpdateTimer();
@@ -573,15 +602,19 @@ internal sealed partial class TopicEntity : IMessageEntity, IIdleEntity
     }
 
     /// <summary>
-    /// Lets the timer start another activation after an exception, which only a defect can cause. Not for an activation that
-    /// ended: <see cref="TakeDue"/> has told that already, and the next one can be running.
+    /// Lets the timer start another activation after an exception. Not for an activation that ended: <see cref="TakeDue"/> has told that
+    /// already, and the next one can be running.
     /// </summary>
-    private void AbandonActivation()
+    /// <param name="restartsTimer">False when there was no memory, because the timer then rings again by itself, after a while.</param>
+    private void AbandonActivation(bool restartsTimer)
     {
         lock (_lock)
         {
             _isActivating = false;
-            _schedule!.RestartTimer();
+            if (restartsTimer)
+            {
+                _schedule!.RestartTimer();
+            }
         }
     }
 

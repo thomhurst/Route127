@@ -32,7 +32,7 @@ internal sealed class TopicSchedule
     public TopicSchedule(TimeProvider clock, EntitySize size, Action onDue, TimerRetries? retries = null)
     {
         _size = size;
-        _times = new ScheduleTracker(clock, onDue, _messages.ContainsKey, retries);
+        _times = new ScheduleTracker(clock, onDue, _messages.ContainsKey, RemoveCancelled, retries);
     }
 
     /// <summary>The number of messages. Can be read without the lock, unlike that of the dictionary.</summary>
@@ -44,13 +44,15 @@ internal sealed class TopicSchedule
     /// <summary>Returns the overhead of holding a message, which is reserved with its bytes.</summary>
     public static int GetOverhead(string? sessionId) => MemoryOverhead.GetHeldMessage(sessionId);
 
-    /// <summary>Holds a message until its scheduled time.</summary>
+    /// <summary>Holds a message until its scheduled time. Changes nothing when there is no memory for it.</summary>
     /// <param name="number">Its number in the topic.</param>
     /// <param name="item">The message.</param>
     /// <param name="hopCount">See <see cref="ForwardedValues.HopCount"/>.</param>
     /// <param name="areChunksReserved">See <see cref="MessageChunks.Hold"/>. Nothing for a message without chunks.</param>
     public void Add(long number, in EnqueueItem item, byte hopCount, bool areChunksReserved = true)
     {
+        Room.Ensure(_messages, _messages.Count + 1);
+        _times.Reserve();
         _messages.Add(number, new HeldMessage(item.Message, item.Options.SessionId, item.Options.TimeToLive, hopCount));
         Count++;
         _bytes += item.Message.Length;
@@ -66,7 +68,7 @@ internal sealed class TopicSchedule
     public BrokerError Cancel(ReadOnlySpan<long> numbers)
     {
         var (bytes, overhead) = (_bytes, _overhead);
-        var error = _times.Cancel(numbers, number => Remove(number).Message.ReleaseChunks(_size.Memory));
+        var error = _times.Cancel(numbers);
         _size.Release(bytes - _bytes, overhead - _overhead);
         LimitMemory();
 
@@ -81,8 +83,19 @@ internal sealed class TopicSchedule
     public bool TakeDue(long now, DueMessages due)
     {
         var (bytes, overhead) = (_bytes, _overhead);
-        while (due.Count < GroupSize && _times.TryTakeDue(now, out var number, out var scheduledTicks))
+        while (due.Count < GroupSize && _times.TryGetDue(now, out var number, out var scheduledTicks))
         {
+            try
+            {
+                due.Reserve();
+            }
+            catch (OutOfMemoryException) when (due.Count > 0)
+            {
+                // Those that were taken come first.
+                break;
+            }
+
+            _times.Take();
             due.Add(Remove(number), ScheduleTracker.GetEnqueuedTicks(scheduledTicks));
         }
 
@@ -106,7 +119,7 @@ internal sealed class TopicSchedule
         }
 
         _messages.Clear();
-        _messages.TrimExcess();
+        Room.Trim(_messages, 0);
         _times.Clear();
         _size.Release(_bytes, _overhead);
         _bytes = _overhead = 0;
@@ -118,6 +131,8 @@ internal sealed class TopicSchedule
 
     /// <inheritdoc cref="ScheduleTracker.UpdateTimer"/>
     public void UpdateTimer() => _times.UpdateTimer();
+
+    private void RemoveCancelled(long number) => Remove(number).Message.ReleaseChunks(_size.Memory);
 
     private HeldMessage Remove(long number)
     {
@@ -134,7 +149,7 @@ internal sealed class TopicSchedule
     {
         if (_messages.Capacity > 4 * Math.Max(_messages.Count, KeptMessages))
         {
-            _messages.TrimExcess(Math.Max(_messages.Count, KeptMessages));
+            Room.Trim(_messages, Math.Max(_messages.Count, KeptMessages));
         }
     }
 }
@@ -176,6 +191,15 @@ internal sealed class DueMessages
 
     /// <summary>The overhead that is still counted for them.</summary>
     public long Overhead { get; set; }
+
+    /// <summary>Gets the memory for one more message, so that <see cref="Add"/> cannot fail.</summary>
+    public void Reserve()
+    {
+        var items = _items;
+        Room.Ensure(ref items);
+        var values = _values;
+        Room.Ensure(ref values);
+    }
 
     public void Add(in HeldMessage message, long enqueuedTicks)
     {

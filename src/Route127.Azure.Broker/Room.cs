@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using Route127.Memory;
 
 namespace Route127.Azure.Broker;
@@ -37,6 +38,27 @@ internal static class Room
         }
     }
 
+    /// <summary>Makes sure that more values can be added to a set without new memory.</summary>
+    public static void Ensure<T>(HashSet<T> values, int added)
+    {
+        if (values.Count + added > values.Capacity)
+        {
+            AllocationFaults.BeforeAllocation();
+            var count = (int)BitOperations.RoundUpToPowerOf2((uint)(values.Count + added));
+            values.EnsureCapacity(Math.Max(count, 2 * values.Capacity));
+        }
+    }
+
+    /// <summary>Makes sure that more items can be added to a queue without new memory.</summary>
+    public static void Ensure<T>(Queue<T> items, int added = 1)
+    {
+        if (items.Count + added > items.Capacity)
+        {
+            AllocationFaults.BeforeAllocation();
+            items.EnsureCapacity(items.Count + added);
+        }
+    }
+
     /// <summary>
     /// Makes a dictionary smaller. When there is no memory for that, it stays as it is, because the caller is in the middle of a change.
     /// </summary>
@@ -51,6 +73,20 @@ internal static class Room
         catch (OutOfMemoryException)
         {
             // The next change tries again.
+        }
+    }
+
+    /// <summary>Gives the memory of an empty queue back, if that is possible.</summary>
+    public static void Trim<T>(Queue<T> items)
+    {
+        try
+        {
+            AllocationFaults.BeforeAllocation();
+            items.TrimExcess();
+        }
+        catch (OutOfMemoryException)
+        {
+            // The queue keeps it.
         }
     }
 }

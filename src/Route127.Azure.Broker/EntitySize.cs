@@ -310,31 +310,15 @@ internal sealed class TopicPayload(EntitySize size, EncodedMessage message)
     }
 
     /// <summary>
-    /// Returns the payload for another record with this message or with a changed one, which counts as new. That record holds it.
+    /// Counts this payload, which is new and has the changed message of another one. The record that holds the other one lets go of it
+    /// afterwards. Needs no memory.
     /// </summary>
-    public TopicPayload HoldFor(EncodedMessage message)
+    public void CountAsReplacementOf(TopicPayload previous)
     {
-        if (ReferenceEquals(message, Message))
-        {
-            return Hold();
-        }
-
-        // Before it is counted, because this can fail for lack of memory.
-        var payload = new TopicPayload(size, message);
-
-        // The record that holds this payload now lets go of it afterwards. When another record does that at this moment, the growth is
-        // more than what is added, which only leaves more room.
-        var charged = message.Bytes.Length + MemoryOverhead.Payload;
+        // When another record lets go of the other payload at this moment, the growth is more than what is added, which only leaves more
+        // room.
         size.AddGrowth(
-            message.Length, MemoryOverhead.Payload + message.GetChunkOverhead(withChunks: false),
-            growth: charged - (IsShared ? 0 : ChargedBytes));
-        payload.Hold();
-        if (payload.MustHoldChunks)
-        {
-            // This payload holds them too, so they are counted.
-            payload.HoldChunks(isReserved: false);
-        }
-
-        return payload;
+            Message.Length, MemoryOverhead.Payload + Message.GetChunkOverhead(withChunks: false),
+            growth: ChargedBytes - (previous.IsShared ? 0 : previous.ChargedBytes));
     }
 }

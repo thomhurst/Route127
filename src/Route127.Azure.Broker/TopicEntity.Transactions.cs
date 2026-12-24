@@ -52,6 +52,8 @@ internal sealed partial class TopicEntity : ITransactionTarget
 
     void ITransactionTarget.RecordActivity(long now) => RecordActivity(now);
 
+    TransferList ITransactionTarget.Transfers => Transfers;
+
     PendingSends ITransactionTarget.CreateSends() => new TopicSends(this);
 
     void ITransactionTarget.Include(TransactionCommit commit) => commit.Include(this);
@@ -65,6 +67,59 @@ internal sealed partial class TopicEntity : ITransactionTarget
             this, [new EnqueueItem(message, options)], new Span<long>(ref number), transaction, GetNow());
 
         return new SendResult(error, number);
+    }
+
+    /// <summary>
+    /// Holds scheduled messages, except the duplicates, or none when there is no memory. Called under the lock.
+    /// </summary>
+    private void HoldAllScheduled(
+        ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<long> numbers, ReadOnlySpan<bool> isDuplicate)
+    {
+        var count = 0;
+        try
+        {
+            for (; count < items.Length; count++)
+            {
+                if (!isDuplicate[count])
+                {
+                    HoldScheduled(numbers[count], items[count], forwarded: default);
+                }
+            }
+        }
+        catch (OutOfMemoryException)
+        {
+            RemoveHeld(items[..count], numbers, isDuplicate);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Undoes <see cref="HoldAllScheduled"/>. What was reserved for the messages belongs to the caller again. Needs no memory. Called under
+    /// the same hold of the lock.
+    /// </summary>
+    private void RemoveHeld(
+        ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<long> numbers, ReadOnlySpan<bool> isDuplicate)
+    {
+        for (var i = 0; i < items.Length; i++)
+        {
+            if (!isDuplicate[i])
+            {
+                RemoveHeld(numbers[i], items[i], areChunksHeld: false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Undoes <see cref="HoldScheduled"/>. What was reserved for the message belongs to the caller again. Needs no memory. Called under the
+    /// same hold of the lock.
+    /// </summary>
+    private void RemoveHeld(long number, in EnqueueItem item, bool areChunksHeld)
+    {
+        // Removing it gives this back.
+        Size.Add(
+            item.Message.Length,
+            TopicSchedule.GetOverhead(item.Options.SessionId) + item.Message.GetChunkOverhead(withChunks: !areChunksHeld));
+        _schedule!.Cancel(new ReadOnlySpan<long>(in number));
     }
 
     /// <summary>Records that a commit has sent messages, which counts as an access. Called under the lock.</summary>
@@ -92,25 +147,32 @@ internal sealed partial class TopicEntity : ITransactionTarget
 
         protected override void IncludeOthers(TransactionCommit commit) => _prepared?.Include(commit);
 
-        protected override void StoreImmediate(TransactionCommit commit)
+        protected override void StoreMessages(
+            ReadOnlySpan<bool> isImmediateDuplicate, ReadOnlySpan<bool> isScheduledDuplicate, TransactionCommit commit)
         {
-            var isDuplicate = RememberIds(Immediate, commit.Now);
-            var firstNumber = topic._lastSequenceNumber + 1;
-            topic._lastSequenceNumber += isDuplicate.Length;
-            _prepared!.Store(isDuplicate, firstNumber, commit);
-            topic.RecordSent(commit.Now);
-        }
-
-        protected override void StoreScheduled(ReadOnlySpan<bool> isDuplicate, TransactionCommit commit)
-        {
-            for (var i = 0; i < isDuplicate.Length; i++)
+            topic.HoldAllScheduled(Scheduled, ScheduledNumbers, isScheduledDuplicate);
+            try
             {
-                if (!isDuplicate[i])
-                {
-                    topic.HoldScheduled(ScheduledNumbers[i], Scheduled[i], forwarded: default);
-                }
+                _prepared?.Store(isImmediateDuplicate, topic._lastSequenceNumber + 1, commit.Now);
+            }
+            catch
+            {
+                topic.RemoveHeld(Scheduled, ScheduledNumbers, isScheduledDuplicate);
+                throw;
             }
 
+            topic._lastSequenceNumber += isImmediateDuplicate.Length;
+        }
+
+        protected override void RemoveMessages(ReadOnlySpan<bool> isImmediateDuplicate, ReadOnlySpan<bool> isScheduledDuplicate)
+        {
+            _prepared?.Unstore(isImmediateDuplicate);
+            topic.RemoveHeld(Scheduled, ScheduledNumbers, isScheduledDuplicate);
+        }
+
+        protected override void ApplyMessages(ReadOnlySpan<bool> isImmediateDuplicate, TransactionCommit commit)
+        {
+            _prepared?.Apply(isImmediateDuplicate, commit);
             topic.RecordSent(commit.Now);
         }
 

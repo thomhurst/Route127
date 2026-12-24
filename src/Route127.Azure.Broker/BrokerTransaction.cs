@@ -199,7 +199,7 @@ internal sealed class BrokerTransaction : IBrokerTransaction
         }
         finally
         {
-            // Also after an exception, which only a defect can cause.
+            // Also after an exception, which a lack of memory or a defect can cause.
             if (commit is not { IsApplied: true })
             {
                 Undo(operations, clock.GetUtcNow().UtcTicks);
@@ -320,11 +320,15 @@ internal sealed class BrokerTransaction : IBrokerTransaction
         /// <summary>Remembers the scheduled messages that the transaction cancels.</summary>
         public void AddCancelled(ReadOnlySpan<long> numbers)
         {
+            ReserveCancelled(numbers.Length);
             foreach (var number in numbers)
             {
-                (_transaction!._cancelled ??= []).Add(number);
+                _transaction!._cancelled!.Add(number);
             }
         }
+
+        /// <summary>Gets the memory for a call of <see cref="AddCancelled"/>, so that it cannot fail.</summary>
+        public void ReserveCancelled(int count) => Room.Ensure(_transaction!._cancelled ??= [], count);
 
         /// <summary>Gets the memory for one more operation, so that <see cref="Add"/> cannot fail.</summary>
         public void Reserve()

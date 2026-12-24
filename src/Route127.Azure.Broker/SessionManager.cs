@@ -43,6 +43,9 @@ internal sealed partial class SessionManager(
     private LinkedItems<SessionWaiter, SessionWaiter.Waiting> _waiters;
     private int _waiterCount;
 
+    // Callers whose wait has ended, but that could not be told for lack of memory.
+    private LinkedItems<SessionWaiter, SessionWaiter.Waiting> _untold;
+
     /// <summary>Whether a caller waits for a session. Called under the lock.</summary>
     internal bool HasWaiters => _waiterCount > 0;
 
@@ -338,25 +341,17 @@ internal sealed partial class SessionManager(
         }
     }
 
-    /// <summary>Adds a message that the store just added, and makes it ready. Called under the lock.</summary>
-    public void Add(long number, string sessionId, long now)
-    {
-        _table.Add(number, sessionId);
-        MakeReady(number, now);
-    }
-
-    /// <summary>Adds a scheduled message that the store just added. Called under the lock.</summary>
-    public void AddScheduled(long number, string sessionId) => _table.Add(number, sessionId, isScheduled: true);
+    /// <summary>
+    /// Adds a message that the store is about to add. Changes nothing when there is no memory for it. Followed by
+    /// <see cref="MakeReady"/> unless it is scheduled. Called under the lock.
+    /// </summary>
+    public void Add(long number, string sessionId, bool isScheduled = false) => _table.Add(number, sessionId, isScheduled);
 
     /// <summary>
-    /// Makes a scheduled message ready under the number that the store just gave it. The caller dispatches afterwards. Called under
-    /// the lock.
+    /// Gives a scheduled message the number under which the store is about to make it active. Changes nothing when there is no memory
+    /// for it. Followed by <see cref="MakeReady"/>. Called under the lock.
     /// </summary>
-    public void Activate(long number, long newNumber, long now)
-    {
-        _table.Activate(number, newNumber);
-        MakeReady(newNumber, now);
-    }
+    public void Activate(long number, long newNumber) => _table.Activate(number, newNumber);
 
     /// <summary>
     /// Makes a message available again at its original place. The caller dispatches afterwards. Called under the lock.
@@ -483,7 +478,29 @@ internal sealed partial class SessionManager(
     {
         while (_waiters.First is { } waiter)
         {
-            Complete(waiter, new BrokerResult<ISessionLock>(reason, null));
+            Complete(waiter, new BrokerResult<ISessionLock>(reason, null), now: 0);
+        }
+
+        if (_untold.First is not null)
+        {
+            // Also for those from before, because the entity can have stopped the timer.
+            ends.RetryAt(0);
+        }
+    }
+
+    /// <summary>
+    /// Tells the callers whose wait has ended what they got, when there was no memory for that before. Called under the lock, and after
+    /// <see cref="LockTracker.EndRetry"/>.
+    /// </summary>
+    public void TellWaiters(long now)
+    {
+        while (_untold.First is { } waiter)
+        {
+            _untold.Remove(waiter);
+            if (!TryTell(waiter, now))
+            {
+                return;
+            }
         }
     }
 
@@ -639,7 +656,7 @@ internal sealed partial class SessionManager(
         if (_waiters.First is { } waiter && TryLock(session, now) is { } held)
         {
             entity.RecordActivity(now);
-            Complete(waiter, new BrokerResult<ISessionLock>(default, held));
+            Complete(waiter, new BrokerResult<ISessionLock>(default, held), now);
         }
         else
         {
@@ -745,12 +762,33 @@ internal sealed partial class SessionManager(
         }
     }
 
-    /// <summary>Ends the wait of a caller with a result. Called under the lock.</summary>
-    private void Complete(SessionWaiter waiter, BrokerResult<ISessionLock> result)
+    /// <summary>
+    /// Ends the wait of a caller with a result. Never fails, because the caller of this is in the middle of a change. Called under the
+    /// lock.
+    /// </summary>
+    private void Complete(SessionWaiter waiter, BrokerResult<ISessionLock> result, long now)
     {
         _waiters.Remove(waiter);
         _waiterCount--;
-        waiter.SetResult(result);
+        waiter.End(result);
+        TryTell(waiter, now);
+    }
+
+    /// <summary>
+    /// Lets a caller continue with its result. Without memory for that, the timer of the locks tries again: the caller can hold a session
+    /// that nobody else can get.
+    /// </summary>
+    private bool TryTell(SessionWaiter waiter, long now)
+    {
+        if (waiter.TryContinue())
+        {
+            return true;
+        }
+
+        _untold.AddLast(waiter);
+        ends.RetryAt(now + LockTimer.RetryDelay.Ticks);
+
+        return false;
     }
 
     private async ValueTask<BrokerResult<ISessionLock>> WaitAsync(SessionWaiter waiter, TimeSpan timeout, CancellationToken ct)
@@ -797,8 +835,11 @@ internal sealed partial class SessionManager(
             if (waiter.IsWaiting)
             {
                 entity.RecordActivity(now);
-                Complete(waiter, new BrokerResult<ISessionLock>(new BrokerError(BrokerErrorCode.Timeout), null));
+                Complete(waiter, new BrokerResult<ISessionLock>(new BrokerError(BrokerErrorCode.Timeout), null), now);
             }
         }
+
+        // For a caller that could not be told.
+        ends.UpdateTimer();
     }
 }

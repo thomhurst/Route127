@@ -34,18 +34,54 @@ internal sealed partial class TopicPublisher
             }
         }
 
-        /// <summary>Stores the copies, except those of duplicates. Called under the locks of the topic and its subscriptions.</summary>
-        public void Store(ReadOnlySpan<bool> isDuplicate, long firstNumber, TransactionCommit commit)
+        /// <summary>
+        /// Stores the copies, except those of duplicates, or none when there is no memory. Called under the locks of the topic and its
+        /// subscriptions.
+        /// </summary>
+        public void Store(ReadOnlySpan<bool> isDuplicate, long firstNumber, long now)
+        {
+            var targets = CollectionsMarshal.AsSpan(_lists.Targets);
+            var count = 0;
+            try
+            {
+                for (; count < targets.Length; count++)
+                {
+                    ref var target = ref targets[count];
+                    target = target with { Stored = target.Entity.StoreCommittedCopies(GetCopies(target), isDuplicate, firstNumber, now) };
+                }
+            }
+            catch
+            {
+                Unstore(isDuplicate, count);
+                throw;
+            }
+        }
+
+        /// <summary>Undoes <see cref="Store"/>. Needs no memory. Called under the same hold of the locks.</summary>
+        public void Unstore(ReadOnlySpan<bool> isDuplicate) => Unstore(isDuplicate, _lists.Targets.Count);
+
+        /// <summary>Finishes <see cref="Store"/>. Needs no memory. Called under the same hold of the locks.</summary>
+        public void Apply(ReadOnlySpan<bool> isDuplicate, TransactionCommit commit)
         {
             _reservation.Commit();
             _lists.HoldChunks();
             publisher.DropDuplicates(isDuplicate, _lists);
-            var copies = CollectionsMarshal.AsSpan(_lists.Copies);
             foreach (ref readonly var target in CollectionsMarshal.AsSpan(_lists.Targets))
             {
-                target.Entity.AddCommittedCopies(copies.Slice(target.Start, target.Count), firstNumber, commit);
+                target.Entity.ApplyCopies(GetCopies(target), target.Stored, commit);
             }
         }
+
+        private void Unstore(ReadOnlySpan<bool> isDuplicate, int count)
+        {
+            foreach (ref readonly var target in CollectionsMarshal.AsSpan(_lists.Targets)[..count])
+            {
+                target.Entity.RemoveCommittedCopies(GetCopies(target), isDuplicate, target.Stored);
+            }
+        }
+
+        private ReadOnlySpan<TopicCopy> GetCopies(in Target target) =>
+            CollectionsMarshal.AsSpan(_lists.Copies).Slice(target.Start, target.Count);
 
         /// <summary>Returns everything that is counted, because the transaction is rolled back.</summary>
         public void Release() => _reservation.Release();
