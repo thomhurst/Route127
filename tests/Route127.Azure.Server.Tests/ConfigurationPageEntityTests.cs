@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using System.Xml;
 using Route127.Azure.Admin;
 using Route127.Azure.Broker;
+using Route127.Azure.Tests;
 
 namespace Route127.Azure.Server.Tests;
 
@@ -195,7 +196,7 @@ public partial class ConfigurationPageEntityTests
     }
 
     /// <summary>Starts a server with one entity of each type that sets nothing but its name.</summary>
-    private static Task<EmulatorServer> StartAsync() => EmulatorServer.StartAsync(new EmulatorServerOptions
+    private static Task<EmulatorServer> StartAsync() => TestServer.StartAsync(new EmulatorServerOptions
     {
         ConfigJson = """
             {"UserConfig":{"Namespaces":[{

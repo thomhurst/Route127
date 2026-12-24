@@ -20,7 +20,7 @@ public class SilentClientTests
     public async Task Silent_client_loses_its_connection(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider();
-        await using var server = await EmulatorServer.StartAsync(
+        await using var server = await TestServer.StartAsync(
             new EmulatorServerOptions { ConfigJson = ConfigJson, ConnectionTime = time }, cancellationToken);
         await using var proxy = new FaultProxy(new DnsEndPoint("127.0.0.1", server.AmqpPort));
 

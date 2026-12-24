@@ -9,6 +9,9 @@ namespace Route127.Azure.Tls;
 /// <summary>Adds TLS to a Kestrel endpoint.</summary>
 internal static class TlsListener
 {
+    /// <summary>How long a handshake can take, unless the server has another limit. The same as the default of Kestrel.</summary>
+    public static readonly TimeSpan DefaultHandshakeLimit = TimeSpan.FromSeconds(10);
+
     /// <summary>
     /// Expects a TLS handshake at the start of each connection, and passes the decrypted connection on. Kestrel closes
     /// connections without one, and logs them at debug level.
@@ -20,11 +23,13 @@ internal static class TlsListener
     /// </remarks>
     /// <param name="listener">The endpoint.</param>
     /// <param name="certificate">The certificate. The caller disposes it, after the server has stopped.</param>
-    public static void UseRoute127Tls(this ListenOptions listener, ServerCertificate certificate)
+    /// <param name="handshakeLimit">How long the handshake can take. Kestrel then closes the connection.</param>
+    public static void UseRoute127Tls(this ListenOptions listener, ServerCertificate certificate, TimeSpan handshakeLimit)
     {
         var context = certificate.CreateContext();
         listener.UseHttps(new TlsHandshakeCallbackOptions
         {
+            HandshakeTimeout = handshakeLimit,
             OnConnection = _ => ValueTask.FromResult(new SslServerAuthenticationOptions
             {
                 ServerCertificateContext = context,

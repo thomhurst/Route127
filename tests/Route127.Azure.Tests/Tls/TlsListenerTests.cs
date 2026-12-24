@@ -293,7 +293,7 @@ public class TlsListenerTests
     public async Task Without_tls_there_is_no_listener_and_no_certificate()
     {
         using var loggerFactory = new RecordingLoggerFactory();
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
 
         await Assert.That(server.TlsPort).IsNull();
         await Assert.That(await GetCertificateStatusAsync(server)).IsEqualTo(HttpStatusCode.NotFound);
@@ -344,7 +344,7 @@ public class TlsListenerTests
         occupied.Start();
         var amqpPort = GetFreePort();
 
-        await Assert.That(async () => await EmulatorServer.StartAsync(new EmulatorServerOptions
+        await Assert.That(async () => await TestServer.StartAsync(new EmulatorServerOptions
         {
             AmqpPort = amqpPort,
             TlsPort = ((IPEndPoint)occupied.LocalEndpoint).Port,
@@ -359,6 +359,34 @@ public class TlsListenerTests
     public async Task Start_throws_for_an_option_that_cannot_be_used()
     {
         await Assert.That(async () => await StartAsync(new TlsOptions { CertificatePath = "/missing/tls.crt" })).Throws<TlsOptionsException>();
+    }
+
+    [Test]
+    public async Task A_client_that_starts_no_handshake_is_closed()
+    {
+        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions
+        {
+            Tls = new TlsOptions { SelfSigned = true },
+            // Kestrel measures it on the real clock. A pause of the machine only makes the close later.
+            TlsHandshakeLimit = TimeSpan.FromMilliseconds(1),
+        });
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, server.TlsPort!.Value);
+
+        await Assert.That(await ReadToEndAsync(client.GetStream())).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task The_limit_of_the_handshake_is_10_seconds_and_kestrel_gets_another_one()
+    {
+        await Assert.That(new EmulatorServerOptions().TlsHandshakeLimit).IsEqualTo(TimeSpan.FromSeconds(10));
+
+        // Kestrel refuses this value, so the exception shows that the option reaches it. No clock is needed for that.
+        await Assert.That(async () => await EmulatorServer.StartAsync(new EmulatorServerOptions
+        {
+            Tls = new TlsOptions { SelfSigned = true },
+            TlsHandshakeLimit = TimeSpan.Zero,
+        })).Throws<ArgumentOutOfRangeException>();
     }
 
     /// <summary>
@@ -378,7 +406,7 @@ public class TlsListenerTests
         builder.WebHost.UseKestrelCore().ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0, listener =>
         {
             endpoint = listener;
-            listener.UseRoute127Tls(certificate);
+            listener.UseRoute127Tls(certificate, TestServer.ConnectionLimit);
             listener.Use(_ => async connection =>
             {
                 try
@@ -470,7 +498,7 @@ public class TlsListenerTests
 
     private static Task<EmulatorServer> StartAsync(
         TlsOptions? tls = null, RecordingLoggerFactory? loggerFactory = null, int? maxConnections = null, TimeProvider? connectionTime = null) =>
-        EmulatorServer.StartAsync(new EmulatorServerOptions
+        TestServer.StartAsync(new EmulatorServerOptions
         {
             ConfigJson = ConfigJson,
             Tls = tls ?? new TlsOptions { SelfSigned = true },

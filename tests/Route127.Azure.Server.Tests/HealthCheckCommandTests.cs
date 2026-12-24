@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using Route127.Azure.Tests;
 using Route127.Tests.Shared;
 
 namespace Route127.Azure.Server.Tests;
@@ -12,7 +13,7 @@ public class HealthCheckCommandTests
     [Test]
     public async Task Returns_0_when_the_server_is_ready()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
 
         await Assert.That(await HealthCheckCommand.RunAsync(server.HttpPort, HangLimit)).IsEqualTo(0);
     }
@@ -20,7 +21,7 @@ public class HealthCheckCommandTests
     [Test]
     public async Task Returns_1_for_a_503()
     {
-        await using var server = await EmulatorServer.StartListenersAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartListenersAsync(new EmulatorServerOptions());
 
         await Assert.That(await HealthCheckCommand.RunAsync(server.HttpPort, HangLimit)).IsEqualTo(1);
     }

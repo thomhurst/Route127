@@ -1,4 +1,5 @@
 using Route127.Azure;
+using Route127.Azure.Tests;
 using Route127.Azure.Tls;
 using Route127.Bench.Common;
 using Route127.Bench.Footprint;
@@ -75,5 +76,5 @@ public class TlsTests
     }
 
     private static Task<EmulatorServer> StartServerAsync() =>
-        EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = Config, Tls = new TlsOptions { SelfSigned = true } });
+        TestServer.StartAsync(new EmulatorServerOptions { ConfigJson = Config, Tls = new TlsOptions { SelfSigned = true } });
 }

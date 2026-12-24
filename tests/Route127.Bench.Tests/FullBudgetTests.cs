@@ -1,4 +1,5 @@
 using Route127.Azure;
+using Route127.Azure.Tests;
 using Route127.Bench.Footprint;
 
 namespace Route127.Bench.Tests;
@@ -14,11 +15,9 @@ public class FullBudgetTests
     public async Task Clients_send_and_receive_after_the_budget_was_full(string load, CancellationToken ct)
     {
         var subscriptions = string.Join(',', Enumerable.Range(0, 10).Select(index => $$"""{ "Name": "sub-{{index}}" }"""));
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions
         {
             MemoryBudgetInBytes = 4 * 1024 * 1024,
-            // The clients do not retry, so a connection that the server closes on a busy machine would end the test.
-            ProtocolDetectionLimit = TimeSpan.FromMinutes(5),
             ConfigJson = $$"""
                 { "UserConfig": { "Namespaces": [ { "Name": "sbemulatorns", "Queues": [ { "Name": "bench-queue" } ],
                   "Topics": [ { "Name": "bench-topic", "Subscriptions": [ {{subscriptions}} ] } ] } ] } }

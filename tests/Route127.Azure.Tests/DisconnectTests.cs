@@ -31,7 +31,7 @@ public class DisconnectTests
     public async Task Random_disconnects_lose_no_message_and_leave_no_consumer(
         ServiceBusTransportType transport, int seed, CancellationToken cancellationToken)
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = ConfigJson }, cancellationToken);
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { ConfigJson = ConfigJson }, cancellationToken);
         await using var proxy = new FaultyProxy(server.AmqpPort, seed, minBytes: 1_000, maxBytes: 20_000);
         var received = new ConcurrentDictionary<string, bool>();
         var expected = Enumerable.Range(0, MessageCount).Select(number => $"{number}").ToArray();

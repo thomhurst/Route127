@@ -23,7 +23,7 @@ public class EmulatorServerTests
     [Test]
     public async Task Port_0_gives_two_different_ports_that_accept_connections()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
 
         await Assert.That(server.AmqpPort).IsNotEqualTo(0);
         await Assert.That(server.HttpPort).IsNotEqualTo(0);
@@ -36,7 +36,7 @@ public class EmulatorServerTests
     [Test]
     public async Task Listening_on_all_interfaces_accepts_IPv4()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ListenAddress = IPAddress.IPv6Any });
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { ListenAddress = IPAddress.IPv6Any });
 
         using var amqp = await ConnectAsync(server.AmqpPort);
         await AssertHealthAsync(server, HttpStatusCode.OK, HealthyBody);
@@ -45,8 +45,8 @@ public class EmulatorServerTests
     [Test]
     public async Task Stopping_one_server_does_not_affect_another()
     {
-        await using var first = await EmulatorServer.StartAsync(new EmulatorServerOptions());
-        await using var second = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var first = await TestServer.StartAsync(new EmulatorServerOptions());
+        await using var second = await TestServer.StartAsync(new EmulatorServerOptions());
 
         await first.StopAsync(HangLimit);
 
@@ -72,14 +72,14 @@ public class EmulatorServerTests
             HttpPort = amqpPortInUse ? otherPort : occupiedPort,
         };
 
-        await Assert.That(async () => await EmulatorServer.StartAsync(options)).Throws<IOException>();
+        await Assert.That(async () => await TestServer.StartAsync(options)).Throws<IOException>();
         await AssertRefusedAsync(otherPort);
     }
 
     [Test]
     public async Task Connection_over_the_limit_of_a_listener_is_closed()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { MaxConnectionsPerListener = 1 });
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { MaxConnectionsPerListener = 1 });
         using var first = await ConnectAsync(server.HttpPort);
 
         // A finished request shows that the server has accepted the connection. HTTP/1.1 then keeps it open.
@@ -99,7 +99,7 @@ public class EmulatorServerTests
     [Test]
     public async Task Stop_can_be_called_twice()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
 
         await Task.WhenAll(server.StopAsync(HangLimit), server.StopAsync(HangLimit));
         await server.StopAsync(HangLimit);
@@ -110,7 +110,7 @@ public class EmulatorServerTests
     [Test]
     public async Task Stop_closes_an_idle_connection()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
         using var client = await ConnectAsync(server.HttpPort);
 
         // A finished request shows that the server has accepted the connection. HTTP/1.1 then keeps it open.
@@ -125,7 +125,7 @@ public class EmulatorServerTests
     [Test]
     public async Task Stop_aborts_a_connection_that_does_not_finish_in_time()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
         using var client = await ConnectAsync(server.HttpPort);
 
         await client.GetStream().WriteAsync("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"u8.ToArray());
@@ -140,7 +140,7 @@ public class EmulatorServerTests
     [Test]
     public async Task Dispose_stops_the_server()
     {
-        var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        var server = await TestServer.StartAsync(new EmulatorServerOptions());
 
         await server.DisposeAsync();
 
@@ -151,7 +151,7 @@ public class EmulatorServerTests
     [Test]
     public async Task Health_is_503_before_ready_200_when_ready_and_503_while_stopping()
     {
-        await using var server = await EmulatorServer.StartListenersAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartListenersAsync(new EmulatorServerOptions());
         await AssertHealthAsync(server, HttpStatusCode.ServiceUnavailable, UnhealthyBody);
 
         server.Readiness.SetReady();
@@ -164,7 +164,7 @@ public class EmulatorServerTests
     [Test]
     public async Task Stop_makes_the_server_unready_at_once()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
 
         var stop = server.StopAsync(HangLimit);
 
@@ -177,7 +177,7 @@ public class EmulatorServerTests
     public async Task Stop_closes_an_idle_AMQP_connection_without_a_warning()
     {
         using var loggerFactory = new RecordingLoggerFactory();
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
         using var client = await ConnectAsync(server.AmqpPort);
         await ExchangeAmqpHeadersAsync(client);
 
@@ -193,7 +193,7 @@ public class EmulatorServerTests
     public async Task Start_and_stop_are_logged()
     {
         using var loggerFactory = new RecordingLoggerFactory();
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
         await server.StopAsync(HangLimit);
 
         const string Category = "Information Route127.Azure.EmulatorServer ";
@@ -209,7 +209,7 @@ public class EmulatorServerTests
     public async Task Broken_logger_does_not_prevent_a_start_or_a_stop()
     {
         using var loggerFactory = new RecordingLoggerFactory { BrokenCategory = "Route127.Azure.EmulatorServer" };
-        var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+        var server = await TestServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
 
         await server.StopAsync(HangLimit).WaitAsync(HangLimit);
 
@@ -220,7 +220,7 @@ public class EmulatorServerTests
     public async Task Broken_logger_does_not_make_the_operation_of_a_client_fail()
     {
         using var loggerFactory = new RecordingLoggerFactory { BrokenCategory = "Route127." };
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
         await Assert.That(server.Broker.Namespace.CreateQueue(new QueueDescription("queue")).Error.IsSuccess).IsTrue();
         await using var client = new ServiceBusClient(
             $"Endpoint=sb://localhost:{server.AmqpPort};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
@@ -241,7 +241,7 @@ public class EmulatorServerTests
     public async Task Warnings_about_unknown_protocols_are_limited_and_debug_has_the_others()
     {
         using var loggerFactory = new RecordingLoggerFactory();
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
 
         for (var i = 0; i < 12; i++)
         {
@@ -266,7 +266,7 @@ public class EmulatorServerTests
     public async Task Stop_that_reaches_its_limit_logs_a_warning()
     {
         using var loggerFactory = new RecordingLoggerFactory();
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
         using var client = await ConnectAsync(server.AmqpPort);
 
         // Opens a connection and then never answers the close of the server.
@@ -289,7 +289,7 @@ public class EmulatorServerTests
     public async Task Stop_does_not_dispose_the_logger_factory_of_the_caller()
     {
         using var loggerFactory = new RecordingLoggerFactory();
-        var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+        var server = await TestServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
 
         await server.StopAsync(HangLimit);
 
@@ -301,7 +301,7 @@ public class EmulatorServerTests
     [Test]
     public async Task Start_replaces_the_console_lifetime_that_handles_process_signals()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
 
         await Assert.That(server.Services.GetServices<IHostLifetime>().Single()).IsTypeOf<EmbeddedHostLifetime>();
     }
@@ -320,7 +320,7 @@ public class EmulatorServerTests
 
         try
         {
-            await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+            await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
             using var client = await ConnectAsync(server.AmqpPort);
             await ExchangeAmqpHeadersAsync(client);
             await server.StopAsync(HangLimit);

@@ -23,7 +23,7 @@ public class PartialMessageTests
     public async Task Large_messages_are_refused_as_busy_and_give_all_memory_back(CancellationToken cancellationToken)
     {
         // Room for four messages. A fifth fits only in part.
-        await using var server = await EmulatorServer.StartAsync(
+        await using var server = await TestServer.StartAsync(
             new EmulatorServerOptions { ConfigJson = ConfigJson, MemoryBudgetInBytes = 900 * 1024 }, cancellationToken);
         var memory = ((Broker.Broker)server.Broker).Memory;
         var before = memory.UsedInBytes;
