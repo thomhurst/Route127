@@ -50,7 +50,7 @@ public class MetricsTests
     [Test]
     public async Task All_instruments_have_their_type_and_unit()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
         using var recorder = new MeterRecorder(server.Metrics.Meter);
 
         var instruments = recorder.Instruments.Values
@@ -175,7 +175,7 @@ public class MetricsTests
               }
             }
             """;
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = Config }, cancellationToken);
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { ConfigJson = Config }, cancellationToken);
         server.Metrics.Messages.GetEntityName("other");
         for (var i = 1; i < MessageMetrics.MaxNamedEntities; i++)
         {
@@ -210,7 +210,7 @@ public class MetricsTests
     {
         // The large one arrives in several frames, so the AMQP engine refuses it. The broker refuses the small one. Each would fit alone.
         const int Budget = 1024 * 1024;
-        await using var server = await EmulatorServer.StartAsync(
+        await using var server = await TestServer.StartAsync(
             new EmulatorServerOptions { ConfigJson = ConfigJson, MemoryBudgetInBytes = Budget }, cancellationToken);
         using var recorder = new MeterRecorder(server.Metrics.Meter);
         await using var client = CreateClient(server);
@@ -236,7 +236,7 @@ public class MetricsTests
     [Test]
     public async Task Counts_a_message_that_is_larger_than_the_memory_budget_as_too_large(CancellationToken cancellationToken)
     {
-        await using var server = await EmulatorServer.StartAsync(
+        await using var server = await TestServer.StartAsync(
             new EmulatorServerOptions { ConfigJson = ConfigJson, MemoryBudgetInBytes = 100 }, cancellationToken);
         using var recorder = new MeterRecorder(server.Metrics.Meter);
         await using var client = CreateClient(server);
@@ -292,7 +292,7 @@ public class MetricsTests
     [Test]
     public async Task The_instruments_end_with_the_server()
     {
-        var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        var server = await TestServer.StartAsync(new EmulatorServerOptions());
         using var recorder = new MeterRecorder(server.Metrics.Meter);
 
         await server.DisposeAsync();
@@ -301,7 +301,7 @@ public class MetricsTests
     }
 
     private static Task<EmulatorServer> StartAsync(CancellationToken cancellationToken) =>
-        EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = ConfigJson }, cancellationToken);
+        TestServer.StartAsync(new EmulatorServerOptions { ConfigJson = ConfigJson }, cancellationToken);
 
     private static async Task<ServiceBusReceivedMessage> ReceiveAsync(ServiceBusReceiver receiver, CancellationToken cancellationToken) =>
         await receiver.ReceiveMessageAsync(ReceiveLimit, cancellationToken) ?? throw new TimeoutException("There was no message.");

@@ -162,7 +162,7 @@ public class ConnectionMemoryTests
         await client.ExpectNothingElseAsync();
     }
 
-    private static Task<EmulatorServer> StartAsync(int budgetMegabytes, CancellationToken cancellationToken) => EmulatorServer.StartAsync(
+    private static Task<EmulatorServer> StartAsync(int budgetMegabytes, CancellationToken cancellationToken) => TestServer.StartAsync(
         new EmulatorServerOptions { ConfigJson = ConfigJson, MemoryBudgetInBytes = (long)budgetMegabytes * Megabyte }, cancellationToken);
 
     private static Task<TcpTransport> ConnectAsync(EmulatorServer server, CancellationToken cancellationToken) =>

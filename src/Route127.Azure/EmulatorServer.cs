@@ -179,7 +179,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
                         configured.Clocks.Connection,
                         loggerFactory.CreateLogger<TlsConnectionLimit>()).Use(listener);
                     // Before the detection, which must see the decrypted bytes.
-                    listener.UseRoute127Tls(certificate);
+                    listener.UseRoute127Tls(certificate, options.TlsHandshakeLimit);
                     listener.UseRoute127ProtocolDetection(amqp.RunAsync, configured.Clocks.Connection, options.ProtocolDetectionLimit);
                 });
             }

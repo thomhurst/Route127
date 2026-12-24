@@ -26,4 +26,9 @@
     <None Include="../../bench/Soak.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- Starts servers with long limits for new connections. -->
+  <ItemGroup>
+    <Compile Include="../Route127.Azure.Tests/TestServer.cs" LinkBase="Server" />
+  </ItemGroup>
+
 </Project>

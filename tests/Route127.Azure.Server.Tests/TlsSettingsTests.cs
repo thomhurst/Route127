@@ -1,3 +1,4 @@
+using Route127.Azure.Tests;
 using Route127.Azure.Tls;
 
 namespace Route127.Azure.Server.Tests;
@@ -105,7 +106,7 @@ public class TlsSettingsTests
     {
         var (settings, _) = Parse((variable, value));
 
-        var exception = await Assert.That(async () => await EmulatorServer.StartAsync(new EmulatorServerOptions { Tls = settings!.Options }))
+        var exception = await Assert.That(async () => await TestServer.StartAsync(new EmulatorServerOptions { Tls = settings!.Options }))
             .Throws<TlsOptionsException>();
 
         await Assert.That(TlsSettings.Describe(exception!)).StartsWith($"{variable} is not valid. ").And.DoesNotContain("secret");

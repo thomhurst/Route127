@@ -3,6 +3,7 @@ using System.Diagnostics.Metrics;
 using System.Text.Json.Nodes;
 using Azure.Messaging.ServiceBus;
 using Route127.Azure;
+using Route127.Azure.Tests;
 using Route127.Bench.Common;
 using Route127.Bench.Load;
 using Route127.Bench.Load.Mixed;
@@ -94,7 +95,7 @@ public class MixedSoakTests
         var config = JsonNode.Parse(await File.ReadAllTextAsync(ConfigPath, cancellationToken))!;
         config["UserConfig"]!["Namespaces"]![0]!["Topics"]![0]!["Subscriptions"]![SoakPlan.Subscriptions - 1]!["Rules"] = JsonNode.Parse(
             """[{ "Name": "nothing", "Properties": { "FilterType": "Sql", "SqlFilter": { "SqlExpression": "1 = 0" } } }]""");
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = config.ToJsonString() }, cancellationToken);
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { ConfigJson = config.ToJsonString() }, cancellationToken);
         await using var gauges = new MeterGaugeReader(server.Metrics.Meter, (_, value) => value);
         // Longer than the short lock, whose messages are not lost.
         var options = Short with { Duration = TimeSpan.FromSeconds(2), DrainLimit = SoakPlan.LockQueueLock + TimeSpan.FromSeconds(2) };
@@ -111,7 +112,7 @@ public class MixedSoakTests
         var config = JsonNode.Parse(await File.ReadAllTextAsync(ConfigPath, cancellationToken))!;
         var queue = config["UserConfig"]!["Namespaces"]![0]!["Queues"]!.AsArray().Single(item => (string)item!["Name"]! == SoakPlan.SessionQueue)!;
         queue["Properties"]!["LockDuration"] = "PT5S";
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = config.ToJsonString() }, cancellationToken);
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { ConfigJson = config.ToJsonString() }, cancellationToken);
         await using var gauges = new MeterGaugeReader(server.Metrics.Meter, (_, value) => value);
         // One block, because the next one is more than a quarter of an hour later. More messages would bring another receiver to
         // the session, which would remove the state. Without a quiet period, the run itself must wait for the slow receivers.
@@ -146,7 +147,7 @@ public class MixedSoakTests
     [Test]
     public async Task An_operation_that_fails_ends_the_run(CancellationToken cancellationToken)
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions(), cancellationToken);
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions(), cancellationToken);
         await using var gauges = new MeterGaugeReader(server.Metrics.Meter, (_, value) => value);
 
         var outcome = await RunAsync(server, Short, gauges, () => SteadyMemory, cancellationToken);
@@ -193,7 +194,7 @@ public class MixedSoakTests
         MixedSoakOptions options, Func<ProcessReading?> readServer, CancellationToken cancellationToken, Func<int, ServerGauges, ServerGauges>? change = null,
         int messagesPerStep = 1, Func<MixedSoak, ServerGauges, bool>? mayStep = null)
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigPath = ConfigPath }, cancellationToken);
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { ConfigPath = ConfigPath }, cancellationToken);
         await using var gauges = new MeterGaugeReader(server.Metrics.Meter, change ?? ((_, value) => value));
         return await RunAsync(server, options, gauges, readServer, cancellationToken, messagesPerStep, mayStep);
     }

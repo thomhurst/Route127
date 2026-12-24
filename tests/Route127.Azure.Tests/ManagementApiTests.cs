@@ -24,7 +24,7 @@ public class ManagementApiTests
     [Test]
     public async Task Each_kind_of_response_has_its_headers_and_no_byte_order_mark()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
         using var client = CreateClient(server);
 
         using var created = await PutAsync(client, "/q");
@@ -60,7 +60,7 @@ public class ManagementApiTests
     [Arguments("&unknown=a%20b")]
     public async Task Other_query_parameters_change_nothing_but_the_links(string parameter)
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
         using var client = CreateClient(server);
         using var created = await PutAsync(client, "/q");
 
@@ -75,7 +75,7 @@ public class ManagementApiTests
     [Test]
     public async Task Links_have_the_host_and_port_that_the_client_used()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
         using var client = CreateClient(server);
         using var created = await PutAsync(client, "/q");
         client.DefaultRequestHeaders.Host = "bus.example:15300";
@@ -88,7 +88,7 @@ public class ManagementApiTests
     [Test]
     public async Task Name_is_decoded_once_from_the_raw_target()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
 
         await Assert.That(await ExchangeAsync(server, Put("/a%2Fb"))).StartsWith("HTTP/1.1 201 ");
         await Assert.That(await ExchangeAsync(server, "GET /a/b HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")).Contains(">a/b</title>");
@@ -113,7 +113,7 @@ public class ManagementApiTests
     [Test]
     public async Task Whole_URL_as_target_reaches_the_entity()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
         await ExchangeAsync(server, Put("/q"));
 
         await Assert.That(await ExchangeAsync(server, "GET http://h/q HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")).Contains(">q</title>");
@@ -122,7 +122,7 @@ public class ManagementApiTests
     [Test]
     public async Task Request_without_a_host_gets_links_with_the_port()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
         await ExchangeAsync(server, Put("/q"));
 
         await Assert.That(await ExchangeAsync(server, "GET /q HTTP/1.0\r\n\r\n")).Contains($"<id>http://localhost:{server.HttpPort}/q</id>");
@@ -133,7 +133,7 @@ public class ManagementApiTests
     [Arguments(true)]
     public async Task Body_over_the_limit_is_refused_and_the_connection_stays_usable(bool chunked)
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
         using var client = CreateClient(server);
         // White space behind the entry does not change its meaning.
         var largest = Queue.PadRight(AdminHandler.MaxBodySize);
@@ -153,7 +153,7 @@ public class ManagementApiTests
     [Test]
     public async Task Body_over_the_limit_of_Kestrel_is_refused_in_the_same_way()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
 
         var response = await ExchangeAsync(server, "PUT /q HTTP/1.1\r\nHost: h\r\nContent-Length: 100000000\r\n\r\n");
 
@@ -166,7 +166,7 @@ public class ManagementApiTests
     [Arguments("*")]
     public async Task Browser_may_call_the_API_from_any_page(string target)
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
 
         var preflight = await ExchangeAsync(
             server,
@@ -182,7 +182,7 @@ public class ManagementApiTests
     [Test]
     public async Task Response_to_a_page_of_another_origin_shows_its_entity_tag()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
         using var client = CreateClient(server);
 
         using var response = await PutAsync(client, "/q");
@@ -201,7 +201,7 @@ public class ManagementApiTests
     [Arguments("HEAD", "/q", 400)]
     public async Task Paths_of_the_server_are_not_entities_and_other_methods_are_refused(string method, string path, int status)
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
         using var client = CreateClient(server);
         using var request = new HttpRequestMessage(new HttpMethod(method), path);
         if (method == "PUT")
@@ -220,7 +220,7 @@ public class ManagementApiTests
         const string Rules =
             """<AuthorizationRules><AuthorizationRule i:type="SharedAccessAuthorizationRule" xmlns:i="http://www.w3.org/2001/XMLSchema-instance"><ClaimType>SharedAccessKey</ClaimType><ClaimValue>None</ClaimValue><Rights><AccessRights>Send</AccessRights></Rights><KeyName>rule</KeyName><PrimaryKey>secret-primary</PrimaryKey><SecondaryKey>secret-secondary</SecondaryKey></AuthorizationRule></AuthorizationRules>""";
         using var loggerFactory = new RecordingLoggerFactory();
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
         using var client = CreateClient(server);
         client.DefaultRequestHeaders.TryAddWithoutValidation("ServiceBusSupplementaryAuthorization", "secret-forward");
         client.DefaultRequestHeaders.TryAddWithoutValidation("ServiceBusDlqSupplementaryAuthorization", "secret-dead-letter");
@@ -280,7 +280,7 @@ public class ManagementApiTests
     public async Task Queue_can_be_used_over_AMQP_as_soon_as_it_is_created()
     {
         using var hang = new CancellationTokenSource(HangLimit);
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions(), hang.Token);
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions(), hang.Token);
         using var client = CreateClient(server);
         await using var bus = new ServiceBusClient(
             $"Endpoint=sb://127.0.0.1:{server.AmqpPort};SharedAccessKeyName=k;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;");

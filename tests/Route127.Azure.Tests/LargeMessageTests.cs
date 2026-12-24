@@ -213,7 +213,7 @@ public class LargeMessageTests
     /// <summary>Starts a server whose queue <c>large</c> accepts messages of 100 MB.</summary>
     private static async Task<EmulatorServer> StartAsync(long budget, CancellationToken cancellationToken)
     {
-        var server = await EmulatorServer.StartAsync(
+        var server = await TestServer.StartAsync(
             new EmulatorServerOptions { ConfigJson = ConfigJson, MemoryBudgetInBytes = budget }, cancellationToken);
         var queue = (MessageEntity)GetEntity(server, "large");
         queue.Update(

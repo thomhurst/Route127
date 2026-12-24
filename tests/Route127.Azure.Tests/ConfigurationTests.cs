@@ -42,7 +42,7 @@ public class ConfigurationTests
     [Test]
     public async Task Entities_exist_when_start_returns()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = Json });
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { ConfigJson = Json });
         var entities = server.Broker.Namespace;
 
         await Assert.That(server.NamespaceName).IsEqualTo("my-namespace");
@@ -66,7 +66,7 @@ public class ConfigurationTests
         example = example[..example.IndexOf("```", StringComparison.Ordinal)];
         using var log = new RecordingLoggerFactory();
 
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = example, LoggerFactory = log });
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { ConfigJson = example, LoggerFactory = log });
         var entities = server.Broker.Namespace;
 
         await Assert.That(string.Join('\n', log.Entries.Where(entry => entry.StartsWith("Warning", StringComparison.Ordinal)
@@ -82,7 +82,7 @@ public class ConfigurationTests
         using var log = new RecordingLoggerFactory();
         List<(ConfigFileLogging Logging, int Events)> calls = [];
 
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions
         {
             ConfigJson = Json,
             LoggerFactory = log,
@@ -96,7 +96,7 @@ public class ConfigurationTests
     [Test]
     public async Task Only_entities_of_the_file_have_the_defaults_of_the_file()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = Json });
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { ConfigJson = Json });
         var entities = server.Broker.Namespace;
 
         var configured = entities.GetQueue("target")!;
@@ -111,7 +111,7 @@ public class ConfigurationTests
     [Test]
     public async Task Without_a_configuration_there_are_no_entities()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions());
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions());
 
         await Assert.That(server.NamespaceName).IsEqualTo("sbemulatorns");
         await Assert.That(server.Broker.Namespace.ListQueues(0, 10)).IsEmpty();
@@ -133,7 +133,7 @@ public class ConfigurationTests
                 """,
         };
 
-        var exception = await Assert.That(async () => await EmulatorServer.StartAsync(options)).Throws<ConfigFileException>();
+        var exception = await Assert.That(async () => await TestServer.StartAsync(options)).Throws<ConfigFileException>();
 
         await Assert.That(exception!.Message).IsEqualTo(string.Join(
             '\n',
@@ -156,7 +156,7 @@ public class ConfigurationTests
             ConfigJson = $$$"""{"UserConfig": {"Namespaces": [{"Name": "ns", "Topics": [{"Name": "t", "Subscriptions": [{{{subscriptions}}}]}]}]}}""",
         };
 
-        var exception = await Assert.That(async () => await EmulatorServer.StartAsync(options)).Throws<ConfigFileException>();
+        var exception = await Assert.That(async () => await TestServer.StartAsync(options)).Throws<ConfigFileException>();
 
         await Assert.That(exception!.Errors.Single().Path).IsEqualTo("$.UserConfig.Namespaces[0].Topics[0].Subscriptions[2000]");
         await Assert.That(exception.Errors.Single().Message).Contains("2000");
@@ -166,9 +166,9 @@ public class ConfigurationTests
     public async Task Memory_budget_comes_from_the_options_or_the_available_memory()
     {
         using var loggerFactory = new RecordingLoggerFactory();
-        await using var custom = await EmulatorServer.StartAsync(
+        await using var custom = await TestServer.StartAsync(
             new EmulatorServerOptions { MemoryBudgetInBytes = 5 * 1024 * 1024, LoggerFactory = loggerFactory });
-        await using var standard = await EmulatorServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
+        await using var standard = await TestServer.StartAsync(new EmulatorServerOptions { LoggerFactory = loggerFactory });
 
         var budget = ((Broker.Broker)standard.Broker).Memory.LimitInBytes;
         var available = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
@@ -182,14 +182,14 @@ public class ConfigurationTests
 
     [Test]
     public async Task Memory_budget_must_be_positive() =>
-        await Assert.That(async () => await EmulatorServer.StartAsync(new EmulatorServerOptions { MemoryBudgetInBytes = 0 }))
+        await Assert.That(async () => await TestServer.StartAsync(new EmulatorServerOptions { MemoryBudgetInBytes = 0 }))
             .Throws<ArgumentOutOfRangeException>();
 
     [Test]
     public async Task Memory_is_trimmed_only_when_the_options_ask_for_it()
     {
-        await using var standard = await EmulatorServer.StartAsync(new EmulatorServerOptions());
-        await using var trimming = await EmulatorServer.StartAsync(new EmulatorServerOptions { TrimMemory = true });
+        await using var standard = await TestServer.StartAsync(new EmulatorServerOptions());
+        await using var trimming = await TestServer.StartAsync(new EmulatorServerOptions { TrimMemory = true });
 
         await Assert.That(standard.Trimmer).IsNull();
         await Assert.That(((Broker.Broker)standard.Broker).Memory.Trimmer).IsNull();
@@ -201,7 +201,7 @@ public class ConfigurationTests
     public async Task Warnings_are_logged_with_their_path()
     {
         using var loggerFactory = new RecordingLoggerFactory();
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = Json, LoggerFactory = loggerFactory });
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { ConfigJson = Json, LoggerFactory = loggerFactory });
 
         await Assert.That(loggerFactory.Entries.Where(entry => entry.StartsWith("Warning", StringComparison.Ordinal)).Single())
             .Contains("$.UserConfig.Namespaces[0].Topics[0].Subscriptions[1].Colour");
@@ -215,7 +215,7 @@ public class ConfigurationTests
         using var directory = new TemporaryDirectory();
         await File.WriteAllTextAsync(directory.ConfigPath, Json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
 
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigPath = directory.ConfigPath });
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { ConfigPath = directory.ConfigPath });
 
         await Assert.That(server.Broker.Namespace.ListQueues(0, 10).Count).IsEqualTo(2);
     }
@@ -263,11 +263,11 @@ public class ConfigurationTests
 
     [Test]
     public async Task A_path_and_a_text_together_are_refused() =>
-        await Assert.That(async () => await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigPath = "Config.json", ConfigJson = Json }))
+        await Assert.That(async () => await TestServer.StartAsync(new EmulatorServerOptions { ConfigPath = "Config.json", ConfigJson = Json }))
             .Throws<ArgumentException>();
 
     private static async Task<ConfigFileException> StartWithFileAsync(string path) =>
-        (await Assert.That(async () => await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigPath = path })).Throws<ConfigFileException>())!;
+        (await Assert.That(async () => await TestServer.StartAsync(new EmulatorServerOptions { ConfigPath = path })).Throws<ConfigFileException>())!;
 
     private static async Task AssertRefusedAsync(int port)
     {

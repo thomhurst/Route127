@@ -20,7 +20,7 @@ public class MessageSizeTests
     [Arguments(BatchFormat)]
     public async Task A_message_or_batch_can_have_262144_bytes_but_not_one_more(uint format)
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = ConfigJson });
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { ConfigJson = ConfigJson });
         using var transport = await TcpTransport.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.AmqpPort));
         var client = transport.CreateClient();
         await client.BeginAsync();

@@ -6,7 +6,7 @@ using Route127.Azure.Tls;
 namespace Route127.Azure;
 
 /// <summary>Settings for one <see cref="EmulatorServer"/>.</summary>
-internal sealed class EmulatorServerOptions
+internal sealed record EmulatorServerOptions
 {
     /// <summary>
     /// The address that all listeners use. <see cref="IPAddress.IPv6Any"/> means every interface, over IPv4 and, where
@@ -57,6 +57,12 @@ internal sealed class EmulatorServerOptions
     /// How long a new connection can take to show its protocol. An option only so that a test on a busy machine can use a longer one.
     /// </summary>
     public TimeSpan ProtocolDetectionLimit { get; init; } = ProtocolDetection.DefaultTimeLimit;
+
+    /// <summary>
+    /// How long the TLS handshake of a new connection can take, on the real clock because Kestrel measures it. The wait for the
+    /// protocol starts after it. An option only so that a test on a busy machine can use a longer one.
+    /// </summary>
+    public TimeSpan TlsHandshakeLimit { get; init; } = TlsListener.DefaultHandshakeLimit;
 
     /// <summary>
     /// The path of a <c>Config.json</c> for Microsoft's emulator, which is read once. Without a path and without

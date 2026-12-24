@@ -148,7 +148,7 @@ public class WebSocketEndpointTests
     [Test]
     public async Task Upgrade_above_the_limit_is_refused_until_a_websocket_closes()
     {
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { MaxWebSocketConnections = 1 });
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { MaxWebSocketConnections = 1 });
         using var first = await ConnectWebSocketAsync(server.AmqpPort);
 
         // The limit is for both listeners together, and the connection stays usable for HTTP.
@@ -188,7 +188,7 @@ public class WebSocketEndpointTests
     {
         var time = new FakeTimeProvider();
         using var log = new RecordingLoggerFactory();
-        await using var server = await EmulatorServer.StartAsync(
+        await using var server = await TestServer.StartAsync(
             new EmulatorServerOptions { MaxWebSocketConnections = 1, ConnectionTime = time, LoggerFactory = log });
         using var first = await ConnectWebSocketAsync(server.HttpPort);
 
@@ -220,7 +220,7 @@ public class WebSocketEndpointTests
     public async Task Silent_websocket_is_closed_by_the_limit_of_the_engine()
     {
         var time = new TimerRecordingTimeProvider();
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConnectionTime = time });
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { ConnectionTime = time });
         using var webSocket = await ConnectWebSocketAsync(server.HttpPort);
         await time.WaitForTimerAsync(SilenceLimit);
 
@@ -320,7 +320,7 @@ public class WebSocketEndpointTests
     public async Task Client_that_never_answers_the_close_is_disconnected_after_2_seconds()
     {
         var time = new TimerRecordingTimeProvider();
-        await using var server = await EmulatorServer.StartAsync(new EmulatorServerOptions { ConnectionTime = time });
+        await using var server = await TestServer.StartAsync(new EmulatorServerOptions { ConnectionTime = time });
         using var client = await ConnectAsync(server.AmqpPort);
         await SendRequestAsync(client, Path, []);
 
@@ -400,7 +400,7 @@ public class WebSocketEndpointTests
         }
     }
 
-    private static Task<EmulatorServer> StartAsync() => EmulatorServer.StartAsync(new EmulatorServerOptions { ConfigJson = ConfigJson });
+    private static Task<EmulatorServer> StartAsync() => TestServer.StartAsync(new EmulatorServerOptions { ConfigJson = ConfigJson });
 
     private static int GetPort(EmulatorServer server, Listener listener) => listener == Listener.Amqp ? server.AmqpPort : server.HttpPort;
 

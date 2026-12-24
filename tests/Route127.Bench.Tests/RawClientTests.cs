@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Time.Testing;
 using Route127.Azure;
+using Route127.Azure.Tests;
 using Route127.Bench.Load;
 using Route127.Bench.Load.Raw;
 using Route127.Tests.Shared;
@@ -235,11 +236,9 @@ public class RawClientTests
         return connection;
     }
 
-    private static Task<EmulatorServer> StartServerAsync() => EmulatorServer.StartAsync(new EmulatorServerOptions
+    private static Task<EmulatorServer> StartServerAsync() => TestServer.StartAsync(new EmulatorServerOptions
     {
         ConfigJson = Config,
-        // The raw client does not retry, so a connection that the server closes on a busy machine would end the test.
-        ProtocolDetectionLimit = TimeSpan.FromMinutes(5),
     });
 
     private static Task<LoadOutcome> RunAsync(ILoadTarget target, LoadOptions options) =>
