@@ -43,7 +43,7 @@ internal sealed class ManagementFixture
         var handler = new ManagementRequestHandler(
             broker, TransferGroups, clock, Logger, [.. ManagementOperations.CreateAll(broker.Namespace, SessionLinks), .. furtherOperations],
             new MessageMetrics(Meter));
-        var node = new RequestResponseNode(handler, new RequestResponseOptions("statusCode", "statusDescription", 1 << 20), new WaitingResponses(new MemoryBudget(long.MaxValue)), clock, Logger);
+        var node = new RequestResponseNode(handler, new RequestResponseOptions("statusCode", "statusDescription", 1 << 20), new WaitingResponses(Memory), clock, Logger);
         Client = new TestClient(context => node.Attach(context, path)) { HostName = "bus.example" };
         Sender = Client.OpenSender(_session);
         _receiver = Client.OpenReceiver(_session, credit: 100_000);
@@ -54,6 +54,9 @@ internal sealed class ManagementFixture
     public FakeMessageEntity Entity { get; } = new("unused");
 
     public RecordingLogger Logger { get; } = new();
+
+    /// <summary>The budget of the node. A broker of the test has another one.</summary>
+    public MemoryBudget Memory { get; } = new(long.MaxValue);
 
     /// <summary>Has the counters of the requests.</summary>
     public Meter Meter { get; } = new("test");

@@ -22,6 +22,9 @@ internal sealed class WaitingResponses(MemoryBudget budget)
     // Compares by reference. An entry goes away with its connection.
     private readonly ConditionalWeakTable<ConnectionInfo, ConnectionResponses> _connections = [];
 
+    /// <summary>The budget of the server.</summary>
+    public MemoryBudget Budget => budget;
+
     /// <summary>The size of the budget in bytes.</summary>
     public long LimitInBytes => budget.LimitInBytes;
 

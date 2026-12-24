@@ -73,8 +73,57 @@ public readonly ref struct IncomingDelivery
     /// <summary>The transaction that the message belongs to, or empty.</summary>
     public ReadOnlySpan<byte> TransactionId { get; init; }
 
-    /// <summary>The whole encoded message, already reassembled from its frames.</summary>
+    /// <summary>The whole encoded message, already reassembled from its frames. Empty when it is in <see cref="Chunks"/>.</summary>
     public ReadOnlySpan<byte> Payload { get; init; }
+
+    /// <summary>
+    /// The whole encoded message when it is larger than <see cref="LinkAttachResult.MaxBlockSize"/>, and otherwise null. Never set for a
+    /// link that accepts no such message.
+    /// </summary>
+    public ReceivedChunks? Chunks { get; init; }
+
+    /// <summary>The number of bytes in the encoded message.</summary>
+    public long Length => Chunks?.Content.Length ?? Payload.Length;
+}
+
+/// <summary>A large message from a client, in the chunks in which the engine has collected it.</summary>
+/// <remarks>
+/// The engine never uses the chunks again, so the endpoint can keep them. The <see cref="IMemoryBudget"/> counts them already. Unless
+/// the endpoint takes that over, the engine gives it back after <see cref="IIncomingLink.OnMessage"/>.
+/// </remarks>
+public sealed class ReceivedChunks
+{
+    private readonly long _countedBytes;
+
+    /// <summary>Creates a message.</summary>
+    /// <param name="content">The encoded message.</param>
+    /// <param name="countedBytes">What the budget counts for it.</param>
+    public ReceivedChunks(in ReadOnlySequence<byte> content, long countedBytes)
+    {
+        Content = content;
+        _countedBytes = countedBytes;
+    }
+
+    /// <summary>The whole encoded message.</summary>
+    public ReadOnlySequence<byte> Content { get; }
+
+    /// <summary>Whether <see cref="TakeOver"/> was called.</summary>
+    public bool IsTakenOver { get; private set; }
+
+    /// <summary>
+    /// Returns the bytes that the budget counts for the message. From now on, the caller has to release them. Called at most once, during
+    /// <see cref="IIncomingLink.OnMessage"/>.
+    /// </summary>
+    public long TakeOver()
+    {
+        if (IsTakenOver)
+        {
+            throw new InvalidOperationException("The memory of the message was taken over already.");
+        }
+
+        IsTakenOver = true;
+        return _countedBytes;
+    }
 }
 
 /// <summary>A message to send to a client. The bytes on the wire are the prefix followed by the payload.</summary>

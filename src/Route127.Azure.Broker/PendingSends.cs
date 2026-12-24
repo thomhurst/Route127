@@ -21,7 +21,10 @@ internal interface ITransactionTarget
     BrokerError CheckOptions(in SendOptions options);
 
     /// <summary>Reserves room, or returns why there is none. Called without a lock.</summary>
-    BrokerError TryReserve(long bytes, long overhead);
+    /// <param name="bytes">The encoded size.</param>
+    /// <param name="overhead">The overhead, without the chunks that are counted since they arrived.</param>
+    /// <param name="credit">See <see cref="ForwardedValues.ForReceived"/>.</param>
+    BrokerError TryReserve(long bytes, long overhead, ForwardingCredit? credit);
 
     /// <summary>Counts and logs an operation that ends with an error of <see cref="TryReserve"/>. Called without any broker lock.</summary>
     void RecordRefusal(BrokerErrorCode code);
@@ -126,7 +129,7 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
             }
 
             reserved = GetCharge(target, prepared, isDuplicate, now);
-            error = refusal = target.TryReserve(reserved.Bytes, reserved.Overhead);
+            error = refusal = target.TryReserve(reserved.Bytes, reserved.Overhead, ForwardedValues.ForReceived(items).Credit);
             if (!error.IsSuccess)
             {
                 reserved = default;
@@ -159,6 +162,7 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
                 used = GetCharge(target, prepared, isDuplicate, now);
                 var sends = entry.Sends ?? target.CreateSends();
                 sends.Add(prepared, isDuplicate, sequenceNumbers, now);
+                TakeReceived(prepared, isDuplicate);
                 entry.Add(sends);
             }
         }
@@ -285,7 +289,24 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
         }
     }
 
-    /// <summary>Returns what the messages and their ids take. A duplicate takes nothing.</summary>
+    /// <summary>
+    /// Has the reservation of the transaction include the chunks that are counted since they arrived. The chunks of a duplicate stay
+    /// with the receiver, which then lets go of them. Called before anybody can end the transaction.
+    /// </summary>
+    private static void TakeReceived(ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<bool> isDuplicate)
+    {
+        for (var i = 0; i < items.Length; i++)
+        {
+            if (!isDuplicate[i])
+            {
+                items[i].Message.Chunks?.TakeReceived();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns what the messages and their ids take, except the chunks that are counted since they arrived. A duplicate takes nothing.
+    /// </summary>
     private static (long Bytes, long Overhead) GetCharge(
         ITransactionTarget target, ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<bool> isDuplicate, long now)
     {
@@ -296,7 +317,8 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
             if (!isDuplicate[i])
             {
                 bytes += items[i].Message.Length;
-                overhead += target.GetOverhead(items[i], IsScheduled(items[i], now)) + GetIdCharge(target, items[i]);
+                overhead += target.GetOverhead(items[i], IsScheduled(items[i], now)) + GetIdCharge(target, items[i])
+                    - items[i].Message.ReceivedBytes;
             }
         }
 
@@ -372,9 +394,11 @@ internal sealed class PendingTransfer : TransactionOperation
     {
         var bytes = 0L;
         var overhead = 0L;
+        var received = 0L;
         foreach (ref readonly var item in items)
         {
             ArgumentNullException.ThrowIfNull(item.Message, nameof(items));
+            received += item.Message.ReceivedBytes;
             bytes += item.Message.Length;
             overhead += MemoryOverhead.GetTransfer(item.Options) + item.Message.GetChunkOverhead(withChunks: true);
         }
@@ -384,7 +408,8 @@ internal sealed class PendingTransfer : TransactionOperation
         var isReserved = false;
         if (error.IsSuccess)
         {
-            error = refusal = via.TryReserve(bytes, overhead);
+            error = refusal = via.TryReserve(
+                bytes, overhead - received, received > 0 ? ForwardingCredit.ForReceived(received) : null);
             isReserved = error.IsSuccess;
         }
 
@@ -404,13 +429,19 @@ internal sealed class PendingTransfer : TransactionOperation
             if (error.IsSuccess)
             {
                 via.Size.AddPending(bytes);
+                foreach (ref readonly var item in items)
+                {
+                    // Before anybody can end the transaction. Its reservation includes the chunks from now on.
+                    item.Message.Chunks?.TakeReceived();
+                }
+
                 entry.Add(new PendingTransfer(via, destination, items.ToArray(), bytes, overhead));
             }
         }
 
         if (isReserved && !error.IsSuccess)
         {
-            via.Size.Release(bytes, overhead);
+            via.Size.Release(bytes, overhead - received);
         }
 
         PendingSends.RecordRefusal(via, error, refusal);

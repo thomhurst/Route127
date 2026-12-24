@@ -4,6 +4,7 @@ using Route127.Amqp;
 using Route127.Amqp.Server;
 using Route127.Azure.Broker;
 using Route127.Azure.Protocol.Errors;
+using Route127.Azure.Protocol.Management;
 using Route127.Buffers;
 using Route127.Logging;
 
@@ -58,7 +59,8 @@ internal sealed partial class RequestResponseNode(
     /// <param name="context">The request of the client.</param>
     /// <param name="entityPath">Names the node. Compared without regard to case.</param>
     /// <param name="observer">Counts the messages that responses deliver, or null.</param>
-    public LinkAttachResult Attach(AttachContext context, string entityPath, ILinkObserver? observer = null)
+    /// <param name="maxRequestSize">The largest request in bytes, when the link accepts larger ones than the node usually does.</param>
+    public LinkAttachResult Attach(AttachContext context, string entityPath, ILinkObserver? observer = null, long maxRequestSize = 0)
     {
         var group = Join(new LinkGroupKey(context.SessionKey, entityPath));
         if (context.Direction == LinkDirection.Outgoing)
@@ -72,9 +74,10 @@ internal sealed partial class RequestResponseNode(
         return new LinkAttachResult
         {
             Incoming = new RequestLink(this, group, context, entityPath),
-            MaxMessageSize = options.MaxRequestSize,
+            MaxMessageSize = (ulong)Math.Max(options.MaxRequestSize, maxRequestSize),
+            MaxBlockSize = LinkAttachResult.LargestMaxBlockSize,
 
-            // Requests settle messages and renew locks, which is how a client frees memory.
+            // Requests settle messages and renew locks, which is how a client frees memory. A larger one can only send messages.
             IgnoresMemoryBudget = true,
         };
     }
@@ -108,9 +111,17 @@ internal sealed partial class RequestResponseNode(
         AmqpMessageProperties properties;
         NodeRequest request;
         ResponseLink? responseLink;
+        LargeRequest? large = null;
         try
         {
-            request = Decode(link, in delivery, out properties, out responseLink);
+            if (delivery.Chunks is { } chunks
+                && !LargeRequest.TryRead(chunks, waitingResponses.Budget, ScheduleMessageOperation.MaxMessages, out large))
+            {
+                Reject(link, in delivery, BrokerErrorCode.MessageSizeExceeded, "The request is too large without the messages in it.");
+                return;
+            }
+
+            request = Decode(link, in delivery, large, out properties, out responseLink);
         }
         catch (AmqpDecodeException exception)
         {
@@ -170,9 +181,10 @@ internal sealed partial class RequestResponseNode(
 
     /// <summary>Decodes a request and finds the link for its response, which is null when there is none.</summary>
     private NodeRequest Decode(
-        RequestLink link, scoped in IncomingDelivery delivery, out AmqpMessageProperties properties, out ResponseLink? responseLink)
+        RequestLink link, scoped in IncomingDelivery delivery, LargeRequest? large, out AmqpMessageProperties properties,
+        out ResponseLink? responseLink)
     {
-        var payload = delivery.Payload;
+        var payload = large is null ? delivery.Payload : large.Head;
 
         // The handler reads nested values, so all of them have to be checked first.
         var reader = new AmqpReader(payload);
@@ -186,7 +198,15 @@ internal sealed partial class RequestResponseNode(
         MessageIdText.Validate(properties.MessageId);
 
         ReadOnlySpan<byte> body = default;
-        if (layout.BodyKind == AmqpBodyKind.Value)
+        if (large is not null)
+        {
+            body = large.Body.Span;
+            if (!body.IsEmpty)
+            {
+                AmqpReader.Validate(body);
+            }
+        }
+        else if (layout.BodyKind == AmqpBodyKind.Value)
         {
             var section = new AmqpReader(layout.Body.Slice(payload));
             section.ReadDescriptor();
@@ -206,6 +226,7 @@ internal sealed partial class RequestResponseNode(
             TransactionId = delivery.TransactionId,
             ApplicationProperties = layout.ApplicationProperties.Slice(payload),
             Body = body,
+            Large = large,
         };
     }
 

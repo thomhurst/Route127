@@ -16,8 +16,8 @@ namespace Route127.Azure.Protocol;
 /// own, such as <c>$management</c>, is another <see cref="ILinkNode"/> before it.
 /// </remarks>
 internal sealed class EntityLinkResolver(
-    IBroker broker, SessionLinks sessionLinks, TransferGroups transferGroups, TimeProvider connectionClock, ILogger logger,
-    MessageMetrics? metrics = null)
+    IBroker broker, SessionLinks sessionLinks, TransferGroups transferGroups, MemoryBudget memory, TimeProvider connectionClock,
+    ILogger logger, MessageMetrics? metrics = null)
     : ILinkNode
 {
     /// <summary>How many messages a client can send before it has to wait for more credit. Our own choice.</summary>
@@ -113,7 +113,7 @@ internal sealed class EntityLinkResolver(
         var counters = metrics?.Find(entity.Path);
         return new LinkAttachResult
         {
-            Incoming = new IncomingEntityLink(broker, entity, group, context, connectionClock, _lostWarnings, logger, counters),
+            Incoming = new IncomingEntityLink(broker, entity, group, context, memory, connectionClock, _lostWarnings, logger, counters),
             Observer = counters,
             MaxMessageSize = (ulong)limit.Value,
             EncodedProperties = EncodeSenderProperties(limit.Value),

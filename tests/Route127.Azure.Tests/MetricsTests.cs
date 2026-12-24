@@ -208,12 +208,14 @@ public class MetricsTests
     [Arguments(200 * 1024)]
     public async Task Counts_a_message_that_the_memory_budget_refuses(int size, CancellationToken cancellationToken)
     {
-        // The large one arrives in several frames, so the AMQP engine refuses it. The broker refuses the small one.
+        // The large one arrives in several frames, so the AMQP engine refuses it. The broker refuses the small one. Each would fit alone.
+        const int Budget = 1024 * 1024;
         await using var server = await EmulatorServer.StartAsync(
-            new EmulatorServerOptions { ConfigJson = ConfigJson, MemoryBudgetInBytes = 100 }, cancellationToken);
+            new EmulatorServerOptions { ConfigJson = ConfigJson, MemoryBudgetInBytes = Budget }, cancellationToken);
         using var recorder = new MeterRecorder(server.Metrics.Meter);
         await using var client = CreateClient(server);
         await using var sender = client.CreateSender("queue");
+        ((Broker.Broker)server.Broker).Memory.Add(Budget);
 
         // Without an assertion that it throws: the client reports a refused message as sent when the answer arrives before its sending
         // thread continues. The server has counted the message before it answers, and one that it stored would be in the counters.
@@ -228,7 +230,28 @@ public class MetricsTests
         }
 
         await Assert.That(recorder.Counters).IsEqualTo("route127.messages.rejected{entity=queue,reason=server_busy}=1");
-        await Assert.That(recorder.ReadGauges("route127.memory.limit")).IsEqualTo("route127.memory.limit=100");
+        await Assert.That(recorder.ReadGauges("route127.memory.limit")).IsEqualTo($"route127.memory.limit={Budget}");
+    }
+
+    [Test]
+    public async Task Counts_a_message_that_is_larger_than_the_memory_budget_as_too_large(CancellationToken cancellationToken)
+    {
+        await using var server = await EmulatorServer.StartAsync(
+            new EmulatorServerOptions { ConfigJson = ConfigJson, MemoryBudgetInBytes = 100 }, cancellationToken);
+        using var recorder = new MeterRecorder(server.Metrics.Meter);
+        await using var client = CreateClient(server);
+        await using var sender = client.CreateSender("queue");
+
+        // Without an assertion that it throws, for the same reason as above.
+        try
+        {
+            await sender.SendMessageAsync(new ServiceBusMessage(new byte[200 * 1024]), cancellationToken);
+        }
+        catch (ServiceBusException exception) when (exception.Reason == ServiceBusFailureReason.MessageSizeExceeded)
+        {
+        }
+
+        await Assert.That(recorder.Counters).IsEqualTo("route127.messages.rejected{entity=queue,reason=message_too_large}=1");
     }
 
     [Test]

@@ -134,7 +134,9 @@ internal sealed partial class TopicEntity : IMessageEntity, IIdleEntity
     {
         ArgumentNullException.ThrowIfNull(message);
 
-        return transaction is null ? Enqueue(message, options, default(ForwardedValues)) : EnqueueInTransaction(message, options, transaction);
+        return transaction is null
+            ? Enqueue(message, options, MessageEntity.GetReceived(message))
+            : EnqueueInTransaction(message, options, transaction);
     }
 
     /// <summary>Publishes a message that another entity forwards, under the same conditions as one from a client.</summary>
@@ -158,7 +160,7 @@ internal sealed partial class TopicEntity : IMessageEntity, IIdleEntity
         }
 
         return transaction is null
-            ? _publisher.Publish(items, sequenceNumbers, default)
+            ? _publisher.Publish(items, sequenceNumbers, ForwardedValues.ForReceived(items))
             : PendingSends.Send(this, items, sequenceNumbers, transaction, GetNow());
     }
 

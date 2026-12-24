@@ -80,6 +80,20 @@ public class ManagementNodeTests
         await Assert.That(sender.Link.GrantedCredit).IsEqualTo(100u);
     }
 
+    // Our own choice: room for one message of the largest size, and for the rest of the request.
+    [Test]
+    [Arguments(1024 * 1024, 2 * 1024 * 1024)]
+    [Arguments(100 * 1024 * 1024, 101 * 1024 * 1024)]
+    public async Task Requests_can_be_larger_when_the_entity_accepts_larger_messages(int messageLimit, int expected)
+    {
+        var fixture = new EntityLinkFixture();
+        fixture.Queue.SendLimit = messageLimit;
+
+        var result = fixture.OpenSender("orders/$management").Result;
+
+        await Assert.That((result.MaxMessageSize, result.MaxBlockSize)).IsEqualTo(((ulong)expected, 2 * 1024 * 1024));
+    }
+
     [Test]
     public async Task Several_pairs_of_one_connection_do_not_mix_their_replies()
     {

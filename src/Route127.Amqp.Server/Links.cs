@@ -100,6 +100,18 @@ public sealed class AttachContext
 /// <summary>The answer to an <see cref="AttachContext"/>. Immutable, so any thread can read it.</summary>
 public sealed class LinkAttachResult
 {
+    /// <summary>The value of <see cref="MaxBlockSize"/> when it is not set.</summary>
+    public const int DefaultMaxBlockSize = 1024 * 1024;
+
+    /// <summary>
+    /// The lowest value of <see cref="MaxBlockSize"/>, which is the size of the largest frame. A message in one frame therefore always
+    /// arrives in one block.
+    /// </summary>
+    public const int SmallestMaxBlockSize = AmqpConnection.MaxFrameSize;
+
+    /// <summary>The highest value of <see cref="MaxBlockSize"/>. Every connection has room for one such message.</summary>
+    public const int LargestMaxBlockSize = 2 * 1024 * 1024;
+
     /// <summary>When set, the link is refused with this error and every other property is ignored.</summary>
     public AmqpErrorInfo? Refusal { get; init; }
 
@@ -116,8 +128,14 @@ public sealed class LinkAttachResult
     public ulong MaxMessageSize { get; init; }
 
     /// <summary>
+    /// The largest message in bytes that an incoming link gets in one block. A larger one, if <see cref="MaxMessageSize"/> allows it,
+    /// comes in <see cref="IncomingDelivery.Chunks"/>. From <see cref="SmallestMaxBlockSize"/> to <see cref="LargestMaxBlockSize"/>.
+    /// </summary>
+    public int MaxBlockSize { get; init; } = DefaultMaxBlockSize;
+
+    /// <summary>
     /// Whether an incoming link accepts messages also when the <see cref="IMemoryBudget"/> is used. For requests with which a
-    /// client frees memory. They count, and the limit of the connection applies to them.
+    /// client frees memory. They count, and the limit of the connection applies to them. Not for one that comes in chunks.
     /// </summary>
     public bool IgnoresMemoryBudget { get; init; }
 
@@ -134,7 +152,7 @@ public sealed class LinkAttachResult
 /// <summary>Why the engine refuses a message without passing it to <see cref="IIncomingLink.OnMessage"/>.</summary>
 public enum MessageRefusal : byte
 {
-    /// <summary>It is larger than the link accepts.</summary>
+    /// <summary>It is larger than the link accepts, or than the whole <see cref="IMemoryBudget"/>.</summary>
     TooLarge,
 
     /// <summary>It passed a <see cref="MemoryLimit"/> while it arrived.</summary>

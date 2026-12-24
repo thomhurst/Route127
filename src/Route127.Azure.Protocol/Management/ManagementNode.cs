@@ -15,10 +15,10 @@ namespace Route127.Azure.Protocol.Management;
 internal sealed class ManagementNode : ILinkNode
 {
     /// <summary>
-    /// The largest request in bytes. Our own choice: twice the largest message that an entity can accept, so a request that
-    /// carries a message or the state of a session has room for the rest.
+    /// The largest request in bytes, unless the entity accepts messages above <see cref="MessageDecoder.MaxBlockSize"/>. Our own choice:
+    /// twice that size, so a request that carries a message or the state of a session has room for the rest.
     /// </summary>
-    internal const uint MaxRequestSize = 2 * 1024 * 1024;
+    internal const uint MaxRequestSize = LinkAttachResult.LargestMaxBlockSize;
 
     /// <summary>What the address of the node adds to the path of its entity.</summary>
     internal const string Suffix = "/$management";
@@ -64,11 +64,21 @@ internal sealed class ManagementNode : ILinkNode
         return true;
     }
 
+    /// <summary>Returns the largest request to an entity: enough to schedule one message of the largest size.</summary>
+    private static long GetMaxRequestSize(IMessageEntity entity)
+    {
+        var limit = entity.GetSendLimit();
+
+        return limit.IsSuccess && limit.Value > MessageDecoder.MaxBlockSize
+            ? Math.Min(limit.Value + MessageDecoder.MaxBlockSize, int.MaxValue)
+            : MaxRequestSize;
+    }
+
     private LinkAttachResult Attach(AttachContext context, string entityPath)
     {
         if (_broker.TryGetEntity(entityPath, out var entity))
         {
-            return _requests.Attach(context, entity.Path, _metrics?.Find(entity.Path));
+            return _requests.Attach(context, entity.Path, _metrics?.Find(entity.Path), GetMaxRequestSize(entity));
         }
 
         var error = ErrorMapper.Map(

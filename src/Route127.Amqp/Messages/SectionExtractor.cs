@@ -42,7 +42,7 @@ public static class SectionExtractor
             var start = reader.Position;
             var descriptor = ReadDescriptor(ref reader, message, descriptorBuffer);
             var type = reader.TryPeek(out var code) ? FormatCode.GetAmqpType(code) : throw DecodeError.Truncated();
-            SkipValue(ref reader, depth: 1);
+            AmqpSequence.Skip(ref reader);
 
             if (descriptor is AmqpDescriptor.Data or AmqpDescriptor.AmqpSequence or AmqpDescriptor.AmqpValue)
             {
@@ -115,7 +115,7 @@ public static class SectionExtractor
             throw DecodeError.UnexpectedType("a described value");
         }
 
-        SkipValue(ref reader, depth: 1);
+        AmqpSequence.Skip(ref reader);
         var encoded = message.Slice(start, reader.Position);
         if (encoded.Length > buffer.Length)
         {
@@ -124,52 +124,5 @@ public static class SectionExtractor
 
         encoded.CopyTo(buffer);
         return AmqpDescriptor.Peek(buffer[..(int)encoded.Length]).Code;
-    }
-
-    /// <summary>Does the same as <see cref="AmqpReader.Skip"/>.</summary>
-    private static void SkipValue(ref SequenceReader<byte> reader, int depth)
-    {
-        byte code;
-        while (true)
-        {
-            if (!reader.TryRead(out code))
-            {
-                throw DecodeError.Truncated();
-            }
-
-            if (code != FormatCode.Described)
-            {
-                break;
-            }
-
-            // The limit also bounds the recursion, which happens for a descriptor that is itself described.
-            if (++depth > AmqpLimits.MaxDepth)
-            {
-                throw DecodeError.TooDeep();
-            }
-
-            SkipValue(ref reader, depth);
-        }
-
-        long width = FormatCode.GetWidth(code);
-        if (width == FormatCode.Variable8)
-        {
-            width = reader.TryRead(out var size) ? size : throw DecodeError.Truncated();
-        }
-        else if (width == FormatCode.Variable32)
-        {
-            width = reader.TryReadBigEndian(out int size) ? (uint)size : throw DecodeError.Truncated();
-        }
-        else if (width > reader.Remaining)
-        {
-            throw DecodeError.Truncated();
-        }
-
-        if (width > reader.Remaining)
-        {
-            throw DecodeError.SizeTooLarge();
-        }
-
-        reader.Advance(width);
     }
 }

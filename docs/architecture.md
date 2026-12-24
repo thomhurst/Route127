@@ -214,11 +214,11 @@ A pass does not prove that a library has no shared state. The test finds static 
 
 The engine counts partly received messages through its own contract, `IMemoryBudget`, because it knows nothing about the broker. `EngineMemory` connects the two.
 
-- **What counts.** Each frame of a message that is not complete, and 640 bytes for the message. The array that collects them can be up to twice as large as its content. A message of one frame is never kept, so it costs nothing here.
+- **What counts.** Each frame of a message that is not complete, and 640 bytes for the message. The array that collects them can be up to twice as large as its content. A message of one frame is never kept, so it costs nothing here. On a link that accepts messages above 1 MB, a message of more than 64 KB is collected in [chunks](#receiving-large-messages), and each chunk counts as a whole.
 - **No room.** The engine drops the message at once, and refuses it when its last frame arrives. It keeps reading, because only the connection's own frames can complete a message and make room.
-- **Limits.** `ConnectionMemory` allows an eighth of the budget for each connection, but at least 2 MB, so that the largest message fits, and at most 8 MB. In a budget of 64 MB or more it is 8 MB. A refusal because of that limit is not recorded in `MemoryBudget`, where it could stop other clients.
-- **Requests.** `LinkAttachResult.IgnoresMemoryBudget` is set for `$management` and `$cbs`: their messages count, but only the limit of the connection refuses them.
-- **Completion.** The bytes go back just before the endpoint gets the message. Otherwise the broker would need room for it twice.
+- **Limits.** `ConnectionMemory` allows an eighth of the budget for each connection, but at least 2 MB and the overhead of one message, so that every message in one block fits, and at most 8 MB. In a budget of 64 MB or more it is 8 MB. A refusal because of that limit is not recorded in `MemoryBudget`, where it could stop other clients. A message that has become larger than a block no longer counts for its connection. It has [limits of its own](#receiving-large-messages).
+- **Requests.** `LinkAttachResult.IgnoresMemoryBudget` is set for `$management` and `$cbs`: their messages count, but only the limit of the connection refuses them. A request that is larger than a block can only send messages, so it needs room in the budget like any other large message.
+- **Completion.** The bytes go back just before the endpoint gets the message. Otherwise the broker would need room for it twice. Only the chunks of a large message stay counted, because the broker keeps them.
 
 Three more things grow with what a client does. All count with `Add`, which never refuses, because a client frees memory by receiving, settling and sending requests. They have limits [per connection](#limits-of-one-connection) and [for all connections together](#limits-of-all-connections-together), which depend on the budget.
 
@@ -235,21 +235,22 @@ What counts with `Add` is never refused, so only these limits stop it. With fixe
 | Waiting responses of a connection | A quarter | None | 64 MiB | 19 MiB | 38 MiB |
 | Waiting responses of one link | An eighth | None | 32 MiB | 10 MiB | 19 MiB |
 | Unsettled deliveries, in each direction | A sixteenth, with 100 bytes for each | 1,024 | 262,144 | 50,462 | 100,270 |
-| Partly received messages | An eighth | 2 MiB | 8 MiB | 8 MiB | 8 MiB |
+| Partly received messages, except [large ones](#receiving-large-messages) | An eighth | 2 MiB | 8 MiB | 8 MiB | 8 MiB |
 
 - **The parts.** Together they are half of the budget. The response that reaches a limit is still kept, and can have 16 MiB. With 77 MiB, one connection can therefore hold at most about 53 MiB. In a budget below about 32 MiB, a client that uses all of this can still fill it.
 - **Usual clients.** With 153 MiB, which is 40% of what .NET gets in a container of 512 MB, one session can still have 65,536 unsettled deliveries. A request is always accepted when no response waits, so the largest response fits in any budget.
-- **The lowest values.** A client that passes the limit for its own unsettled messages loses its link, so it is above the credit of one link, which is 1,000. A message that does not fit into the limit for partly received messages could never arrive, and the largest has 1 MB.
+- **The lowest values.** A client that passes the limit for its own unsettled messages loses its link, so it is above the credit of one link, which is 1,000. A message that does not fit into the limit for partly received messages could never arrive, and the largest that is in one block has 1 MB, or 2 MB when it is a request.
 - **Checked by** `ConnectionMemoryTests`. One client reaches a limit, and another one then sends a quarter of the budget. With the fixed limits, its sends were refused as `server-busy` in every test. The first client then held 65 MiB of responses, 6 MiB of unsettled deliveries or 8 MiB of partly received messages. Now it holds 20, 1 and 2 MiB, or 3 MiB of responses with a budget of 8 MiB.
 
 ### Limits of all connections together
 
-A client can open several connections, so the limits above do not protect the budget alone: four connections with a quarter of it in responses would use all of it. Two totals therefore count over all connections, and each has a quarter of the budget:
+A client can open several connections, so the limits above do not protect the budget alone: four connections with a quarter of it in responses would use all of it. Three totals therefore count over all connections, and each has a quarter of the budget:
 
 | Total | Counts | What a connection can still keep when it is used |
 |---|---|---|
 | `SharedConnectionMemory` | Unsettled deliveries in both directions, and partly received messages | 1,024 unsettled deliveries to the client, and 2 MiB of partly received messages |
 | `WaitingResponses` | Waiting responses | 256 KiB, and the response that reaches this |
+| `LargeMessages` | Partly received [large messages](#receiving-large-messages), except the largest of all | Nothing. The next frame of such a message refuses it |
 
 - **Why something is left for each.** Without it, a few clients that keep too much would stop all others. A client that settles and reads as usual needs little: it goes on, but with a large prefetch count it gets fewer messages in advance.
 - **What the totals do not prevent.** The small amounts add up. With 77 MiB, each further connection can use up to about 2.5 MiB, and more with one large response, so a client with many connections can still fill the budget. A total without exceptions would need to refuse usual clients, because the server cannot tell them apart before they keep something. The outbox is not in a total either: its own marks limit it.
@@ -315,6 +316,7 @@ A new way to send or deliver messages calls `MemoryBudget.RecordTraffic`.
 |---|---|---|
 | Spans in `IncomingDelivery` and `DeliveryOutcome` | The caller | Invalid after the call returns. The receiver copies the payload once, into an array of the exact size |
 | `EncodedMessage.Bytes` | The message, for life | Nothing modifies or pools it, so many subscriptions can hold the same instance |
+| `IncomingDelivery.Chunks` | The endpoint, once it keeps them | The engine never uses the chunks again. It gives back what the budget counts for them, unless the endpoint has called `ReceivedChunks.TakeOver` |
 | `MessageChunks` | All messages that share it, for life | Nothing modifies or pools the chunks. Whoever counts one of these messages holds the chunks, and must release them once |
 | `TopicPayload` | The records of the subscriptions that hold it | Counts its records. The last one to go returns the bytes to the size of the topic and to the memory budget, so every record that is removed or replaced must call `StoredMessage.Release` once |
 | `LinkTransfer.DeliveryTag` and `LinkTransfer.Prefix` | The caller | The engine copies them during `TrySend` |
@@ -327,11 +329,43 @@ A new way to send or deliver messages calls `MemoryBudget.RecordTraffic`.
 A message above `MessageDecoder.MaxBlockSize`, which is 1 MB, is a `ChunkedMessage`. Clients cannot send one yet, because no entity accepts more than 1 MB. All smaller ones are in one block.
 
 - **Why.** An array of 85,000 bytes or more goes to the large object heap, and one array for 100 MB needs that much free memory in one piece. Every copy would need it again.
+- **Receiving.** The engine collects the message in chunks and gives them to the endpoint, as [described below](#receiving-large-messages).
 - **Layout.** The sections before the body are together in `EncodedMessage.Bytes`, so that everything that reads or changes properties works as for a small message. The body stays in the chunks in which it arrived. The footer is a chunk of its own, because the decoder can change its keys.
 - **Decoding.** `SectionExtractor` copies all sections except the body, and puts a short placeholder in its place. The usual scanner and decoder then read that copy. All sections beside the body can have 64 KB together, which is the quota of Service Bus for the properties. A large message with more is refused.
 - **Changes.** `MessageRewriter` writes new sections and shares the chunks. So dead-lettering, forwarding and the actions of rules never copy a body.
 - **Sending.** `LinkTransfer.Rest` is the first chunk. The outbox remembers the chunk of the next byte, so that no frame looks for it from the start.
 - **Replies.** `AmqpWriter.ReserveBinary` can write a binary whose end stays in its chunks. All sizes include that end. `RequestResponseNode` then puts the chunks between the parts that were written.
+
+### Receiving large messages
+
+`IncomingLink` collects a message in chunks of 64 KB when its link accepts messages above `LinkAttachResult.MaxBlockSize`. That is 1 MB, or 2 MB for `$management`. A message that turns out to be no larger than a block is copied into one array, and the endpoint gets it as before. A larger one arrives in `IncomingDelivery.Chunks`. Each frame is copied once, so the read loop never copies or searches a whole message in one step. Links with a lower limit, which are all links of today, do not use chunks.
+
+**Limits.** The limit of a connection is too low for a large message, and one that depended on the size of the message would let a few connections fill the budget. `LargeMessages` therefore limits the partly received large messages of all connections together:
+
+| Message | Limit |
+|---|---|
+| The largest of them | All of the budget that is free |
+| All others together | A quarter of the budget |
+
+- **One can always arrive.** A message that fits into the budget arrives when nothing else uses it. When it cannot, because others use the room, it is refused with `server-busy`.
+- **They never block each other.** Nothing waits: a message without room is dropped with its next frame. Its memory goes back under the same lock, before another message is judged. So two messages that do not fit together cannot fail together either, and the last one that is left can use the whole budget.
+- **They do not stop small messages.** The three quarters that the others cannot use are free for all other work, unless the largest needs them. Large messages are also not in the total of `SharedConnectionMemory`, where one of them would take the limits of all connections down to their lowest values.
+- **What this does not prevent.** A client that sends a message of the size of the budget and does not complete it holds that room until it disconnects or its connection times out. The same client could also store the message and never receive it.
+- **After a refusal.** `IMemoryBudget.TryReserveMore` ignores that the budget refuses new messages until it is below 90%. Otherwise, the refusal of one large message would also end the other, which has room.
+
+**A message that can never fit** together with its overhead is refused with `message-size-exceeded` instead of `server-busy`, because the SDKs try again after the latter. The engine drops it long before its last frame, but goes on counting its length, so that it knows the reason at the end. This is not recorded as a refusal of the budget.
+
+**The charge moves with the chunks.** The budget counts them from the frame that brought them until nobody holds them, without a gap and never twice:
+
+1. `LargeMessages` counts them while they arrive.
+2. `ReceivedChunks.TakeOver` passes the count to the endpoint. When the endpoint refuses the message, the engine gives it back.
+3. `MessageChunks.BeginReceive` changes it to what the broker counts for the same chunks, in one step, and makes the endpoint their first holder.
+4. The send reserves only the rest: the sections beside the body, and the overhead. This rest does not fail because of what others use, since the message has already arrived. In a transaction, the reservation takes over the count of the chunks.
+5. `MessageChunks.EndReceive` lets go of the chunks. They stay counted if an entity holds them now.
+
+**Requests.** `$management` accepts a request that is 1 MB larger than the largest message of its entity, if that is above 1 MB, and otherwise 2 MB. `LargeRequest` leaves the messages of a schedule request in their chunks and copies the rest, which can have 2 MB. No other request may be larger than that.
+
+**Batches** can have at most 1 MB, also when the entity accepts larger messages.
 
 ## Pairing response links
 

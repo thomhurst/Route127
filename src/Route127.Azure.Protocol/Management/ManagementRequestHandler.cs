@@ -144,6 +144,7 @@ internal sealed partial class ManagementRequestHandler : IRequestHandler
             Transaction = transaction,
             Metrics = _metrics?.Find(entity.Path),
             Body = new ManagementBody(request.Body),
+            Large = request.Large,
             MaxReplySize = request.MaxReplySize,
             MaxBodySize = request.MaxBodySize - (trackingId.IsEmpty ? 0 : MaxTrackingIdOverhead + trackingId.Length),
             Timeout = serverTimeout,

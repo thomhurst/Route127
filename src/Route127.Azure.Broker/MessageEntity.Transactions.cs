@@ -47,10 +47,10 @@ internal sealed partial class MessageEntity : ITransactionTarget
 
     BrokerError ITransactionTarget.CheckOptions(in SendOptions options) => CheckSend(options);
 
-    BrokerError ITransactionTarget.TryReserve(long bytes, long overhead)
+    BrokerError ITransactionTarget.TryReserve(long bytes, long overhead, ForwardingCredit? credit)
     {
         var error = default(BrokerError);
-        TryReserve(bytes, overhead, credit: null, ref error);
+        TryReserve(bytes, overhead, credit, ref error);
 
         return error;
     }

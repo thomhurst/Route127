@@ -107,14 +107,17 @@ public class PartialMessageMemoryTests
     [Test]
     public async Task Refuses_a_message_that_does_not_fit_the_budget_after_its_last_frame()
     {
-        var server = await new LinkServer { Memory = new FakeMemoryBudget { Limit = Overhead + 150 } }.BeginAsync();
+        // Others use the rest of the budget, in which the message would fit alone.
+        var server = await new LinkServer { Memory = new FakeMemoryBudget { Limit = 10_000 } }.BeginAsync();
+        const int Others = 10_000 - Overhead - 150;
+        server.Memory.Add(Others);
         var inbox = await server.OpenSenderAsync(0);
 
         await server.SendAsync(First(0, 0, 100), Next(0, 100, more: true));
 
         // No answer before the last frame, but nothing is kept any more.
         await server.ExpectNothingElseAsync();
-        await Assert.That((server.Memory.Used, server.Memory.Refusals.Count)).IsEqualTo((0L, 0));
+        await Assert.That((server.Memory.Used, server.Memory.Refusals.Count)).IsEqualTo(((long)Others, 0));
 
         // The rest would fit, but the message is no longer complete.
         await server.SendAsync(Next(0, 10, more: true), Next(0, 10, more: false));
@@ -205,7 +208,7 @@ public class PartialMessageMemoryTests
     }
 
     [Test]
-    [Arguments(1, 2 * Megabyte)]
+    [Arguments(1, ConnectionMemory.LowestMaxPartialBytes)]
     [Arguments(32, 4 * Megabyte)]
     [Arguments(64, 8 * Megabyte)]
     [Arguments(1_000, 8 * Megabyte)]
@@ -230,7 +233,7 @@ public class PartialMessageMemoryTests
         await Assert.That(second.AddPartial(8 * Megabyte, ignoresBudget: false)).IsNull();
 
         // Room for the largest message.
-        await Assert.That(third.AddPartial(2 * Megabyte, ignoresBudget: false)).IsNull();
+        await Assert.That(third.AddPartial(ConnectionMemory.LowestMaxPartialBytes, ignoresBudget: false)).IsNull();
         await Assert.That(third.AddPartial(1, ignoresBudget: false)).IsEqualTo(MemoryLimit.Connection);
 
         first.ReleasePartial(3 * Megabyte);
@@ -238,7 +241,7 @@ public class PartialMessageMemoryTests
 
         first.ReleasePartial(5 * Megabyte);
         second.ReleasePartial(8 * Megabyte);
-        third.ReleasePartial((2 * Megabyte) + 1);
+        third.ReleasePartial(ConnectionMemory.LowestMaxPartialBytes + 1);
         await Assert.That((budget.Used, shared.IsFull)).IsEqualTo((0L, false));
     }
 

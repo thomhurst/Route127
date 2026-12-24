@@ -49,6 +49,24 @@ public class MemoryBudgetTests
         await Assert.That(budget.RefusalCount).IsEqualTo(1);
     }
 
+    // Otherwise a message that was refused could stop another one, which has started to arrive and has room.
+    [Test]
+    public async Task Rest_of_a_message_can_be_reserved_up_to_the_limit_after_a_refusal()
+    {
+        var budget = new MemoryBudget(1000);
+        budget.Add(950);
+        budget.RecordRefusal(BrokerErrorCode.ServerBusy);
+        await Assert.That(budget.TryReserve(1)).IsFalse();
+
+        await Assert.That(budget.TryReserveMore(50)).IsTrue();
+        await Assert.That(budget.TryReserveMore(1)).IsFalse();
+        await Assert.That(budget.UsedInBytes).IsEqualTo(1000);
+
+        budget.Add(1);
+        await Assert.That(budget.TryReserveMore(1)).IsFalse();
+        await Assert.That(budget.RefusalCount).IsEqualTo(1);
+    }
+
     [Test]
     public async Task Large_forward_can_go_above_the_limit_once()
     {

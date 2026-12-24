@@ -45,6 +45,9 @@ internal readonly ref struct ManagementRequest
     /// <summary>The values in the body.</summary>
     public ManagementBody Body { get; init; }
 
+    /// <inheritdoc cref="NodeRequest.Large"/>
+    public LargeRequest? Large { get; init; }
+
     /// <summary>
     /// The largest reply in bytes that the client accepts, or <see cref="long.MaxValue"/> when it set no limit. An operation whose
     /// reply can have several entries must respect it.

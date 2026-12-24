@@ -25,6 +25,9 @@ public sealed class MessageChunks
     private readonly ContentSegment _last;
     private int _holders;
 
+    // Used only by the thread that receives the message.
+    private bool _isReceived;
+
     /// <summary>Takes over the memory of a body.</summary>
     /// <param name="body">The body. Nothing may modify or pool its memory afterwards.</param>
     /// <param name="footer">The footer, in a block of its own, or empty.</param>
@@ -74,6 +77,64 @@ public sealed class MessageChunks
 
     /// <summary>What the chunks cost in the memory budget. More than their length, because it includes their objects.</summary>
     internal long ChargedBytes { get; }
+
+    /// <summary>What the receiver of a message holds, or zero when it holds nothing. Only for the thread that receives the message.</summary>
+    internal long ReceivedBytes => _isReceived ? ChargedBytes : 0;
+
+    /// <summary>
+    /// Makes the caller the first holder of the chunks of messages that have just arrived. The budget has counted their memory since it
+    /// arrived, and goes on without a gap: a send of these messages on this thread does not count the chunks again. Followed by
+    /// <see cref="EndReceive"/> after the send.
+    /// </summary>
+    /// <param name="items">The messages. Those without chunks are ignored.</param>
+    /// <param name="memory">The budget.</param>
+    /// <param name="counted">What the budget counts for the messages already. The caller no longer owns it.</param>
+    public static void BeginReceive(ReadOnlySpan<EnqueueItem> items, MemoryBudget memory, long counted)
+    {
+        ArgumentNullException.ThrowIfNull(memory);
+
+        var held = 0L;
+        foreach (ref readonly var item in items)
+        {
+            if (item.Message.Chunks is { } chunks)
+            {
+                chunks._isReceived = true;
+                Interlocked.Increment(ref chunks._holders);
+                held += chunks.ChargedBytes;
+            }
+        }
+
+        // In one step, so that nobody else can take the memory in between.
+        memory.Add(held - counted);
+    }
+
+    /// <summary>Lets go of the chunks after <see cref="BeginReceive"/>. They stay counted when the send has stored their messages.</summary>
+    public static void EndReceive(ReadOnlySpan<EnqueueItem> items, MemoryBudget memory)
+    {
+        ArgumentNullException.ThrowIfNull(memory);
+
+        foreach (ref readonly var item in items)
+        {
+            if (item.Message?.Chunks is { _isReceived: true } chunks)
+            {
+                chunks._isReceived = false;
+                chunks.Release(memory);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Turns the hold of the receiver into a reservation, which the caller owns from now on. For a message that nobody holds until its
+    /// transaction ends. Does nothing without such a hold.
+    /// </summary>
+    internal void TakeReceived()
+    {
+        if (_isReceived)
+        {
+            _isReceived = false;
+            Interlocked.Decrement(ref _holders);
+        }
+    }
 
     /// <summary>Adds a holder.</summary>
     /// <param name="memory">The budget that counts the chunks.</param>

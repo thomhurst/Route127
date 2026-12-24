@@ -1,3 +1,4 @@
+using System.Buffers;
 using Route127.Amqp.Server;
 
 namespace Route127.Testing;
@@ -24,7 +25,8 @@ public sealed class RecordingIncomingLink : IIncomingLink
 
     public void OnMessage(in IncomingDelivery delivery) => _messages.Add(new RecordedMessage(
         delivery.DeliveryId, delivery.MessageFormat, delivery.Settled,
-        delivery.DeliveryTag.ToArray(), delivery.TransactionId.ToArray(), delivery.Payload.ToArray()));
+        delivery.DeliveryTag.ToArray(), delivery.TransactionId.ToArray(),
+        delivery.Chunks is { } chunks ? chunks.Content.ToArray() : delivery.Payload.ToArray()));
 
     public void OnDetached() => Interlocked.Increment(ref _detachedCalls);
 }

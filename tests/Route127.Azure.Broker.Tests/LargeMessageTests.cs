@@ -7,9 +7,9 @@ using TUnit.Assertions.Enums;
 namespace Route127.Azure.Broker.Tests;
 
 /// <summary>
-/// Messages whose body is in chunks. Each scenario runs three times: with such messages, with the same ones in one block, and with
-/// ones that have no body. The first two must look the same to clients, and the first must cost what the last costs, and the chunks
-/// once for each message that is still somewhere.
+/// Messages whose body is in chunks. Each scenario runs four times: with such messages, with such messages that have just arrived from
+/// a client, with the same ones in one block, and with ones that have no body. All but the last must look the same to clients, and
+/// the first two must cost what the last costs, and the chunks once for each message that is still somewhere.
 /// </summary>
 public class LargeMessageTests
 {
@@ -321,10 +321,11 @@ public class LargeMessageTests
         {
             run.Fixture.CreateQueue();
             run.Subscribe("changed", "set a");
+            IMessageEntity[] entities = [run.Get(Queue), run.Get(Topic)];
             var message = run.Create();
-            foreach (var path in (string[])[Queue, Topic])
+            foreach (var entity in entities)
             {
-                BrokerFixture.Require(run.Get(path).EnqueueBatch(
+                BrokerFixture.Require(entity.EnqueueBatch(
                     [new EnqueueItem(message, default), new EnqueueItem(message, default)], new long[2]));
             }
 
@@ -509,7 +510,8 @@ public class LargeMessageTests
 
     [Test]
     [MethodDataSource(nameof(GetScenarios))]
-    public Task Counts_chunks_once_and_looks_the_same_as_a_message_in_one_block(string scenario) => CompareAsync(Scenarios[scenario]);
+    public Task Counts_chunks_once_and_looks_the_same_as_a_message_in_one_block(string scenario) =>
+        CompareAsync(Scenarios[scenario], comparesReceived: scenario != "refused");
 
     [Test]
     [MethodDataSource(nameof(GetTransactions))]
@@ -534,6 +536,82 @@ public class LargeMessageTests
             await Assert.That(fixture.GetEntity(path).Enqueue(message, default).Error.Code).IsEqualTo(BrokerErrorCode.ServerBusy);
             await Assert.That(fixture.Memory.UsedInBytes).IsEqualTo(0);
         }
+    }
+
+    // It has arrived completely, so what others use is no reason to refuse it, but nothing can make room for more than the budget.
+    [Test]
+    [Arguments(Queue, 0, true)]
+    [Arguments(Topic, 0, true)]
+    [Arguments(Queue, 1, false)]
+    [Arguments(Topic, 1, false)]
+    public async Task A_message_that_has_arrived_is_refused_only_when_it_can_never_fit(string path, int missing, bool isAccepted)
+    {
+        var (_, needed) = Store(path, long.MaxValue);
+
+        var (error, used) = Store(path, needed - missing);
+
+        await Assert.That(error.IsSuccess).IsEqualTo(isAccepted);
+        await Assert.That(used).IsEqualTo(isAccepted ? needed : 0);
+        if (!isAccepted)
+        {
+            await Assert.That(error.Code).IsEqualTo(BrokerErrorCode.MessageSizeExceeded);
+            await Assert.That(error.Detail).Contains($"the whole memory budget of {needed - 1} bytes");
+            await Assert.That(error.Detail).Contains("ROUTE127_MEMORY_BUDGET_MB");
+        }
+    }
+
+    [Test]
+    public async Task What_others_store_does_not_refuse_a_message_that_has_arrived()
+    {
+        var (_, needed) = Store(Queue, long.MaxValue);
+
+        var (error, used) = Store(Queue, 10 * needed, others: 10 * needed - 1000);
+
+        await Assert.That(error.IsSuccess).IsTrue();
+        await Assert.That(used).IsEqualTo(11 * needed - 1000);
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task A_message_that_has_arrived_in_a_transaction_is_refused_only_when_it_can_never_fit(bool isAccepted)
+    {
+        var message = TestMessages.CreateChunked(new byte[HeadLength], ChunkedContent.Split(new byte[BodyLength], 1000));
+        var held = message.Content.ChargedBytes;
+        var fixture = new TransactionFixture(memoryBudgetInBytes: isAccepted ? 2 * held : held + 1);
+        fixture.CreateQueue();
+        var transaction = fixture.Begin();
+        var memory = fixture.Broker.Memory;
+        EnqueueItem[] items = [new(message, default)];
+
+        memory.Add(held);
+        MessageChunks.BeginReceive(items, memory, held);
+        var error = fixture.Broker.GetEntity(Queue).Enqueue(message, default, transaction).Error;
+        MessageChunks.EndReceive(items, memory);
+
+        await Assert.That(error.Code == BrokerErrorCode.MessageSizeExceeded).IsEqualTo(!isAccepted);
+        await Assert.That(memory.UsedInBytes > held).IsEqualTo(isAccepted);
+        fixture.Rollback(transaction);
+        await Assert.That(memory.UsedInBytes).IsEqualTo(0);
+    }
+
+    /// <summary>Receives a message as a connection does. Returns the answer, and what the budget counts afterwards.</summary>
+    private static (BrokerError Error, long Used) Store(string path, long budget, long others = 0)
+    {
+        var fixture = new BrokerFixture(memoryBudgetInBytes: budget);
+        fixture.CreateQueue();
+        fixture.CreateTopic();
+        fixture.CreateSubscription();
+        var message = TestMessages.CreateChunked(new byte[HeadLength], ChunkedContent.Split(new byte[BodyLength], 1000));
+        var counted = message.Content.ChargedBytes;
+        fixture.Memory.Add(others + counted);
+        EnqueueItem[] items = [new(message, default)];
+
+        MessageChunks.BeginReceive(items, fixture.Memory, counted);
+        var error = fixture.GetEntity(path).Enqueue(message, default).Error;
+        MessageChunks.EndReceive(items, fixture.Memory);
+
+        return (error, fixture.Memory.UsedInBytes);
     }
 
     // The receivers let go of a copy while the topic still stores the next one, and the subscriptions do that at the same time.
@@ -621,18 +699,25 @@ public class LargeMessageTests
             _ => FakeRuleEvaluator.MatchAll(),
         }));
 
-    private static async Task CompareAsync(Action<Scenario> scenario)
+    /// <param name="scenario">What to run.</param>
+    /// <param name="comparesReceived">False when others fill the budget, because a message that has arrived is then still stored.</param>
+    private static async Task CompareAsync(Action<Scenario> scenario, bool comparesReceived = true)
     {
         var chunks = Run(Shape.Chunks);
+        var received = comparesReceived ? Run(Shape.Received) : chunks;
         var oneBlock = Run(Shape.OneBlock);
         var head = Run(Shape.Head);
 
         await Assert.That(chunks.Steps.Count).IsGreaterThan(0);
-        await Assert.That(chunks.Steps.Select(step => step.Seen))
-            .IsEquivalentTo(oneBlock.Steps.Select(step => step.Seen), CollectionOrdering.Matching);
-        await Assert.That(chunks.Steps.Select(step => (double)(step.Used - step.Expected * chunks.ChargedBytes)))
-            .IsEquivalentTo(head.Steps.Select(step => (double)step.Used), CollectionOrdering.Matching);
-        foreach (var run in (Scenario[])[chunks, oneBlock, head])
+        foreach (var run in (Scenario[])[chunks, received])
+        {
+            await Assert.That(run.Steps.Select(step => step.Seen))
+                .IsEquivalentTo(oneBlock.Steps.Select(step => step.Seen), CollectionOrdering.Matching);
+            await Assert.That(run.Steps.Select(step => (double)(step.Used - step.Expected * run.ChargedBytes)))
+                .IsEquivalentTo(head.Steps.Select(step => (double)step.Used), CollectionOrdering.Matching);
+        }
+
+        foreach (var run in (Scenario[])[chunks, received, oneBlock, head])
         {
             await Assert.That(run.DeleteEntities()).IsEqualTo(0);
         }
@@ -649,6 +734,7 @@ public class LargeMessageTests
     private enum Shape
     {
         Chunks,
+        Received,
         OneBlock,
         Head,
     }
@@ -665,6 +751,9 @@ public class LargeMessageTests
         private readonly List<IBrokerTransaction> _transactions = [];
         private readonly byte[] _body = ChunkedContent.CreateBytes(BodyLength);
 
+        // The messages whose send is not known to have ended.
+        private readonly List<EnqueueItem> _received = [];
+
         public TransactionFixture Fixture { get; } = new(ruleCompiler: CreateCompiler(), memoryBudgetInBytes: MemoryLimit);
 
         public List<Step> Steps { get; } = [];
@@ -673,26 +762,45 @@ public class LargeMessageTests
 
         public DateTimeOffset Now => Fixture.Broker.Clock.GetUtcNow();
 
+        /// <summary>
+        /// Creates a message to send. Get the entity first, because <see cref="Get"/> ends the hold of a message that has arrived.
+        /// </summary>
         public EncodedMessage Create()
         {
             var head = new byte[HeadLength];
-            if (shape != Shape.Chunks)
+            if (shape is Shape.OneBlock or Shape.Head)
             {
                 return TestMessages.Create(properties: head, body: shape == Shape.Head ? default : _body.AsSpan());
             }
 
             var message = TestMessages.CreateChunked(head, ChunkedContent.Split(_body, 1000));
             ChargedBytes = message.Content.ChargedBytes;
+            if (shape == Shape.Received)
+            {
+                // The connection does not count exactly what the broker does.
+                const int Counted = 5000;
+                var memory = Fixture.Broker.Memory;
+                memory.Add(Counted);
+                _received.Add(new EnqueueItem(message, default));
+                MessageChunks.BeginReceive([_received[^1]], memory, Counted);
+            }
 
             return message;
         }
 
-        public IMessageEntity Get(string path) => Fixture.Broker.GetEntity(path);
+        /// <summary>Returns an entity. Any send before this has ended.</summary>
+        public IMessageEntity Get(string path)
+        {
+            EndReceive();
+
+            return Fixture.Broker.GetEntity(path);
+        }
 
         public void Subscribe(string name, params string[] rules) => Fixture.Subscribe(name, rules);
 
         public void Send(string path, SendOptions options = default, IBrokerTransaction? transaction = null)
         {
+            var entity = Get(path);
             var message = Create();
             if (options.MessageId is { } id)
             {
@@ -701,7 +809,7 @@ public class LargeMessageTests
                     system: new Dictionary<string, PropertyValue> { ["MessageId"] = PropertyValue.FromString(id) }));
             }
 
-            BrokerFixture.Require(Get(path).Enqueue(message, options, transaction).Error);
+            BrokerFixture.Require(entity.Enqueue(message, options, transaction).Error);
         }
 
         /// <summary>Starts a transaction. Each can have only one queue or topic.</summary>
@@ -715,6 +823,7 @@ public class LargeMessageTests
         /// <summary>Ends all transactions.</summary>
         public void End(bool commits)
         {
+            EndReceive();
             foreach (var transaction in _transactions)
             {
                 Fixture.End(transaction, commits);
@@ -747,7 +856,11 @@ public class LargeMessageTests
         public void ReceiveDeferred(string path, long number) => BrokerFixture.Require(
             Get(path).ReceiveBySequenceNumber([number], ReceiveMode.ReceiveAndDelete, null, new OutgoingDelivery[1]).Error);
 
-        public void Forward() => Fixture.Entities.Forward();
+        public void Forward()
+        {
+            EndReceive();
+            Fixture.Entities.Forward();
+        }
 
         public void DeleteAll(params string[] paths)
         {
@@ -760,6 +873,7 @@ public class LargeMessageTests
         /// <summary>Notes the state, to compare it with that of the other runs.</summary>
         public void Check(int messages)
         {
+            EndReceive();
             var seen = new List<string>();
             foreach (var path in (string[])
                      [Queue, DeadLetters, "queue/$Transfer/$DeadLetterQueue", Target, Topic, .. Subscriptions(), .. Subscriptions().Select(path => path + "/$DeadLetterQueue")])
@@ -789,6 +903,12 @@ public class LargeMessageTests
             Fixture.Namespace.DeleteQueue(Target);
 
             return Fixture.Broker.Memory.UsedInBytes;
+        }
+
+        private void EndReceive()
+        {
+            MessageChunks.EndReceive([.. _received], Fixture.Broker.Memory);
+            _received.Clear();
         }
 
         private static string[] Subscriptions() =>

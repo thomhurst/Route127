@@ -16,6 +16,9 @@ public sealed class EngineMemory(MemoryBudget budget, TimeProvider connectionClo
     public bool TryReserve(long bytes) => budget.TryReserve(bytes);
 
     /// <inheritdoc/>
+    public bool TryReserveMore(long bytes) => budget.TryReserveMore(bytes);
+
+    /// <inheritdoc/>
     public void Add(long bytes) => budget.Add(bytes);
 
     /// <inheritdoc/>
@@ -29,6 +32,11 @@ public sealed class EngineMemory(MemoryBudget budget, TimeProvider connectionClo
         {
             error = budget.Refusal;
             budget.RecordRefusal(error.Code);
+        }
+        else if (limit == MemoryLimit.WholeBudget)
+        {
+            // Not recorded either, because the budget is not used.
+            error = budget.NeverFits;
         }
         else
         {

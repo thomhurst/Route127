@@ -52,6 +52,9 @@ internal readonly ref struct NodeRequest
 
     /// <summary>The encoded value of an <c>amqp-value</c> body. Empty when the message has no body or another kind.</summary>
     public ReadOnlySpan<byte> Body { get; init; }
+
+    /// <summary>The messages in a request that is larger than a block, which <see cref="Body"/> does not have. Otherwise null.</summary>
+    public LargeRequest? Large { get; init; }
 }
 
 /// <summary>Writes a value into a response.</summary>

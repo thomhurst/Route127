@@ -37,6 +37,8 @@ public sealed class FakeMemoryBudget : IMemoryBudget
         return false;
     }
 
+    public bool TryReserveMore(long bytes) => TryReserve(bytes);
+
     public void Add(long bytes)
     {
         Interlocked.Increment(ref _calls);
