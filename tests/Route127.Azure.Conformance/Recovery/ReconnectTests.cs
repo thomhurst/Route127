@@ -120,7 +120,7 @@ public sealed class ReconnectTests(Route127Session broker)
         var exception = await Assert.That(() => settle(receiver, message)).Throws<Exception>();
 
         await Assert.That(RecoveryExtensions.IsSessionLost(exception)).IsTrue().Because($"the operation threw {exception}");
-        await using var other = await direct.AcceptWhenFreeAsync(scope["queue"], "session", TimeSpan.FromSeconds(20), ct);
+        await using var other = await direct.AcceptWhenFreeAsync(scope["queue"], "session", ct);
         await Assert.That((await other.ReceiveMessageAsync(cancellationToken: ct)).MessageId).IsEqualTo(message.MessageId);
         await proxied.AssertServerHoldsNoConnectionAsync(ct);
     }

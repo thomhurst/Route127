@@ -12,10 +12,17 @@ public sealed class ServerLogTests
             2026-12-23T02:27:23.507Z Debug Route127.Amqp.Server.AmqpConnectionHost: Connection A opened. Client: max-frame-size 65536, idle-time-out 30001. Agreed channel-max 4999. ConnectionId=A
             2026-12-23T02:27:23.507Z Debug Route127.Amqp.Server.AmqpConnectionHost: Connection B started from [::ffff:172.17.0.1]:60953. ConnectionId=B
             2026-12-23T02:27:23.507Z Debug Route127.Amqp.Server.AmqpConnectionHost: Connection A ended. ConnectionId=A
+            2026-12-23T02:27:23.507Z Debug Route127.Amqp.Server.AmqpConnectionHost: Connection C started from [::ffff:172.17.0.1]:60954. ConnectionId=C
+            2026-12-23T02:27:23.507Z Debug Route127.Amqp.Server.AmqpConnectionHost: Connection C closed with amqp:connection:forced: The client was silent for too long. ConnectionId=C
+            2026-12-23T02:27:23.507Z Debug Route127.Amqp.Server.AmqpConnectionHost: Connection C ended. ConnectionId=C
             """;
 
         await Assert.That(ServerLog.ReadConnections(Log)).IsEquivalentTo(
-            [new LoggedConnection("A", 30_001, IsHeld: false), new LoggedConnection("B", null, IsHeld: true)]);
+            [
+                new LoggedConnection("A", 30_001, IsHeld: false),
+                new LoggedConnection("B", null, IsHeld: true),
+                new LoggedConnection("C", null, IsHeld: false, WasSilent: true),
+            ]);
     }
 
     [Test]

@@ -18,7 +18,6 @@ public sealed class TimeToLiveTests(Route127Session broker)
 {
     // Longer than the 49.7 days that fit in the header of a message.
     private static readonly TimeSpan HundredDays = TimeSpan.FromDays(100);
-    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(30);
 
     private static readonly Topology HundredDaysQueue = new()
     {
@@ -111,7 +110,7 @@ public sealed class TimeToLiveTests(Route127Session broker)
         // A peek opens no receiver of the queue. The time comes from the broker, whose clock can differ.
         var peeked = await receiver.PeekMessageAsync(fromSequenceNumber: 1, ct);
         await Eventually.AssertAsync(
-            _ => Task.FromResult(DateTimeOffset.UtcNow), now => now > peeked.ExpiresAt.AddSeconds(1), Deadline, ct);
+            _ => Task.FromResult(DateTimeOffset.UtcNow), now => now > peeked.ExpiresAt.AddSeconds(1), ct);
         await Assert.That(await receiver.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNotNull();
 
         await Assert.That(await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(1), ct)).IsNull();
@@ -140,7 +139,7 @@ public sealed class TimeToLiveTests(Route127Session broker)
 
         await Assert.That((await deadLetters.ReceiveManyAsync(1, ct))[0].DeadLetterReason).IsEqualTo("TTLExpiredException");
         await Eventually.AssertAsync(
-            async token => await dropping.PeekMessageAsync(fromSequenceNumber: 1, token), message => message is null, Deadline, ct);
+            async token => await dropping.PeekMessageAsync(fromSequenceNumber: 1, token), message => message is null, ct);
         await Assert.That(await dropped.PeekMessageAsync(fromSequenceNumber: 1, ct)).IsNull();
     }
 

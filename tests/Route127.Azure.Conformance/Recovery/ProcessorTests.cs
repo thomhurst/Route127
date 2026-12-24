@@ -236,7 +236,7 @@ public sealed class ProcessorTests(Route127Session broker)
                     reduced.SetResult();
                 }
 
-                await reduced.Task.WaitAsync(TimeSpan.FromSeconds(60), ct);
+                await RecoveryExtensions.UntilSignalledAsync(reduced.Task, ct);
             }
             else if (number == 150)
             {
@@ -252,7 +252,7 @@ public sealed class ProcessorTests(Route127Session broker)
                     five.TrySetResult();
                 }
 
-                await five.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+                await RecoveryExtensions.UntilSignalledAsync(five.Task, ct);
                 await Assert.That(concurrent).IsLessThanOrEqualTo(10);
             }
 
@@ -304,7 +304,7 @@ public sealed class ProcessorTests(Route127Session broker)
                     five.TrySetResult();
                 }
 
-                await five.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+                await RecoveryExtensions.UntilSignalledAsync(five.Task, ct);
             }
 
             await Assert.That(concurrent).IsLessThanOrEqualTo(20);

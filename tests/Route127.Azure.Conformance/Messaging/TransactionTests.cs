@@ -29,9 +29,6 @@ namespace Route127.Azure.Conformance.Messaging;
 [ClassDataSource<Route127Session>(Shared = SharedType.PerTestSession)]
 public sealed class TransactionTests(Route127Session broker)
 {
-    // Only ends a test that would wait forever.
-    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(60);
-
     private static readonly Topology Queues = new() { Queues = [new("a"), new("b"), new("c")] };
 
     private static readonly Topology SessionQueues = new()
@@ -288,7 +285,7 @@ public sealed class TransactionTests(Route127Session broker)
             {
                 if (!transactionFirst)
                 {
-                    await isStarted.Task.WaitAsync(ct);
+                    await Eventually.CompletesAsync(isStarted.Task, ct);
                 }
 
                 await receiver.CompleteMessageAsync(received, ct);
@@ -307,7 +304,7 @@ public sealed class TransactionTests(Route127Session broker)
         {
             if (transactionFirst)
             {
-                await isStarted.Task.WaitAsync(ct);
+                await Eventually.CompletesAsync(isStarted.Task, ct);
             }
 
             await Assert.That(Transaction.Current).IsNull();
@@ -709,7 +706,7 @@ public sealed class TransactionTests(Route127Session broker)
                 return false;
             }
         },
-        isOver => isOver, Deadline, ct);
+        isOver => isOver, ct);
 
     private ServiceBusClient CreateCrossEntityClient() => broker.CreateClient(new ServiceBusClientOptions
     {
@@ -730,7 +727,7 @@ public sealed class TransactionTests(Route127Session broker)
     private async Task UntilArrivedAsync(string[] ids, string entity, CancellationToken ct, string? subscription = null)
     {
         var messages = await Eventually.AssertAsync(
-            token => PeekAsync(entity, token, subscription), found => found.Count >= ids.Length, Deadline, ct);
+            token => PeekAsync(entity, token, subscription), found => found.Count >= ids.Length, ct);
         await Assert.That(messages).IsEquivalentTo(ids);
     }
 

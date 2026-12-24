@@ -122,7 +122,8 @@ public sealed class ContainerFaultTests
             new ContainerStatsParameters { Stream = false, OneShot = true },
             new SynchronousProgress(result),
             cancellationToken);
-        var memory = (await result.Task.WaitAsync(cancellationToken)).MemoryStats;
+        await Eventually.CompletesAsync(result.Task, cancellationToken, taskText: "the memory statistics of Docker");
+        var memory = (await result.Task).MemoryStats;
         return (long)(memory!.Usage!.Value - (memory.Stats is { } stats && stats.TryGetValue("inactive_file", out var cache) ? cache : 0));
     }
 

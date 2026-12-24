@@ -214,7 +214,6 @@ public sealed class DeferralTests(Route127Session broker)
                 return deferred.LockedUntil;
             },
             end => end > firstEnd,
-            TimeSpan.FromSeconds(10),
             ct);
 
         await receiver.DeferMessageAsync(deferred, cancellationToken: ct);
@@ -271,7 +270,6 @@ public sealed class DeferralTests(Route127Session broker)
         await Eventually.AssertAsync(
             async token => (await receiver.PeekMessageAsync(fromSequenceNumber: 1, token)).DeliveryCount,
             count => count == 2,
-            TimeSpan.FromSeconds(30),
             ct);
 
         // A normal receive would get the older message first.

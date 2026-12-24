@@ -208,7 +208,6 @@ public sealed class SessionTests(Route127Session broker)
                 return receiver.SessionLockedUntil;
             },
             end => end > lockedUntil,
-            TimeSpan.FromSeconds(10),
             ct);
 
         await receiver.CompleteMessageAsync(message, ct);
@@ -233,7 +232,7 @@ public sealed class SessionTests(Route127Session broker)
         var message = await receiver.ReceiveMessageAsync(cancellationToken: ct);
 
         // The server tells it without a request.
-        await Eventually.AssertAsync(_ => Task.FromResult(receiver.IsClosed), isClosed => isClosed, TimeSpan.FromSeconds(30), ct);
+        await Eventually.AssertAsync(_ => Task.FromResult(receiver.IsClosed), isClosed => isClosed, ct);
 
         Func<Task>[] operations =
         [

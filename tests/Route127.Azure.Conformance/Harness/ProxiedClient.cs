@@ -26,7 +26,7 @@ public sealed class ProxiedClient : IAsyncDisposable
     /// <param name="previous">The value of <see cref="FaultProxy.AcceptedConnections"/> before the fault.</param>
     /// <param name="cancellationToken">The token of the test.</param>
     public Task WaitForReconnectAsync(int previous, CancellationToken cancellationToken) => Eventually.AssertAsync(
-        _ => Task.FromResult(Proxy.AcceptedConnections), count => count > previous, TimeSpan.FromSeconds(60), cancellationToken);
+        _ => Task.FromResult(Proxy.AcceptedConnections), count => count > previous, cancellationToken);
 
     /// <summary>
     /// Closes the client, and then waits until the server holds none of its connections. The proxy stays, because closing it
@@ -35,15 +35,17 @@ public sealed class ProxiedClient : IAsyncDisposable
     public async Task AssertServerHoldsNoConnectionAsync(CancellationToken cancellationToken)
     {
         await Client.DisposeAsync();
-        await AssertServerDropsConnectionsAsync(TimeSpan.FromSeconds(30), cancellationToken);
+        await AssertServerDropsConnectionsAsync(cancellationToken);
     }
 
     /// <summary>
     /// Waits until the server holds no connection of the client, without closing the client. For a client that the server can
     /// no longer reach.
     /// </summary>
-    public Task AssertServerDropsConnectionsAsync(TimeSpan deadline, CancellationToken cancellationToken) =>
-        _connections.AssertEndedAsync(deadline, cancellationToken);
+    /// <param name="cancellationToken">The token of the test.</param>
+    /// <param name="isSilent">As for <see cref="ClientConnections.AssertEndedAsync"/>.</param>
+    public Task AssertServerDropsConnectionsAsync(CancellationToken cancellationToken, bool isSilent = false) =>
+        _connections.AssertEndedAsync(cancellationToken, isSilent);
 
     public async ValueTask DisposeAsync()
     {

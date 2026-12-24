@@ -1,5 +1,6 @@
 using System.Diagnostics.Tracing;
 using Azure.Messaging.ServiceBus;
+using Route127.Azure.Conformance.Harness;
 
 namespace Route127.Azure.Conformance.Recovery;
 
@@ -16,7 +17,8 @@ internal sealed class ReceiveLinkClosed(ServiceBusReceiver receiver) : EventList
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Waits for the event. The limit only stops a test that hangs, for example when the SDK renames the event.</summary>
-    public Task WaitAsync(CancellationToken cancellationToken) => _closed.Task.WaitAsync(TimeSpan.FromSeconds(60), cancellationToken);
+    public Task WaitAsync(CancellationToken cancellationToken) =>
+        Eventually.CompletesAsync(_closed.Task, cancellationToken, taskText: "the event ReceiveLinkClosedCore of the SDK");
 
     protected override void OnEventSourceCreated(EventSource eventSource)
     {

@@ -77,7 +77,6 @@ public sealed class BatchDeleteTests(Route127Session broker)
         await Eventually.AssertAsync(
             async token => deleted += await receiver.PurgeAsync(null, token),
             count => count == 10,
-            TimeSpan.FromSeconds(30),
             ct);
 
         await Assert.That(await receiver.PeekMessageAsync(cancellationToken: ct)).IsNull();
@@ -96,7 +95,7 @@ public sealed class BatchDeleteTests(Route127Session broker)
         await SendAsync(sender, (MaxMessages * 3) + 2, ct);
         var sentAt = DateTimeOffset.UtcNow;
         await Eventually.AssertAsync(
-            _ => Task.FromResult(DateTimeOffset.UtcNow), now => now > sentAt.AddMilliseconds(10), TimeSpan.FromSeconds(10), ct);
+            _ => Task.FromResult(DateTimeOffset.UtcNow), now => now > sentAt.AddMilliseconds(10), ct);
         await sender.SendMessageAsync(new ServiceBusMessage("Eye of the tiger") { MessageId = "survivor" }, ct);
         var survivor = await receiver.PeekMessageAsync(fromSequenceNumber: (MaxMessages * 3) + 3, ct);
 

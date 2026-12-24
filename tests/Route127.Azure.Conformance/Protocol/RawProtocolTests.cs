@@ -156,11 +156,11 @@ public sealed class RawProtocolTests(Route127Session broker) : IDisposable
         _transports[^1].Dispose();
 
         // Otherwise the check of the healthy client could run before the server has noticed.
-        await Eventually.AssertAsync(
+        var vanished = await Eventually.AssertAsync(
             async token => (await broker.ReadConnectionsAsync(start, token)).Where(connection => connection.IdleTimeout == VanishingIdleTimeout).ToList(),
             connections => connections is [{ IsHeld: false }],
-            TimeSpan.FromSeconds(30),
             ct);
+        await Assert.That(vanished[0].WasSilent).IsFalse().Because("the server must notice the end of the connection");
         await healthy.ExpectNothingElseAsync();
         await healthy.CloseAsync();
     }

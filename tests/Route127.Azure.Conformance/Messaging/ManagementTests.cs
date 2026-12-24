@@ -134,7 +134,6 @@ public sealed class ManagementTests(Route127Session broker)
                 return message.LockedUntil;
             },
             end => end > firstEnd,
-            TimeSpan.FromSeconds(10),
             ct);
 
         await receiver.CompleteMessageAsync(message, ct);
