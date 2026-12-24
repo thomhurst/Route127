@@ -209,7 +209,7 @@ A pass does not prove that a library has no shared state. The test finds static 
 - **Accepted messages that grow.** A scheduled message that becomes active in a topic is never refused, but each subscription then needs a record of its own, and rules can make changed copies. The same goes for the messages of a transaction that commits. Dead-lettering can also need more: the reason makes the message larger, and subscriptions no longer share it. Such messages can go far above the limit before their first hop, and nobody can receive them from a source. `MemoryBudget.AddGrowth` therefore raises the ceiling of every hop by what they grew, but not above the usage. The upper bound of forwarding rises by the same amount: with small messages, it is little more than 110% of the limit and all that growth. The ceilings do not rise to the usage itself. That includes what forwards added, so each message that becomes active would let another forward start, and usage would rise further each time. Whatever raises a ceiling changes the usage under the same lock, so that a forward and growth at the same time are each counted once.
 - **Why 10%.** The first hop can also use up to 10% above the limit, so that a source does not wait after each message. 0, 5, 10, 25 and 50% were [compared](https://github.com/thomhurst/Route127/issues/314) with sources that fill the budget, before each hop had a ceiling. From 10% on, one source always emptied, and a larger margin did not make it faster but used more memory. Now sources empty with any margin.
 - **A forward that can never fit fails.** One that adds more than the limit is refused with `MessageSizeExceeded` instead of `ServerBusy`, whatever else is in use, so it goes to the transfer dead-letter queue and the next message gets its turn. A payload that other subscriptions still hold does not count against it (`ForwardingCredit.Shared`), because two sources that share one would otherwise wait for each other.
-- **Chunks count once.** The messages that share the chunks of a [large message](#large-messages) are in several entities, so no entity can count them alone. The budget counts them for as long as something holds them (`MessageChunks.Hold` and `Release`), and the first hold takes over what the send has reserved. `EncodedMessage.GetChunkOverhead` takes them off the overhead of everything else. The size of an entity still counts the whole message for each copy, as it does for a small one.
+- **Chunks count once.** The messages that share the chunks of a [large message](#large-messages) are in several entities, so no entity can count them alone. The budget counts them for as long as something holds them (`MessageChunks.Hold` and `Release`), and the first hold takes over what the send has reserved. `EncodedMessage.GetChunkOverhead` takes them off the overhead of everything else. The size of an entity is separate: there, a large message counts once more for each record (`EncodedMessage.RecordSize`), as in Azure.
 - **New features** that keep data of clients reserve it in the same way. `MemoryBudgetTests` checks that the budget returns to zero, and `MemoryChargeTests` compares the counted bytes with the heap.
 
 The engine counts partly received messages through its own contract, `IMemoryBudget`, because it knows nothing about the broker. `EngineMemory` connects the two.
@@ -326,7 +326,7 @@ A new way to send or deliver messages calls `MemoryBudget.RecordTraffic`.
 
 ### Large messages
 
-A message above `MessageDecoder.MaxBlockSize`, which is 1 MB, is a `ChunkedMessage`. Clients cannot send one yet, because no entity accepts more than 1 MB. All smaller ones are in one block.
+A message above `MessageDecoder.MaxBlockSize`, which is 1 MB, is a `ChunkedMessage`. Clients can send one only with the [option for the Premium tier](configuration.md#premium-tier), and only to an entity with a higher limit. All smaller ones are in one block.
 
 - **Why.** An array of 85,000 bytes or more goes to the large object heap, and one array for 100 MB needs that much free memory in one piece. Every copy would need it again.
 - **Receiving.** The engine collects the message in chunks and gives them to the endpoint, as [described below](#receiving-large-messages).
@@ -338,7 +338,7 @@ A message above `MessageDecoder.MaxBlockSize`, which is 1 MB, is a `ChunkedMessa
 
 ### Receiving large messages
 
-`IncomingLink` collects a message in chunks of 64 KB when its link accepts messages above `LinkAttachResult.MaxBlockSize`. That is 1 MB, or 2 MB for `$management`. A message that turns out to be no larger than a block is copied into one array, and the endpoint gets it as before. A larger one arrives in `IncomingDelivery.Chunks`. Each frame is copied once, so the read loop never copies or searches a whole message in one step. Links with a lower limit, which are all links of today, do not use chunks.
+`IncomingLink` collects a message in chunks of 64 KB when its link accepts messages above `LinkAttachResult.MaxBlockSize`. That is 1 MB, or 2 MB for `$management`. A message that turns out to be no larger than a block is copied into one array, and the endpoint gets it as before. A larger one arrives in `IncomingDelivery.Chunks`. Each frame is copied once, so the read loop never copies or searches a whole message in one step. Links with a lower limit do not use chunks. In the Standard tier, those are all links.
 
 **Limits.** The limit of a connection is too low for a large message, and one that depended on the size of the message would let a few connections fill the budget. `LargeMessages` therefore limits the partly received large messages of all connections together:
 
@@ -365,7 +365,7 @@ A message above `MessageDecoder.MaxBlockSize`, which is 1 MB, is a `ChunkedMessa
 
 **Requests.** `$management` accepts a request that is 1 MB larger than the largest message of its entity, if that is above 1 MB, and otherwise 2 MB. `LargeRequest` leaves the messages of a schedule request in their chunks and copies the rest, which can have 2 MB. No other request may be larger than that.
 
-**Batches** can have at most 1 MB, also when the entity accepts larger messages.
+**Batches** can have at most 1 MB, also when the entity accepts larger messages. `EntityLinkResolver` tells clients so with a property of the link, and `IncomingEntityLink` refuses larger ones.
 
 ## Pairing response links
 

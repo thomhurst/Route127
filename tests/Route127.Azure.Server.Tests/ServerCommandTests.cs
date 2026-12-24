@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using Route127.Azure.Broker;
 using Route127.Azure.Tls;
 
 namespace Route127.Azure.Server.Tests;
@@ -26,6 +27,15 @@ public class ServerCommandTests
         await Assert.That(options.TlsPort).IsEqualTo(443);
     }
 
-    private static EmulatorServerOptions CreateOptions(TlsSettings tls) =>
-        ServerCommand.CreateOptions(EmulatorPorts.DefaultHttp, null, tls, NullLoggerFactory.Instance, _ => { });
+    [Test]
+    public async Task Tier_reaches_the_server()
+    {
+        var tls = new TlsSettings(null, TlsSettings.DefaultPort);
+
+        await Assert.That(CreateOptions(tls).Tier).IsEqualTo(NamespaceTier.Standard);
+        await Assert.That(CreateOptions(tls, NamespaceTier.Premium).Tier).IsEqualTo(NamespaceTier.Premium);
+    }
+
+    private static EmulatorServerOptions CreateOptions(TlsSettings tls, NamespaceTier tier = NamespaceTier.Standard) =>
+        ServerCommand.CreateOptions(EmulatorPorts.DefaultHttp, null, tier, tls, NullLoggerFactory.Instance, _ => { });
 }

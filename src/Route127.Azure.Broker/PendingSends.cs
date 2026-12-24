@@ -32,6 +32,9 @@ internal interface ITransactionTarget
     /// <summary>Returns the message as the entity will store it. Called without a lock.</summary>
     EncodedMessage Prepare(EncodedMessage message, bool isScheduled);
 
+    /// <summary>Returns what a message adds to the size of the entity while it waits for the commit.</summary>
+    long GetSize(EncodedMessage message);
+
     /// <summary>
     /// Returns the overhead of a message while it waits for the commit, and afterwards. Includes its chunks, which nobody holds before
     /// the commit.
@@ -265,7 +268,7 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
         {
             if (isDuplicate[i])
             {
-                target.Size.Release(items[i].Message.Length, target.GetOverhead(items[i], isScheduled));
+                target.Size.Release(target.GetSize(items[i].Message), target.GetOverhead(items[i], isScheduled));
             }
         }
     }
@@ -316,7 +319,7 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
         {
             if (!isDuplicate[i])
             {
-                bytes += items[i].Message.Length;
+                bytes += target.GetSize(items[i].Message);
                 overhead += target.GetOverhead(items[i], IsScheduled(items[i], now)) + GetIdCharge(target, items[i])
                     - items[i].Message.ReceivedBytes;
             }
@@ -339,7 +342,7 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
 
             ref readonly var item = ref items[i];
             var isScheduled = IsScheduled(item, now);
-            var bytes = item.Message.Length;
+            var bytes = target.GetSize(item.Message);
             var overhead = target.GetOverhead(item, isScheduled);
             if (isScheduled)
             {

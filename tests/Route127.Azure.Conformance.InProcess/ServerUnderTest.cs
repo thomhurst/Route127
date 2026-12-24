@@ -23,10 +23,16 @@ internal sealed class ServerUnderTest : IServerUnderTest
     /// <summary>The server needs nothing that could be missing.</summary>
     public static Task CheckAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-    public static async Task<IServerUnderTest> StartAsync()
+    public static async Task<IServerUnderTest> StartAsync(bool isPremium)
     {
         var log = new MemoryLog();
-        return new ServerUnderTest(await Route127Azure.StartAsync(options => options.LoggerFactory = log), log);
+        var server = await Route127Azure.StartAsync(options =>
+        {
+            options.LoggerFactory = log;
+            options.Tier = isPremium ? Route127Tier.Premium : Route127Tier.Standard;
+        });
+
+        return new ServerUnderTest(server, log);
     }
 
     public Task<string> GetLogSinceAsync(DateTimeOffset since, CancellationToken cancellationToken)

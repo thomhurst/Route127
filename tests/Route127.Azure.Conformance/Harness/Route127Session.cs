@@ -9,9 +9,10 @@ namespace Route127.Azure.Conformance.Harness;
 /// The broker that all tests of a run share. A test gets connection strings, clients and entities only from here, so it
 /// does not know how the broker was started. Use it with
 /// <c>[ClassDataSource&lt;Route127Session&gt;(Shared = SharedType.PerTestSession)]</c>. Only tests that list all the queues or
-/// topics of the namespace have a broker of their own, with <see cref="Exclusive"/>.
+/// topics of the namespace have a broker of their own, with <see cref="Exclusive"/>, and those for the Premium tier use
+/// <see cref="PremiumSession"/>.
 /// </summary>
-public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITestEndEventReceiver
+public class Route127Session : IAsyncInitializer, IAsyncDisposable, ITestEndEventReceiver
 {
     /// <summary>
     /// The key of the broker for tests that list all queues or topics, which are also not parallel with each other. The SDK reads
@@ -32,6 +33,9 @@ public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITest
     /// <summary>For a test that sends raw frames instead of using the SDK.</summary>
     public DnsEndPoint AmqpEndPoint => Server.AmqpEndPoint;
 
+    /// <summary>Whether the server has the option for the Premium tier.</summary>
+    protected virtual bool IsPremium => false;
+
     private IServerUnderTest Server => _server ?? throw new InvalidOperationException("The session has not started.");
 
     /// <summary>Stops the run before the first test when no server can start, for example because the image is missing.</summary>
@@ -40,7 +44,7 @@ public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITest
 
     public async Task InitializeAsync()
     {
-        _server = await ServerUnderTest.StartAsync();
+        _server = await ServerUnderTest.StartAsync(IsPremium);
         _provisioner = new AdminProvisioner(CreateAdministrationClient());
     }
 
@@ -104,5 +108,12 @@ public sealed class Route127Session : IAsyncInitializer, IAsyncDisposable, ITest
         RetryOptions = new ServiceBusRetryOptions { TryTimeout = TimeSpan.FromSeconds(15), MaxRetries = 3 },
     };
 
-    public ValueTask DisposeAsync() => _server?.DisposeAsync() ?? ValueTask.CompletedTask;
+    public async ValueTask DisposeAsync()
+    {
+        GC.SuppressFinalize(this);
+        if (_server is not null)
+        {
+            await _server.DisposeAsync();
+        }
+    }
 }

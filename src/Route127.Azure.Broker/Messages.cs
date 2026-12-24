@@ -51,6 +51,22 @@ public class EncodedMessage(ReadOnlyMemory<byte> bytes, MessageSections sections
     public int Length => this is ChunkedMessage { Content: var chunks } ? Bytes.Length + chunks.Length : Bytes.Length;
 
     /// <summary>
+    /// What each record of a large message adds to the size of its entity, beside the message itself. So such a message counts twice in
+    /// a queue. In a topic, it counts once, and once more for each subscription that has it. Zero for a message without chunks.
+    /// </summary>
+    /// <remarks>
+    /// Only the size of the entity counts this. Whoever adds it there takes it off the overhead, so that the memory budget does not.
+    /// https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas
+    /// </remarks>
+    internal int RecordSize => this is ChunkedMessage ? Length : 0;
+
+    /// <summary>What a record that does not share the message adds to the size of its entity.</summary>
+    internal long OwnedSize => (long)Length + RecordSize;
+
+    /// <summary>Returns the same as <see cref="GetChunkOverhead"/>, for a record that counts <see cref="OwnedSize"/>.</summary>
+    internal long GetOwnedOverhead(bool withChunks) => GetChunkOverhead(withChunks) - RecordSize;
+
+    /// <summary>
     /// Returns what the chunks add to the overhead of the message. The size of an entity always counts them. The memory budget counts
     /// them only for their first holder, so they are taken off here for all others. Zero for a message without chunks.
     /// </summary>

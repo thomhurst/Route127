@@ -34,6 +34,7 @@ await admin.CreateQueueAsync("invoices");
 - **Ports:** the server listens only on `127.0.0.1`, on free ports. Set `AmqpPort` and `HttpPort` for fixed ones.
 - **Config.json:** set `ConfigPath` or `ConfigJson` to use the entities of a `Config.json` for Microsoft's emulator. You can add entities in code too.
 - **Several servers:** they can run at the same time in one process, and share nothing.
+- **Large messages:** set `Tier` to `Route127Tier.Premium` to allow messages of up to 100 MB, and `MaxMessageSizeInKilobytes` of a queue or topic to accept them. Partitioned entities and non-exclusive sessions are still refused.
 - **Log:** set `LoggerFactory` to see what the server does. By default, it logs nothing.
 - **Stop:** `DisposeAsync` closes the connections and releases the ports.
 

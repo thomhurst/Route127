@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Route127.Azure.Broker;
 
 namespace Route127.Azure.Admin;
 
@@ -17,7 +18,10 @@ public static class ConfigFileReader
 
     /// <summary>Reads the text of a file and returns its content with every error and warning.</summary>
     /// <param name="json">The text, with or without a byte order mark.</param>
-    public static ConfigFileResult Read(string json)
+    /// <param name="tier">
+    /// The tier of the namespace. Only in Premium, the file can have <c>MaxMessageSizeInKilobytes</c>, which the format does not have.
+    /// </param>
+    public static ConfigFileResult Read(string json, NamespaceTier tier = NamespaceTier.Standard)
     {
         ArgumentNullException.ThrowIfNull(json);
 
@@ -37,14 +41,14 @@ public static class ConfigFileReader
         using (document)
         {
             var problems = new ConfigProblems();
-            var file = ReadRoot(document.RootElement, problems);
+            var file = ReadRoot(document.RootElement, problems, tier);
             problems.WarnAboutUnknownProperties();
 
             return new ConfigFileResult(file, problems.Errors, problems.Warnings);
         }
     }
 
-    private static ConfigFile? ReadRoot(JsonElement root, ConfigProblems problems)
+    private static ConfigFile? ReadRoot(JsonElement root, ConfigProblems problems, NamespaceTier tier)
     {
         if (root.ValueKind != JsonValueKind.Object)
         {
@@ -61,7 +65,7 @@ public static class ConfigFileReader
             return null;
         }
 
-        return new ConfigFileMapper(problems).Map(new ConfigObject(value, "$.UserConfig", problems));
+        return new ConfigFileMapper(problems, tier).Map(new ConfigObject(value, "$.UserConfig", problems));
     }
 
     private static string DescribeInvalidJson(byte[] utf8, JsonException exception)

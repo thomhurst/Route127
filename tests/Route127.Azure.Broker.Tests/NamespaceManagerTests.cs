@@ -430,6 +430,29 @@ public class NamespaceManagerTests
             .Value!.MaxMessageSizeInKilobytes).IsEqualTo(1024);
     }
 
+    [Test]
+    [Arguments(NamespaceTier.Standard, 256, 1024)]
+    [Arguments(NamespaceTier.Premium, 1024, 102_400)]
+    public async Task The_tier_decides_the_message_size(NamespaceTier tier, long size, long maximum)
+    {
+        var broker = CreateBroker();
+        var entities = broker.Namespace;
+
+        await Assert.That(entities.CreateQueue(new QueueDescription("queue")).Value!.MaxMessageSizeInKilobytes).IsEqualTo(size);
+        await Assert.That(entities.CreateTopic(new TopicDescription("topic")).Value!.MaxMessageSizeInKilobytes).IsEqualTo(size);
+        await Assert.That(entities.UpdateQueue(new QueueDescription("queue") { MaxMessageSizeInKilobytes = maximum }).IsSuccess).IsTrue();
+        await Assert.That(entities.UpdateTopic(new TopicDescription("topic") { MaxMessageSizeInKilobytes = maximum }).IsSuccess).IsTrue();
+        await Assert.That(entities.UpdateQueue(new QueueDescription("queue") { MaxMessageSizeInKilobytes = maximum + 1 }).IsSuccess).IsFalse();
+        await Assert.That(entities.UpdateTopic(new TopicDescription("topic") { MaxMessageSizeInKilobytes = maximum + 1 }).IsSuccess).IsFalse();
+        await Assert.That(broker.TryGetEntity("queue", out var queue)).IsTrue();
+        await Assert.That(queue!.GetSendLimit().Value).IsEqualTo(maximum * 1024);
+        await Assert.That(() => CreateBroker(maximum + 1)).Throws<ArgumentOutOfRangeException>();
+
+        Broker CreateBroker(long? defaultSize = null) => new(
+            new BrokerClocks(TimeProvider.System, TimeProvider.System), BrokerFixture.CreateRewriter(), new FakeMessagePropertyReaderFactory(),
+            BrokerFixture.CreateRuleCompiler(), defaultSize, tier: tier);
+    }
+
     private sealed class CallbackClock : TimeProvider
     {
         public Action? OnRead { get; set; }

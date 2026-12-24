@@ -669,6 +669,39 @@ public class Route127AzureTests
     }
 
     [Test]
+    [Arguments(Route127Tier.Standard, "Standard", 256, 1024)]
+    [Arguments(Route127Tier.Premium, "Premium", 1024, 102_400)]
+    public async Task Tier_of_the_options_is_that_of_the_namespace(
+        Route127Tier tier, string sku, long defaultSize, long largestSize, CancellationToken cancellationToken)
+    {
+        await using var bus = await Route127Azure.StartAsync(
+            options =>
+            {
+                options.Tier = tier;
+                options.ConfigJson = """{"UserConfig": {"Namespaces": [{"Name": "ns", "Queues": [{"Name": "file"}]}]}}""";
+                options.AddQueue("default");
+                options.AddQueue("largest", queue => queue.MaxMessageSizeInKilobytes = largestSize);
+            },
+            cancellationToken);
+        var admin = new ServiceBusAdministrationClient(bus.AdministrationConnectionString);
+
+        await Assert.That((await admin.GetNamespacePropertiesAsync(cancellationToken)).Value.MessagingSku.ToString()).IsEqualTo(sku);
+        await Assert.That((await admin.GetQueueAsync("file", cancellationToken)).Value.MaxMessageSizeInKilobytes).IsEqualTo(defaultSize);
+        await Assert.That((await admin.GetQueueAsync("default", cancellationToken)).Value.MaxMessageSizeInKilobytes).IsEqualTo(defaultSize);
+        await Assert.That((await admin.GetQueueAsync("largest", cancellationToken)).Value.MaxMessageSizeInKilobytes).IsEqualTo(largestSize);
+    }
+
+    [Test]
+    public async Task Start_refuses_a_tier_that_does_not_exist()
+    {
+        await Assert.That(new Route127Options().Tier).IsEqualTo(Route127Tier.Standard);
+        var exception = await Assert.That(async () => await Route127Azure.StartAsync(options => options.Tier = (Route127Tier)2))
+            .Throws<ArgumentOutOfRangeException>();
+
+        await Assert.That(exception!.ParamName).IsEqualTo(nameof(Route127Options.Tier));
+    }
+
+    [Test]
     [Arguments(0)]
     [Arguments(-1)]
     public async Task Start_refuses_a_memory_budget_that_is_not_positive(long budget)

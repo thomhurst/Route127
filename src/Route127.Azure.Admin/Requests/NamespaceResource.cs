@@ -7,6 +7,6 @@ internal sealed class NamespaceResource : IAdminResource
         call.Method == "GET" && call.HasPath("$namespaceinfo")
             ? call.Entry(
                 200, updatedAt: null,
-                output => NamespaceXml.WriteNamespaceInfo(output, call.Request, call.StartedAt, call.Now))
+                output => NamespaceXml.WriteNamespaceInfo(output, call.Request, call.StartedAt, call.Now, call.Tier))
             : null;
 }

@@ -41,6 +41,9 @@ internal sealed partial class TopicEntity : ITransactionTarget
     // Each subscription decides about its copy at the commit.
     EncodedMessage ITransactionTarget.Prepare(EncodedMessage message, bool isScheduled) => message;
 
+    // Each copy adds its record at the commit.
+    long ITransactionTarget.GetSize(EncodedMessage message) => message.Length;
+
     long ITransactionTarget.GetOverhead(in EnqueueItem item, bool isScheduled) =>
         TopicSchedule.GetOverhead(item.Options.SessionId) + item.Message.GetChunkOverhead(withChunks: true);
 

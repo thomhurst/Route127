@@ -55,6 +55,9 @@ public sealed record QueueDefinition(string Name) : EntityDefinition(Name)
     /// <inheritdoc cref="EntityDefinition.AutoDeleteOnIdle"/>
     public long? MaxSizeInMegabytes { get; init; }
 
+    /// <summary><see langword="null"/> means the default of the server. More than 1024 needs a <see cref="PremiumSession"/>.</summary>
+    public long? MaxMessageSizeInKilobytes { get; init; }
+
     public IReadOnlyList<AuthorizationRule> AuthorizationRules { get; init; } = [];
 }
 
@@ -68,6 +71,9 @@ public sealed record TopicDefinition(string Name) : EntityDefinition(Name)
 
     /// <inheritdoc cref="EntityDefinition.AutoDeleteOnIdle"/>
     public long? MaxSizeInMegabytes { get; init; }
+
+    /// <inheritdoc cref="QueueDefinition.MaxMessageSizeInKilobytes"/>
+    public long? MaxMessageSizeInKilobytes { get; init; }
 
     public IReadOnlyList<AuthorizationRule> AuthorizationRules { get; init; } = [];
 }

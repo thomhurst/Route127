@@ -256,6 +256,10 @@ start -e ROUTE127_LOG_LEVEL=verbose
 expect_refused "ROUTE127_LOG_LEVEL must be one of Trace, Debug, Information, Warning, Error, None, but it is 'verbose'."
 pass "an unknown ROUTE127_LOG_LEVEL stops start-up with the allowed values"
 
+start -e ROUTE127_TIER=Basic
+expect_refused "ROUTE127_TIER must be one of Standard, Premium, but it is 'Basic'."
+pass "an unknown ROUTE127_TIER stops start-up with the allowed values"
+
 # .NET lets the heap use 75% of the limit of the container, and the default budget is 40% of that.
 start -m 512m -p 127.0.0.1::5300
 wait_healthy

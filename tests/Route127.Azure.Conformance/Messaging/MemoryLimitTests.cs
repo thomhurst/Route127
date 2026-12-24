@@ -20,6 +20,7 @@ public sealed class MemoryLimitTests
 {
     private const string QueueName = "queue";
     private const int Megabyte = 1024 * 1024;
+    private const string PremiumProperties = """{"MaxMessageSizeInKilobytes": 102400, "LockDuration": "PT5M"}""";
 
     /// <summary>The size of the messages that are sent in batches of <see cref="SmallBatch"/>.</summary>
     private const int SmallMessage = 1024;
@@ -93,6 +94,46 @@ public sealed class MemoryLimitTests
         await receiver.CompleteMessageAsync(await receiver.ReceiveMessageAsync(cancellationToken: ct), ct);
         await using var sender = client.CreateSender(QueueName);
         await sender.SendMessageAsync(new ServiceBusMessage("fits again"), ct);
+    }
+
+    /// <summary>With the default budget, which is 153 MB. The second message comes when the first is garbage.</summary>
+    [Test]
+    public async Task Container_with_512_MB_accepts_and_delivers_messages_of_100_MB(CancellationToken ct)
+    {
+        await using var container = await StartAsync(memoryMegabytes: 512, budgetMegabytes: null, ct, isPremium: true);
+        await using var client = CreateClient(container, HangingTest.ClientLimit);
+        await using var sender = client.CreateSender(QueueName);
+        await using var receiver = client.CreateReceiver(QueueName);
+        var body = new byte[(100 * Megabyte) - 1024];
+        for (var i = 0; i < 5; i++)
+        {
+            Random.Shared.NextBytes(body);
+            await sender.SendMessageAsync(new ServiceBusMessage(body), ct);
+            var message = await receiver.ReceiveMessageAsync(cancellationToken: ct);
+            await Assert.That(message.Body.ToMemory().Span.SequenceEqual(body)).IsTrue();
+            await receiver.CompleteMessageAsync(message, ct);
+        }
+    }
+
+    // Unconfirmed: the service has no counterpart to the memory budget of Route127.
+    [Test]
+    [Category("Unconfirmed")]
+    public async Task Smaller_container_refuses_a_message_of_100_MB_and_goes_on(CancellationToken ct)
+    {
+        await using var container = await StartAsync(memoryMegabytes: 256, budgetMegabytes: null, ct, isPremium: true);
+        await using var client = CreateClient(container, HangingTest.ClientLimit);
+        await using var sender = client.CreateSender(QueueName);
+        for (var i = 0; i < 5; i++)
+        {
+            var refused = await Assert.That(async () => await sender.SendMessageAsync(new ServiceBusMessage(new byte[100 * 1_000_000]), ct))
+                .Throws<ServiceBusException>();
+            await Assert.That(refused!.Reason).IsEqualTo(ServiceBusFailureReason.MessageSizeExceeded);
+            await Assert.That(refused.Message).Contains("the whole memory budget");
+        }
+
+        await sender.SendMessageAsync(new ServiceBusMessage("fits"), ct);
+        await using var receiver = client.CreateReceiver(QueueName);
+        await Assert.That((await receiver.ReceiveMessageAsync(cancellationToken: ct)).Body.ToString()).IsEqualTo("fits");
     }
 
     [Test]
@@ -214,11 +255,12 @@ public sealed class MemoryLimitTests
     }
 
     private static async Task<Route127Container> StartAsync(
-        int memoryMegabytes, int? budgetMegabytes, CancellationToken ct, string logLevel = "Information", bool tls = false) =>
+        int memoryMegabytes, int? budgetMegabytes, CancellationToken ct, string logLevel = "Information", bool tls = false,
+        bool isPremium = false) =>
         await Route127Container.StartAsync(
             new()
             {
-                ConfigJson = $$$"""{"UserConfig": {"Namespaces": [{"Name": "sbemulatorns", "Queues": [{"Name": "{{{QueueName}}}"}]}]}}""",
+                ConfigJson = $$$"""{"UserConfig": {"Namespaces": [{"Name": "sbemulatorns", "Queues": [{"Name": "{{{QueueName}}}", "Properties": {{{(isPremium ? PremiumProperties : "{}")}}}}]}]}}""",
                 MemoryLimitInBytes = (long)memoryMegabytes * Megabyte,
                 PublishTlsPort = tls,
                 Environment = new Dictionary<string, string>
@@ -228,13 +270,16 @@ public sealed class MemoryLimitTests
                     // Empty is the same as not set.
                     ["ROUTE127_MEMORY_BUDGET_MB"] = $"{budgetMegabytes}",
                     ["ROUTE127_TLS_SELF_SIGNED"] = tls ? "true" : "",
+                    ["ROUTE127_TIER"] = isPremium ? "Premium" : "",
                 },
             },
             ct);
 
-    private static ServiceBusClient CreateClient(Route127Container container) => new(
+    /// <param name="container">The server.</param>
+    /// <param name="tryTimeout">30 seconds by default. A test with large messages does not let the client give up first.</param>
+    private static ServiceBusClient CreateClient(Route127Container container, TimeSpan? tryTimeout = null) => new(
         container.ConnectionString,
-        new ServiceBusClientOptions { RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(30) } });
+        new ServiceBusClientOptions { RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = tryTimeout ?? TimeSpan.FromSeconds(30) } });
 
     /// <summary>
     /// Sends until each sender was refused once, and returns one of the refusals. The ids of accepted messages go to
