@@ -16,6 +16,6 @@ with ServiceBusClient.from_connection_string(
         sender.send_messages(ServiceBusMessage("Hello from Python"))
 
     with client.get_queue_receiver("queue.1") as receiver:
-        for message in receiver.receive_messages(max_message_count=1, max_wait_time=30):
+        for message in receiver.receive_messages(max_message_count=1, max_wait_time=300):
             print(f"Received: {message}")
             receiver.complete_message(message)

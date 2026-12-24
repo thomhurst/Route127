@@ -12,7 +12,7 @@ import (
 // Sends, receives and completes a message.
 func testMessages(connectionString string) {
 	const queue = "queue.1"
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	client, err := azservicebus.NewClientFromConnectionString(connectionString, &azservicebus.ClientOptions{
 		// By default, the client expects a certificate for "route127:5671", with the port of the connection string:

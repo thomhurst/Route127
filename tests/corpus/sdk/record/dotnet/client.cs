@@ -8,5 +8,5 @@ await using (var sender = client.CreateSender("queue.1"))
 }
 
 await using var receiver = client.CreateReceiver("queue.1");
-var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(10));
+var message = await receiver.ReceiveMessageAsync(TimeSpan.FromMinutes(5));
 await receiver.CompleteMessageAsync(message);

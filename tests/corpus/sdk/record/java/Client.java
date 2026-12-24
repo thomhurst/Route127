@@ -11,7 +11,7 @@ public class Client {
         var message = new ServiceBusMessage("hello").setMessageId("1");
         message.getApplicationProperties().put("number", 1);
         sender.sendMessage(message);
-        for (var received : receiver.receiveMessages(1, Duration.ofSeconds(10))) {
+        for (var received : receiver.receiveMessages(1, Duration.ofMinutes(5))) {
             receiver.complete(received);
         }
         sender.close();

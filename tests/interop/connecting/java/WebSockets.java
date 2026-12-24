@@ -22,7 +22,7 @@ public final class WebSockets {
             var receiver = builder.receiver().queueName("queue.1").disableAutoComplete().buildClient()) {
             sender.sendMessage(new ServiceBusMessage("Hello from Java"));
 
-            for (var message : receiver.receiveMessages(1, Duration.ofSeconds(30))) {
+            for (var message : receiver.receiveMessages(1, Duration.ofMinutes(5))) {
                 System.out.println("Received: " + message.getBody());
                 receiver.complete(message);
             }

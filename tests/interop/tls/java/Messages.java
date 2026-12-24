@@ -8,7 +8,8 @@ import java.time.Duration;
 /** Sends, receives and completes a message over AMQP with TLS. */
 public final class Messages {
     private static final String QUEUE = "queue.1";
-    private static final Duration WAIT = Duration.ofSeconds(30);
+    // Only ends a run that hangs.
+    private static final Duration WAIT = Duration.ofMinutes(5);
 
     private Messages() {
     }

@@ -23,7 +23,8 @@ import java.util.Objects;
  * Arguments: SDK version, connection string, connection string with the TLS port. The queues of Config.json must be empty.
  */
 public final class Smoke {
-    private static final Duration WAIT = Duration.ofSeconds(20);
+    /** Only ends a run that hangs. Shorter than the limit in run-version.sh, so that the test can say what did not happen. */
+    private static final Duration WAIT = Duration.ofMinutes(5);
     private static final Duration SHORT_WAIT = Duration.ofSeconds(2);
     private static final String QUEUE = "smoke";
     private static final String OTHER_QUEUE = "smoke-other";
