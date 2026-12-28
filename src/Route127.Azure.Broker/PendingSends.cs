@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Route127.Memory;
 
 namespace Route127.Azure.Broker;
 
@@ -53,6 +54,9 @@ internal interface ITransactionTarget
     /// <summary>Records that a client uses the entity. Called under the lock.</summary>
     void RecordActivity(long now);
 
+    /// <summary>The messages that go to another entity. Called under the lock.</summary>
+    TransferList Transfers { get; }
+
     /// <summary>Adds a message that goes to another entity. Called under the lock.</summary>
     BrokerError AddTransfer(string destination, EncodedMessage message, in SendOptions options);
 
@@ -69,13 +73,18 @@ internal interface ITransactionTarget
 /// </summary>
 internal abstract class PendingSends(ITransactionTarget target) : TransactionOperation
 {
-    private readonly List<EnqueueItem> _immediate = [];
-    private readonly List<EnqueueItem> _scheduled = [];
-    private readonly List<long> _numbers = [];
+    private List<EnqueueItem>? _immediate;
+    private List<EnqueueItem>? _scheduled;
+    private List<long>? _numbers;
     private HashSet<string>? _ids;
 
     // What the remembered ids will take. The detector takes it over, or releases it.
     private long _idCharge;
+
+    // What Store did, for Apply and Unstore.
+    private long _idPosition;
+    private bool[] _immediateDuplicates = [];
+    private bool[] _scheduledDuplicates = [];
 
     /// <summary>The messages that become active at the commit.</summary>
     protected ReadOnlySpan<EnqueueItem> Immediate => CollectionsMarshal.AsSpan(_immediate);
@@ -94,7 +103,7 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
 
     /// <summary>
     /// Sends messages in a transaction. They are checked and get their room now, and become visible at the commit. Called without any
-    /// broker lock.
+    /// broker lock. Changes nothing when there is no memory.
     /// </summary>
     /// <param name="target">The queue or topic.</param>
     /// <param name="items">The messages, in order.</param>
@@ -137,8 +146,9 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
         }
 
         var used = default((long Bytes, long Overhead));
-        using (var entry = BrokerTransaction.Enter(transaction, target.TransactionGroup, items.Length, now))
+        try
         {
+            using var entry = BrokerTransaction.Enter(transaction, target.TransactionGroup, items.Length, now);
             error = Pick(entry.Error, error);
             lock (target.SyncRoot)
             {
@@ -159,12 +169,20 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
 
             if (error.IsSuccess)
             {
-                used = GetCharge(target, prepared, isDuplicate, now);
+                // Everything that needs memory comes before the first change.
                 var sends = entry.Sends ?? target.CreateSends();
+                sends.Reserve(prepared, now);
+                entry.Reserve();
+                used = GetCharge(target, prepared, isDuplicate, now);
                 sends.Add(prepared, isDuplicate, sequenceNumbers, now);
                 TakeReceived(prepared, isDuplicate);
                 entry.Add(sends);
             }
+        }
+        catch (OutOfMemoryException)
+        {
+            target.Size.Release(reserved.Bytes, reserved.Overhead);
+            throw;
         }
 
         if (reserved != used)
@@ -209,19 +227,37 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
 
     public sealed override BrokerError Check() => target.CheckCanSend();
 
+    public sealed override void Store(TransactionCommit commit)
+    {
+        _idPosition = target.Duplicates?.NextPosition ?? 0;
+        try
+        {
+            _immediateDuplicates = RememberIds(Immediate, commit.Now);
+            _scheduledDuplicates = RememberIds(Scheduled, commit.Now);
+            StoreMessages(_immediateDuplicates, _scheduledDuplicates, commit);
+        }
+        catch
+        {
+            target.Duplicates?.Undo(_idPosition, isReserved: true);
+            throw;
+        }
+    }
+
+    public sealed override void Unstore(TransactionCommit commit)
+    {
+        RemoveMessages(_immediateDuplicates, _scheduledDuplicates);
+        target.Duplicates?.Undo(_idPosition, isReserved: true);
+    }
+
     public sealed override void Apply(TransactionCommit commit)
     {
         target.Size.AddPending(-(ImmediateCharge.Bytes + ScheduledCharge.Bytes));
-        if (_immediate.Count > 0)
+        ReleaseIds(Immediate, _immediateDuplicates);
+        ReleaseIds(Scheduled, _scheduledDuplicates);
+        ReleaseDuplicates(Scheduled, _scheduledDuplicates, isScheduled: true);
+        if (Immediate.Length > 0 || Scheduled.Length > 0)
         {
-            StoreImmediate(commit);
-        }
-
-        if (_scheduled.Count > 0)
-        {
-            var isDuplicate = RememberIds(Scheduled, commit.Now);
-            ReleaseDuplicates(Scheduled, isDuplicate, isScheduled: true);
-            StoreScheduled(isDuplicate, commit);
+            ApplyMessages(_immediateDuplicates, commit);
         }
     }
 
@@ -237,11 +273,24 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
     {
     }
 
-    /// <summary>Stores <see cref="Immediate"/> and takes over what is reserved for it. Called under the locks of all entities.</summary>
-    protected abstract void StoreImmediate(TransactionCommit commit);
+    /// <summary>
+    /// Stores <see cref="Immediate"/> and <see cref="Scheduled"/>, except the duplicates, or changes nothing when it throws. The messages
+    /// take over what is reserved for them. Called under the locks of all entities.
+    /// </summary>
+    protected abstract void StoreMessages(
+        ReadOnlySpan<bool> isImmediateDuplicate, ReadOnlySpan<bool> isScheduledDuplicate, TransactionCommit commit);
 
-    /// <summary>Stores <see cref="Scheduled"/>, except the duplicates. Called under the locks of all entities.</summary>
-    protected abstract void StoreScheduled(ReadOnlySpan<bool> isDuplicate, TransactionCommit commit);
+    /// <summary>
+    /// Undoes <see cref="StoreMessages"/>. What is reserved for the messages belongs to this operation again. Needs no memory. Called under
+    /// the same hold of the locks.
+    /// </summary>
+    protected abstract void RemoveMessages(ReadOnlySpan<bool> isImmediateDuplicate, ReadOnlySpan<bool> isScheduledDuplicate);
+
+    /// <summary>
+    /// Finishes <see cref="StoreMessages"/>, and returns what is reserved for the duplicates in <see cref="Immediate"/>. Needs no memory.
+    /// Called under the locks of all entities.
+    /// </summary>
+    protected abstract void ApplyMessages(ReadOnlySpan<bool> isImmediateDuplicate, TransactionCommit commit);
 
     /// <summary>Returns what is reserved for <see cref="Immediate"/>, because the transaction is rolled back.</summary>
     protected virtual void ReleaseImmediate() => target.Size.Release(ImmediateCharge.Bytes, ImmediateCharge.Overhead);
@@ -250,12 +299,44 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
     /// Remembers the ids of messages, and returns which ones have become duplicates since they were sent. Called under the lock of the
     /// target.
     /// </summary>
-    protected bool[] RememberIds(ReadOnlySpan<EnqueueItem> items, long now)
+    private bool[] RememberIds(ReadOnlySpan<EnqueueItem> items, long now)
     {
+        if (items.IsEmpty)
+        {
+            return [];
+        }
+
+        AllocationFaults.BeforeAllocation();
         var isDuplicate = new bool[items.Length];
-        target.Duplicates?.AddReserved(items, isDuplicate, now);
+        target.Duplicates?.Add(items, isDuplicate, now, credit: null, isReserved: true, out _);
 
         return isDuplicate;
+    }
+
+    /// <summary>Returns what is reserved for the ids of duplicates.</summary>
+    private void ReleaseIds(ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<bool> isDuplicate)
+    {
+        for (var i = 0; i < items.Length; i++)
+        {
+            if (isDuplicate[i])
+            {
+                target.Size.Memory.Release(DuplicateDetector.GetIdCharge(items[i].Options));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Counts messages once more that were stored. Removing them again then leaves what is reserved for them.
+    /// </summary>
+    protected void CountAgain(ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<bool> isDuplicate, bool isScheduled)
+    {
+        for (var i = 0; i < items.Length; i++)
+        {
+            if (!isDuplicate[i])
+            {
+                target.Size.Add(items[i].Message.Length, target.GetOverhead(items[i], isScheduled));
+            }
+        }
     }
 
     /// <summary>Returns what is reserved for messages that are not stored after all.</summary>
@@ -328,6 +409,32 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
     private static long GetIdCharge(ITransactionTarget target, in EnqueueItem item) =>
         target.Duplicates is null ? 0 : DuplicateDetector.GetIdCharge(item.Options);
 
+    /// <summary>Gets the memory for more messages, so that <see cref="Add"/> cannot fail.</summary>
+    private void Reserve(ReadOnlySpan<EnqueueItem> items, long now)
+    {
+        var scheduledCount = 0;
+        foreach (ref readonly var item in items)
+        {
+            scheduledCount += IsScheduled(item, now) ? 1 : 0;
+        }
+
+        if (scheduledCount < items.Length)
+        {
+            Room.Ensure(ref _immediate, items.Length - scheduledCount);
+        }
+
+        if (scheduledCount > 0)
+        {
+            Room.Ensure(ref _scheduled, scheduledCount);
+            Room.Ensure(ref _numbers, scheduledCount);
+        }
+
+        if (target.Duplicates is not null)
+        {
+            Room.Ensure(_ids ??= new HashSet<string>(StringComparer.Ordinal), items.Length);
+        }
+    }
+
     private void Add(ReadOnlySpan<EnqueueItem> items, ReadOnlySpan<bool> isDuplicate, ReadOnlySpan<long> numbers, long now)
     {
         for (var i = 0; i < items.Length; i++)
@@ -343,13 +450,13 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
             var overhead = target.GetOverhead(item, isScheduled);
             if (isScheduled)
             {
-                _scheduled.Add(item);
-                _numbers.Add(numbers[i]);
+                _scheduled!.Add(item);
+                _numbers!.Add(numbers[i]);
                 ScheduledCharge = (ScheduledCharge.Bytes + bytes, ScheduledCharge.Overhead + overhead);
             }
             else
             {
-                _immediate.Add(item);
+                _immediate!.Add(item);
                 ImmediateCharge = (ImmediateCharge.Bytes + bytes, ImmediateCharge.Overhead + overhead);
             }
 
@@ -357,7 +464,7 @@ internal abstract class PendingSends(ITransactionTarget target) : TransactionOpe
             _idCharge += GetIdCharge(target, item);
             if (target.Duplicates is not null && item.Options.MessageId is { Length: > 0 } id)
             {
-                (_ids ??= new HashSet<string>(StringComparer.Ordinal)).Add(id);
+                _ids!.Add(id);
             }
         }
     }
@@ -381,7 +488,9 @@ internal sealed class PendingTransfer : TransactionOperation
         _overhead = overhead;
     }
 
-    /// <summary>Sends all messages via an entity, or none when it returns an error. Called without any broker lock.</summary>
+    /// <summary>
+    /// Sends all messages via an entity, or none when it returns an error or when there is no memory. Called without any broker lock.
+    /// </summary>
     /// <param name="via">The queue or topic of the transaction.</param>
     /// <param name="forwarding">Finds the destination.</param>
     /// <param name="destination">The name of the queue or topic that gets the messages.</param>
@@ -413,8 +522,9 @@ internal sealed class PendingTransfer : TransactionOperation
             isReserved = error.IsSuccess;
         }
 
-        using (var entry = BrokerTransaction.Enter(transaction, via.TransactionGroup, items.Length, now))
+        try
         {
+            using var entry = BrokerTransaction.Enter(transaction, via.TransactionGroup, items.Length, now);
             error = entry.Error.IsSuccess ? error : entry.Error;
             lock (via.SyncRoot)
             {
@@ -428,6 +538,9 @@ internal sealed class PendingTransfer : TransactionOperation
 
             if (error.IsSuccess)
             {
+                // Everything that needs memory comes before the first change.
+                var operation = new PendingTransfer(via, destination, items.ToArray(), bytes, overhead);
+                entry.Reserve();
                 via.Size.AddPending(bytes);
                 foreach (ref readonly var item in items)
                 {
@@ -435,8 +548,13 @@ internal sealed class PendingTransfer : TransactionOperation
                     item.Message.Chunks?.TakeReceived();
                 }
 
-                entry.Add(new PendingTransfer(via, destination, items.ToArray(), bytes, overhead));
+                entry.Add(operation);
             }
+        }
+        catch (OutOfMemoryException) when (isReserved)
+        {
+            via.Size.Release(bytes, overhead - received);
+            throw;
         }
 
         if (isReserved && !error.IsSuccess)
@@ -453,8 +571,14 @@ internal sealed class PendingTransfer : TransactionOperation
 
     public override BrokerError Check() => _via.CheckCanSend();
 
+    public override void Store(TransactionCommit commit) => _via.Transfers.Reserve(_items.Length);
+
+    public override void Unstore(TransactionCommit commit) => _via.Transfers.EndReservation(_items.Length);
+
     public override void Apply(TransactionCommit commit)
     {
+        _via.Transfers.EndReservation(_items.Length);
+
         // The list counts the messages itself. Release after that, so that their bytes never stop counting.
         foreach (ref readonly var item in _items.AsSpan())
         {
@@ -490,7 +614,7 @@ internal sealed class PendingCancel : TransactionOperation
 
     /// <summary>
     /// Cancels all of these messages when the transaction commits, or returns why one of them cannot be cancelled. Called without any
-    /// broker lock.
+    /// broker lock. Changes nothing when there is no memory.
     /// </summary>
     public static BrokerError Cancel(ITransactionTarget target, ReadOnlySpan<long> numbers, IBrokerTransaction transaction, long now)
     {
@@ -517,15 +641,19 @@ internal sealed class PendingCancel : TransactionOperation
 
             if (error.IsSuccess)
             {
-                // The messages limit one transaction, but any number of transactions can cancel the same ones.
-                error = refusal = target.Size.TryReserve(0, MemoryOverhead.GetPendingCancel(distinct.Count), limit: 0);
-            }
-
-            if (error.IsSuccess)
-            {
+                // Everything that needs memory comes before the first change.
                 var cancelled = distinct.ToArray();
-                entry.AddCancelled(cancelled);
-                entry.Add(new PendingCancel(target, cancelled));
+                var operation = new PendingCancel(target, cancelled);
+                entry.ReserveCancelled(cancelled.Length);
+                entry.Reserve();
+
+                // The messages limit one transaction, but any number of transactions can cancel the same ones.
+                error = refusal = target.Size.TryReserve(0, MemoryOverhead.GetPendingCancel(cancelled.Length), limit: 0);
+                if (error.IsSuccess)
+                {
+                    entry.AddCancelled(cancelled);
+                    entry.Add(operation);
+                }
             }
         }
 

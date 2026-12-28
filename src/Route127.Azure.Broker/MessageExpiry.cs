@@ -54,6 +54,11 @@ internal sealed class MessageExpiry
     /// <summary>Whether a dispatch stopped early and <see cref="Complete"/> still has to continue it. Read under the lock.</summary>
     public bool IsDispatchStopped => _isDispatchStopped;
 
+    /// <summary>
+    /// Gets the memory for a call of <see cref="Add"/> with the same values, so that it cannot fail. Called under the lock.
+    /// </summary>
+    public void Reserve(long expiryTicks, bool isOfEntity) => _deadlines.Reserve(expiryTicks, isOfEntity);
+
     /// <summary>Adds a message that has a deadline, and that the store has just added at its end. Called under the lock.</summary>
     /// <param name="number">Its number.</param>
     /// <param name="expiryTicks">Its deadline.</param>
@@ -149,7 +154,8 @@ internal sealed class MessageExpiry
     }
 
     /// <summary>
-    /// Expires everything that is due, also when nobody listens. Called without a lock. Returns whether a message expired.
+    /// Expires everything that is due, also when nobody listens. Called without a lock. Returns whether a message expired. Without memory
+    /// for all of it, the rest follows later: a message that is due is never delivered, so the caller can go on.
     /// </summary>
     public bool ExpireDue()
     {
@@ -167,7 +173,6 @@ internal sealed class MessageExpiry
 
     private bool Expire(bool always, bool isRing)
     {
-        Span<long> numbers = stackalloc long[GroupSize];
         var hasExpired = false;
         bool hasMore;
         do
@@ -176,10 +181,26 @@ internal sealed class MessageExpiry
             List<ExpiredMessage>? setAside;
             lock (_entity.SyncRoot)
             {
-                var count = always || _entity.IsListenedTo ? _deadlines.TakeDue(now, numbers) : 0;
-                foreach (var number in numbers[..count])
+                var hasMemory = true;
+                var count = 0;
+                try
                 {
-                    hasExpired |= _entity.TryExpire(number);
+                    while (count < GroupSize && (always || _entity.IsListenedTo) && _deadlines.TryGetDue(now, out var number))
+                    {
+                        hasExpired |= _entity.TryExpire(number);
+                        count++;
+
+                        // Last, so that the message is found again when there was no memory for this.
+                        if (_entity.IsStored(number))
+                        {
+                            _deadlines.Take(number);
+                        }
+                    }
+                }
+                catch (OutOfMemoryException)
+                {
+                    // Not thrown again, because most callers have finished their own work.
+                    hasMemory = false;
                 }
 
                 hasMore = count == GroupSize;
@@ -187,10 +208,15 @@ internal sealed class MessageExpiry
                 {
                     _isDispatchStopped = false;
                     _entity.ContinueDispatch(now);
-                    hasMore = _isDispatchStopped;
+                    hasMore = _isDispatchStopped && hasMemory;
                 }
 
-                if (!hasMore)
+                if (!hasMemory)
+                {
+                    // Also when nobody listens now: the timer then finds nothing to do.
+                    _timer.Request(now + LockTimer.RetryDelay.Ticks);
+                }
+                else if (!hasMore)
                 {
                     SetTimer(isRing);
                 }

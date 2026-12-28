@@ -50,6 +50,16 @@ internal sealed class ExpiryTracker
     /// <summary>The number of heap entries that fit without new memory, for tests.</summary>
     internal int Capacity => _deadlines.Capacity + _spareDeadlines.Capacity;
 
+    /// <summary>Gets the memory for one more deadline, so that <see cref="Add"/> cannot fail.</summary>
+    public void Reserve()
+    {
+        if (_deadlines.Count == _deadlines.Capacity)
+        {
+            AllocationFaults.BeforeAllocation();
+            _deadlines.EnsureCapacity(_deadlines.Count + 1);
+        }
+    }
+
     /// <summary>Adds the deadline of a stored message. Does nothing when the message never expires.</summary>
     /// <param name="sequenceNumber">The number of the message, which must not have an entry yet.</param>
     /// <param name="expiryTicks">The result of <see cref="ExpiryTime.Calculate"/>.</param>

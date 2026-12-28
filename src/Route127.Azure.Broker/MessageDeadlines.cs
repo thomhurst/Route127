@@ -36,6 +36,15 @@ internal sealed class MessageDeadlines(MessageStore store)
     /// <summary>The number of heap entries that fit without new memory, for tests.</summary>
     internal int Capacity => _others.Capacity;
 
+    /// <summary>Gets the memory for a call of <see cref="Add"/> with the same values, so that it cannot fail.</summary>
+    public void Reserve(long expiryTicks, bool isOfEntity)
+    {
+        if (!IsOrdered(expiryTicks, isOfEntity))
+        {
+            _others.Reserve();
+        }
+    }
+
     /// <summary>Adds the deadline of a message. Does nothing when the message never expires.</summary>
     /// <param name="sequenceNumber">The number of the message, which the store has just added at its end.</param>
     /// <param name="expiryTicks">The expiry time that the store has for it.</param>
@@ -47,8 +56,7 @@ internal sealed class MessageDeadlines(MessageStore store)
             return;
         }
 
-        // One message with a long time-to-live of its own would send all later ones to the heap, so it goes there itself.
-        if (!isOfEntity || (OrderedCount > 0 && expiryTicks < _lastTicks))
+        if (!IsOrdered(expiryTicks, isOfEntity))
         {
             _others.Add(sequenceNumber, expiryTicks);
             return;
@@ -91,34 +99,49 @@ internal sealed class MessageDeadlines(MessageStore store)
     public int TakeDue(long nowTicks, Span<long> sequenceNumbers)
     {
         var count = 0;
-        while (count < sequenceNumbers.Length)
+        while (count < sequenceNumbers.Length && TryGetDue(nowTicks, out var number))
         {
-            var orderedTicks = FindOrdered(out var ordered);
-            var otherTicks = _others.GetNext(out var other);
-            if (Math.Min(orderedTicks, otherTicks) > nowTicks)
-            {
-                break;
-            }
-
-            if (orderedTicks < otherTicks || (orderedTicks == otherTicks && ordered < other))
-            {
-                store[ordered].HasOrderedDeadline = false;
-                OrderedCount--;
-                _cursor = ordered + 1;
-                sequenceNumbers[count++] = ordered;
-            }
-            else
-            {
-                _others.TakeNext();
-                sequenceNumbers[count++] = other;
-            }
+            Take(number);
+            sequenceNumbers[count++] = number;
         }
 
         return count;
     }
 
+    /// <summary>
+    /// Finds the message whose deadline passed first, or returns false when none is due. It is found again until <see cref="Take"/>, or
+    /// until the store no longer has it.
+    /// </summary>
+    public bool TryGetDue(long nowTicks, out long sequenceNumber)
+    {
+        var orderedTicks = FindOrdered(out var ordered);
+        var otherTicks = _others.GetNext(out var other);
+        sequenceNumber = orderedTicks < otherTicks || (orderedTicks == otherTicks && ordered < other) ? ordered : other;
+
+        return Math.Min(orderedTicks, otherTicks) <= nowTicks;
+    }
+
+    /// <summary>Forgets the deadline of the message that <see cref="TryGetDue"/> has just found, and that the store still has.</summary>
+    public void Take(long sequenceNumber)
+    {
+        ref var stored = ref store[sequenceNumber];
+        if (stored.HasOrderedDeadline)
+        {
+            stored.HasOrderedDeadline = false;
+            OrderedCount--;
+            _cursor = sequenceNumber + 1;
+        }
+        else
+        {
+            _others.TakeNext();
+        }
+    }
+
     /// <summary>Returns the earliest deadline of a stored message, or <see cref="ExpiryTime.Never"/> when there is none.</summary>
     public long GetNextTicks() => Math.Min(FindOrdered(out _), _others.GetNextTicks());
+
+    // One message with a long time-to-live of its own would send all later ones to the heap, so it goes there itself.
+    private bool IsOrdered(long expiryTicks, bool isOfEntity) => isOfEntity && (OrderedCount == 0 || expiryTicks >= _lastTicks);
 
     /// <summary>Finds the first marked message and returns its deadline, or <see cref="ExpiryTime.Never"/> when there is none.</summary>
     private long FindOrdered(out long sequenceNumber)

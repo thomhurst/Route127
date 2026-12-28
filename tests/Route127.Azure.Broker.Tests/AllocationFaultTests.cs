@@ -11,7 +11,7 @@ namespace Route127.Azure.Broker.Tests;
 /// marked allocation fail, then the second and so on, until there is none left to fail. A change of the order is therefore noticed.
 /// Afterwards, every message can be received, or has a lock that ends.
 /// </summary>
-public class AllocationFaultTests
+public partial class AllocationFaultTests
 {
     private const string Session = "session";
     private static readonly TimeSpan Retry = LockTimer.RetryDelay;
@@ -45,15 +45,26 @@ public class AllocationFaultTests
     [Test]
     public async Task Send_succeeds_when_the_message_cannot_be_locked()
     {
-        var fixture = new EntityFixture();
-        var sink = new RecordingDeliverySink();
-        fixture.AddConsumer(sink, credit: 1, ReceiveMode.PeekLock);
+        await RepeatAsync(async number =>
+        {
+            var fixture = new EntityFixture();
+            var sink = new RecordingDeliverySink();
+            fixture.AddConsumer(sink, credit: 1, ReceiveMode.PeekLock);
+            var isSent = false;
 
-        AllocationFault.RunWithoutMemory(() => fixture.Send());
-        await Assert.That(sink.Deliveries).IsEmpty();
+            var hasFailed = AllocationFault.Run(number, () =>
+            {
+                fixture.Send();
+                isSent = true;
+            });
+            await Assert.That(sink.Deliveries.Count).IsEqualTo(hasFailed ? 0 : 1);
+            await Assert.That(fixture.Entity.GetStoredCount()).IsEqualTo(isSent ? 1 : 0);
 
-        fixture.Clock.Advance(Retry);
-        await Assert.That(sink.Deliveries.Count).IsEqualTo(1);
+            fixture.Clock.Advance(Retry);
+            await Assert.That(sink.Deliveries.Count).IsEqualTo(isSent ? 1 : 0);
+
+            return hasFailed;
+        });
     }
 
     [Test]

@@ -72,9 +72,11 @@ internal sealed partial class MessageEntity : ITransactionTarget
 
     bool ITransactionTarget.IsScheduled(long number) => IsScheduled(number);
 
-    void ITransactionTarget.RemoveScheduled(ReadOnlySpan<long> numbers) => _schedule!.Cancel(numbers, RemoveMessage);
+    void ITransactionTarget.RemoveScheduled(ReadOnlySpan<long> numbers) => _schedule!.Cancel(numbers);
 
     void ITransactionTarget.RecordActivity(long now) => RecordActivity(now);
+
+    TransferList ITransactionTarget.Transfers => Transfers;
 
     BrokerError ITransactionTarget.AddTransfer(string destination, EncodedMessage message, in SendOptions options) =>
         AddTransfer(destination, message, options);
@@ -101,37 +103,59 @@ internal sealed partial class MessageEntity : ITransactionTarget
     }
 
     /// <summary>
-    /// Does the same as <see cref="AddCopies"/> for a commit, which dispatches later. Called under the locks of the subscription and
-    /// its subqueue.
+    /// Stores copies for a commit, or none when there is no memory. Does nothing when the subscription no longer gets messages. Followed
+    /// by <see cref="ApplyCopies"/> or <see cref="RemoveCommittedCopies"/>. Called under the locks of the subscription and its subqueue.
     /// </summary>
-    internal void AddCommittedCopies(ReadOnlySpan<TopicCopy> copies, long firstNumber, TransactionCommit commit)
+    internal StoredCopies StoreCommittedCopies(ReadOnlySpan<TopicCopy> copies, ReadOnlySpan<bool> isDuplicate, long firstNumber, long now)
     {
-        if (_isDeleted || !IsCollecting)
+        var stored = new StoredCopies(_store.NextNumber, DeadLetterQueue!._store.NextNumber);
+        if (CanCollect)
         {
-            foreach (ref readonly var copy in copies)
-            {
-                copy.Drop(_sessions is not null, _size);
-            }
+            StoreCopies(copies, isDuplicate, firstNumber, forwarded: default, now, activated: default);
+        }
 
+        return stored;
+    }
+
+    /// <summary>
+    /// Undoes <see cref="StoreCommittedCopies"/>, so that the caller has the copies again. Needs no memory. Called under the same hold of
+    /// the locks.
+    /// </summary>
+    internal void RemoveCommittedCopies(ReadOnlySpan<TopicCopy> copies, ReadOnlySpan<bool> isDuplicate, StoredCopies stored)
+    {
+        if (CanCollect)
+        {
+            RemoveCopies(copies, isDuplicate, stored.First, stored.FirstDeadLettered);
+        }
+    }
+
+    /// <summary>
+    /// Finishes <see cref="StoreCommittedCopies"/>. The commit dispatches later. Needs no memory. Called under the same hold of the locks.
+    /// </summary>
+    /// <param name="copies">The same copies, without those of duplicates.</param>
+    /// <param name="stored">The result of <see cref="StoreCommittedCopies"/>.</param>
+    /// <param name="commit">The commit.</param>
+    internal void ApplyCopies(ReadOnlySpan<TopicCopy> copies, StoredCopies stored, TransactionCommit commit)
+    {
+        if (!CanCollect)
+        {
+            DropCopies(copies);
             return;
         }
 
         foreach (ref readonly var copy in copies)
         {
-            var record = CreateRecord(copy, firstNumber, forwarded: default, commit.Now, activated: default);
-            if (copy.IsDeadLettered)
-            {
-                DeadLetterQueue!._store.Add(record, StoredState.Ready);
-                commit[this].DeadLetteredCount++;
-            }
-            else
-            {
-                AddReady(record, copy.TimeToLive, copy.SessionId, commit.Now);
-            }
+            commit[this].DeadLetteredCount += copy.IsDeadLettered ? 1 : 0;
         }
 
+        MakeSessionsReady(stored.First, commit.Now);
         commit[this].HasSent = true;
     }
+
+    /// <summary>Where the copies of one commit start.</summary>
+    /// <param name="First">The number of the first one in the subscription.</param>
+    /// <param name="FirstDeadLettered">The number of the first one in its dead-letter subqueue.</param>
+    internal readonly record struct StoredCopies(long First, long FirstDeadLettered);
 
     /// <summary>Logs the messages that a commit stored directly in the dead-letter subqueue. Called without any broker lock.</summary>
     internal void LogStoredDeadLettered(int count) => BrokerLog.CopiesDeadLettered(_logger, count, Path);
@@ -187,7 +211,7 @@ internal sealed partial class MessageEntity : ITransactionTarget
                 {
                     // Everything that needs memory comes before the first change, because nothing would return the lock.
                     var held = _sessions?.GetLock(lockToken);
-                    var operation = new PendingSettlement(this, lockToken, number, settlement.Kind, changed, held);
+                    var operation = PendingSettlement.Create(this, lockToken, number, settlement.Kind, changed, held);
                     entry.Reserve();
                     if (held is null)
                     {
@@ -212,55 +236,97 @@ internal sealed partial class MessageEntity : ITransactionTarget
     /// <summary>The messages that a transaction sends to the queue.</summary>
     private sealed class QueueSends(MessageEntity queue) : PendingSends(queue)
     {
-        protected override void StoreImmediate(TransactionCommit commit)
+        // Where the immediate messages start, in the queue and in its dead-letter subqueue.
+        private long _first;
+        private long _firstDeadLettered;
+
+        protected override void StoreMessages(
+            ReadOnlySpan<bool> isImmediateDuplicate, ReadOnlySpan<bool> isScheduledDuplicate, TransactionCommit commit)
         {
-            var items = Immediate;
-            var isDuplicate = RememberIds(items, commit.Now);
-            ReleaseDuplicates(items, isDuplicate, isScheduled: false);
-            for (var i = 0; i < items.Length; i++)
+            _first = queue._store.NextNumber;
+            _firstDeadLettered = queue.DeadLetterQueue!._store.NextNumber;
+            var immediate = 0;
+            var scheduled = 0;
+            try
             {
-                if (isDuplicate[i])
+                for (; immediate < isImmediateDuplicate.Length; immediate++)
                 {
-                    continue;
+                    if (!isImmediateDuplicate[immediate])
+                    {
+                        StoreImmediate(Immediate[immediate], commit.Now);
+                    }
                 }
 
-                ref readonly var item = ref items[i];
-                item.Message.HoldChunks(queue._size.Memory, isReserved: true);
-                var record = CreateRecord(item.Message, forwarded: default, commit.Now);
-                if (DeadLettering.IsHeaderTooLarge(item.Message))
+                for (; scheduled < isScheduledDuplicate.Length; scheduled++)
                 {
-                    // It has its reason already. Its number is one of the queue, as if it had been there.
-                    record.EnqueuedSequenceNumber = queue._store.SkipNumber();
-                    queue.DeadLetterQueue!._store.Add(record, StoredState.Ready);
-                    commit[queue].DeadLetteredCount++;
+                    if (!isScheduledDuplicate[scheduled])
+                    {
+                        ref readonly var item = ref Scheduled[scheduled];
+                        queue.AddScheduled(
+                            CreateRecord(item.Message, forwarded: default, commit.Now), item.Options, ScheduledNumbers[scheduled]);
+                        item.Message.HoldChunks(queue._size.Memory, isReserved: true);
+                    }
                 }
-                else
+            }
+            catch
+            {
+                RemoveMessages(isImmediateDuplicate[..immediate], isScheduledDuplicate[..scheduled]);
+                throw;
+            }
+        }
+
+        protected override void RemoveMessages(ReadOnlySpan<bool> isImmediateDuplicate, ReadOnlySpan<bool> isScheduledDuplicate)
+        {
+            CountAgain(Immediate[..isImmediateDuplicate.Length], isImmediateDuplicate, isScheduled: false);
+            CountAgain(Scheduled[..isScheduledDuplicate.Length], isScheduledDuplicate, isScheduled: true);
+            queue.RemoveAddedFrom(_first);
+            queue.DeadLetterQueue!.RemoveAddedFrom(_firstDeadLettered);
+            for (var i = 0; i < isScheduledDuplicate.Length; i++)
+            {
+                if (!isScheduledDuplicate[i])
                 {
-                    queue.AddReady(record, item.Options.TimeToLive, item.Options.SessionId, commit.Now);
+                    queue.RemoveAdded(ScheduledNumbers[i]);
+                }
+            }
+        }
+
+        protected override void ApplyMessages(ReadOnlySpan<bool> isImmediateDuplicate, TransactionCommit commit)
+        {
+            ReleaseDuplicates(Immediate, isImmediateDuplicate, isScheduled: false);
+            for (var i = 0; i < isImmediateDuplicate.Length; i++)
+            {
+                if (!isImmediateDuplicate[i] && DeadLettering.IsHeaderTooLarge(Immediate[i].Message))
+                {
+                    commit[queue].DeadLetteredCount++;
                 }
             }
 
+            queue.MakeSessionsReady(_first, commit.Now);
             commit[queue].HasSent = true;
         }
 
-        protected override void StoreScheduled(ReadOnlySpan<bool> isDuplicate, TransactionCommit commit)
+        private void StoreImmediate(in EnqueueItem item, long now)
         {
-            for (var i = 0; i < isDuplicate.Length; i++)
+            var record = CreateRecord(item.Message, forwarded: default, now);
+            if (DeadLettering.IsHeaderTooLarge(item.Message))
             {
-                if (!isDuplicate[i])
-                {
-                    ref readonly var item = ref Scheduled[i];
-                    item.Message.HoldChunks(queue._size.Memory, isReserved: true);
-                    queue.AddScheduled(CreateRecord(item.Message, forwarded: default, commit.Now), item.Options, ScheduledNumbers[i]);
-                }
+                // It has its reason already. Its number is one of the queue, as if it had been there.
+                var deadLetters = queue.DeadLetterQueue!._store;
+                deadLetters.Reserve();
+                record.EnqueuedSequenceNumber = queue._store.SkipNumber();
+                deadLetters.Add(record, StoredState.Ready);
+            }
+            else
+            {
+                queue.AddReady(record, item.Options.TimeToLive, item.Options.SessionId);
             }
 
-            commit[queue].HasSent = true;
+            item.Message.HoldChunks(queue._size.Memory, isReserved: true);
         }
     }
 
     /// <summary>A message that a transaction settles. Its lock does not end meanwhile.</summary>
-    private sealed class PendingSettlement : TransactionOperation
+    private class PendingSettlement : TransactionOperation
     {
         private readonly MessageEntity _entity;
         private readonly Guid _lockToken;
@@ -269,7 +335,14 @@ internal sealed partial class MessageEntity : ITransactionTarget
         private readonly EncodedMessage? _changed;
         private readonly SessionLock? _held;
 
-        public PendingSettlement(
+        /// <summary>Creates the operation. Most settlements change no message, so the others have a type of their own.</summary>
+        public static PendingSettlement Create(
+            MessageEntity entity, Guid lockToken, long number, SettlementKind kind, EncodedMessage? changed, SessionLock? held) =>
+            kind == SettlementKind.DeadLetter ? new PendingMove(entity, lockToken, number, changed, held)
+            : changed is not null ? new PendingChange(entity, lockToken, number, kind, changed, held)
+            : new PendingSettlement(entity, lockToken, number, kind, changed, held);
+
+        protected PendingSettlement(
             MessageEntity entity, Guid lockToken, long number, SettlementKind kind, EncodedMessage? changed, SessionLock? held)
         {
             _entity = entity;
@@ -301,24 +374,28 @@ internal sealed partial class MessageEntity : ITransactionTarget
         // The status does not matter: a message that a client holds can be settled when the entity is disabled.
         public override BrokerError Check() => _entity.CheckExists();
 
+        public override void Store(TransactionCommit commit)
+        {
+            if (_kind is SettlementKind.Release or SettlementKind.Abandon)
+            {
+                commit.ReserveReturn(
+                    _entity, _entity.GetReturn(_number, isFailure: _kind == SettlementKind.Abandon, commit.Now));
+            }
+        }
+
         // A message that failed too often follows after the locks, as without a transaction.
         public override void Apply(TransactionCommit commit)
         {
-            ref var followUp = ref commit[_entity].FollowUp;
-            _entity.Apply(_lockToken, _number, _kind, _changed, commit.Now, ref followUp, dispatches: false);
-            if (_held is not null)
-            {
-                _entity._sessions!.Unpin(_held, commit.Now, ref followUp);
-            }
-
+            _entity.EndLock(_lockToken);
+            _entity.Return(_number, _kind, commit.Now, ref commit[_entity].FollowUp);
             ReleaseChanged();
         }
 
-        public override void OnCommitted()
+        public override void LetGo(TransactionCommit commit)
         {
-            if (_kind == SettlementKind.DeadLetter)
+            if (_held is not null)
             {
-                _entity.LogDeadLetteredByReceiver(_number);
+                _entity._sessions!.Unpin(_held, commit.Now, ref commit[_entity].FollowUp);
             }
         }
 
@@ -365,6 +442,52 @@ internal sealed partial class MessageEntity : ITransactionTarget
             {
                 _entity._size.Memory.Release(ChangedCharge);
                 _changed.ReleaseChunks(_entity._size.Memory);
+            }
+        }
+
+        /// <summary>Moves the message to the dead-letter subqueue.</summary>
+        private sealed class PendingMove(
+            MessageEntity entity, Guid lockToken, long number, EncodedMessage? changed, SessionLock? held)
+            : PendingSettlement(entity, lockToken, number, SettlementKind.DeadLetter, changed, held)
+        {
+            // Its number in the subqueue.
+            private long _movedNumber;
+
+            public override void Store(TransactionCommit commit) =>
+                _movedNumber = _entity.CopyToSubqueue(_entity.DeadLetterQueue!, _number, _changed ?? _entity._store[_number].Message);
+
+            public override void Unstore(TransactionCommit commit) => _entity.DeadLetterQueue!.RemoveMessage(_movedNumber);
+
+            public override void Apply(TransactionCommit commit)
+            {
+                _entity.RemoveMessage(_number);
+                _entity.EndLock(_lockToken);
+                ReleaseChanged();
+            }
+
+            public override void OnCommitted() => _entity.LogDeadLetteredByReceiver(_number);
+        }
+
+        /// <summary>Returns or defers the message with changed properties.</summary>
+        private sealed class PendingChange(
+            MessageEntity entity, Guid lockToken, long number, SettlementKind kind, EncodedMessage changed, SessionLock? held)
+            : PendingSettlement(entity, lockToken, number, kind, changed, held)
+        {
+            // The record with the changed message.
+            private StoredMessage _replacement;
+
+            public override void Store(TransactionCommit commit)
+            {
+                base.Store(commit);
+                _replacement = _entity._store[_number].CopyWith(_changed!, _entity._size);
+            }
+
+            public override void Unstore(TransactionCommit commit) => _replacement.Release(_entity._size);
+
+            public override void Apply(TransactionCommit commit)
+            {
+                _entity._store.Replace(_number, _replacement);
+                base.Apply(commit);
             }
         }
     }
