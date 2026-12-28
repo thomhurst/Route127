@@ -148,9 +148,18 @@ public sealed class MemoryLimitTests
         await using var container = await StartAsync(memoryMegabytes: 256, budgetMegabytes: null, ct, logLevel: "Debug", tls: true);
         var accepted = new ConcurrentBag<string>();
         var connections = new ConcurrentBag<SslStream>();
+        var late = 0;
         try
         {
             await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(OpenUntilRefusedAsync, ct)));
+
+            // The server counts a late connection until just after it has closed it, and can refuse the others during that time.
+            while (late > 0 && connections.Count < ExpectedConnections)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), ct);
+                await OpenUntilRefusedAsync();
+            }
+
             await Assert.That(connections.Count).IsEqualTo(ExpectedConnections);
 
             // Refused messages are garbage, which fills the heap to its limit.
@@ -170,7 +179,7 @@ public sealed class MemoryLimitTests
 
         async Task OpenUntilRefusedAsync()
         {
-            while (await TryOpenTlsAsync(container, ct) is { } connection)
+            while (await OpenTlsAsync(container, () => Interlocked.Increment(ref late), ct) is { } connection)
             {
                 connections.Add(connection);
             }
@@ -189,8 +198,12 @@ public sealed class MemoryLimitTests
 
     /// <summary>
     /// Opens a connection and exchanges the first AMQP header, so that OpenSSL has a buffer for each direction. Returns null when the
-    /// server closes the connection instead of doing the handshake.
+    /// server refuses the connection. A connection that it closes because the client was late is not a refusal.
     /// </summary>
+    private static Task<SslStream?> OpenTlsAsync(Route127Container container, Action onLate, CancellationToken ct) =>
+        FirstBytes.RetryLateAsync(() => TryOpenTlsAsync(container, ct), stream => stream is null, ct, onLate);
+
+    /// <summary>Returns null when the server closes the connection instead of doing the handshake or answering the header.</summary>
     private static async Task<SslStream?> TryOpenTlsAsync(Route127Container container, CancellationToken ct)
     {
         byte[] header = [.. "AMQP"u8, 3, 1, 0, 0];

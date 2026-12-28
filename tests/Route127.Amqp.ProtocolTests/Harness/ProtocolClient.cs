@@ -38,16 +38,21 @@ internal sealed class ProtocolClient(IDuplexPipe transport, TimeProvider? clock 
     public async Task<Open> OpenAsync(byte[]? open = null)
     {
         await SendAsync(Frames.AmqpHeader, open ?? Frames.Open());
-        await ExpectBytesAsync(Frames.AmqpHeader);
-        return await ExpectAsync<Open>();
+        return await ExpectOpenAsync();
     }
 
     /// <summary>Opens AMQP without SASL, and a session on channel 0.</summary>
     public async Task<Begin> BeginAsync(byte[]? open = null, byte[]? begin = null)
     {
         await OpenAsync(open);
-        await SendAsync(begin ?? Frames.Begin());
-        return await ExpectAsync<Begin>();
+        return await BeginSessionAsync(begin);
+    }
+
+    /// <summary>Like <see cref="BeginAsync"/>, for a connection on which the AMQP header and the open frame are already sent.</summary>
+    public async Task<Begin> BeginAfterOpenAsync()
+    {
+        await ExpectOpenAsync();
+        return await BeginSessionAsync();
     }
 
     /// <summary>Attaches a link on which the client sends, and reads the reply and the first credit.</summary>
@@ -170,6 +175,18 @@ internal sealed class ProtocolClient(IDuplexPipe transport, TimeProvider? clock 
 
     /// <summary>Closes the client's side of the transport.</summary>
     public void Disconnect() => transport.Output.Complete();
+
+    private async Task<Open> ExpectOpenAsync()
+    {
+        await ExpectBytesAsync(Frames.AmqpHeader);
+        return await ExpectAsync<Open>();
+    }
+
+    private async Task<Begin> BeginSessionAsync(byte[]? begin = null)
+    {
+        await SendAsync(begin ?? Frames.Begin());
+        return await ExpectAsync<Begin>();
+    }
 
     private static byte[] Join(byte[][] parts)
     {
