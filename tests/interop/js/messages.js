@@ -32,17 +32,26 @@ export async function completeAll(receiver, messages) {
   await assertEmpty(receiver);
 }
 
-/** Renews a lock until it ends later than before, and returns the new time. */
-export async function renewUntilLater(renew, before) {
-  // Times have a precision of a millisecond, so a renewal in the millisecond of the lock gives the same time.
-  const deadline = Date.now() + 10_000;
-  for (;;) {
-    const renewed = await renew();
-    if (renewed > before) {
-      return renewed;
+/**
+ * Renews a lock until it ends later than before, and returns the new time.
+ * The loop has no time limit of its own. The limit of the test ends it.
+ */
+export async function renewUntilLater(t, renew, before) {
+  // The error of a test that reaches its limit does not say what the test waited for.
+  const report = () => console.error(`${t.name}: waiting for a renewal after which the lock ends later than ${before.toISOString()}`);
+  t.signal.addEventListener("abort", report);
+  try {
+    for (;;) {
+      const renewed = await renew();
+      if (renewed > before) {
+        return renewed;
+      }
+      // Times have a precision of a millisecond, so a renewal in the millisecond of the lock gives the same time.
+      await delay(1, undefined, { signal: t.signal });
     }
-    assert.ok(Date.now() < deadline, "the lock does not end later after a renewal");
-    await delay(1);
+  } finally {
+    // The signal also aborts when a test ends in time.
+    t.signal.removeEventListener("abort", report);
   }
 }
 
