@@ -59,6 +59,8 @@ Route127.Azure.Route127Options.LoggerFactory.get -> Microsoft.Extensions.Logging
 Route127.Azure.Route127Options.LoggerFactory.set -> void
 Route127.Azure.Route127Options.MemoryBudgetInBytes.get -> long?
 Route127.Azure.Route127Options.MemoryBudgetInBytes.set -> void
+Route127.Azure.Route127Options.Tier.get -> Route127.Azure.Route127Tier
+Route127.Azure.Route127Options.Tier.set -> void
 Route127.Azure.Route127Options.TimeProvider.get -> System.TimeProvider!
 Route127.Azure.Route127Options.TimeProvider.set -> void
 Route127.Azure.Route127Server
@@ -67,6 +69,9 @@ Route127.Azure.Route127Server.AmqpPort.get -> int
 Route127.Azure.Route127Server.ConnectionString.get -> string!
 Route127.Azure.Route127Server.DisposeAsync() -> System.Threading.Tasks.ValueTask
 Route127.Azure.Route127Server.HttpPort.get -> int
+Route127.Azure.Route127Tier
+Route127.Azure.Route127Tier.Premium = 1 -> Route127.Azure.Route127Tier
+Route127.Azure.Route127Tier.Standard = 0 -> Route127.Azure.Route127Tier
 Route127.Azure.SubscriptionOptions
 Route127.Azure.SubscriptionOptions.AddCorrelationRule(string! name, System.Action<Route127.Azure.CorrelationRuleOptions!>! configure, string? action = null) -> Route127.Azure.SubscriptionOptions!
 Route127.Azure.SubscriptionOptions.AddSqlRule(string! name, string! filter, string? action = null) -> Route127.Azure.SubscriptionOptions!

@@ -18,34 +18,40 @@ public sealed class Broker : IBroker
     /// <param name="readers">Creates the readers with which rules look at a message.</param>
     /// <param name="ruleCompiler">Compiles the rules of subscriptions.</param>
     /// <param name="maxMessageSizeInKilobytes">
-    /// The size limit of one message for entities whose description does not set one, from 1 to 1024.
+    /// The size limit of one message for entities whose description does not set one, from 1 to the highest of the tier. Null means the
+    /// default of the tier.
     /// </param>
     /// <param name="memoryBudgetInBytes">The memory that the entities may hold for clients. The default is no limit.</param>
     /// <param name="expiryObserver">Learns how many messages expire, or null.</param>
     /// <param name="logger">Gets the events of the entities. Its exceptions are dropped. Null logs nothing.</param>
+    /// <param name="tier">The tier, which limits the size of messages.</param>
     /// <exception cref="ArgumentOutOfRangeException">
     /// The size limit is not one that a description could have, or the memory budget is not positive.
     /// </exception>
     public Broker(
         BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers, IRuleCompiler ruleCompiler,
-        long maxMessageSizeInKilobytes = 256, long memoryBudgetInBytes = long.MaxValue,
-        IExpiryObserver? expiryObserver = null, ILogger? logger = null)
-        : this(clocks, rewriter, readers, ruleCompiler, maxMessageSizeInKilobytes, memoryBudgetInBytes, expiryObserver, logger, queue: null)
+        long? maxMessageSizeInKilobytes = null, long memoryBudgetInBytes = long.MaxValue,
+        IExpiryObserver? expiryObserver = null, ILogger? logger = null, NamespaceTier tier = NamespaceTier.Standard)
+        : this(
+            clocks, rewriter, readers, ruleCompiler, maxMessageSizeInKilobytes, memoryBudgetInBytes, expiryObserver, logger, queue: null,
+            tier: tier)
     {
     }
 
     /// <summary>Creates a broker whose forwarders run when a test wants them to, and that can have another margin for forwarding.</summary>
     internal Broker(
         BrokerClocks clocks, IMessageRewriter rewriter, IMessagePropertyReaderFactory readers, IRuleCompiler ruleCompiler,
-        long maxMessageSizeInKilobytes, long memoryBudgetInBytes, IExpiryObserver? expiryObserver, ILogger? logger,
-        Action<IThreadPoolWorkItem>? queue, int forwardingPercentage = MemoryBudget.ForwardingPercentage)
+        long? maxMessageSizeInKilobytes, long memoryBudgetInBytes, IExpiryObserver? expiryObserver, ILogger? logger,
+        Action<IThreadPoolWorkItem>? queue, int forwardingPercentage = MemoryBudget.ForwardingPercentage,
+        NamespaceTier tier = NamespaceTier.Standard)
     {
         ArgumentNullException.ThrowIfNull(clocks);
         ArgumentNullException.ThrowIfNull(rewriter);
         ArgumentNullException.ThrowIfNull(readers);
         ArgumentNullException.ThrowIfNull(ruleCompiler);
-        ArgumentOutOfRangeException.ThrowIfLessThan(maxMessageSizeInKilobytes, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxMessageSizeInKilobytes, EntityValidation.MaxMessageSizeInKilobytes);
+        var messageSize = maxMessageSizeInKilobytes ?? tier.GetDefaultMessageSizeInKilobytes();
+        ArgumentOutOfRangeException.ThrowIfLessThan(messageSize, 1, nameof(maxMessageSizeInKilobytes));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(messageSize, tier.GetMaxMessageSizeInKilobytes(), nameof(maxMessageSizeInKilobytes));
 
         logger = logger is null ? NullLogger.Instance : new SafeLogger(logger);
         Memory = new MemoryBudget(memoryBudgetInBytes, MemoryBudget.ResumePercentage, forwardingPercentage)
@@ -55,7 +61,7 @@ public sealed class Broker : IBroker
         var forwarding = new Forwarding(_registry, readers, rewriter, clocks, Memory, logger, queue);
         _transactions = new TransactionManager(clocks.Broker, forwarding.TimerRetries);
         _namespace = new NamespaceManager(
-            _registry, clocks, rewriter, readers, ruleCompiler, forwarding, maxMessageSizeInKilobytes, Memory, expiryObserver, logger);
+            _registry, clocks, rewriter, readers, ruleCompiler, forwarding, tier, messageSize, Memory, expiryObserver, logger);
     }
 
     /// <inheritdoc/>

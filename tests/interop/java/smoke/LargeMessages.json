@@ -1,0 +1,24 @@
+{
+  "UserConfig": {
+    "Namespaces": [
+      {
+        "Name": "sbemulatorns",
+        "Queues": [
+          {
+            "Name": "large",
+            "Properties": {
+              "LockDuration": "PT5M",
+              "MaxMessageSizeInKilobytes": 102400
+            }
+          },
+          {
+            "Name": "small",
+            "Properties": {
+              "LockDuration": "PT5M"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

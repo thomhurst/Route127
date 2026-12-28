@@ -36,6 +36,9 @@ internal sealed partial class SessionManager(
     /// </remarks>
     internal const int MaxLocks = 65_536;
 
+    /// <summary>The most bytes in the state of a session, unless the messages of the entity can only be smaller.</summary>
+    internal const int MaxStateSize = 1024 * 1024;
+
     // The longest time that a timer accepts, about 49 days.
     private static readonly TimeSpan MaxTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
@@ -172,7 +175,8 @@ internal sealed partial class SessionManager(
     {
         ArgumentNullException.ThrowIfNull(sessionId);
 
-        var maximum = entity.MaxMessageSizeInBytes;
+        // Azure allows as much as a message can have. Here, the state is one array, so it stays at 1 MB in the Premium tier too.
+        var maximum = Math.Min(entity.MaxMessageSizeInBytes, MaxStateSize);
         var refusal = default(BrokerError);
         byte[]? copy = null;
         if (state is { } bytes)

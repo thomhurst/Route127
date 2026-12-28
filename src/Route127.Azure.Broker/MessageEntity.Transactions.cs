@@ -62,9 +62,11 @@ internal sealed partial class MessageEntity : ITransactionTarget
             ? DeadLettering.AddReason(message, DeadLettering.HeaderSizeExceeded, DeadLettering.HeaderSizeExceededDescription, _rewriter, _reasonLog)
             : message;
 
+    long ITransactionTarget.GetSize(EncodedMessage message) => message.OwnedSize;
+
     long ITransactionTarget.GetOverhead(in EnqueueItem item, bool isScheduled) =>
         GetOverhead(item.Options, isDeadLetteredAtOnce: !isScheduled && DeadLettering.IsHeaderTooLarge(item.Message))
-        + item.Message.GetChunkOverhead(withChunks: true);
+        + item.Message.GetOwnedOverhead(withChunks: true);
 
     BrokerError ITransactionTarget.CheckCanSend() => CheckCanSend();
 

@@ -72,6 +72,12 @@ CI runs the smoke test against each image, on every pull request:
 tests/interop/java/smoke/run.sh route127-azure:local
 ```
 
+### Large messages
+
+The same script then runs `LargeMessages` with both releases, against a server with [`ROUTE127_TIER=Premium`](../../../docs/configuration.md#premium-tier). It sends and receives messages of 100 MB with peek-lock and with receive-and-delete, and receives one while small messages arrive on another link of the same connection. It compares all content.
+
+The messages have 100,000,000 bytes, which is below the limit of 102,400 KB. The SDK reserves 1 KB for each 64 KB of the limit. For a message in that part, `sendMessage` succeeds [without sending anything](https://github.com/Azure/azure-sdk-for-java/blob/azure-messaging-servicebus_7.17.8/sdk/servicebus/azure-messaging-servicebus/src/main/java/com/azure/messaging/servicebus/ServiceBusMessageBatch.java#L42). The debug log of the SDK then says `Cannot send an EventBatch that is empty.`
+
 Maven Central limits how many requests a hosted runner can make. `maven-cache.yml` therefore saves the downloads of Maven on `main`, once for both architectures, and CI gives them to the build in `ROUTE127_MAVEN_REPOSITORY`. Without them, the image builds from Maven Central. CI does the same for the image of the suite, the Java client of [`tls`](../tls) and the Java checks of [the integrations](../../integrations/README.md#ci). [`maven-cache/action.yml`](../../../.github/actions/maven-cache/action.yml) lists the files that decide each cache.
 
 ## Overlay

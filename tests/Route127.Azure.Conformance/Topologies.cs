@@ -15,6 +15,30 @@ public static class Topologies
         Queues = [new("queue")],
     };
 
+    /// <summary>
+    /// A queue that accepts messages of 100 MB and one for small messages, for a <see cref="PremiumSession"/>. Five minutes is the
+    /// longest lock, so that none ends while a client receives a large message.
+    /// </summary>
+    public static Topology LargeMessageQueues { get; } = new()
+    {
+        Queues =
+        [
+            new("large") { MaxMessageSizeInKilobytes = 102_400, LockDuration = TimeSpan.FromMinutes(5) },
+            new("small") { LockDuration = TimeSpan.FromMinutes(5) },
+        ],
+    };
+
+    /// <summary>A queue that forwards large messages to a topic, whose subscription forwards to a queue.</summary>
+    public static Topology LargeMessageForwarding { get; } = new()
+    {
+        Queues =
+        [
+            new("source") { MaxMessageSizeInKilobytes = 102_400, ForwardTo = "topic" },
+            new("target") { MaxMessageSizeInKilobytes = 102_400, LockDuration = TimeSpan.FromMinutes(5) },
+        ],
+        Topics = [new("topic") { MaxMessageSizeInKilobytes = 102_400, Subscriptions = [new("sub") { ForwardTo = "target" }] }],
+    };
+
     /// <summary>One queue for a test that must wait for a lock to expire.</summary>
     public static Topology ShortLockQueue { get; } = new()
     {

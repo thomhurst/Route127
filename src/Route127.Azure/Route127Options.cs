@@ -36,6 +36,13 @@ public sealed class Route127Options
     public string? ConfigJson { get; set; }
 
     /// <summary>
+    /// The tier of Azure Service Bus that the server reports. The default is <see cref="Route127Tier.Standard"/>. With
+    /// <see cref="Route127Tier.Premium"/>, an entity can accept messages of up to 100 MB, and accepts 1 MB unless it sets
+    /// <see cref="QueueOptions.MaxMessageSizeInKilobytes"/>. Such messages need a large enough <see cref="MemoryBudgetInBytes"/>.
+    /// </summary>
+    public Route127Tier Tier { get; set; }
+
+    /// <summary>
     /// The memory in bytes that messages and other data of clients may use. At the limit, the server refuses to store more. Null, the
     /// default, means 40% of the memory that is available to the process.
     /// </summary>
@@ -82,6 +89,13 @@ public sealed class Route127Options
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(budget, nameof(MemoryBudgetInBytes));
         }
 
+        var tier = Tier switch
+        {
+            Route127Tier.Standard => NamespaceTier.Standard,
+            Route127Tier.Premium => NamespaceTier.Premium,
+            _ => throw new ArgumentOutOfRangeException(nameof(Tier), Tier, "The tier is not known."),
+        };
+
         return new EmulatorServerOptions
         {
             AmqpPort = AmqpPort,
@@ -89,6 +103,7 @@ public sealed class Route127Options
             BrokerTime = TimeProvider,
             ConfigPath = ConfigPath,
             ConfigJson = ConfigJson,
+            Tier = tier,
             MemoryBudgetInBytes = MemoryBudgetInBytes,
             LoggerFactory = LoggerFactory,
             Entities = new CodeEntities(

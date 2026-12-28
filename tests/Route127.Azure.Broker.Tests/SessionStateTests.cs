@@ -59,6 +59,28 @@ public class SessionStateTests
         await Assert.That(fixture.Sessions.GetState("session", held).State!.Value.Length).IsEqualTo(MaxSize);
     }
 
+    // Azure allows 100 MB in the Premium tier. Our own choice is in docs/compatibility.md.
+    [Test]
+    public async Task State_has_at_most_1_MB_when_messages_can_be_larger()
+    {
+        const int Limit = 1024 * 1024;
+        var broker = new Broker(
+            new BrokerClocks(TimeProvider.System, TimeProvider.System), BrokerFixture.CreateRewriter(), new FakeMessagePropertyReaderFactory(),
+            BrokerFixture.CreateRuleCompiler(), tier: NamespaceTier.Premium);
+        BrokerFixture.Require(broker.Namespace.CreateQueue(
+            new QueueDescription("queue") { RequiresSession = true, MaxMessageSizeInKilobytes = 102_400 }).Error);
+        await Assert.That(broker.TryGetEntity("queue", out var queue)).IsTrue();
+        var sessions = queue!.Sessions!;
+        var held = BrokerFixture.Require(await sessions.AcceptAsync("a", TimeSpan.Zero, CancellationToken.None));
+
+        await Assert.That(sessions.SetState("a", new byte[Limit], held).IsSuccess).IsTrue();
+        var refused = sessions.SetState("a", new byte[Limit + 1], held);
+
+        await Assert.That(refused.Code).IsEqualTo(BrokerErrorCode.MessageSizeExceeded);
+        await Assert.That(refused.Detail).Contains($"at most {Limit} bytes");
+        broker.Close();
+    }
+
     [Test]
     public async Task Subscription_uses_the_size_limit_of_its_topic()
     {

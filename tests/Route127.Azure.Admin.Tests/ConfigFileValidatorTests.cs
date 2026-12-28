@@ -115,8 +115,37 @@ public class ConfigFileValidatorTests
         await Assert.That(GetErrors(Config.File(topics: Config.Topic("t", Config.Subscription("s", rules: rules))))).IsEmpty();
     }
 
-    private static IReadOnlyList<ConfigFileProblem> GetErrors(string json) =>
-        ConfigFileValidator.GetErrors(ConfigFileReader.Read(json), new RuleCompiler());
+    [Test]
+    public async Task Premium_reads_the_message_limit_of_queues_and_topics()
+    {
+        const string Properties = """ "MaxMessageSizeInKilobytes": 102400 """;
+        var json = Config.File(Config.Queue("q", Properties) + "," + Config.Queue("default"), Config.Topic("t", properties: Properties));
+
+        var premium = ConfigFileReader.Read(json, NamespaceTier.Premium);
+        var standard = ConfigFileReader.Read(json);
+
+        await Assert.That(premium.Warnings).IsEmpty();
+        await Assert.That(GetErrors(json, NamespaceTier.Premium)).IsEmpty();
+        await Assert.That(premium.File!.Queues.Select(queue => queue.Description.MaxMessageSizeInKilobytes)).IsEquivalentTo(new long?[] { 102_400, null });
+        await Assert.That(premium.File.Topics.Single().Description.MaxMessageSizeInKilobytes).IsEqualTo(102_400);
+        await Assert.That(standard.Warnings.Count).IsEqualTo(2);
+        await Assert.That(standard.File!.Topics.Single().Description.MaxMessageSizeInKilobytes).IsNull();
+    }
+
+    [Test]
+    [Arguments("102401")]
+    [Arguments("0")]
+    [Arguments("1.5")]
+    public async Task Premium_refuses_a_message_limit_that_is_out_of_range(string value)
+    {
+        var errors = GetErrors(Config.File(Config.Queue("q", $"\"MaxMessageSizeInKilobytes\": {value}")), NamespaceTier.Premium);
+
+        await AssertErrors(errors, new ConfigFileProblem(
+            $"{Config.Namespace}.Queues[0].Properties.MaxMessageSizeInKilobytes", $"{value} is not allowed. Use a whole number from 1 to 102400."));
+    }
+
+    private static IReadOnlyList<ConfigFileProblem> GetErrors(string json, NamespaceTier tier = NamespaceTier.Standard) =>
+        ConfigFileValidator.GetErrors(ConfigFileReader.Read(json, tier), new RuleCompiler(), tier);
 
     private static async Task AssertErrors(IReadOnlyList<ConfigFileProblem> errors, params ConfigFileProblem[] expected) =>
         await Assert.That(string.Join('\n', errors)).IsEqualTo(string.Join<ConfigFileProblem>('\n', expected));

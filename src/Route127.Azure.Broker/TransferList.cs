@@ -5,7 +5,7 @@ namespace Route127.Azure.Broker;
 /// </summary>
 /// <remarks>
 /// https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-transactions#transfers-and-send-via. Transactions
-/// fill it when they commit.
+/// fill it when they commit. A large message counts once here, because it is only on its way.
 /// </remarks>
 /// <param name="size">Counts the messages.</param>
 /// <param name="forwarding">Delivers the messages.</param>

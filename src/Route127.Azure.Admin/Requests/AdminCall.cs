@@ -11,7 +11,7 @@ namespace Route127.Azure.Admin;
 /// </remarks>
 internal sealed class AdminCall(
     AdminHttpRequest http, AdminTarget target, AdminRequest request, INamespaceManager namespaces, DateTimeOffset startedAt,
-    DateTimeOffset now, Func<Guid> createId)
+    DateTimeOffset now, Func<Guid> createId, NamespaceTier tier)
 {
     /// <summary>What the service writes in an error when it names no system.</summary>
     public const string NoSystemTracker = "NoSystemTracker";
@@ -32,6 +32,9 @@ internal sealed class AdminCall(
     public AdminRequest Request => request;
 
     public INamespaceManager Namespaces => namespaces;
+
+    /// <summary>The tier of the namespace.</summary>
+    public NamespaceTier Tier => tier;
 
     /// <summary>When the server started, on the clock of the broker.</summary>
     public DateTimeOffset StartedAt => startedAt;

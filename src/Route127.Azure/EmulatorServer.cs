@@ -134,7 +134,7 @@ internal sealed partial class EmulatorServer : IAsyncDisposable
         var http = new HttpEndpoints(
             readiness,
             new ManagementEndpoint(
-                new AdminHandler(configured.Broker.Namespace, configured.NamespaceName, configured.Clocks.Broker),
+                new AdminHandler(configured.Broker.Namespace, configured.NamespaceName, configured.Clocks.Broker, tier: options.Tier),
                 configured.Clocks.Connection,
                 loggerFactory.CreateLogger<ManagementEndpoint>()),
             // Not one from a file, because its owner can give it to the clients.

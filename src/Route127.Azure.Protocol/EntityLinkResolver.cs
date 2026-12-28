@@ -116,11 +116,14 @@ internal sealed class EntityLinkResolver(
             Incoming = new IncomingEntityLink(broker, entity, group, context, memory, connectionClock, _lostWarnings, logger, counters),
             Observer = counters,
             MaxMessageSize = (ulong)limit.Value,
-            EncodedProperties = EncodeSenderProperties(limit.Value),
+            EncodedProperties = EncodeSenderProperties(Math.Min(limit.Value, MessageDecoder.MaxBlockSize)),
         };
     }
 
-    /// <summary>Encodes the link properties that tell a sender the largest batch.</summary>
+    /// <summary>
+    /// Encodes the link properties that tell a sender the largest batch. That is never above 1 MB, also when a message can be larger:
+    /// https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-premium-messaging#large-messages-support
+    /// </summary>
     /// <remarks>
     /// The value has to be a long. .NET ignores every other type and then assumes 1 MB.
     /// https://github.com/Azure/azure-sdk-for-net/blob/49790d3ee99e4327abe31819607cb6e2b62c3093/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/AmqpSender.cs#L655-L667

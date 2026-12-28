@@ -38,7 +38,10 @@ public sealed class QueueOptions
     /// <summary>The size limit of the queue. The default is 1024 MB.</summary>
     public long? MaxSizeInMegabytes { get; set; }
 
-    /// <summary>The size limit of one message, at most 1024 KB. The default is 256 KB.</summary>
+    /// <summary>
+    /// The size limit of one message, at most 1024 KB. The default is 256 KB. In <see cref="Route127Tier.Premium"/>, it is at most
+    /// 102,400 KB, and the default is 1024 KB.
+    /// </summary>
     public long? MaxMessageSizeInKilobytes { get; set; }
 
     /// <summary>Whether a message with a repeated message id is dropped.</summary>

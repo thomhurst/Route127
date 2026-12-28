@@ -8,7 +8,8 @@ namespace Route127.Azure.Broker.Tests;
 
 /// <summary>
 /// Messages whose body is in chunks. Each scenario runs four times: with such messages, with such messages that have just arrived from
-/// a client, with the same ones in one block, and with ones that have no body. All but the last must look the same to clients, and
+/// a client, with the same ones in one block, and with ones that have no body. All but the last must look the same to clients, except
+/// that a large message counts twice towards the size of a queue, and once more for each copy in a topic. And
 /// the first two must cost what the last costs, and the chunks once for each message that is still somewhere.
 /// </summary>
 public class LargeMessageTests
@@ -643,7 +644,80 @@ public class LargeMessageTests
         await Assert.That(fixture.Entities.GetInfo(Topic).SizeInBytes).IsEqualTo(0);
     }
 
-    /// <summary>The limit of real queues is lower, so the test changes it directly.</summary>
+    // "a large message (size > 1 MB) sent to a queue is counted twice. And, a large message (size > 1 MB) sent to a topic is counted
+    // X + 1 times, where X is the number of subscriptions to the topic."
+    // https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task A_large_message_counts_twice_in_a_queue_and_once_more_for_each_subscription(bool isLarge)
+    {
+        const long Length = HeadLength + BodyLength;
+        var fixture = new TransactionFixture(ruleCompiler: CreateCompiler());
+        fixture.CreateQueue();
+        fixture.Broker.CreateTopic();
+        var (queue, topic) = (fixture.Broker.GetEntity(Queue), fixture.Broker.GetEntity(Topic));
+        var later = new SendOptions { ScheduledEnqueueTime = fixture.Broker.Clock.GetUtcNow() + Hour };
+
+        BrokerFixture.Require(queue.Enqueue(Create(), default).Error);
+        BrokerFixture.Require(topic.Enqueue(Create(), later).Error);
+        await AssertSizesAsync(inQueue: isLarge ? 2 : 1, inTopic: 1);
+
+        fixture.Subscribe("first");
+        fixture.Subscribe("second");
+        fixture.Advance(Hour);
+        await AssertSizesAsync(inQueue: isLarge ? 2 : 1, inTopic: isLarge ? 3 : 1);
+
+        BrokerFixture.Require(fixture.Broker.GetEntity(Sub("first")).DeleteMessages(1, DateTimeOffset.MaxValue, null).Error);
+        await AssertSizesAsync(inQueue: isLarge ? 2 : 1, inTopic: isLarge ? 2 : 1);
+
+        async Task AssertSizesAsync(int inQueue, int inTopic)
+        {
+            await Assert.That(fixture.Entities.GetInfo(Queue).SizeInBytes).IsEqualTo(inQueue * Length);
+            await Assert.That(fixture.Entities.GetInfo(Topic).SizeInBytes).IsEqualTo(inTopic * Length);
+        }
+
+        EncodedMessage Create() => isLarge
+            ? TestMessages.CreateChunked(new byte[HeadLength], ChunkedContent.Split(new byte[BodyLength], 1000))
+            : TestMessages.Create(properties: new byte[HeadLength], body: new byte[BodyLength]);
+    }
+
+    /// <summary>The queue has 1 GB, so five messages of 100 MB fill it.</summary>
+    [Test]
+    [Arguments("alone")]
+    [Arguments("batch")]
+    [Arguments("transaction")]
+    public async Task A_queue_is_full_when_large_messages_have_half_of_its_size(string way)
+    {
+        var fixture = new TransactionFixture();
+        var queue = fixture.CreateQueue();
+        var content = ChunkedContent.Create([], 100_000_000);
+        for (var i = 0; i < 5; i++)
+        {
+            await Assert.That(Send()).IsEqualTo(default);
+        }
+
+        await Assert.That(Send().Code).IsEqualTo(BrokerErrorCode.QuotaExceeded);
+        BrokerFixture.Require(queue.DeleteMessages(1, DateTimeOffset.MaxValue, null).Error);
+        await Assert.That(Send()).IsEqualTo(default);
+
+        BrokerError Send()
+        {
+            var message = TestMessages.CreateChunked(new byte[HeadLength], content);
+            if (way != "transaction")
+            {
+                return way == "alone" ? queue.Enqueue(message, default).Error : queue.EnqueueBatch([new EnqueueItem(message, default)], new long[1]);
+            }
+
+            var transaction = fixture.Begin();
+            var error = queue.Enqueue(message, default, transaction).Error;
+            fixture.End(transaction, commits: error.IsSuccess);
+
+            return error;
+        }
+    }
+
+    /// <summary>The test changes the limit directly.</summary>
     [Test]
     [NotInParallel]
     public async Task A_message_of_100_MB_is_forwarded_and_copied_without_an_array_for_it()
@@ -719,6 +793,7 @@ public class LargeMessageTests
 
         foreach (var run in (Scenario[])[chunks, received, oneBlock, head])
         {
+            await Assert.That(run.Mismatch).IsFalse();
             await Assert.That(run.DeleteEntities()).IsEqualTo(0);
         }
 
@@ -759,6 +834,9 @@ public class LargeMessageTests
         public List<Step> Steps { get; } = [];
 
         public long ChargedBytes { get; private set; }
+
+        /// <summary>Whether a queue ever counted another size for its limit than for clients.</summary>
+        public bool Mismatch { get; private set; }
 
         public DateTimeOffset Now => Fixture.Broker.Clock.GetUtcNow();
 
@@ -885,7 +963,17 @@ public class LargeMessageTests
 
                 // A session needs its name for a peek, and the topic keeps nothing that can be seen.
                 var deliveries = entity is MessageEntity { Sessions: null } store ? TopicFixture.Peek(store) : [];
-                seen.Add($"{path}: {Fixture.Namespace.GetRuntimeInfo(path)?.SizeInBytes} {string.Join(' ', deliveries.Select(Describe))}");
+                seen.Add($"{path}: {GetSizeOfMessages(path, entity)} {string.Join(' ', deliveries.Select(Describe))}");
+            }
+
+            foreach (var path in (string[])[Queue, Target])
+            {
+                // What the limit of a queue counts is what clients see.
+                if (Fixture.Broker.Broker.TryGetEntity(path, out var entity))
+                {
+                    var size = ((ITransactionTarget)entity).Size;
+                    Mismatch |= size.Bytes - size.PendingBytes != Fixture.Namespace.GetRuntimeInfo(path)!.Value.SizeInBytes;
+                }
             }
 
             Steps.Add(new Step(messages, Fixture.Broker.Memory.UsedInBytes, string.Join(Environment.NewLine, seen)));
@@ -893,6 +981,27 @@ public class LargeMessageTests
             string Describe(OutgoingDelivery delivery) =>
                 $"{delivery.SequenceNumber} {delivery.State} {delivery.Message.Length} {delivery.Message.Sections} "
                 + Convert.ToHexString(SHA256.HashData(TestMessages.GetBytes(delivery.Message)));
+        }
+
+        /// <summary>
+        /// Returns the size of an entity without what its records add for large messages. That is half of what each store counts, because
+        /// a store counts such a message twice.
+        /// </summary>
+        private long? GetSizeOfMessages(string path, IMessageEntity entity)
+        {
+            var isLarge = shape is Shape.Chunks or Shape.Received;
+            if (Fixture.Namespace.GetRuntimeInfo(path)?.SizeInBytes is not { } size)
+            {
+                return (entity as MessageEntity)?.GetContent().SizeInBytes / (isLarge ? 2 : 1);
+            }
+
+            string[] stores = path == Topic
+                ? [.. Subscriptions(), .. Subscriptions().Select(name => name + "/$DeadLetterQueue"), $"{Topic}/$Transfer/$DeadLetterQueue"]
+                : [path, $"{path}/$DeadLetterQueue", $"{path}/$Transfer/$DeadLetterQueue"];
+            var stored = stores.Sum(name =>
+                Fixture.Broker.Broker.TryGetEntity(name, out var store) && store is MessageEntity messages ? messages.GetContent().SizeInBytes : 0);
+
+            return isLarge ? size - stored / 2 : size;
         }
 
         /// <summary>Deletes everything, and returns what is still counted.</summary>

@@ -14,7 +14,9 @@ public static class ConfigFileValidator
     /// </summary>
     /// <param name="result">The result of the reader.</param>
     /// <param name="ruleCompiler">Finds invalid SQL expressions.</param>
-    public static IReadOnlyList<ConfigFileProblem> GetErrors(ConfigFileResult result, IRuleCompiler ruleCompiler)
+    /// <param name="tier">The tier of the namespace.</param>
+    public static IReadOnlyList<ConfigFileProblem> GetErrors(
+        ConfigFileResult result, IRuleCompiler ruleCompiler, NamespaceTier tier = NamespaceTier.Standard)
     {
         ArgumentNullException.ThrowIfNull(result);
         ArgumentNullException.ThrowIfNull(ruleCompiler);
@@ -32,12 +34,12 @@ public static class ConfigFileValidator
 
         foreach (var topic in file.Topics)
         {
-            AddErrors(problems, topic, EntityValidation.Validate(topic.Description));
+            AddErrors(problems, topic, EntityValidation.Validate(topic.Description, tier));
         }
 
         foreach (var queue in file.Queues)
         {
-            AddErrors(problems, queue, EntityValidation.Validate(queue.Description));
+            AddErrors(problems, queue, EntityValidation.Validate(queue.Description, tier));
         }
 
         foreach (var subscription in file.Subscriptions)

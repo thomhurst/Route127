@@ -102,13 +102,13 @@ internal struct StoredMessage
         if (Content is TopicPayload payload)
         {
             copy._content = Wrap(payload.HoldFor(message), DeadLetterSource);
-            size.Add(0, MemoryOverhead.Record);
+            size.Add(message.RecordSize, MemoryOverhead.Record - message.RecordSize);
         }
         else
         {
             copy._content = Wrap(message, DeadLetterSource);
             size.AddGrowth(
-                message.Length, OwnedOverhead + message.GetChunkOverhead(withChunks: false), growth: message.Length - Message.Length);
+                message.OwnedSize, OwnedOverhead + message.GetOwnedOverhead(withChunks: false), growth: message.Length - Message.Length);
 
             // This record holds the same chunks, so they are counted.
             message.HoldChunks(size.Memory, isReserved: false);
@@ -118,8 +118,8 @@ internal struct StoredMessage
     }
 
     /// <summary>Lets go of the message when the record is removed or replaced, and stops counting both.</summary>
-    /// <returns>The number of bytes in the message.</returns>
-    public readonly int Release(EntitySize size)
+    /// <returns>What the message added to <see cref="MessageStore.SizeInBytes"/>.</returns>
+    public readonly long Release(EntitySize size)
     {
         // Most messages: in a queue, and in one block.
         if (_content.GetType() == typeof(EncodedMessage))
@@ -134,15 +134,15 @@ internal struct StoredMessage
         if (Content is TopicPayload payload)
         {
             payload.Release();
-            size.Release(0, MemoryOverhead.Record);
+            size.Release(message.RecordSize, MemoryOverhead.Record - message.RecordSize);
         }
         else
         {
-            size.Release(message.Length, OwnedOverhead + message.GetChunkOverhead(withChunks: false));
+            size.Release(message.OwnedSize, OwnedOverhead + message.GetOwnedOverhead(withChunks: false));
             message.ReleaseChunks(size.Memory);
         }
 
-        return message.Length;
+        return message.OwnedSize;
     }
 
     /// <summary>

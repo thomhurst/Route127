@@ -137,6 +137,7 @@ internal sealed class AdminProvisioner(ServiceBusAdministrationClient client)
         }
 
         options.MaxSizeInMegabytes = queue.MaxSizeInMegabytes ?? options.MaxSizeInMegabytes;
+        options.MaxMessageSizeInKilobytes = queue.MaxMessageSizeInKilobytes;
         foreach (var rule in queue.AuthorizationRules)
         {
             options.AuthorizationRules.Add(rule);
@@ -162,6 +163,7 @@ internal sealed class AdminProvisioner(ServiceBusAdministrationClient client)
         }
 
         options.MaxSizeInMegabytes = topic.MaxSizeInMegabytes ?? options.MaxSizeInMegabytes;
+        options.MaxMessageSizeInKilobytes = topic.MaxMessageSizeInKilobytes;
         foreach (var rule in topic.AuthorizationRules)
         {
             options.AuthorizationRules.Add(rule);

@@ -27,9 +27,6 @@ public sealed record EntityValueRange(object Value, object Minimum, object Maxim
 /// </remarks>
 public static class EntityValidation
 {
-    /// <summary>The largest size limit of one message that an entity can have.</summary>
-    internal const long MaxMessageSizeInKilobytes = 1024;
-
     private const int MaxAuthorizationRules = 12;
     private const int MaxRights = 3;
     private const int MaxKeyNameLength = 256;
@@ -45,21 +42,25 @@ public static class EntityValidation
     private const string LearnMore = "To know more visit https://aka.ms/sbResourceMgrExceptions. ";
 
     /// <summary>Checks a new queue.</summary>
-    public static IReadOnlyList<EntityPropertyError> Validate(QueueDescription queue)
+    /// <param name="queue">The request.</param>
+    /// <param name="tier">The tier of the namespace.</param>
+    public static IReadOnlyList<EntityPropertyError> Validate(QueueDescription queue, NamespaceTier tier = NamespaceTier.Standard)
     {
         var errors = new Errors();
         AddNameProblem(ref errors, nameof(queue.Name), queue.Name, EntityName.CheckQueueOrTopic(queue.Name));
-        CheckValues(ref errors, queue);
+        CheckValues(ref errors, queue, tier);
 
         return errors.ToResult();
     }
 
     /// <summary>Checks a new topic.</summary>
-    public static IReadOnlyList<EntityPropertyError> Validate(TopicDescription topic)
+    /// <param name="topic">The request.</param>
+    /// <param name="tier">The tier of the namespace.</param>
+    public static IReadOnlyList<EntityPropertyError> Validate(TopicDescription topic, NamespaceTier tier = NamespaceTier.Standard)
     {
         var errors = new Errors();
         AddNameProblem(ref errors, nameof(topic.Name), topic.Name, EntityName.CheckQueueOrTopic(topic.Name));
-        CheckValues(ref errors, topic);
+        CheckValues(ref errors, topic, tier);
 
         return errors.ToResult();
     }
@@ -107,10 +108,12 @@ public static class EntityValidation
     /// <summary>Checks a change of a queue. The names are not compared.</summary>
     /// <param name="update">The request.</param>
     /// <param name="current">The queue as it is, with every value set.</param>
-    public static IReadOnlyList<EntityPropertyError> ValidateUpdate(QueueDescription update, QueueDescription current)
+    /// <param name="tier">The tier of the namespace.</param>
+    public static IReadOnlyList<EntityPropertyError> ValidateUpdate(
+        QueueDescription update, QueueDescription current, NamespaceTier tier = NamespaceTier.Standard)
     {
         var errors = new Errors();
-        CheckValues(ref errors, update);
+        CheckValues(ref errors, update, tier);
         CheckSessionUnchanged(ref errors, update, current, "Queue");
         CheckDuplicateDetectionUnchanged(ref errors, update.RequiresDuplicateDetection, current.RequiresDuplicateDetection);
         CheckPartitioningUnchanged(ref errors, update.EnablePartitioning, current.EnablePartitioning);
@@ -121,10 +124,12 @@ public static class EntityValidation
     /// <summary>Checks a change of a topic. The names are not compared.</summary>
     /// <param name="update">The request.</param>
     /// <param name="current">The topic as it is, with every value set.</param>
-    public static IReadOnlyList<EntityPropertyError> ValidateUpdate(TopicDescription update, TopicDescription current)
+    /// <param name="tier">The tier of the namespace.</param>
+    public static IReadOnlyList<EntityPropertyError> ValidateUpdate(
+        TopicDescription update, TopicDescription current, NamespaceTier tier = NamespaceTier.Standard)
     {
         var errors = new Errors();
-        CheckValues(ref errors, update);
+        CheckValues(ref errors, update, tier);
         CheckDuplicateDetectionUnchanged(ref errors, update.RequiresDuplicateDetection, current.RequiresDuplicateDetection);
         CheckPartitioningUnchanged(ref errors, update.EnablePartitioning, current.EnablePartitioning);
 
@@ -143,21 +148,21 @@ public static class EntityValidation
         return errors.ToResult();
     }
 
-    private static void CheckValues(ref Errors errors, QueueDescription queue)
+    private static void CheckValues(ref Errors errors, QueueDescription queue, NamespaceTier tier)
     {
         CheckReceivable(ref errors, queue);
         CheckAuthorizationRules(ref errors, queue.AuthorizationRules);
         CheckStorage(
-            ref errors, queue.Origin, queue.MaxSizeInMegabytes, queue.MaxMessageSizeInKilobytes,
+            ref errors, tier, queue.Origin, queue.MaxSizeInMegabytes, queue.MaxMessageSizeInKilobytes,
             queue.DuplicateDetectionHistoryTimeWindow, queue.EnablePartitioning);
     }
 
-    private static void CheckValues(ref Errors errors, TopicDescription topic)
+    private static void CheckValues(ref Errors errors, TopicDescription topic, NamespaceTier tier)
     {
         CheckCommon(ref errors, topic);
         CheckAuthorizationRules(ref errors, topic.AuthorizationRules);
         CheckStorage(
-            ref errors, topic.Origin, topic.MaxSizeInMegabytes, topic.MaxMessageSizeInKilobytes,
+            ref errors, tier, topic.Origin, topic.MaxSizeInMegabytes, topic.MaxMessageSizeInKilobytes,
             topic.DuplicateDetectionHistoryTimeWindow, topic.EnablePartitioning);
     }
 
@@ -211,7 +216,7 @@ public static class EntityValidation
 
     /// <summary>Checks the values that a queue and a topic have in common, but that are declared on each.</summary>
     private static void CheckStorage(
-        ref Errors errors, EntityOrigin origin, long? maxSizeInMegabytes, long? maxMessageSizeInKilobytes,
+        ref Errors errors, NamespaceTier tier, EntityOrigin origin, long? maxSizeInMegabytes, long? maxMessageSizeInKilobytes,
         TimeSpan? duplicateDetectionWindow, bool? enablePartitioning)
     {
         // The schema of the configuration file allows a shorter window than the service.
@@ -225,17 +230,19 @@ public static class EntityValidation
                 $"The specified value {maxSizeInMegabytes} is invalid. The property `MaxSizeInMegabytes` must be one of the following values: 1024;2048;3072;4096;5120. "));
         }
 
-        if (maxMessageSizeInKilobytes > MaxMessageSizeInKilobytes)
+        // Azure has larger messages than the Standard tier allows, so there the server says that they are not supported.
+        var maximum = tier.GetMaxMessageSizeInKilobytes();
+        if (tier == NamespaceTier.Standard && maxMessageSizeInKilobytes > maximum)
         {
             errors.Add(nameof(QueueDescription.MaxMessageSizeInKilobytes), BrokerErrorCode.NotSupported, WithValue(
-                Invariant($"Messages larger than {MaxMessageSizeInKilobytes} kilobytes are not supported by Route127. The value supplied must be between 1 and {MaxMessageSizeInKilobytes}."),
+                Invariant($"Messages larger than {maximum} kilobytes are not supported by Route127. The Premium tier, which is an option of the server, allows them. The value supplied must be between 1 and {maximum}."),
                 nameof(QueueDescription.MaxMessageSizeInKilobytes), maxMessageSizeInKilobytes.Value));
         }
         else
         {
             CheckRange(
                 ref errors, nameof(QueueDescription.MaxMessageSizeInKilobytes), maxMessageSizeInKilobytes,
-                1, MaxMessageSizeInKilobytes);
+                1, maximum);
         }
 
         if (enablePartitioning is true)
